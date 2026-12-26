@@ -69,9 +69,11 @@ impl GameLab for FakeLab {
         Ok(format!("component {}", template.name()).into_bytes())
     }
 
-    fn check(&self, _: &GuestManifest, component: Vec<u8>) -> Result<(), ApiError> {
-        if component.starts_with(b"component") {
-            Ok(())
+    fn check(&self, _: &GuestManifest, component: Vec<u8>) -> Result<Vec<String>, ApiError> {
+        if component == b"component of an author" {
+            Ok(vec!["The component imports sounds without a grant.".into()])
+        } else if component.starts_with(b"component") {
+            Ok(vec![])
         } else {
             Err(ApiError::new(ErrorCode::InvalidInput, "not a component"))
         }
@@ -1344,6 +1346,10 @@ async fn an_author_suite_is_named_in_the_plan_the_report_and_the_release() {
         },
     });
     let plan = f.call("game.build.push", Mode::Plan, &input).await.unwrap();
+    assert_eq!(
+        plan["impact"]["warnings"][0],
+        "The component imports sounds without a grant."
+    );
     let changes = &plan["impact"]["changes"];
     assert_eq!(changes["before"]["suite"], "template");
     assert_eq!(changes["after"]["suite"], "author");

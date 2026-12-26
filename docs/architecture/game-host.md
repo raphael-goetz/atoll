@@ -133,7 +133,7 @@ budget deterministic, so a replay of the same inputs ends at the same point.
 Writes validate arguments and handles and queue typed effects in call order.
 The host resolves both the subject and any named viewer. `Present` carries
 screen, audio, particle and environment requests. `Player` carries player
-actions and damage rules. Only the host can enqueue `Clear`.
+actions and damage rules. Only the host can enqueue `RoundEnded` and `Clear`.
 `MatchGames::spawn` repeats the following steps.
 
 1. submits one command to the pre-tick queue. At the next tick boundary it
@@ -157,22 +157,49 @@ a hit the engine reads this table and the active player states locally.
 The guest sees accepted hits afterwards, with the damage and the attacker's
 handle when available. An item event uses the actual inventory slot and
 item. A block click may also report the block. The ordinary queue holds 64
-pending inputs per match. Further ordinary inputs are dropped while full.
+pending inputs per match and at most eight per producer. A hit counts
+against its attacker, or the victim for environmental damage. At capacity,
+a quieter player can displace the newest input of the busiest player when
+their counts differ by at least two. Other excess inputs are dropped.
+
+The host delivers up to 16 inputs per tick. Both real and intercepted
+deaths have reserved space. A full batch gives lethal pairs priority,
+leaving further pairs intact for the next tick. A normal lethal hit is
+promoted only after the engine checks for a totem. If the hit was already
+delivered, the host sends just the confirmed `Down`. Real deaths wait for
+the client's respawn click. A dead player cannot be healed or seated by
+the guest. Active slot locks protect equipment during both death and respawn.
 
 Interception requires `combat`, `watching` and an active `events` export.
-The engine keeps the victim alive and unable to move or act. It reserves
-one hit and down pair per downed player. Events keep their order unless
-the batch is full, when these pairs take priority over ordinary inputs.
-The game chooses a spectator seat or a revive location.
+The engine closes the inventory and keeps the victim alive and unable to
+move or act. It samples intercepted bodies by account and entity ID. The
+host starts a 100-tick deadline on the first such sample. After the tick
+and timers due at the deadline, it seats any unanswered player as a watcher
+and records this in the game log. A successful decision, release or change
+of connection cancels the deadline. The hotbar selection is resynchronised
+when control returns. A movement lock allows rotation and corrects only
+displacement, preserving the Java client's latest view.
+
 Watchers are absent from ordinary players' tracking and tab lists. They
-cannot interact, deal or receive damage, or score. Returning from a seat
-restores the saved position and orientation. Reviving sets the destination
-explicitly and restores full health.
+cannot interact, deal or receive damage, or score. A voluntary watcher
+returns to their saved pose. An eliminated player returns to world spawn,
+including on cleanup before a decision. A direct revive sets the destination
+and restores full health. Both paths reset motion, fall distance, fire and
+frost. At round cleanup an eliminated player gets their restored maximum
+health unless still awaiting a real respawn.
+
+Hiding a player leaves their tab entry intact. The same viewer check gates
+tracking, body sounds and player damage. Arrows and tridents skip hidden
+bodies before choosing a collision. Unrelated world sounds still play.
 
 The driver checks the world UUID and the entity IDs of named recipients
 again at delivery. An earlier connection cannot send a private cue to a
 replacement with the same account. Player departure releases that session
-and its viewer relationships before transfer. Ending the round, closing
+and its viewer relationships before transfer. At round end, the engine
+restores controls and the environment immediately. Titles, action bars and
+lightning expire on their own clocks. Boss bars and sounds expire after
+100 more ticks unless replaced or explicitly removed. Refreshing a bar or
+replaying a sound on the same channel cancels its old deadline. Closing
 the match, replacing a build or trapping releases all remaining ownership.
 The arena takes the owned state before restoring it, so repeated releases
 do nothing. An unsuccessful reload keeps the previous instance and its
@@ -197,7 +224,10 @@ Arena worlds already freeze the day and weather cycles. The game can now
 select the time and weather and send a two-tick visual lightning bolt
 without fire or damage. Existing world rules cover natural regeneration,
 keeping inventory and several kinds of drops. The arena also gates new
-dropped items, hunger, breaking and placing per world. Suspending hunger
+dropped items, hunger, breaking and placing per world. Building restrictions
+cover item frames, paintings and armour stands, including damage from player
+projectiles. Placement restrictions also cover boats and rafts. A locked
+hand cannot transfer a stack into a frame or stand. Suspending hunger
 keeps the existing food level. Cleanup restores the previous rule values
 and sky.
 
@@ -429,12 +459,15 @@ round. Then an arena on a loopback port loads the map and bots play the
 objective. Results go to the temporary directory.
 
 Scripts can also use a held item, click a block or hit another bot.
-Virtual checks model inventory, watching, sides, health, cooldowns and
-block writes. Empty terrain starts as air, a permitted hit deals one point
-and a push moves once. These checks exercise the same input export and
-record the intended recipients. The live timeline records cues received
-by the individual Java clients. Terrain, reach, status effects and the
-actual damage calculation depend on the engine.
+Virtual checks model inventory, watching, hiding, sides, health, cooldowns
+and block writes. Empty terrain starts as air, a permitted hit deals one
+point and a push moves once. On a real death the input callbacks see zero
+health. The bot then respawns before the next tick. An intercepted bot
+stays at one health point until the game or the host decides what to do.
+These checks exercise the same input export and record the intended
+recipients. The live timeline records cues received by the individual Java
+clients. Terrain, reach, status effects and the actual damage calculation
+depend on the engine.
 
 What ends differs. A callback over its budget ends its match, or gets a refusal
 from the call it made. A round ends at its tick limit. The host ends the child

@@ -6,7 +6,6 @@ use std::collections::VecDeque;
 use atoll_content::{Key, PlaybackId, SoundChannel, SoundCommand, SoundOrigin};
 use atoll_types::{PlayerId, play::Category};
 use pumpkin_core::entity::player::Player;
-use pumpkin_data::sound::Sound;
 
 use crate::{Sounds, sounds::deliver};
 
@@ -36,6 +35,7 @@ pub(super) fn key(name: &str) -> Option<Key> {
 }
 
 struct Voice {
+    until: Option<u64>,
     event: Key,
     channel: SoundChannel,
     playback: Option<PlaybackId>,
@@ -57,29 +57,28 @@ impl Audio {
         let channel = mixer(clip.channel);
         let origin = clip.at.map_or(SoundOrigin::Follow, SoundOrigin::At);
         let event = &clip.event;
-        let playback =
-            if event.namespace() == "minecraft" && Sound::from_name(event.path()).is_some() {
-                deliver(
-                    player,
-                    &SoundCommand::Play {
-                        viewer: PlayerId(player.gameprofile.id),
-                        event: event.clone(),
-                        channel,
-                        origin,
-                        volume: clip.volume,
-                        pitch: clip.pitch,
-                        seed: rand::random(),
-                    },
-                );
-                None
-            } else {
-                let Some(id) = sounds.and_then(|sounds| {
-                    sounds.play_in_match(player, event, channel, origin, clip.volume, clip.pitch)
-                }) else {
-                    return false;
-                };
-                Some(id)
+        let playback = if event.namespace() == "minecraft" && crate::game_sound(event.path()) {
+            deliver(
+                player,
+                &SoundCommand::Play {
+                    viewer: PlayerId(player.gameprofile.id),
+                    event: event.clone(),
+                    channel,
+                    origin,
+                    volume: clip.volume,
+                    pitch: clip.pitch,
+                    seed: rand::random(),
+                },
+            );
+            None
+        } else {
+            let Some(id) = sounds.and_then(|sounds| {
+                sounds.play_in_match(player, event, channel, origin, clip.volume, clip.pitch)
+            }) else {
+                return false;
             };
+            Some(id)
+        };
 
         // A repeated vanilla sound needs just one stop. A fresh released
         // playback on this pair means the old one already ended.
@@ -91,11 +90,31 @@ impl Audio {
             Self::release(player, sounds, [old]);
         }
         self.0.push_back(Voice {
+            until: None,
             event: event.clone(),
             channel,
             playback,
         });
         true
+    }
+
+    pub(super) fn end_round(&mut self, until: u64) {
+        for voice in &mut self.0 {
+            voice.until.get_or_insert(until);
+        }
+    }
+
+    pub(super) fn tick(&mut self, player: &Player, sounds: Option<&Sounds>, now: u64) {
+        // Replaying the same pair replaces it at the back. A prior round's
+        // deadline can never stop a cue from the next one.
+        let expired = self
+            .0
+            .iter()
+            .take_while(|v| v.until.is_some_and(|t| t <= now))
+            .count();
+        if expired != 0 {
+            Self::release(player, sounds, self.0.drain(..expired));
+        }
     }
 
     pub(super) fn stop(

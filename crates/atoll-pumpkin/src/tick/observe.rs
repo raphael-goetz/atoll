@@ -59,16 +59,14 @@ fn normal(player: &Arc<Player>, wanted: Engine) -> bool {
     true
 }
 
-/// Record the spawn of `world` as the place of a spectator without a usable
-/// one. The next request takes it there.
-async fn keep_spawn(player: Arc<Player>, world: Arc<World>, mode: Engine) {
-    let (position, yaw) = if let Some(settings) = world.level.static_world {
-        (settings.spawn_position(), 0.0)
+/// Compute the return pose from the loaded spawn column. Match worlds keep
+/// that column loaded, so this never waits for chunk generation on a tick.
+pub(crate) fn spawn_pose(world: &World) -> (Vector3<f64>, f32, f32) {
+    if let Some(settings) = world.level.static_world {
+        (settings.spawn_position(), 0.0, 0.0)
     } else {
-        let (spawn, yaw, _) = world.get_spawn_location();
+        let (spawn, yaw, pitch) = world.get_spawn_location();
         let column = Vector2::new(spawn.0.x, spawn.0.z);
-        let chunk = Vector2::new(column.x >> 4, column.y >> 4);
-        world.level.get_or_fetch_chunk(chunk, |_| ()).await;
         let top = world.get_top_block(column);
         // The top block below a ceiling is the ceiling.
         let y = if world.dimension.has_ceiling || top <= world.dimension.min_y {
@@ -81,8 +79,18 @@ async fn keep_spawn(player: Arc<Player>, world: Arc<World>, mode: Engine) {
             f64::from(y),
             f64::from(column.y) + 0.5,
         );
-        (position, yaw)
-    };
+        (position, yaw, pitch)
+    }
+}
+
+/// Record the spawn of `world` as the place of a spectator without a usable
+/// one. The next request takes it there.
+async fn keep_spawn(player: Arc<Player>, world: Arc<World>, mode: Engine) {
+    if world.level.static_world.is_none() {
+        let chunk = world.get_spawn_location().0.chunk_position();
+        world.level.get_or_fetch_chunk(chunk, |_| ()).await;
+    }
+    let (position, yaw, _) = spawn_pose(&world);
     // It may have gone home or become a normal player in the meantime.
     if player.is_spectator() {
         player.keep_place(&world, position, yaw, mode);

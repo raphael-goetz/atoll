@@ -120,11 +120,18 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
     let component = fs::read(dir.join(COMPONENT))?;
     Ok(match job {
         Job::Check { manifest } => match block_in_place(|| activate(&manifest, &component)) {
-            Ok(_) => Finding {
+            Ok(host) => Finding {
                 startup: Check::pass("a match started"),
                 playability: Check::fail("did not run"),
                 limit: None,
-                timeline: Vec::new(),
+                timeline: host.active(&manifest.game).into_iter().flat_map(|build| {
+                    build.ungranted_imports().to_vec()
+                }).map(|cap| Moment {
+                    part: Part::Objective,
+                    tick: 0,
+                    kind: MomentKind::Message,
+                    text: format!("The component imports {cap} without a grant. Calls to {cap} will be denied."),
+                }).collect(),
             },
             Err(finding) => *finding,
         },
@@ -501,6 +508,11 @@ async fn host_round(
     // The round can be sealed while its last effects are still pending.
     // Apply those before detach replaces pending work with cleanup.
     games.step(&commands).await?;
+    if let Some(lines) = games.with(id, atoll_game_host::GameMatch::log) {
+        for line in lines {
+            log.note(MomentKind::Message, &format!("Game log: {line}"));
+        }
+    }
     block_in_place(|| games.detach(id));
     games.step(&commands).await?;
     observe_boundary(&commands, id, &marker, &mut players).await?;
@@ -867,7 +879,10 @@ impl Player {
                 let pos = at
                     .block(&manifest.settings)
                     .ok_or(atoll_wire::WireError::Invalid("invalid block target"))?;
-                self.bot.use_item_on(pos, sequence).await
+                self.bot.use_item_on(pos, sequence).await?;
+                self.bot
+                    .use_item_on_with_hand(pos, sequence + 1, true)
+                    .await
             }
             Act::Hit { .. } => {
                 let entity =

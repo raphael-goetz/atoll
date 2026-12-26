@@ -520,6 +520,7 @@ impl EntityBase for ItemFrameEntity {
     ) -> bool {
         let fixed = self.is_fixed();
         if self.entity.is_invulnerable_to(&damage_type, cause)
+            || super::player_damage_blocked(&self.entity, cause)
             || (fixed
                 && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY)
                 && !cause

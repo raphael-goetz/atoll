@@ -58,6 +58,7 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 struct Sample {
     owner: Option<(u32, u32)>,
     inputs: Vec<atoll_game_host::MatchInput>,
+    downs: BTreeMap<Uuid, i32>,
     world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
@@ -624,29 +625,36 @@ impl MatchGames {
             .map(|(&id, game)| {
                 let owner = (game.round_active() && game.accepts_input())
                     .then(|| (game.round(), game.reloads()));
-                (id, owner)
+                (id, owner, game.ready_for_input_batch())
             })
             .collect();
         if ids.is_empty() && self.pending().is_empty() {
             return Ok(None);
         }
         let games = Arc::clone(self);
-        let (_, (queued, applied, rosters)) = commands
+        let (_, (queued, applied, rosters, dropped)) = commands
             .try_enqueue(move |ctx| {
                 // Taken here, so a full queue leaves them for the next step.
                 let effects = std::mem::take(&mut *games.pending());
                 let queued: usize = effects.iter().map(|batch| batch.effects.len()).sum();
-                let applied = apply(ctx, effects, games.figures.get());
+                let mut dropped = Drops::default();
+                let applied = apply(ctx, effects, games.figures.get(), &mut dropped);
                 let rosters = ids
                     .into_iter()
-                    .filter_map(|(id, owner)| {
+                    .filter_map(|(id, owner, ready)| {
                         let actions = ctx.game_actions(id)?;
-                        let inputs = actions.tick(owner);
+                        let inputs = if ready {
+                            actions.tick(owner)
+                        } else {
+                            actions.tick_deferred(owner);
+                            Vec::new()
+                        };
                         Some((
                             id,
                             Sample {
                                 owner,
                                 inputs,
+                                downs: actions.pending_downs(),
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
                                 view: ctx.game_world(id),
@@ -654,14 +662,18 @@ impl MatchGames {
                         ))
                     })
                     .collect::<HashMap<_, _>>();
-                (queued, applied, rosters)
+                (queued, applied, rosters, dropped)
             })?
             .wait()
             .await?;
         let games = Arc::clone(self);
-        let ticked = tokio::task::spawn_blocking(move || games.run(&rosters))
-            .await
-            .map_err(|_| CommandError::Closed)?;
+        let ticked = tokio::task::spawn_blocking(move || {
+            // Access the diagnostic ring only off the engine thread.
+            dropped.record(&games);
+            games.run(&rosters)
+        })
+        .await
+        .map_err(|_| CommandError::Closed)?;
         Ok(Some(StepReport {
             ticked,
             applied,
@@ -680,13 +692,15 @@ impl MatchGames {
                 }
                 continue;
             }
-            let sample = rosters.get(id);
-            if let Some(view) = sample.and_then(|sample| sample.view.as_ref()) {
+            // The game can be attached after the driver collected its IDs.
+            // Leave its initial effects and roster intact until the first sample.
+            let Some(sample) = rosters.get(id) else {
+                continue;
+            };
+            if let Some(view) = &sample.view {
                 game.set_world(Arc::clone(view));
             }
-            let present = sample
-                .map(|sample| sample.players.as_slice())
-                .unwrap_or_default();
+            let present = &sample.players;
             let sessions: BTreeMap<_, _> = present.iter().map(|p| (p.uuid, p.entity)).collect();
             for gone in game.players().into_iter().filter(|uuid| {
                 self.handles()
@@ -721,7 +735,15 @@ impl MatchGames {
                     );
                 }
             }
-            if let Some(sample) = sample {
+            {
+                if sample.owner == Some((game.round(), game.reloads())) && game.round_active() {
+                    for player in present {
+                        game.set_downed(
+                            player.uuid,
+                            sample.downs.get(&player.uuid) == Some(&player.entity),
+                        );
+                    }
+                }
                 for event in &sample.inputs {
                     if sample.owner != Some((game.round(), game.reloads())) || !game.round_active()
                     {
@@ -736,9 +758,7 @@ impl MatchGames {
                 warn!(match_id = id.0, %reason, "match game stopped");
             }
             let changes = game.take_effects();
-            if !changes.is_empty()
-                && let Some(sample) = sample
-            {
+            if !changes.is_empty() {
                 effects.push(Batch {
                     id: *id,
                     world: Some(sample.world),
@@ -845,9 +865,42 @@ async fn deliver_scene_events(
     }
 }
 
+/// Keep at most eight distinct delivery failures per match per boundary.
+/// No per-match guest locks are taken while applying packets.
+#[derive(Default)]
+struct Drops(HashMap<MatchId, Vec<String>>);
+
+impl Drops {
+    fn note(&mut self, id: MatchId, reason: &str) {
+        let lines = self.0.entry(id).or_default();
+        if lines.len() < 8 && !lines.iter().any(|line| line == reason) {
+            lines.push(reason.into());
+        }
+    }
+
+    fn record(self, games: &MatchGames) {
+        if self.0.is_empty() {
+            return;
+        }
+        let mut matches = games.lock();
+        for (id, lines) in self.0 {
+            if let Some(game) = matches.get_mut(&id) {
+                for reason in lines {
+                    game.dropped_effect(&reason);
+                }
+            }
+        }
+    }
+}
+
 /// Apply the validated effects of every match. Returns how many reached their
 /// target.
-fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwitch>) -> usize {
+fn apply(
+    ctx: &TickContext<'_>,
+    effects: Vec<Batch>,
+    figures: Option<&FigureSwitch>,
+    dropped: &mut Drops,
+) -> usize {
     let mut applied = 0;
     for Batch {
         id,
@@ -857,9 +910,11 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
     } in effects
     {
         let Some(actions) = ctx.game_actions(id) else {
+            dropped.note(id, "batch because the match is unavailable");
             continue;
         };
         if world.is_some_and(|old| actions.world() != old) {
+            dropped.note(id, "batch because the world changed");
             continue;
         }
         let current = |player: Uuid| {
@@ -869,11 +924,30 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
         };
         for effect in effects {
             if !effect.targets_current(current) {
+                dropped.note(id, "effect because the connection changed");
                 continue;
             }
+            let sound;
+            let name = match &effect {
+                Effect::Present(atoll_game_host::Presentation::Play { name, .. }) => {
+                    sound = format!("sound {name}");
+                    &sound[..]
+                }
+                Effect::Present(_) => "display or environment change",
+                Effect::Player(_) => "player change",
+                Effect::SetBlock { .. } => "block change",
+                Effect::Teleport { .. } => "teleport",
+                Effect::Equip { .. } => "kit",
+                Effect::Figure { .. } => "figure",
+                _ => "effect",
+            };
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
                 Effect::Player(action) => actions.player(action),
+                Effect::RoundEnded => {
+                    actions.end_round();
+                    true
+                }
                 Effect::Clear(player) => {
                     actions.clear(player);
                     true
@@ -883,7 +957,7 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
                     true
                 }
                 Effect::Message { player, text } => ctx.message_match_player(id, player, &text),
-                Effect::Teleport { player, to } => ctx.teleport_in_match(id, player, to),
+                Effect::Teleport { player, to } => actions.teleport(player, to),
                 Effect::SetBlock { pos, state } => ctx.set_block_in_match(id, pos, state).is_some(),
                 Effect::Equip { player, slots, .. } => {
                     let stacks: Vec<_> = slots
@@ -899,6 +973,9 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
                 // Scores stay in the game host until scoreboards are rendered.
                 Effect::Score { .. } => true,
             };
+            if !done {
+                dropped.note(id, name);
+            }
             applied += usize::from(done);
         }
     }
@@ -908,6 +985,7 @@ fn apply(ctx: &TickContext<'_>, effects: Vec<Batch>, figures: Option<&FigureSwit
 /// Run an operator console line of the form `game ...` (relayed with
 /// `instance.console.send`). Returns false for other lines.
 ///
+/// - `game log <match>`: print its bounded diagnostics for the operator.
 /// - `game place <match> <uuid>...`: the players enter the match on join.
 /// - `game start <match>`: start the match and the next round of its game.
 pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Result<bool> {
@@ -937,6 +1015,20 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
                 .upgrade();
             if let Some(games) = games {
                 games.start_round(id);
+            }
+        }
+        "log" => {
+            let games = CURRENT
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .upgrade()
+                .context("no game host")?;
+            let lines = games
+                .with(id, GameMatch::log)
+                .context("no game in that match")?;
+            // Only on explicit operator request. Quote guest text as a field.
+            for line in lines {
+                tracing::info!(match_id = id.0, ?line, "game log");
             }
         }
         other => bail!("unknown game command {other}"),

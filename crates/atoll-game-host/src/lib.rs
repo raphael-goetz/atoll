@@ -112,7 +112,9 @@ pub enum Effect {
     Player(PlayerAction),
     /// A viewer-scoped cue or an environmental change.
     Present(Presentation),
-    /// Undo this guest's changes for a departing player or the whole round.
+    /// Restore controls and world rules, allowing the last cues to run out.
+    RoundEnded,
+    /// Undo all changes for a departing player or the entire guest.
     Clear(Option<Uuid>),
     /// A system message to every player in the match.
     Broadcast {
@@ -205,6 +207,7 @@ impl Effect {
             | Effect::SetBlock { .. }
             | Effect::Figure { .. }
             | Effect::Score { .. }
+            | Effect::RoundEnded
             | Effect::Clear(_) => true,
         }
     }
@@ -306,6 +309,7 @@ pub enum MatchError {
 
 /// A validated and compiled game build.
 pub struct GameBuild {
+    ungranted: Vec<Capability>,
     block_states: Option<fn(&str) -> Option<u16>>,
     manifest: GameManifest,
     digest: blake3::Hash,
@@ -313,6 +317,12 @@ pub struct GameBuild {
 }
 
 impl GameBuild {
+    /// Imports that will answer Denied. Older guests can deliberately probe
+    /// optional interfaces, so surface these at push without changing grants.
+    pub fn ungranted_imports(&self) -> &[Capability] {
+        &self.ungranted
+    }
+
     /// The manifest the build was loaded with.
     pub fn manifest(&self) -> &GameManifest {
         &self.manifest
@@ -487,13 +497,14 @@ impl GameHost {
         }
         let component =
             Component::new(&self.engine, bytes).map_err(|error| component_error(&error))?;
-        self.check_imports(&component)?;
+        let ungranted = self.check_imports(&component, &manifest)?;
         let pre = self
             .linker
             .instantiate_pre(&component)
             .and_then(bindings::GamePre::new)
             .map_err(|error| component_error(&error))?;
         Ok(Arc::new(GameBuild {
+            ungranted,
             block_states: self.block_states,
             manifest,
             digest: blake3::hash(bytes),
@@ -501,7 +512,12 @@ impl GameHost {
         }))
     }
 
-    fn check_imports(&self, component: &Component) -> Result<(), BuildError> {
+    fn check_imports(
+        &self,
+        component: &Component,
+        manifest: &GameManifest,
+    ) -> Result<Vec<Capability>, BuildError> {
+        let mut ungranted = Vec::new();
         let ty = component.component_type();
         for (name, item) in ty.imports(&self.engine) {
             if let Some(rest) = name.strip_prefix("atoll:game/") {
@@ -512,6 +528,11 @@ impl GameHost {
                 if let Some(capability) = Capability::from_interface(interface) {
                     if !self.policy.permitted.contains(&capability) {
                         return Err(BuildError::NotPermitted(capability));
+                    }
+                    if !manifest.capabilities.contains(&capability)
+                        && !ungranted.contains(&capability)
+                    {
+                        ungranted.push(capability);
                     }
                 } else if !matches!(interface, "types" | "host") {
                     return Err(BuildError::UnsupportedImport(name.to_owned()));
@@ -530,7 +551,7 @@ impl GameHost {
                 return Err(BuildError::UnsupportedImport(name.to_owned()));
             }
         }
-        Ok(())
+        Ok(ungranted)
     }
 
     /// Validate, compile and trial-start a build, then make it the active build

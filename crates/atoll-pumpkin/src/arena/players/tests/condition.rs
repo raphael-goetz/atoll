@@ -1,6 +1,217 @@
 use super::*;
 use atoll_types::play::Status;
+use pumpkin_core::entity::player::{ClientMove, ClientMoveOutcome};
 use pumpkin_data::{effect::StatusEffect, potion::Effect};
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_hold_corrects_displacement_without_rewinding_a_turn() -> Result {
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    f.apply(PlayerAction::Hold {
+        player: bot.id(),
+        still: true,
+    });
+    let turn = ClientMove {
+        position: None,
+        yaw: Some(31.),
+        pitch: Some(12.),
+        head_yaw: None,
+        on_ground: false,
+        horizontal_collision: false,
+    };
+    for position in [None, Some(bot.player.position())] {
+        assert_eq!(
+            bot.player
+                .apply_client_move(&f.server, ClientMove { position, ..turn }),
+            ClientMoveOutcome::Applied
+        );
+        assert!(!bot.player.is_awaiting_teleport());
+    }
+    assert_eq!(bot.player.rotation(), (31., 12.));
+    assert!(bot.read().await?.corrections.is_empty());
+    let step = ClientMove {
+        position: Some(Vector3::new(5., 65., 4.)),
+        ..turn
+    };
+    assert_eq!(
+        bot.player.apply_client_move(&f.server, step),
+        ClientMoveOutcome::Rejected
+    );
+    assert!(bot.player.is_awaiting_teleport());
+    let packets = bot.read().await?;
+    let [correction] = packets.corrections.as_slice() else {
+        return Err("expected one correction".into());
+    };
+    assert_eq!(
+        correction.resolve([5., 65., 4.], 80., -30.),
+        ([4., 65., 4.], 80., -30.)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Result {
+    let f = Fixture::new().await?;
+    let falling = f.bot(4.)?;
+    let held = f.bot(5.)?;
+    let down = f.bot(6.)?;
+    let movement = |y| ClientMove {
+        position: Some(Vector3::new(4., y, 4.)),
+        yaw: None,
+        pitch: None,
+        head_yaw: None,
+        on_ground: false,
+        horizontal_collision: false,
+    };
+    let fall = |y| {
+        assert_eq!(
+            falling.player.apply_client_move(&f.server, movement(y)),
+            ClientMoveOutcome::Applied
+        );
+    };
+    fall(66.);
+    let flight = falling.player.client.java().ok_or("Java")?;
+    // Both a slow sink and exactly 1/32 block use the floating grace.
+    fall(66. - 1. / 64.);
+    assert!(flight.client_is_floating.load(Relaxed));
+    fall(66. - 3. / 64.);
+    assert!(flight.client_is_floating.load(Relaxed));
+    fall(66. - 6. / 64.);
+    assert!(!flight.client_is_floating.load(Relaxed));
+    fall(66.);
+    assert!(
+        falling
+            .player
+            .client
+            .java()
+            .ok_or("Java")?
+            .client_is_floating
+            .load(Relaxed)
+    );
+    for bot in [&held, &down] {
+        let client = bot.player.client.java().ok_or("Java")?;
+        client.client_is_floating.store(true, Relaxed);
+        client.above_ground_tick_count.store(79, Relaxed);
+    }
+    f.apply(PlayerAction::Hold {
+        player: held.id(),
+        still: true,
+    });
+    f.apply(PlayerAction::Intercept { enabled: true });
+    assert!(f.game.hit(&down.player, None, 25., true));
+    // Tick the actual player flight check beyond the normal 80-tick grace.
+    for tick in 1..=100 {
+        fall(66. - f64::from(tick) * 0.5);
+        for bot in [&held, &down, &falling] {
+            bot.player.tick(&f.server);
+            let client = bot.player.client.java().ok_or("Java")?;
+            assert!(!client.is_closed());
+            assert!(!client.client_is_floating.load(Relaxed));
+            assert_eq!(client.above_ground_tick_count.load(Relaxed), 0);
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn upward_pushes_renew_flight_grace_only_for_the_pushed_player() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let client = bot.player.client.java().ok_or("Java")?;
+    let push = |y| {
+        f.apply(PlayerAction::Push {
+            player: bot.id(),
+            velocity: [0.2, y, 0.],
+        })
+    };
+    client.above_ground_tick_count.store(79, Relaxed);
+    push(0.);
+    assert_eq!(client.above_ground_tick_count.load(Relaxed), 79);
+    for _ in 0..100 {
+        client.client_is_floating.store(true, Relaxed);
+        push(0.1);
+        bot.player.tick(&f.server);
+        assert_eq!(client.above_ground_tick_count.load(Relaxed), 0);
+        assert!(!client.is_closed());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn revival_mid_fall_clears_momentum_fire_and_frost_but_keeps_effects() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = bot.id();
+    f.apply(PlayerAction::Intercept { enabled: true });
+    f.apply(PlayerAction::Effect {
+        player,
+        kind: Status::Speed,
+        ticks: 200,
+        level: 2,
+    });
+    let living = &bot.player.living_entity;
+    let body = &living.entity;
+    body.fall_distance.store(32.);
+    body.fire_ticks.store(200, Relaxed);
+    body.set_on_fire(true);
+    body.set_frozen_ticks(100);
+    body.is_in_powder_snow.store(true, Relaxed);
+    body.velocity.store(Vector3::new(1., -2., 0.));
+    body.movement.store(Vector3::new(0., -2., 0.));
+    assert!(bot.player.damage_generic(32.));
+    f.apply(PlayerAction::Revive {
+        player,
+        at: [3., 80., 5.],
+    });
+    assert_eq!(bot.player.position(), Vector3::new(3., 80., 5.));
+    assert_eq!(body.fall_distance.load(), 0.);
+    assert!(!body.is_on_fire());
+    assert!(!body.has_visual_fire.load(Relaxed));
+    assert_eq!(body.get_frozen_ticks(), 0);
+    assert!(!body.is_in_powder_snow());
+    assert_eq!(body.velocity.load(), Vector3::default());
+    assert_eq!(body.movement.load(), Vector3::default());
+    assert!(bot.player.has_effect(&StatusEffect::SPEED));
+    assert_eq!(living.health.load(), living.get_max_health());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cleanup_refills_only_eliminated_players_after_restoring_their_maximum() -> Result {
+    let f = Fixture::new().await?;
+    let down = f.bot(4.)?;
+    let watcher = f.bot(5.)?;
+    let survivor = f.bot(6.)?;
+    f.apply(PlayerAction::Intercept { enabled: true });
+    for bot in [&down, &watcher, &survivor] {
+        bot.player.set_health(3.);
+    }
+    for bot in [&watcher, &survivor] {
+        f.apply(PlayerAction::Health {
+            player: bot.id(),
+            current: 4.,
+            maximum: 8.,
+        });
+    }
+    for bot in [&down, &watcher] {
+        assert!(bot.player.damage_generic(12.));
+        assert_eq!(bot.player.living_entity.health.load(), 1.);
+    }
+    f.apply(PlayerAction::Watch {
+        player: watcher.id(),
+        enabled: true,
+    });
+    f.game.clear(&f.world, None);
+    for bot in [&down, &watcher] {
+        assert_eq!(bot.player.living_entity.get_max_health(), 20.);
+        assert_eq!(bot.player.living_entity.health.load(), 20.);
+    }
+    assert_eq!(survivor.player.living_entity.health.load(), 3.);
+    down.player.set_health(7.);
+    f.game.clear(&f.world, None);
+    assert_eq!(down.player.living_entity.health.load(), 7.);
+    Ok(())
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn round_end_between_detachment_and_departure_restores_the_original_body() -> Result {
@@ -99,5 +310,40 @@ async fn effects_health_and_movement_are_restored_once_on_departure() -> Result 
         }
     ));
     assert!(!b.player.is_movement_locked());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn returning_to_play_refills_only_intercepted_players() -> Result {
+    let f = Fixture::new().await?;
+    f.apply(PlayerAction::Intercept { enabled: true });
+    for (down, seat) in [(true, true), (true, false), (false, true)] {
+        let bot = f.bot(4.)?;
+        let player = bot.id();
+        f.apply(PlayerAction::Health {
+            player,
+            current: 3.,
+            maximum: 8.,
+        });
+        if down {
+            assert!(bot.player.damage_generic(10.));
+            assert_eq!(bot.player.living_entity.health.load(), 1.);
+        }
+        if seat {
+            f.apply(PlayerAction::Watch {
+                player,
+                enabled: true,
+            });
+        }
+        f.apply(PlayerAction::Watch {
+            player,
+            enabled: false,
+        });
+        assert_eq!(
+            bot.player.living_entity.health.load(),
+            if down { 8. } else { 3. }
+        );
+        assert!(f.game.may_interact(&bot.player));
+    }
     Ok(())
 }

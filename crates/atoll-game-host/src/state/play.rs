@@ -19,7 +19,10 @@ type Checked<T = ()> = Result<T, HostError>;
 #[derive(Clone, Default)]
 pub(crate) struct Play {
     pub(super) owned: bool,
+    displays: bool,
     pub(crate) watching: BTreeSet<Uuid>,
+    pub(crate) eliminated_watchers: BTreeSet<Uuid>,
+    pub(crate) down_deadlines: BTreeMap<Uuid, u64>,
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
     pub(crate) look: BTreeMap<Uuid, [f64; 3]>,
@@ -28,7 +31,9 @@ pub(crate) struct Play {
     callback_work: BTreeMap<Capability, u32>,
     tick_work: BTreeMap<Capability, u32>,
     recipients: usize,
-    pub(crate) inputs: u32,
+    last_lightning: Option<u64>,
+    pub(crate) inputs: usize,
+    pub(crate) deferred: std::collections::VecDeque<crate::MatchInput>,
     pub(crate) input_fuel: u64,
 }
 
@@ -42,6 +47,28 @@ impl Play {
             self.inputs = 0;
             self.input_fuel = 0;
         }
+    }
+
+    // The original interfaces already share the callback's 64-effect cap.
+    // Bound a tick containing many joins, timers and inputs as well.
+    pub(super) fn charge_effect(&mut self, effect: &Effect, players: usize) -> Checked {
+        let (group, cost, limit) = match effect {
+            Effect::Broadcast { .. } => (
+                Capability::Messages,
+                u32::try_from(players.max(1)).unwrap_or(u32::MAX),
+                4096,
+            ),
+            Effect::Message { .. } => (Capability::Messages, 1, 4096),
+            Effect::Teleport { .. } => (Capability::Teleport, 1, 256),
+            Effect::SetBlock { .. } => (Capability::Blocks, 1, 256),
+            _ => return Ok(()),
+        };
+        let work = self.tick_work.entry(group).or_default();
+        if cost > limit - *work {
+            return Err(HostError::LimitExceeded);
+        }
+        *work += cost;
+        Ok(())
     }
 
     fn charge(&mut self, group: Capability, units: u32) -> Checked {
@@ -62,23 +89,63 @@ impl Play {
 }
 
 impl MatchData {
+    /// A cue from the final callback must survive the very batch that sent it.
+    /// Keep ownership for a subsequent leave, trap, reload or close.
+    pub(crate) fn release_round(&mut self) {
+        if !self.play.displays {
+            self.release(None);
+            return;
+        }
+        self.clear_projection(None);
+        if std::mem::take(&mut self.play.owned) {
+            self.effects.push(Effect::RoundEnded);
+        }
+    }
+
     /// Cleanup is host-owned. A guest cannot consume its budget or suppress it.
     pub(crate) fn release(&mut self, player: Option<Uuid>) {
-        if let Some(uuid) = player {
-            self.play.health.remove(&uuid);
-            self.play.look.remove(&uuid);
-            self.play.watching.remove(&uuid);
-            self.play.cooldowns.remove(&uuid);
-        } else {
-            self.play.watching.clear();
-            self.play.health.clear();
-            self.play.cooldowns.clear();
-        }
-        if self.play.owned {
+        self.clear_projection(player);
+        if self.play.owned || self.play.displays {
             self.effects.push(Effect::Clear(player));
             if player.is_none() {
                 self.play.owned = false;
+                self.play.displays = false;
             }
+        }
+    }
+
+    fn clear_projection(&mut self, player: Option<Uuid>) {
+        if let Some(uuid) = player {
+            self.play.deferred.retain_mut(|input| {
+                use crate::MatchInput::*;
+                match input {
+                    ItemUsed { player, .. } | BlockUsed { player, .. } => *player != uuid,
+                    Hit {
+                        player, attacker, ..
+                    }
+                    | Down { player, attacker } => {
+                        if *attacker == Some(uuid) {
+                            *attacker = None;
+                        }
+                        *player != uuid
+                    }
+                }
+            });
+            self.play.health.remove(&uuid);
+            self.play.look.remove(&uuid);
+            self.play.watching.remove(&uuid);
+            self.play.eliminated_watchers.remove(&uuid);
+            self.play.down_deadlines.remove(&uuid);
+            self.play.cooldowns.remove(&uuid);
+        } else {
+            self.play.deferred.clear();
+            self.play.watching.clear();
+            self.play.eliminated_watchers.clear();
+            self.play.down_deadlines.clear();
+            // A round boundary can be followed by a new guest callback
+            // before the next engine sample. It cannot acknowledge a death.
+            self.play.health.retain(|_, hp| hp[0] <= 0.);
+            self.play.cooldowns.clear();
         }
     }
 }
@@ -106,6 +173,30 @@ fn block_pos(p: BlockPos) -> Checked<[i32; 3]> {
 }
 
 impl MatchState {
+    /// A guest cannot use up the budget for returning control of a body.
+    pub(crate) fn watch_unanswered(&mut self) {
+        let tick = self.data.tick;
+        let due: Vec<_> = self
+            .data
+            .play
+            .down_deadlines
+            .extract_if(.., |_, deadline| *deadline <= tick)
+            .map(|(player, _)| player)
+            .collect();
+        for player in due {
+            self.data.play.owned = true;
+            self.data.play.watching.insert(player);
+            self.data.play.eliminated_watchers.insert(player);
+            self.data.effects.push(Effect::Player(Action::Watch {
+                player,
+                enabled: true,
+            }));
+            self.push_log(
+                "No answer to a down after 100 ticks. The player is now watching.".into(),
+            );
+        }
+    }
+
     fn group(&mut self, group: Capability) -> Checked {
         self.call(Some(group))?;
         self.data.play.charge(group, 1)
@@ -114,12 +205,17 @@ impl MatchState {
     fn viewer(&mut self, viewer: Option<u32>, packets: usize) -> Checked<Option<Uuid>> {
         let viewer = viewer.map(|id| self.member(id)).transpose()?;
         let recipients = viewer.map_or(self.data.roster.len().max(1), |_| 1);
+        self.spend_viewers(recipients, packets)?;
+        Ok(viewer)
+    }
+
+    fn spend_viewers(&mut self, recipients: usize, packets: usize) -> Checked {
         let work = recipients.saturating_mul(packets);
         if work > 1024 - self.data.play.recipients {
             return Err(HostError::LimitExceeded);
         }
         self.data.play.recipients += work;
-        Ok(viewer)
+        Ok(())
     }
 
     fn resource(&self, name: &str, namespaced: bool) -> Checked {
@@ -139,8 +235,23 @@ impl MatchState {
         self.effect(Effect::Player(action))
     }
 
+    fn living_member(&self, handle: u32) -> Checked<Uuid> {
+        let player = self.member(handle)?;
+        valid(
+            self.data
+                .play
+                .health
+                .get(&player)
+                .is_none_or(|hp| hp[0] > 0.0),
+        )?;
+        Ok(player)
+    }
+
     fn present(&mut self, cue: Cue) -> Checked {
-        self.effect(Effect::Present(cue))
+        let display = !matches!(cue, Cue::Restrict(_) | Cue::Sky { .. } | Cue::Dust { .. });
+        self.effect(Effect::Present(cue))?;
+        self.data.play.displays |= display;
+        Ok(())
     }
 }
 
@@ -348,7 +459,7 @@ impl condition::Host for MatchState {
 
     fn set_health(&mut self, player: u32, value: condition::Vitality) -> Checked {
         self.group(Capability::Condition)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
         let condition::Vitality { current, maximum } = value;
         valid((1.0..=1024.0).contains(&maximum) && current > 0.0 && current <= maximum)?;
         self.player_action(Action::Health {
@@ -362,7 +473,7 @@ impl condition::Host for MatchState {
 
     fn heal(&mut self, player: u32, amount: f32) -> Checked {
         self.group(Capability::Condition)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
         valid(amount > 0.0 && amount <= 1024.0)?;
         self.player_action(Action::Heal { player, amount })?;
         let hp = self.data.play.health.entry(player).or_insert([20.0, 20.0]);
@@ -389,7 +500,7 @@ impl visibility::Host for MatchState {
     fn hide(&mut self, player: u32, viewer: Option<u32>, hidden: bool) -> Checked {
         self.group(Capability::Visibility)?;
         let player = self.member(player)?;
-        let viewer = self.viewer(viewer, 1)?;
+        let viewer = self.viewer(viewer, 8)?;
         valid(viewer != Some(player))?;
         self.player_action(Action::Hide {
             player,
@@ -403,6 +514,7 @@ impl visibility::Host for MatchState {
         let player = self.member(player)?;
         let viewer = self.member(viewer)?;
         valid(viewer != player)?;
+        self.spend_viewers(1, 8)?;
         self.player_action(Action::Glow {
             player,
             viewer,
@@ -440,22 +552,36 @@ impl combat::Host for MatchState {
 impl watching::Host for MatchState {
     fn watch(&mut self, player: u32, enabled: bool) -> Checked {
         self.group(Capability::Watching)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
+        self.viewer(None, 8)?;
         self.player_action(Action::Watch { player, enabled })?;
+        let play = &mut self.data.play;
+        let down = play.down_deadlines.remove(&player).is_some();
         if enabled {
-            self.data.play.watching.insert(player);
+            play.watching.insert(player);
+            if down {
+                play.eliminated_watchers.insert(player);
+            }
         } else {
-            self.data.play.watching.remove(&player);
+            play.watching.remove(&player);
+            if (play.eliminated_watchers.remove(&player) || down)
+                && let Some(hp) = play.health.get_mut(&player)
+            {
+                hp[0] = hp[1];
+            }
         }
         Ok(())
     }
 
     fn revive(&mut self, player: u32, at: Vec3) -> Checked {
         self.group(Capability::Watching)?;
-        let player = self.member(player)?;
+        let player = self.living_member(player)?;
         let at = point(at)?;
+        self.viewer(None, 8)?;
         self.player_action(Action::Revive { player, at })?;
+        self.data.play.down_deadlines.remove(&player);
         self.data.play.watching.remove(&player);
+        self.data.play.eliminated_watchers.remove(&player);
         if let Some(hp) = self.data.play.health.get_mut(&player) {
             hp[0] = hp[1];
         }
@@ -540,7 +666,19 @@ impl rules::Host for MatchState {
 
     fn lightning(&mut self, at: Vec3) -> Checked {
         self.group(Capability::Rules)?;
-        self.present(Cue::Lightning { at: point(at)? })
+        let at = point(at)?;
+        let tick = self.data.tick;
+        if self
+            .data
+            .play
+            .last_lightning
+            .is_some_and(|last| tick.saturating_sub(last) < 20)
+        {
+            return Err(HostError::LimitExceeded);
+        }
+        self.present(Cue::Lightning { at })?;
+        self.data.play.last_lightning = Some(tick);
+        Ok(())
     }
 }
 
@@ -925,6 +1063,80 @@ mod tests {
     }
 
     #[test]
+    fn changing_a_body_pays_for_every_viewer_before_mutating_state() {
+        let mut game = state(32);
+        game.granted.extend(Capability::ALL);
+        let at = vector([0., 64., 0.]);
+        assert!(visibility::Host::hide(&mut game, 1, None, true).is_ok());
+        assert!(watching::Host::watch(&mut game, 1, true).is_ok());
+        game.begin_callback();
+        assert!(watching::Host::revive(&mut game, 1, at).is_ok());
+        assert!(visibility::Host::hide(&mut game, 1, None, false).is_ok());
+        assert!(matches!(
+            watching::Host::watch(&mut game, 2, true),
+            Err(LimitExceeded)
+        ));
+        assert!(game.data.play.watching.is_empty());
+        assert_eq!(game.data.effects.len(), 4);
+        game.data.tick += 1;
+        game.begin_callback();
+        assert!(visibility::Host::hide(&mut game, 1, Some(2), true).is_ok());
+        assert!(visibility::Host::glow(&mut game, 1, 2, true).is_ok());
+        assert_eq!(game.data.play.recipients, 16);
+    }
+
+    #[test]
+    fn legacy_effects_have_independent_tick_limits_across_callbacks() {
+        use super::super::{blocks, messages, teleport};
+        let mut game = state(32);
+        game.granted.extend(Capability::ALL);
+        let tell = |g: &mut MatchState| messages::Host::broadcast(g, "go".into());
+        let move_one = |g: &mut MatchState| teleport::Host::teleport(g, 1, vector([1., 64., 2.]));
+        let place =
+            |g: &mut MatchState| blocks::Host::set_block(g, BlockPos { x: 1, y: 64, z: 2 }, 1);
+        for i in 0..256 {
+            game.begin_callback();
+            if i < 128 {
+                assert!(tell(&mut game).is_ok());
+            }
+            assert!(place(&mut game).is_ok());
+            assert!(move_one(&mut game).is_ok());
+        }
+        game.begin_callback();
+        for result in [tell(&mut game), place(&mut game), move_one(&mut game)] {
+            assert!(matches!(result, Err(LimitExceeded)));
+        }
+        game.data.tick += 1;
+        game.begin_callback();
+        assert!(tell(&mut game).is_ok() && place(&mut game).is_ok() && move_one(&mut game).is_ok());
+    }
+
+    #[test]
+    fn lightning_waits_twenty_ticks_even_across_rounds_and_callbacks() {
+        let flash = |game: &mut MatchState| rules::Host::lightning(game, vector([0., 64., 0.]));
+        let mut game = interactive();
+        assert!(flash(&mut game).is_ok());
+        game.begin_callback();
+        assert!(matches!(flash(&mut game), Err(LimitExceeded)));
+        game.data.release_round();
+        game.data.tick = 19;
+        game.begin_callback();
+        assert!(matches!(flash(&mut game), Err(LimitExceeded)));
+        assert!(flash(&mut interactive()).is_ok());
+        game.data.tick = 20;
+        game.begin_callback();
+        assert!(flash(&mut game).is_ok());
+        assert_eq!(
+            game.data
+                .effects
+                .iter()
+                .filter(|e| matches!(e, Effect::Present(Cue::Lightning { .. })))
+                .count(),
+            2
+        );
+    }
+
+    #[test]
     fn world_queries_and_rules_have_independent_tick_limits() {
         let mut game = interactive();
         game.data.play.view = Some(Arc::new(Hall));
@@ -950,6 +1162,91 @@ mod tests {
             Err(LimitExceeded)
         ));
         assert!(items::Host::lock(&mut game, 1, 0, true).is_ok());
+    }
+
+    #[test]
+    fn returning_from_elimination_projects_full_health_immediately() {
+        for seat in [false, true] {
+            let mut game = interactive();
+            let player = game.member(1).unwrap();
+            game.data.play.health.insert(player, [1., 32.]);
+            game.data.play.down_deadlines.insert(player, 100);
+            if seat {
+                watching::Host::watch(&mut game, 1, true).unwrap();
+            }
+            watching::Host::watch(&mut game, 1, false).unwrap();
+            assert_eq!(condition::Host::health(&mut game, 1).unwrap().current, 32.);
+            game.data.play.health.insert(player, [7., 32.]);
+            watching::Host::watch(&mut game, 1, true).unwrap();
+            watching::Host::watch(&mut game, 1, false).unwrap();
+            assert_eq!(condition::Host::health(&mut game, 1).unwrap().current, 7.);
+        }
+    }
+
+    #[test]
+    fn a_real_death_cannot_be_turned_into_a_watcher_or_healed_by_the_guest() {
+        let mut game = interactive();
+        let player = game.member(1).unwrap();
+        game.data.play.health.insert(player, [0., 20.]);
+        let full = condition::Vitality {
+            current: 20.,
+            maximum: 20.,
+        };
+        for result in [
+            condition::Host::set_health(&mut game, 1, full),
+            condition::Host::heal(&mut game, 1, 1.),
+            watching::Host::watch(&mut game, 1, true),
+            watching::Host::revive(&mut game, 1, vector([0., 64., 0.])),
+        ] {
+            assert!(matches!(result, Err(InvalidArgument)));
+        }
+        assert!(game.data.play.watching.is_empty());
+        assert!(game.data.effects.is_empty());
+        game.data.release_round();
+        assert!(matches!(
+            watching::Host::watch(&mut game, 1, true),
+            Err(InvalidArgument)
+        ));
+        game.data.release(None);
+        assert_eq!(condition::Host::health(&mut game, 1).unwrap().current, 0.);
+        assert!(matches!(
+            condition::Host::heal(&mut game, 1, 1.),
+            Err(InvalidArgument)
+        ));
+        game.data.play.health.insert(player, [1., 20.]);
+        assert!(watching::Host::watch(&mut game, 1, true).is_ok());
+        game.data.play.health.insert(player, [0., 20.]);
+        game.data.release(Some(player));
+        assert!(!game.data.play.health.contains_key(&player));
+    }
+
+    #[test]
+    fn a_successful_decision_cancels_the_timeout_even_on_the_last_tick() {
+        let mut game = interactive();
+        let first = game.member(1).unwrap();
+        let second = game.member(2).unwrap();
+        game.data
+            .play
+            .down_deadlines
+            .extend([(first, 100), (second, 100)]);
+        game.data.tick = 100;
+        assert!(
+            watching::Host::revive(
+                &mut game,
+                1,
+                Vec3 {
+                    x: 1.,
+                    y: 65.,
+                    z: 2.
+                }
+            )
+            .is_ok()
+        );
+        assert!(watching::Host::watch(&mut game, 2, true).is_ok());
+        game.watch_unanswered();
+        assert_eq!(game.data.effects.len(), 2);
+        assert!(game.data.play.down_deadlines.is_empty());
+        assert!(game.data.log.is_empty());
     }
 
     #[test]

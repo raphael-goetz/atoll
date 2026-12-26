@@ -3,7 +3,7 @@
 
 use std::{
     borrow::Cow,
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, PoisonError, RwLock},
 };
 
@@ -56,6 +56,7 @@ impl Blocks {
 }
 
 struct ReturnPoint {
+    eliminated: bool,
     at: [f64; 3],
     look: [f64; 3],
 }
@@ -68,8 +69,10 @@ pub(super) struct Body {
     down: bool,
     watching: Option<ReturnPoint>,
     held: bool,
+    hidden: bool,
+    hidden_from: BTreeSet<Uuid>,
     selected: u8,
-    bars: [Option<String>; 4],
+    bars: [Option<(String, Option<u64>)>; 4],
     cooldowns: BTreeMap<String, u64>,
 }
 
@@ -83,6 +86,8 @@ impl Default for Body {
             down: false,
             watching: None,
             held: false,
+            hidden: false,
+            hidden_from: BTreeSet::new(),
             selected: 0,
             bars: Default::default(),
             cooldowns: BTreeMap::new(),
@@ -105,26 +110,51 @@ impl Bot {
         game.set_position(self.uuid, self.at);
         let body = &self.body;
         game.set_condition(self.uuid, body.look, body.health, body.maximum);
+        game.set_downed(self.uuid, body.down);
     }
 
     pub(super) fn held(&self) -> bool {
-        self.body.held || self.body.down
+        self.body.held || self.body.down || self.body.health <= 0.
     }
 
     fn active(&self) -> bool {
-        self.body.watching.is_none() && !self.body.down
+        self.body.watching.is_none() && !self.body.down && self.body.health > 0.
+    }
+
+    // Let the hit and down callbacks see a real death before the scripted
+    // client presses Respawn. An intercepted body is alive at one point.
+    pub(super) fn auto_respawn(&mut self) {
+        if self.body.health <= 0. {
+            self.body.health = self.body.maximum;
+            self.at = Self::SPAWN;
+            self.body.look = Body::default().look;
+            self.goal = None;
+        }
     }
 
     fn watch(&mut self, enabled: bool) {
-        self.body.down = false;
+        let eliminated = std::mem::take(&mut self.body.down);
         if enabled {
             self.body.watching.get_or_insert(ReturnPoint {
-                at: self.at,
-                look: self.body.look,
+                eliminated,
+                at: if eliminated { Self::SPAWN } else { self.at },
+                look: if eliminated {
+                    Body::default().look
+                } else {
+                    self.body.look
+                },
             });
         } else if let Some(point) = self.body.watching.take() {
+            if point.eliminated {
+                self.body.health = self.body.maximum;
+            }
             self.at = point.at;
             self.body.look = point.look;
+            self.goal = None;
+        } else if eliminated {
+            self.body.health = self.body.maximum;
+            self.at = Self::SPAWN;
+            self.body.look = Body::default().look;
             self.goal = None;
         }
     }
@@ -150,14 +180,44 @@ impl Arena {
     ) -> Result<(), Fault> {
         match effect {
             Effect::SetBlock { pos, state } => self.blocks.set(*pos, *state)?,
-            Effect::Present(cue) => present(bots, cue),
+            Effect::Present(cue) => {
+                if matches!(cue, Cue::BossBar { .. }) {
+                    for bot in bots.iter_mut() {
+                        for bar in &mut bot.body.bars {
+                            if matches!(bar, Some((_, Some(until))) if tick >= *until) {
+                                *bar = None;
+                            }
+                        }
+                    }
+                }
+                present(bots, cue);
+            }
             Effect::Player(action) => self.update(bots, tick, action),
-            Effect::Clear(only) => {
+            Effect::Clear(_) | Effect::RoundEnded => {
+                let only = if let Effect::Clear(only) = effect {
+                    *only
+                } else {
+                    None
+                };
                 for bot in bots {
+                    if let Some(viewer) = only {
+                        bot.body.hidden_from.remove(&viewer);
+                    }
                     if only.is_none_or(|id| id == bot.uuid) {
+                        bot.auto_respawn();
                         bot.watch(false);
+                        let mut bars = Default::default();
+                        if matches!(effect, Effect::RoundEnded) {
+                            bars = std::mem::take(&mut bot.body.bars);
+                            for (_, deadline) in bars.iter_mut().flatten() {
+                                deadline.get_or_insert(
+                                    tick.saturating_add(atoll_types::play::ROUND_END_CUE_TICKS),
+                                );
+                            }
+                        }
                         bot.body = Body {
                             look: bot.body.look,
+                            bars,
                             ..Body::default()
                         };
                     }
@@ -193,6 +253,19 @@ impl Arena {
                     bot.goal = None;
                 }
                 Action::Hold { player, still } if player == bot.uuid => body.held = still,
+                Action::Hide {
+                    player,
+                    viewer,
+                    hidden,
+                } if player == bot.uuid => match viewer {
+                    None => body.hidden = hidden,
+                    Some(viewer) if hidden => {
+                        body.hidden_from.insert(viewer);
+                    }
+                    Some(viewer) => {
+                        body.hidden_from.remove(&viewer);
+                    }
+                },
                 Action::Health {
                     player,
                     current,
@@ -291,13 +364,20 @@ impl Arena {
         let Some((before, after)) = bots.split_at_mut_checked(index) else {
             return;
         };
-        let Some((victim, rest)) = after.split_first_mut().filter(|(bot, _)| bot.active()) else {
+        let Some((victim, rest)) = after
+            .split_first_mut()
+            .filter(|(bot, _)| bot.active() && !bot.body.hidden)
+        else {
             return;
         };
         let player = victim.uuid;
         let side = usize::from(victim.body.side);
         for bot in before.iter().chain(rest.iter()) {
-            if !bot.chosen || !bot.active() || self.denied[usize::from(bot.body.side)][side] {
+            if !bot.chosen
+                || !bot.active()
+                || victim.body.hidden_from.contains(&bot.uuid)
+                || self.denied[usize::from(bot.body.side)][side]
+            {
                 continue;
             }
             let attacker = Some(bot.uuid);
@@ -310,7 +390,7 @@ impl Arena {
             body.health -= 1.0;
             if body.health <= 0.0 {
                 body.down = self.intercept;
-                body.health = if self.intercept { 1.0 } else { body.maximum };
+                body.health = if self.intercept { 1.0 } else { 0.0 };
                 inputs.push(MatchInput::Down { player, attacker });
                 break;
             }
@@ -355,12 +435,12 @@ fn present(bots: &mut [Bot], cue: &Cue) {
                 // Changing just the colour or progress sends no title.
                 let old = &mut bot.body.bars[usize::from(*slot)];
                 let text = value.as_ref().map(|bar| bar.text.as_str());
-                if old.as_deref() != text {
-                    if let Some(text) = text {
-                        bot.ears.push(text);
-                    }
-                    *old = text.map(str::to_owned);
+                if old.as_ref().map(|(name, _)| name.as_str()) != text
+                    && let Some(text) = text
+                {
+                    bot.ears.push(text);
                 }
+                *old = text.map(|text| (text.to_owned(), None));
             }
             _ => {}
         }
@@ -592,6 +672,44 @@ mod tests {
     use atoll_game_host::play::{Bar, BarColor, Category, TitleCard};
 
     #[test]
+    fn only_eliminated_watchers_return_with_full_health() {
+        for (down, seat) in [(true, true), (true, false), (false, true)] {
+            let mut bot = Bot::new(0);
+            bot.body.down = down;
+            bot.body.health = 1.;
+            if seat {
+                bot.watch(true);
+            }
+            bot.watch(false);
+            assert_eq!(bot.body.health, if down { 20. } else { 1. });
+        }
+    }
+
+    #[test]
+    fn virtual_eliminations_return_to_spawn_with_or_without_a_watcher_seat() {
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        let mut arena = Arena::default();
+        let player = bots[0].uuid;
+        for bot in &mut bots {
+            bot.at = [14.5, 70., 2.5];
+            bot.body.down = true;
+        }
+        arena.update(
+            &mut bots,
+            0,
+            &Action::Watch {
+                player,
+                enabled: true,
+            },
+        );
+        arena.apply(&mut bots, 1, &Effect::RoundEnded).unwrap();
+        for bot in bots {
+            assert_eq!(bot.at, Bot::SPAWN);
+            assert!(bot.active());
+        }
+    }
+
+    #[test]
     fn returning_from_watch_restores_the_first_spot_unless_revived_elsewhere() {
         let mut bots = [Bot::new(0)];
         let mut arena = Arena::default();
@@ -644,6 +762,18 @@ mod tests {
         assert!(bots[0].ears.hear("Time left"));
         assert!(!bots[1].ears.hear("Time left"));
 
+        let mut arena = Arena::default();
+        arena.apply(&mut bots, 1, &Effect::RoundEnded).unwrap();
+        let refresh = Effect::Present(bar(first, Some(0.8)));
+        arena.apply(&mut bots, 2, &refresh).unwrap();
+        assert!(!bots[0].ears.hear("Time left"));
+        let after = 1 + atoll_types::play::ROUND_END_CUE_TICKS;
+        arena
+            .apply(&mut bots, after, &Effect::Present(bar(None, Some(0.8))))
+            .unwrap();
+        assert!(!bots[0].ears.hear("Time left"));
+        assert!(bots[1].ears.hear("Time left"));
+
         let cue = Cue::Play {
             viewer: first,
             name: "block.note_block.pling".into(),
@@ -655,6 +785,64 @@ mod tests {
         present(&mut bots, &cue);
         assert!(bots[0].ears.hear("minecraft:block.note_block.pling"));
         assert!(!bots[1].ears.told("pling"));
+    }
+
+    #[test]
+    fn a_scripted_hit_needs_a_visible_target_for_that_attacker() {
+        let mut bots = [Bot::new(0), Bot::new(1), Bot::new(2)];
+        let [player, first, second] = bots.each_ref().map(|bot| bot.uuid);
+        bots[1].chosen = true;
+        bots[2].chosen = true;
+        let hide = |viewer, hidden| Action::Hide {
+            player,
+            viewer,
+            hidden,
+        };
+        let mut arena = Arena::default();
+        let mut inputs = Vec::new();
+        arena.update(&mut bots, 0, &hide(Some(first), true));
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert_eq!(
+            inputs,
+            [MatchInput::Hit {
+                player,
+                attacker: Some(second),
+                damage: 1.
+            }]
+        );
+        inputs.clear();
+        arena.update(&mut bots, 1, &hide(None, true));
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert!(inputs.is_empty());
+        arena.update(&mut bots, 2, &hide(None, false));
+        arena
+            .apply(&mut bots, 2, &Effect::Clear(Some(first)))
+            .unwrap();
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert_eq!(inputs.len(), 2);
+    }
+
+    #[test]
+    fn a_real_down_stays_dead_through_input_delivery_then_the_bot_respawns() {
+        let mut bots = [Bot::new(0), Bot::new(1)];
+        bots[0].at = [8., 65., 4.];
+        bots[0].body.health = 1.;
+        bots[0].body.maximum = 12.;
+        bots[1].chosen = true;
+        let mut inputs = Vec::new();
+        let arena = Arena::default();
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert_eq!(bots[0].body.health, 0.);
+        assert!(!bots[0].active() && !bots[0].body.down);
+        arena.hits(&mut bots, 0, &mut inputs);
+        assert!(matches!(
+            inputs.as_slice(),
+            [MatchInput::Hit { .. }, MatchInput::Down { .. }]
+        ));
+        bots[0].auto_respawn();
+        assert_eq!(bots[0].body.health, 12.);
+        assert_eq!(bots[0].at, Bot::SPAWN);
+        assert!(bots[0].active());
     }
 
     #[test]
@@ -731,6 +919,9 @@ mod tests {
             ]
         );
         assert!(!bots[0].active());
+        bots[0].auto_respawn();
+        assert!(bots[0].body.down);
+        assert_eq!(bots[0].body.health, 1.);
         arena.update(
             &mut bots,
             2,

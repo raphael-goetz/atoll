@@ -201,9 +201,23 @@ impl ProjectileOwner {
                 .any(|passenger| Self::any_self_or_passenger(&**passenger, predicate))
     }
 
+    /// Also used to recheck an attached hook after a policy change.
+    pub(super) fn permitted(&self, world: &World, entity: &Entity) -> bool {
+        if entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER
+            && let Some(policy) = world.player_policy.get()
+            && let Some(target) = world.get_player_by_uuid(entity.entity_uuid)
+        {
+            return policy.allow_damage(&target, self.get_player(world).as_deref());
+        }
+        true
+    }
+
     /// Vanilla `canHitEntity` owner rule: the owner's vehicle group only once it has left.
     #[must_use]
     pub fn can_hit(&self, world: &World, entity: &Entity) -> bool {
+        if !self.permitted(world, entity) {
+            return false;
+        }
         self.left_owner.load(Relaxed)
             || self
                 .owner

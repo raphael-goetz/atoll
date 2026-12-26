@@ -28,6 +28,9 @@ const START: Vec3 = Vec3 {
 fn cue(ctx: &Ctx, player: PlayerId) -> Result<(), HostError> {
     let viewer = Some(player);
     ctx.sound(viewer, Sound::new("minecraft:block.note_block.pling"))?;
+    if let Some(extra) = ctx.setting("start_sound") {
+        ctx.sound(viewer, Sound::new(extra))?;
+    }
     ctx.title(
         viewer,
         Some(TitleCard {
@@ -91,6 +94,7 @@ impl Game for Chase {
     }
 
     fn round_started(&mut self, ctx: &Ctx) {
+        ctx.log("Starting the chase");
         let duration = ctx.setting_or("round_ticks", 1200_u64).clamp(1, 12000);
         self.remaining = Some(duration);
         self.tagged = false;
@@ -197,8 +201,23 @@ impl Game for Chase {
         check(ctx, result);
     }
 
-    fn round_ended(&mut self, _: &Ctx, _: RoundOutcome) {
+    fn round_ended(&mut self, ctx: &Ctx, outcome: RoundOutcome) {
         self.remaining = None;
+        if outcome == RoundOutcome::Finished {
+            check(
+                ctx,
+                ctx.title(
+                    None,
+                    Some(TitleCard {
+                        text: "Round over".into(),
+                        subtitle: if self.tagged { "Tagged!" } else { "Time is up" }.into(),
+                        fade_in: 5,
+                        stay: 40,
+                        fade_out: 5,
+                    }),
+                ),
+            );
+        }
     }
 }
 

@@ -130,7 +130,7 @@ impl GameLab for HostLab {
         shipped(template.name())
     }
 
-    fn check(&self, manifest: &GuestManifest, component: Vec<u8>) -> Result<(), ApiError> {
+    fn check(&self, manifest: &GuestManifest, component: Vec<u8>) -> Result<Vec<String>, ApiError> {
         let _one = self.checking.try_lock().map_err(|_| {
             ApiError::new(
                 ErrorCode::RateLimited,
@@ -150,7 +150,7 @@ impl GameLab for HostLab {
         prepare(dir.path(), &job, &component).map_err(failed)?;
         let finding = watch(&self.exe, dir.path(), CHECK, MEMORY, |_| true).map_err(failed)?;
         if finding.startup.passed {
-            return Ok(());
+            return Ok(finding.timeline.into_iter().map(|m| m.text).collect());
         }
         let mut error = ApiError::new(
             ErrorCode::InvalidInput,

@@ -11,12 +11,26 @@ use pumpkin_core::{
     entity::player::{ItemCooldown, Player},
     world::player_policy::PlayerPolicy,
 };
-use pumpkin_data::item_stack::ItemStack;
-use pumpkin_protocol::{VarInt, java::client::play::CItemCooldown};
+use pumpkin_data::{
+    item::Item,
+    item_stack::ItemStack,
+    tag::{self, Taggable},
+};
+use pumpkin_inventory::screen_handler::InventoryPlayer;
+use pumpkin_protocol::{
+    VarInt,
+    java::client::play::{CItemCooldown, CSetSelectedSlot},
+};
 use pumpkin_util::{Hand, math::position::BlockPos};
 
-use super::{BACKLOG, GamePlayers};
+use super::GamePlayers;
 use crate::items::{game_item_name, game_stack};
+
+/// Slot changes are predicted locally while the server ignores interactions.
+pub(super) fn sync_selected(player: &Player) {
+    let slot = player.inventory.get_selected_slot();
+    player.enqueue_set_held_item_packet(&CSetSelectedSlot::new(slot as i8));
+}
 
 struct Cooldown {
     previous_until: Option<i32>,
@@ -181,8 +195,18 @@ impl GamePlayers {
             40
         };
         let material = stack.item.registry_key;
-        // Buckets can modify terrain even through an air-use packet.
-        let allowed = !material.ends_with("bucket") || (self.may_place() && self.may_break());
+        // Boats and buckets can change the world even through an air-use packet.
+        let placed_entity = stack.item.has_tag(&tag::Item::MINECRAFT_BOATS)
+            || [
+                Item::ARMOR_STAND.id,
+                Item::ITEM_FRAME.id,
+                Item::GLOW_ITEM_FRAME.id,
+                Item::PAINTING.id,
+            ]
+            .contains(&stack.item.id);
+        let allowed = (!material.ends_with("bucket") || (self.may_place() && self.may_break()))
+            && (!placed_entity
+                || (self.may_place() && self.locked_slots(player) & (1 << slot) == 0));
         let now = player.tick_counter.load(Relaxed);
         let mut state = self.state();
         let id = player.gameprofile.id;
@@ -194,7 +218,7 @@ impl GamePlayers {
             .get(player)
             .and_then(|a| a.inventory.cooldowns.get(group))
             .is_some_and(|cooldown| !cooldown.expired(now));
-        if state.inputs.owner.is_none() || state.inputs.ordinary.len() >= BACKLOG {
+        if state.inputs.owner.is_none() || !state.inputs.has_share(id) {
             return allowed && !cooling;
         }
         let Some(connection) = self.attached(player) else {
@@ -202,7 +226,11 @@ impl GamePlayers {
         };
         let inventory = &mut state.actor(&connection).inventory;
         let fresh = inventory.new_click(at.is_some(), slot, stack.item.id, sequence, now);
-        if let Some(pos) = at {
+        // A stock client retries a plain block with the other hand. Keep
+        // real item uses from either hand but report the block only once.
+        if hand == Hand::Right
+            && let Some(pos) = at
+        {
             state.inputs.push(MatchInput::BlockUsed {
                 player: id,
                 pos: [pos.0.x, pos.0.y, pos.0.z],

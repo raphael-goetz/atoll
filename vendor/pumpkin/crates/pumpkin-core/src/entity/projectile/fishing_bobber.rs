@@ -86,6 +86,7 @@ impl FishingBobberEntity {
 
         if hooked_id != 0
             && let Some(hooked) = world.get_entity_by_id(hooked_id)
+            && self.owner.permitted(&world, hooked.get_entity())
         {
             let player_pos = player.get_entity().pos.load();
             let bobber_pos = self.entity.pos.load();
@@ -184,8 +185,14 @@ impl FishingBobberEntity {
         let hooked_id = self.hooked_entity_id.load(Ordering::Relaxed);
         if hooked_id != 0 {
             if let Some(hooked) = world.get_entity_by_id(hooked_id) {
-                if hooked.get_entity().removed.load(Ordering::Relaxed) {
+                if hooked.get_entity().removed.load(Ordering::Relaxed)
+                    || !self.owner.permitted(&world, hooked.get_entity())
+                {
                     self.hooked_entity_id.store(0, Ordering::Relaxed);
+                    self.entity.set_synced_data(
+                        pumpkin_data::tracked_data::fishing_bobber::HOOKED_ENTITY,
+                        0,
+                    );
                 } else {
                     let mut hooked_pos = hooked.get_entity().pos.load();
                     hooked_pos.y += hooked.get_entity().get_eye_height() * 0.8;

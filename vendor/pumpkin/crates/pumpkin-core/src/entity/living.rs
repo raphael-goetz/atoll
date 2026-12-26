@@ -460,13 +460,14 @@ impl LivingEntity {
         if self.entity.is_silent() {
             return;
         }
-        self.entity.world.load().play_sound_fine(
-            sound,
-            category,
-            &self.entity.pos.load(),
-            volume,
-            pitch,
-        );
+        let world = self.entity.world.load();
+        if self.entity.entity_type == &EntityType::PLAYER && world.player_policy.get().is_some() {
+            if let Some(player) = world.get_player_by_id(self.entity.entity_id) {
+                world.play_player_sound(&player, sound, volume, pitch, true);
+            }
+        } else {
+            world.play_sound_fine(sound, category, &self.entity.pos.load(), volume, pitch);
+        }
     }
 
     fn play_secondary_hurt_sound(&self, caller: &dyn EntityBase, damage_type: DamageType) {
@@ -4392,18 +4393,8 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
-        // Clear fall/fire state
-        self.entity.fall_distance.store(0.0);
-        self.reset_current_impulse_context();
+        self.reset_respawn_motion();
         self.death_time.store(0, Relaxed);
-        self.entity.extinguish();
-        self.entity.fire_ticks.store(0, Relaxed);
-
-        // Clear velocity and movement input to remove persisted momentum
-        self.entity.velocity.store(Vector3::default());
-        self.entity.velocity_dirty.store(true, SeqCst);
-        self.movement_input.store(Vector3::default());
-        self.jumping.store(false, Relaxed);
 
         // If this LivingEntity corresponds to a Player, reset their hunger manager
         let world = self.entity.world.load();
@@ -4415,6 +4406,28 @@ impl LivingEntity {
         }
 
         self.dead.store(false, Relaxed);
+    }
+
+    /// Clear momentum and exposure on a normal respawn or an in-place
+    /// revival. A living player keeps their equipment, attributes and effects.
+    pub fn reset_respawn_motion(&self) {
+        self.entity.fall_distance.store(0.0);
+        self.reset_current_impulse_context();
+        if self.entity.is_fall_flying() {
+            self.entity.set_fall_flying(false);
+        }
+        self.entity.extinguish();
+        self.entity.set_on_fire(false);
+        self.entity.is_in_powder_snow.store(false, Relaxed);
+        self.entity.was_in_powder_snow.store(false, Relaxed);
+        if self.entity.get_frozen_ticks() != 0 {
+            self.entity.set_frozen_ticks(0);
+        }
+        self.entity.movement.store(Vector3::default());
+        self.entity.velocity.store(Vector3::default());
+        self.entity.velocity_dirty.store(true, SeqCst);
+        self.movement_input.store(Vector3::default());
+        self.jumping.store(false, Relaxed);
     }
 
     pub fn is_player(&self) -> bool {

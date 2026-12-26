@@ -184,12 +184,14 @@ impl<'a> Script<'a> {
 }
 
 impl Bot {
+    const SPAWN: [f64; 3] = [0.5, 64.0, 0.5];
+
     fn new(index: usize) -> Self {
         let name = name(index);
         Self {
             uuid: offline_uuid(&name),
             name,
-            at: [0.5, 64.0, 0.5],
+            at: Self::SPAWN,
             body: Body::default(),
             ears: Ears::default(),
             chosen: false,
@@ -269,6 +271,10 @@ fn describe(bots: &[Bot], effect: &Effect) -> (MomentKind, String) {
     match effect {
         Effect::Present(cue) => describe_cue(bots, cue),
         Effect::Player(action) => describe_action(bots, action),
+        Effect::RoundEnded => (
+            MomentKind::Player,
+            "restored controls and world rules".into(),
+        ),
         Effect::Clear(player) => (
             MomentKind::Player,
             format!("cleared effects for {}", player.as_ref().map_or("all", who)),
@@ -312,8 +318,23 @@ fn receive(
     digest: &mut blake3::Hasher,
     timeline: &mut Timeline,
 ) -> Result<(), Fault> {
+    for line in game.take_log() {
+        timeline.note(tick, MomentKind::Message, format!("Game log: {line}"));
+    }
     for effect in game.take_effects() {
         digest.update(format!("{tick} {effect:?}\n").as_bytes());
+        // The lab runs without a release sound registry. Do not let a bot
+        // satisfy a hear step with an event a stock client will never play.
+        if let Effect::Present(atoll_game_host::Presentation::Play { name, .. }) = &effect
+            && !atoll_pumpkin::game_sound(name)
+        {
+            timeline.note(
+                tick,
+                MomentKind::Message,
+                format!("Game log: Dropped sound {name}"),
+            );
+            continue;
+        }
         let (kind, text) = describe(bots, &effect);
         timeline.note(tick, kind, text);
         match &effect {
@@ -383,7 +404,9 @@ pub(super) fn play(
             return Err(Fault::ended(reason));
         }
         let step = script.at;
-        if let Some(act) = script.advance(&mut bots, game.round_active()) {
+        if game.ready_for_input_batch()
+            && let Some(act) = script.advance(&mut bots, game.round_active())
+        {
             let inputs = arena.inputs(&game, &mut bots, act, settings, tick);
             for bot in &bots {
                 bot.snapshot(&mut game);
@@ -425,7 +448,8 @@ pub(super) fn play(
                 limit: Some(format!("ticks: {TICKS}")),
             });
         }
-        for bot in &bots {
+        for bot in &mut bots {
+            bot.auto_respawn();
             bot.snapshot(&mut game);
         }
         game.tick();

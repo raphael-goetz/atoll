@@ -114,6 +114,12 @@ pub fn mace_smash_knockback(world: &World, attacker: &dyn EntityBase, victim: &d
         if !mace_smash_can_knockback(attacker, victim, nearby.as_ref()) {
             continue;
         }
+        if let Some(policy) = world.player_policy.get()
+            && let Some(target) = nearby.get_player()
+            && !policy.allow_damage(target, attacker.get_player())
+        {
+            continue;
+        }
         let direction = nearby.get_entity().pos.load() - victim_pos;
         let resistance = nearby_living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
         let power = (3.5 - direction.length())

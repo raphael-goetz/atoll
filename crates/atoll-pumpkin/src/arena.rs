@@ -260,12 +260,37 @@ impl MatchActions<'_> {
         self.players.tick(&self.world, owner)
     }
 
+    /// Advance the same clocks without draining another batch. Observations
+    /// stay with the same round and build until the guest catches up.
+    pub fn tick_deferred(&self, owner: Option<(u32, u32)>) {
+        self.presentation.tick(&self.world);
+        self.players.poll(&self.world, owner, false);
+    }
+
+    /// Connections still immobilised by an intercepted death. A real death
+    /// uses the client's respawn handshake and is never in this sample.
+    pub fn pending_downs(&self) -> BTreeMap<Uuid, i32> {
+        self.players.pending_downs()
+    }
+
+    /// Position a participant, including one still completing a real respawn.
+    pub fn teleport(&self, player: Uuid, at: [f64; 3]) -> bool {
+        self.players.teleport(&self.world, player, at)
+    }
+
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
         self.players.apply(&self.world, action)
     }
 
-    /// Release only what the game owns. None ends ownership for the whole round.
+    /// Return controls and the environment immediately. Timed displays finish
+    /// on the presentation clock, which keeps advancing between rounds.
+    pub fn end_round(&self) {
+        self.players.clear(&self.world, None);
+        self.presentation.end_round(&self.world);
+    }
+
+    /// Release everything the game owns, including any closing cues.
     pub fn clear(&self, player: Option<Uuid>) {
         self.players.clear(&self.world, player);
         self.presentation.clear(&self.world, player);

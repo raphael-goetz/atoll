@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::{EngineError, MatchId, PackGate, RunningEngine, arena::Arena};
 pub use matches::{MatchPlayer, game_block_state, game_kit_item, game_passable};
+pub(crate) use observe::spawn_pose;
 use runtime::{RuntimeSampler, TickWindow};
 
 /// Short-lived access to this instance at the start of a tick.

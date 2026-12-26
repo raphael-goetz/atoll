@@ -27,6 +27,17 @@ pub(crate) struct LastDamage {
     pub(crate) time: i64,
 }
 
+// Check the owner of the damage, including a projectile's shooter.
+fn player_damage_blocked(entity: &super::Entity, cause: Option<&dyn EntityBase>) -> bool {
+    cause.and_then(EntityBase::get_player).is_some()
+        && entity
+            .world
+            .load()
+            .player_policy
+            .get()
+            .is_some_and(|policy| !policy.may_break())
+}
+
 fn mob_damage_blocked(entity: &super::Entity, cause: Option<&dyn EntityBase>) -> bool {
     cause.is_some_and(|entity| entity.get_mob().is_some())
         && !entity

@@ -812,6 +812,7 @@ pub struct Player {
     pub subscribed_debug_sample: AtomicBool,
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
+    respawning: Arc<tokio::sync::Mutex<()>>,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
@@ -1163,6 +1164,7 @@ impl Player {
             ping: AtomicU32::new(0),
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
+            respawning: Arc::default(),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -3824,8 +3826,8 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
-            // Movement packets cannot report landing while the host owns the view.
-            if self.private_camera.load().is_some() {
+            // A locked body or camera cannot report landing through movement.
+            if self.is_movement_locked() || self.private_camera.load().is_some() {
                 client.reset_flying_ticks();
             }
             if client.client_is_floating.load(Ordering::Relaxed)
@@ -7223,6 +7225,52 @@ impl Player {
         self.client.address().to_string()
     }
 
+    /// Host cleanup and a Java client can request the same respawn.
+    pub fn request_respawn(self: &Arc<Self>) {
+        let Ok(permit) = self.respawning.clone().try_lock_owned() else {
+            return;
+        };
+        if self.living_entity.health.load() > 0.0 {
+            return;
+        }
+        let world = self.world();
+        let Some(server) = world.server.upgrade() else {
+            return;
+        };
+        let hardcore = server.basic_config.hardcore;
+        let player = self.clone();
+        server.spawn_task(async move {
+            let _permit = permit;
+            if player.world().uuid != world.uuid || player.living_entity.health.load() > 0.0 {
+                return;
+            }
+            player.respawn().await;
+            if hardcore {
+                player.set_gamemode(GameMode::Spectator);
+            }
+            {
+                let handler = player
+                    .current_screen_handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                handler
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .sync_state();
+            }
+            player
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .set_for_gamemode(player.gamemode.load());
+            player.send_abilities_update();
+        });
+    }
+
+    pub fn is_respawning(&self) -> bool {
+        self.respawning.try_lock().is_err()
+    }
+
     pub async fn respawn(self: &Arc<Self>) {
         self.reset_mining();
         self.world().respawn_player(self, false).await;
@@ -9838,14 +9886,10 @@ impl EntityBase for Player {
     fn play_entity_sound(&self, sound: Sound, volume: f32, pitch: f32) {
         let entity = self.get_entity();
         if !entity.is_silent() {
-            entity.world.load().play_sound_raw_expect(
-                self,
-                sound as u16,
-                self.sound_source(),
-                &entity.pos.load(),
-                volume,
-                pitch,
-            );
+            entity
+                .world
+                .load()
+                .play_player_sound(self, sound, volume, pitch, false);
         }
     }
 

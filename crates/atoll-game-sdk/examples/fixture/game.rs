@@ -2,7 +2,8 @@
 // `lifecycle` (default) reports every callback through `host::log`, `spin`
 // loops forever on its first tick, `bomb` allocates until memory runs out,
 // `leak` ends its round with a timer that still runs, `sleep` waits for a
-// minute, `flood` overfills a callback with slot locks and `trap` panics.
+// minute, `flood` overfills a callback with slot locks, `unanswered` leaves
+// intercepted deaths to the host and `trap` panics.
 
 use std::{
     cell::{Cell, RefCell},
@@ -64,11 +65,17 @@ impl RawGame for Fixture {
             "created {} {} build {VERSION} mode {selected}",
             info.game, info.version
         ));
+        if selected == "setup" {
+            assert!(blocks::set_block(BlockPos { x: 3, y: -61, z: 3 }, 1).is_ok());
+        }
         MODE.set(selected);
         Ok(())
     }
 
     fn round_started(round: u32) {
+        if mode() == "unanswered" {
+            assert!(atoll_game_sdk::bindings::atoll::game::combat::intercept(true).is_ok());
+        }
         if mode() == "restart-trap" && round > 1 {
             let _ = host::finish_round(RoundOutcome::Finished);
         }

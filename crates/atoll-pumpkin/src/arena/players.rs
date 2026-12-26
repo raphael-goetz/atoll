@@ -51,6 +51,7 @@ impl Session {
 struct Actor {
     swings: u32,
     connection: Weak<Player>,
+    start: Option<Vector3<f64>>,
     team: u8,
     down: bool,
     condition: Condition,
@@ -64,6 +65,13 @@ impl Actor {
     }
 
     fn restore(self, world: &World, player: &Arc<Player>) {
+        if self.inactive() {
+            items::sync_selected(player);
+        }
+        if self.down {
+            // The round can end before the guest answers the down.
+            view::return_to_spawn(world, player);
+        }
         self.condition.restore(player);
         self.inventory.restore(player);
         self.view.restore(world, player);
@@ -72,14 +80,17 @@ impl Actor {
 
 const INPUTS_PER_TICK: usize = 16;
 const BACKLOG: usize = 64;
+const PLAYER_SHARE: usize = 8;
 
-/// An intercepted death cannot be dropped behind clicks. Each downed player
-/// owns at most one pair, and its hit and down are delivered together.
+/// Ordinary inputs share a bounded FIFO. Death notifications have their own
+/// lane, including deaths confirmed only after checking for a totem.
 #[derive(Default)]
 struct Inputs {
     owner: Option<(u32, u32)>,
     sequence: u64,
-    ordinary: VecDeque<(u64, MatchInput)>,
+    ordinary: VecDeque<(u64, Uuid, MatchInput)>,
+    shares: BTreeMap<Uuid, usize>,
+    pending_lethal: BTreeMap<Uuid, (u64, f32)>,
     downs: VecDeque<Reserved>,
 }
 
@@ -87,15 +98,96 @@ struct Reserved {
     after: u64,
     player: Uuid,
     attacker: Option<Uuid>,
-    damage: f32,
+    damage: Option<f32>,
+    intercepted: bool,
 }
 
 impl Inputs {
-    fn push(&mut self, event: MatchInput) {
-        if self.owner.is_some() && self.ordinary.len() < BACKLOG {
-            self.sequence += 1;
-            self.ordinary.push_back((self.sequence, event));
+    fn producer(event: &MatchInput) -> Uuid {
+        match event {
+            MatchInput::Hit {
+                player, attacker, ..
+            } => attacker.unwrap_or(*player),
+            MatchInput::ItemUsed { player, .. }
+            | MatchInput::BlockUsed { player, .. }
+            | MatchInput::Down { player, .. } => *player,
         }
+    }
+
+    fn has_share(&self, player: Uuid) -> bool {
+        self.shares.get(&player).copied().unwrap_or_default() < PLAYER_SHARE
+    }
+
+    fn remove(&mut self, index: usize) -> Option<(u64, MatchInput)> {
+        let (seq, producer, event) = self.ordinary.remove(index)?;
+        if let Some(count) = self.shares.get_mut(&producer) {
+            *count -= 1;
+            if *count == 0 {
+                self.shares.remove(&producer);
+            }
+        }
+        Some((seq, event))
+    }
+
+    fn push(&mut self, event: MatchInput) {
+        if self.owner.is_none() {
+            return;
+        }
+        self.sequence += 1;
+        let producer = Self::producer(&event);
+        if !self.has_share(producer) {
+            return;
+        }
+        if self.ordinary.len() == BACKLOG {
+            // Make room for a quieter player, but never displace another
+            // player's only pending click. Keep the oldest events first.
+            let current = self.shares.get(&producer).copied().unwrap_or_default();
+            let Some((&largest, _)) = self
+                .shares
+                .iter()
+                .max_by_key(|(_, n)| **n)
+                .filter(|(_, n)| **n > current + 1)
+            else {
+                return;
+            };
+            let Some(index) = self.ordinary.iter().rposition(|(_, id, _)| *id == largest) else {
+                return;
+            };
+            self.remove(index);
+        }
+        *self.shares.entry(producer).or_default() += 1;
+        self.ordinary.push_back((self.sequence, producer, event));
+    }
+
+    fn hit(&mut self, player: Uuid, attacker: Option<Uuid>, damage: f32, lethal: bool) {
+        self.push(MatchInput::Hit {
+            player,
+            attacker,
+            damage,
+        });
+        if lethal {
+            // Death is confirmed later. Even a full ordinary queue must
+            // retain the damage for the eventual hit/down pair.
+            self.pending_lethal.insert(player, (self.sequence, damage));
+        } else {
+            self.pending_lethal.remove(&player);
+        }
+    }
+
+    fn died(&mut self, player: Uuid, attacker: Option<Uuid>) {
+        let damage = self.pending_lethal.remove(&player).map(|(seq, damage)| {
+            if let Some(index) = self.ordinary.iter().position(|(id, ..)| *id == seq) {
+                self.remove(index);
+            }
+            damage
+        });
+        self.downs.push_back(Reserved {
+            after: self.sequence,
+            player,
+            attacker,
+            damage,
+            intercepted: false,
+        });
     }
 
     fn reserve(&mut self, player: Uuid, attacker: Option<Uuid>, damage: f32) {
@@ -103,12 +195,14 @@ impl Inputs {
             after: self.sequence,
             player,
             attacker,
-            damage,
+            damage: Some(damage),
+            intercepted: true,
         });
     }
 
     fn leave(&mut self, id: Uuid) {
-        self.ordinary.retain_mut(|(_, input)| match input {
+        self.pending_lethal.remove(&id);
+        self.ordinary.retain_mut(|(_, _, input)| match input {
             MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
                 *player != id
             }
@@ -122,12 +216,35 @@ impl Inputs {
                 *player != id
             }
         });
+        self.shares.clear();
+        for (_, producer, _) in &self.ordinary {
+            *self.shares.entry(*producer).or_default() += 1;
+        }
         self.downs.retain_mut(|down| {
             if down.attacker == Some(id) {
                 down.attacker = None;
             }
             down.player != id
         });
+    }
+
+    fn drain_ordinary(&mut self, count: usize, batch: &mut Vec<MatchInput>) {
+        for _ in 0..count {
+            let Some((seq, event)) = self.remove(0) else {
+                break;
+            };
+            if let MatchInput::Hit { player, .. } = &event
+                && self
+                    .pending_lethal
+                    .get(player)
+                    .is_some_and(|(id, _)| *id == seq)
+            {
+                // A totem may have saved the victim, or the death may still
+                // be in progress. Never deliver this hit a second time.
+                self.pending_lethal.remove(player);
+            }
+            batch.push(event);
+        }
     }
 
     fn drain(&mut self, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
@@ -141,31 +258,56 @@ impl Inputs {
             return Vec::new();
         }
         let mut batch = Vec::new();
-        let backlog = self.ordinary.len() + 2 * self.downs.len() > INPUTS_PER_TICK;
-        while batch.len() + 2 <= INPUTS_PER_TICK {
+        let cost = |d: &Reserved| 1 + usize::from(d.damage.is_some());
+        let reserved = self
+            .downs
+            .iter()
+            .take(INPUTS_PER_TICK + 1)
+            .map(cost)
+            .sum::<usize>();
+        let backlog = self.ordinary.len() + reserved > INPUTS_PER_TICK;
+        while let Some(down) = self.downs.front() {
+            if batch.len() + cost(down) > INPUTS_PER_TICK {
+                break;
+            }
             let Some(Reserved {
                 after,
                 player,
                 attacker,
                 damage,
+                ..
             }) = self.downs.pop_front()
             else {
                 break;
             };
             // Preserve capture order unless clicks would defer a downed player.
-            if !backlog {
-                let earlier = self.ordinary.partition_point(|(seq, _)| *seq <= after);
-                batch.extend(self.ordinary.drain(..earlier).map(|(_, event)| event));
+            if backlog {
+                // This notification overtakes ordinary input. Never deliver
+                // a pre-death action or hit as if it happened after revival.
+                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
+                for index in (0..earlier).rev() {
+                    let (_, producer, event) = &self.ordinary[index];
+                    if *producer == player
+                        || matches!(event, MatchInput::Hit { player: victim, .. } if *victim == player)
+                    {
+                        self.remove(index);
+                    }
+                }
+            } else {
+                let earlier = self.ordinary.partition_point(|(seq, ..)| *seq <= after);
+                self.drain_ordinary(earlier, &mut batch);
             }
-            batch.push(MatchInput::Hit {
-                player,
-                attacker,
-                damage,
-            });
+            if let Some(damage) = damage {
+                batch.push(MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage,
+                });
+            }
             batch.push(MatchInput::Down { player, attacker });
         }
         let count = self.ordinary.len().min(INPUTS_PER_TICK - batch.len());
-        batch.extend(self.ordinary.drain(..count).map(|(_, event)| event));
+        self.drain_ordinary(count, &mut batch);
         batch
     }
 }
@@ -214,6 +356,12 @@ impl State {
         let Some(attacker) = attacker else {
             return true;
         };
+        if victim.world().uuid != attacker.world().uuid
+            || (victim.entity_id() != attacker.entity_id()
+                && target.is_some_and(|actor| !actor.view.visible_to(attacker)))
+        {
+            return false;
+        }
         let source = self.get(attacker);
         let side = |actor: Option<&Actor>| actor.map_or(0, |a| usize::from(a.team));
         !source.is_some_and(Actor::inactive) && !self.denied[side(source)][side(target)]
@@ -256,6 +404,15 @@ impl GamePlayers {
         lock(&self.state)
     }
 
+    pub(super) fn pending_downs(&self) -> BTreeMap<Uuid, i32> {
+        self.state()
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.down)
+            .map(|(session, _)| (session.player, session.entity))
+            .collect()
+    }
+
     // Called with State locked. A concurrent departure either already removed
     // the connection or will reclaim the actor and purge these observations.
     fn attached(&self, player: &Player) -> Option<Arc<Player>> {
@@ -267,19 +424,83 @@ impl GamePlayers {
     }
 
     pub(crate) fn tick(&self, world: &Arc<World>, owner: Option<(u32, u32)>) -> Vec<MatchInput> {
+        self.poll(world, owner, true)
+    }
+
+    pub(super) fn poll(
+        &self,
+        world: &Arc<World>,
+        owner: Option<(u32, u32)>,
+        ready: bool,
+    ) -> Vec<MatchInput> {
         let retired = lock(&self.retired);
         if *retired {
             return Vec::new();
         }
         for player in world.players.load().iter() {
             self.expire(player);
+            if owner.is_none() && !player.is_observing() && player.living_entity.is_dead_or_dying()
+            {
+                player.request_respawn();
+            }
+            if player.has_client_loaded()
+                && !player.living_entity.is_dead_or_dying()
+                && !player.is_respawning()
+            {
+                let start = self
+                    .state()
+                    .get_mut(player)
+                    .and_then(|actor| actor.start.take());
+                if let Some(at) = start {
+                    player.request_teleport(at, 0., 0.);
+                }
+            }
         }
-        self.state().inputs.drain(owner)
+        let mut state = self.state();
+        if ready || owner.is_none() || state.inputs.owner != owner {
+            state.inputs.drain(owner)
+        } else {
+            Vec::new()
+        }
     }
 
     pub(crate) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {
-        let _guard = lock(&self.retired);
+        let retired = lock(&self.retired);
         self.release(world, player);
+        if player.is_none() && !*retired {
+            for p in world.players.load().iter() {
+                if !p.is_observing() && p.living_entity.is_dead_or_dying() {
+                    p.request_respawn();
+                }
+            }
+        }
+    }
+
+    /// Retain the latest round start through an asynchronous real respawn.
+    /// Departure or another release also discards the queued move.
+    pub(super) fn teleport(&self, world: &World, id: Uuid, at: [f64; 3]) -> bool {
+        let retired = lock(&self.retired);
+        let Some(player) = world.get_player_by_uuid(id).filter(|p| !p.is_observing()) else {
+            return false;
+        };
+        if *retired {
+            return false;
+        }
+        let [x, y, z] = at;
+        let at = Vector3::new(x, y, z);
+        if player.living_entity.is_dead_or_dying()
+            || player.is_respawning()
+            || (!player.has_client_loaded() && player.is_awaiting_teleport())
+        {
+            self.state().actor(&player).start = Some(at);
+            player.request_respawn();
+        } else {
+            if let Some(actor) = self.state().get_mut(&player) {
+                actor.start = None;
+            }
+            player.request_teleport(at, 0., 0.);
+        }
+        true
     }
 
     pub(crate) fn retire(&self, world: &Arc<World>) {
@@ -327,6 +548,9 @@ impl GamePlayers {
             return false;
         }
         let online = |id| world.get_player_by_uuid(id).filter(|p| !p.is_observing());
+        // A caught hit leaves one health point. A real death requires the
+        // client's respawn handshake, even if a command was queued earlier.
+        let alive = |id| online(id).filter(|p| !p.living_entity.is_dead_or_dying());
         match action {
             PlayerAction::Allow { from, to, damage } => {
                 let mut state = self.state();
@@ -359,7 +583,7 @@ impl GamePlayers {
                 current,
                 maximum,
             } => {
-                let Some(player) = online(player) else {
+                let Some(player) = alive(player) else {
                     return false;
                 };
                 self.state().actor(&player).condition.save_health(&player);
@@ -367,7 +591,7 @@ impl GamePlayers {
                 player.set_health(current);
             }
             PlayerAction::Heal { player, amount } => {
-                let Some(player) = online(player) else {
+                let Some(player) = alive(player) else {
                     return false;
                 };
                 self.state().actor(&player).condition.save_health(&player);
@@ -381,6 +605,11 @@ impl GamePlayers {
                     return false;
                 };
                 player.set_velocity(Vector3::new(x, y, z));
+                if y > 0.
+                    && let Some(client) = player.client.java()
+                {
+                    client.reset_flying_ticks();
+                }
             }
             PlayerAction::Hold { player, still } => {
                 let Some(player) = online(player) else {
@@ -389,18 +618,19 @@ impl GamePlayers {
                 self.hold(&player, still);
             }
             PlayerAction::Watch { player, enabled } => {
-                return online(player).is_some_and(|p| self.watch(world, &p, enabled, true));
+                return alive(player).is_some_and(|p| self.watch(world, &p, enabled, true));
             }
             PlayerAction::Revive {
                 player,
                 at: [x, y, z],
             } => {
-                let Some(player) = online(player) else {
+                let Some(player) = alive(player) else {
                     return false;
                 };
                 if !self.watch(world, &player, false, false) {
                     return false;
                 }
+                player.living_entity.reset_respawn_motion();
                 let (yaw, pitch) = player.rotation();
                 player.request_teleport(Vector3::new(x, y, z), yaw, pitch);
                 player.set_health(player.living_entity.get_max_health());
@@ -494,30 +724,30 @@ impl PlayerPolicy for GamePlayers {
                 state.inputs.reserve(player, attacker, damage);
                 drop(state);
                 victim.stop_interacting();
+                victim.close_handled_screen();
             }
             return true;
         }
-        state.inputs.push(MatchInput::Hit {
-            player,
-            attacker,
-            damage,
-        });
+        state.inputs.hit(player, attacker, damage, lethal);
         false
     }
 
     fn died(&self, victim: &Player, attacker: Option<&Player>) {
         let mut state = self.state();
+        if let Some(actor) = state.get_mut(victim) {
+            actor.condition.after_death();
+        }
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {
             return;
         }
-        state.inputs.push(MatchInput::Down {
-            player: victim.gameprofile.id,
-            attacker: attacker.map(|p| p.gameprofile.id),
-        });
+        state
+            .inputs
+            .died(victim.gameprofile.id, attacker.map(|p| p.gameprofile.id));
     }
 
     fn may_interact(&self, player: &Player) -> bool {
-        !self.state().get(player).is_some_and(Actor::inactive)
+        !player.living_entity.is_dead_or_dying()
+            && !self.state().get(player).is_some_and(Actor::inactive)
     }
 
     fn locked_slots(&self, player: &Player) -> u64 {

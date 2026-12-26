@@ -108,6 +108,27 @@ impl JavaClient {
                                 return;
                             };
                             let mut stack = player.inventory().get_stack_in_hand(hand);
+                            if let Some(policy) = world.player_policy.get() {
+                                use pumpkin_data::entity::EntityType;
+                                let kind = event.target.get_entity().entity_type;
+                                if kind == &EntityType::ITEM_FRAME
+                                    || kind == &EntityType::GLOW_ITEM_FRAME
+                                    || kind == &EntityType::ARMOR_STAND
+                                {
+                                    let slot = if hand == Hand::Right {
+                                        usize::from(player.inventory().get_selected_slot())
+                                    } else {
+                                        PlayerInventory::OFF_HAND_SLOT
+                                    };
+                                    if !policy.may_place()
+                                        || (kind == &EntityType::ARMOR_STAND && !policy.may_break())
+                                        || policy.locked_slots(player) & (1 << slot) != 0
+                                    {
+                                        player.sync_hand_slot(slot, stack);
+                                        return;
+                                    }
+                                }
+                            }
                             let group = stack
                                 .get_use_cooldown()
                                 .and_then(|c| c.cooldown_group.clone())

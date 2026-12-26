@@ -2578,19 +2578,7 @@ impl World {
         seed: i64,
     ) {
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
-
-        // Calculate the number of chunks the sound can be heard from based on its volume.
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
-        let players = self.players.load();
-        let recipients = players.iter().filter(|p| {
-            let center = p.get_entity().chunk_pos.load();
-            // If the sound reaches their chunk, send it!
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
-        });
-
-        Self::broadcast_java_players(&packet, recipients);
+        self.broadcast_sound_where(position, &packet, |_| true);
     }
 
     pub fn play_sound_raw_expect(
@@ -2604,22 +2592,54 @@ impl World {
     ) {
         let seed = rand::rng().random::<i64>();
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
+        self.broadcast_sound_where(position, &packet, |p| {
+            p.gameprofile.id != player.gameprofile.id
+        });
+    }
 
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
+    /// Only body sounds have a subject. A block sound that excludes the
+    /// player who clicked it is still audible to everyone else.
+    pub(crate) fn play_player_sound(
+        &self,
+        player: &Player,
+        sound: Sound,
+        volume: f32,
+        pitch: f32,
+        include_self: bool,
+    ) {
+        let position = player.position();
+        let packet = CSoundEffect::new(
+            IdOr::Id(sound as u16),
+            SoundCategory::Players,
+            &position,
+            volume,
+            pitch,
+            rand::random(),
+        );
+        let policy = self.player_policy.get();
+        self.broadcast_sound_where(&position, &packet, |viewer| {
+            if player.entity_id() == viewer.entity_id() {
+                include_self
+            } else {
+                policy.is_none_or(|policy| policy.visible_to(player, viewer))
+            }
+        });
+    }
+
+    fn broadcast_sound_where(
+        &self,
+        position: &Vector3<f64>,
+        packet: &CSoundEffect,
+        audible: impl Fn(&Player) -> bool,
+    ) {
+        let audible_chunks = f64::from(packet.volume.max(1.0)).ceil() as i32;
         let chunk_pos = BlockPos::floored_v(*position).chunk_position();
-
         let players = self.players.load();
         let recipients = players.iter().filter(|p| {
-            // Skip the expected player
-            if p.gameprofile.id == player.gameprofile.id {
-                return false;
-            }
-
             let center = p.get_entity().chunk_pos.load();
-            is_within_chebyshev_distance(chunk_pos, center, audible_chunks)
+            is_within_chebyshev_distance(chunk_pos, center, audible_chunks) && audible(p)
         });
-
-        Self::broadcast_java_players(&packet, recipients);
+        Self::broadcast_java_players(packet, recipients);
     }
 
     pub(crate) fn play_block_toggle_sound(&self, sound: Sound, position: BlockPos) {
@@ -5175,7 +5195,7 @@ impl World {
                     .into(), //  TODO: view distance
                 server.simulation_distance().into(),
                 false,
-                true,
+                self.player_policy.get().is_none(), // Arenas use immediate respawn.
                 false,
                 PlayerSpawnData::new(
                     self.dimension.clone(),
@@ -5979,7 +5999,21 @@ impl World {
         player.set_client_loaded(false);
         if !keep_inventory {
             player.set_experience(0, 0.0, 0);
-            player.inventory.clear();
+            // The death drop pass deliberately left locked slots in place.
+            // Never empty and reinsert them across a window or hand update.
+            let locks = target_world
+                .player_policy
+                .get()
+                .map_or(0, |policy| policy.locked_slots(player));
+            if locks == 0 {
+                player.inventory.clear();
+            } else {
+                for slot in 0..player.inventory.size() {
+                    if locks & (1 << slot) == 0 {
+                        player.inventory.remove_stack(slot);
+                    }
+                }
+            }
         }
 
         player.get_entity().set_pos(position);
