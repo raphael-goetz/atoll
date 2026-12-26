@@ -15198,6 +15198,30 @@
                   "end"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Two opposing sides. Each has to win its own script.",
+                "properties": {
+                  "end": {
+                    "const": "opponents",
+                    "type": "string"
+                  },
+                  "opponent": {
+                    "description": "Winner when the bots prevent it.",
+                    "type": "string"
+                  },
+                  "winner": {
+                    "description": "Winner when the bots complete the objective.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "winner",
+                  "opponent"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -15236,7 +15260,7 @@
           },
           "Scenario": {
             "additionalProperties": false,
-            "description": "The suite of one game. The round has to end by itself after `steps` with\n`expect`, and after `failure` without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
+            "description": "The round ends by itself after each script. Unless an opponent is named,\nthe failure path must end without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
             "properties": {
               "expect": {
                 "$ref": "#/components/schemas/game.build.push.Input/$defs/Expect",
@@ -16001,6 +16025,11 @@
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
                 "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "type": "string"
               }
             ]
           },
@@ -16282,6 +16311,11 @@
               {
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
                 "type": "string"
               }
             ]
@@ -17574,6 +17608,11 @@
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
                 "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
+                "type": "string"
               }
             ]
           },
@@ -17660,7 +17699,7 @@
           },
           "seed": {
             "default": 1,
-            "description": "Seed of the test matches.",
+            "description": "Seed of the test matches and any generated terrain.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -17854,6 +17893,30 @@
                   "name"
                 ],
                 "type": "object"
+              },
+              {
+                "additionalProperties": false,
+                "description": "Two opposing sides. Each has to win its own script.",
+                "properties": {
+                  "end": {
+                    "const": "opponents",
+                    "type": "string"
+                  },
+                  "opponent": {
+                    "description": "Winner when the bots prevent it.",
+                    "type": "string"
+                  },
+                  "winner": {
+                    "description": "Winner when the bots complete the objective.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "end",
+                  "winner",
+                  "opponent"
+                ],
+                "type": "object"
               }
             ]
           },
@@ -17950,7 +18013,7 @@
           },
           "Scenario": {
             "additionalProperties": false,
-            "description": "The suite of one game. The round has to end by itself after `steps` with\n`expect`, and after `failure` without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
+            "description": "The round ends by itself after each script. Unless an opponent is named,\nthe failure path must end without a winner. Both runs are repeated with\nthe same seed and must give the same effects.",
             "properties": {
               "expect": {
                 "$ref": "#/components/schemas/game.scaffold.Output/$defs/Expect",
@@ -18024,6 +18087,11 @@
               {
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
                 "type": "string"
               }
             ]
@@ -18250,6 +18318,21 @@
                 "const": "objective",
                 "description": "A value of the objective.",
                 "type": "string"
+              },
+              {
+                "const": "duration",
+                "description": "Phase lengths, cooldowns and effect durations.",
+                "type": "string"
+              },
+              {
+                "const": "count",
+                "description": "Roster, equipment and objective counts.",
+                "type": "string"
+              },
+              {
+                "const": "strength",
+                "description": "Health, ranges and ability strengths.",
+                "type": "string"
               }
             ]
           },
@@ -18269,6 +18352,11 @@
               {
                 "const": "parkour",
                 "description": "Players run a course with checkpoints against the clock.",
+                "type": "string"
+              },
+              {
+                "const": "ghost-house",
+                "description": "Escape a haunted manor before the ghosts catch everyone.",
                 "type": "string"
               }
             ]
