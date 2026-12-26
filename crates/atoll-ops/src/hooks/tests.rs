@@ -512,3 +512,48 @@ async fn control_host_worker_sends_signed_tests_and_protects_live_claims() {
         ));
     }
 }
+
+#[tokio::test]
+async fn erase_only_the_creator_and_expire_history_without_replaying() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let host = Host::new(&store);
+    let account = host.ctx.principal.id.parse().unwrap();
+    let (receiver, url) = listen().await;
+    let (id, key) = host.subscribe(&url, &[]).await;
+    host.test_event(id).await;
+    worker::ingest(&store).await.unwrap();
+    let now = Timestamp::now();
+    store
+        .write(|tx| {
+            assert!(privacy::discover(tx, account)?);
+            assert!(privacy::export(tx, AccountId::generate())?.is_empty());
+            let rows = privacy::export(tx, account)?;
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].as_object().unwrap().len(), 2);
+            for private in [&url, &key, &host.ctx.principal.id] {
+                assert!(!json!(rows).to_string().contains(private.as_str()));
+            }
+            privacy::erase(tx, account)?;
+            assert!(!privacy::discover(tx, account)?);
+            assert_eq!(privacy::retain(tx, now)?, 0);
+            Ok(())
+        })
+        .unwrap();
+    assert_eq!(host.read("webhook.get", id).await["owner"], "unassigned");
+    worker::deliver(&store, Arc::new(Audit), now).await.unwrap();
+    let history = host.read("webhook.history", id).await;
+    let cutoff = serde_json::from_value(history[0]["updated_at"].clone()).unwrap();
+    store
+        .write(|tx| {
+            assert_eq!(privacy::expired(tx, cutoff)?, 1);
+            assert_eq!(privacy::retain(tx, cutoff)?, 1);
+            assert_eq!(privacy::retain(tx, cutoff)?, 0);
+            assert!(tx.scan(PENDING)?.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    worker::ingest(&store).await.unwrap();
+    assert_eq!(host.read("webhook.history", id).await, json!([]));
+    assert_eq!(receiver.requests.lock().unwrap().len(), 1);
+}

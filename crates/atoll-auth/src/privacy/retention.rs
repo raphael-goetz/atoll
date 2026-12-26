@@ -229,6 +229,7 @@ pub(super) fn review(
                 p.messages,
                 p.support,
                 p.game_results,
+                p.webhooks,
                 p.private_messages,
                 p.evidence,
                 p.staff_notes,

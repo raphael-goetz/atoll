@@ -100,10 +100,12 @@ fn legacy_policy_keeps_custom_periods_and_sets_new_defaults() {
     let fields = previous.as_object_mut().unwrap();
     fields.remove("support");
     fields.remove("game_results");
+    fields.remove("webhooks");
     let policy: Policy = serde_json::from_value(previous).unwrap();
     assert_eq!(policy.messages, 2);
     assert_eq!(policy.support, 180);
     assert_eq!(policy.game_results, 90);
+    assert_eq!(policy.webhooks, 30);
 }
 
 async fn administer(
@@ -174,7 +176,7 @@ async fn preview_clock_holds_review_and_atomic_enforcement() {
     administer(&registry, &ctx, json!({"configure":policy}))
         .await
         .unwrap();
-    for (field, invalid) in [("support", 0), ("game_results", 3651)] {
+    for (field, invalid) in [("support", 0), ("game_results", 3651), ("webhooks", 0)] {
         let mut bad = json!(policy);
         bad[field] = json!(invalid);
         assert!(

@@ -9,6 +9,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+pub use crate::hooks::privacy as webhooks;
+
 use crate::{
     Context, Mutation, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
     jobs::{JobId, JobOperation, JobRef, Step},
@@ -167,6 +169,9 @@ pub struct Policy {
     /// Player statistics, placements and winner attribution.
     #[serde(default = "result_days")]
     pub game_results: u32,
+    /// Completed, cancelled and failed webhook deliveries.
+    #[serde(default = "delivery_days")]
+    pub webhooks: u32,
     /// Separately captured private messages.
     pub private_messages: u32,
     /// Preserved evidence.
@@ -193,12 +198,17 @@ fn result_days() -> u32 {
     90
 }
 
+fn delivery_days() -> u32 {
+    30
+}
+
 impl Default for Policy {
     fn default() -> Self {
         Self {
             messages: 30,
             support: support_days(),
             game_results: result_days(),
+            webhooks: delivery_days(),
             private_messages: 7,
             evidence: 180,
             staff_notes: 90,
