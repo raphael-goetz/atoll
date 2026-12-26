@@ -177,6 +177,28 @@ fn network_for_change(
     }
 }
 
+// Never decrypt values for a plan. The node still resolves the current
+// versions under its own credential after the checkpoint and restart.
+pub(crate) fn require_names(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    grant: &atoll_control::SecretGrant,
+) -> Result<(), ApiError> {
+    for name in &grant.names {
+        let key = Key::new(Some(network), &grant.environment, &grant.service, name)?;
+        if !tx
+            .get(SECRETS, &key)?
+            .is_some_and(|row| row.value.sealed.is_some())
+        {
+            return Err(ApiError::new(
+                ErrorCode::NotFound,
+                atoll_control::missing_secret(name, &grant.template),
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn open(store: &Store, key: &Key, stored: &Stored) -> Result<String, ApiError> {
     let sealed = stored.sealed.as_ref().ok_or_else(not_found)?;
     let node = sealing::existing(store.data_dir(), KEY_FILE).map_err(|_| unavailable())?;

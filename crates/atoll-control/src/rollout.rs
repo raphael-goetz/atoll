@@ -182,6 +182,8 @@ pub enum GateFailure {
     Disconnects,
     /// The first Ready report missed the startup deadline.
     Startup,
+    /// The node confirmed a failure before spawning the replacement.
+    NotStarted,
     /// The new lifetime failed or exited.
     Exited,
     /// The new lifetime was drained or stopped on request, such as by a
@@ -762,10 +764,10 @@ pub(crate) fn roll_back(
     // back without its checkpoint when the migration is not reversible.
     let restore = rollout.strategy == Strategy::InPlace
         && rollout.settings.migration == Some(Migration::RestoreRequired)
-        && rollout
-            .slots
-            .iter()
-            .any(|slot| matches!(slot.state, SlotState::Restarting | SlotState::Done));
+        && rollout.slots.iter().any(|slot| {
+            matches!(slot.state, SlotState::Restarting | SlotState::Done)
+                && !(gate == GateFailure::NotStarted && slot.new == lifetime)
+        });
     let matches_possible = matches!(group.kind, GroupKind::Game | GroupKind::Arena);
     let mut recovering = false;
     let mut withdrawn = Vec::new();
@@ -867,6 +869,7 @@ pub(crate) fn check_report(
     s: &mut Snapshot,
     a: &Assignment,
     phase: Phase,
+    not_started: bool,
 ) -> Result<Option<Value>, ApiError> {
     let replacement = s
         .desired
@@ -875,7 +878,9 @@ pub(crate) fn check_report(
         .and_then(|g| g.rollout.as_ref())
         .is_some_and(|r| r.replacement(a));
     if replacement && phase.terminal() {
-        let gate = if phase == Phase::Stopped {
+        let gate = if not_started {
+            GateFailure::NotStarted
+        } else if phase == Phase::Stopped {
             GateFailure::Interrupted
         } else {
             GateFailure::Exited
@@ -1040,6 +1045,56 @@ fn migration_note(strategy: Strategy, migration: Option<Migration>) -> String {
     }
 }
 
+// Evaluate the replacement while the old writer still holds its port and
+// world. Ignore just that lifetime when reacquiring the startup reservation.
+fn preflight_writer(
+    s: &mut Snapshot,
+    env: &Env<'_, impl ReadTransaction>,
+    old: Lifetime,
+    revision: u64,
+) -> Result<(), ApiError> {
+    let a = s
+        .desired
+        .assignments
+        .get(&old.instance)
+        .filter(|a| old.matches(a))
+        .ok_or_else(|| conflict("The writer changed"))?;
+    let next = Assignment {
+        revision,
+        generation: a
+            .generation
+            .checked_add(1)
+            .ok_or_else(|| conflict("Instance generation exhausted"))?,
+        ..a.clone()
+    };
+    if let Some(reason) =
+        crate::planner::restart_blocker(env.tx, env.now, &s.desired, &s.observed, &next)?
+    {
+        return Err(ApiError::new(
+            atoll_types::ErrorCode::Conflict,
+            format!(
+                "The writer's node cannot start the replacement ({reason}). The current server is still running."
+            ),
+        ));
+    }
+    let names = &s.desired.manifest(a.template_id, revision)?.secrets;
+    if !names.is_empty() {
+        let group = s.desired.group(a.group_id)?;
+        let template = s
+            .desired
+            .templates
+            .get(&a.template_id)
+            .ok_or_else(|| missing("Unknown template"))?;
+        s.writer_grant = Some(crate::SecretGrant {
+            service: group.name.clone(),
+            environment: group.environment.clone(),
+            template: template.name.clone(),
+            names: names.clone(),
+        });
+    }
+    Ok(())
+}
+
 fn start_batch(
     s: &mut Snapshot,
     env: &Env<'_, impl ReadTransaction>,
@@ -1069,6 +1124,7 @@ fn start_batch(
                 start_replacement(s, env, (group_id, rollout.to), slot, effects)?;
             }
             Strategy::InPlace => {
+                preflight_writer(s, env, slot.old, rollout.to)?;
                 drain(s, group_id, slot.old, Intent::Drain, env.now, effects)?;
                 slot.state = SlotState::Replacing;
             }

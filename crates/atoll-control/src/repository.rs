@@ -152,6 +152,19 @@ pub struct Prepared<T> {
 }
 
 impl<T> Prepared<T> {
+    /// Before committing a writer drain, check all required names against
+    /// the secret store in the same transaction as the placement decision.
+    pub fn check_writer_secrets(
+        &mut self,
+        check: impl FnOnce(NetworkId, &crate::SecretGrant) -> Result<(), ApiError>,
+    ) -> Result<(), ApiError> {
+        if let Some(grant) = &self.snapshot.writer_grant {
+            check(self.snapshot.desired.network.id, grant)?;
+            self.snapshot.writer_grant = None;
+        }
+        Ok(())
+    }
+
     /// The same effects with another public answer.
     #[must_use]
     pub fn map<U>(self, answer: impl FnOnce(T) -> U) -> Prepared<U> {
@@ -185,6 +198,11 @@ impl<T: Clone> Prepared<T> {
     /// Stage only the exact effects rechecked by the registry on this writer.
     pub fn commit(&self, tx: &mut WriteTx) -> Result<T, ApiError> {
         let s = &self.snapshot;
+        if s.writer_grant.is_some() {
+            return Err(conflict(
+                "Check the replacement writer's secrets before draining",
+            ));
+        }
         self.changes_desired_state()?;
         let network = &s.desired.network;
         if s.dirty || !s.pending.is_empty() || self.sample.is_some() || self.routing.is_some() {
@@ -248,6 +266,8 @@ pub(crate) struct Snapshot {
     pub observed: Observed,
     pub dirty: bool,
     pub blocked: bool,
+    // A rollout step addresses one group and one target revision.
+    pub writer_grant: Option<crate::SecretGrant>,
     desired_version: u64,
     observed_version: u64,
     index_version: Option<u64>,
@@ -262,6 +282,7 @@ impl Snapshot {
             observed: Observed::new(),
             dirty: true,
             blocked: false,
+            writer_grant: None,
             desired_version: 0,
             observed_version: 0,
             index_version: Some(index_version),
@@ -283,6 +304,7 @@ impl Snapshot {
             observed,
             dirty: false,
             blocked: false,
+            writer_grant: None,
             desired_version: row.version,
             observed_version,
             index_version: None,

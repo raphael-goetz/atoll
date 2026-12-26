@@ -482,6 +482,16 @@ pub(crate) fn can_restart(
     observed: &Observed,
     a: &Assignment,
 ) -> Result<bool, ApiError> {
+    Ok(restart_blocker(tx, now, desired, observed, a)?.is_none())
+}
+
+pub(crate) fn restart_blocker(
+    tx: &impl ReadTransaction,
+    now: Timestamp,
+    desired: &Desired,
+    observed: &Observed,
+    a: &Assignment,
+) -> Result<Option<&'static str>, ApiError> {
     // A replacement may target a revision other than the serving one.
     // Assess its own requirements, including its environment binding.
     let mut group = desired.group(a.group_id)?.clone();
@@ -501,17 +511,19 @@ pub(crate) fn can_restart(
         .manifest(a.template_id, a.revision)?
         .resources
         .startup;
-    Ok(!host.ports.contains(&a.port)
-        && host
+    if host.ports.contains(&a.port)
+        || !host
             .node
             .ports
             .iter()
             .any(|r| (r.first..=r.last).contains(&a.port))
-        && reservations.eligible(host, peak, Some(a.node_id)).is_ok()
-        && reservations
-            .network
-            .limit(desired.network.budget, peak)
-            .is_none())
+    {
+        return Ok(Some("port unavailable"));
+    }
+    Ok(reservations
+        .eligible(host, peak, Some(a.node_id))
+        .err()
+        .or_else(|| reservations.network.limit(desired.network.budget, peak)))
 }
 
 #[cfg(test)]

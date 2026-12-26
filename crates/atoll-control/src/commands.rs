@@ -852,6 +852,40 @@ pub struct Report {
     pub restart: bool,
 }
 
+impl Report {
+    // A crash can happen before the first PID report. Only explicit failures
+    // of preparation or spawn can exclude opening the world.
+    fn failed_before_start(&self, before: Phase) -> bool {
+        before == Phase::Preparing
+            && self.phase == Phase::Failed
+            && self.outcome.is_none()
+            && (self.reason.starts_with("missing_secret_")
+                || matches!(
+                    self.reason.as_str(),
+                    "secret_unavailable"
+                        | "secret_access_denied"
+                        | "secret_rotated"
+                        | "protocol_mismatch"
+                        | "incompatible_runtime"
+                        | "artifact_corrupt"
+                        | "artifact_unavailable"
+                        | "staging_failed"
+                        | "invalid_configuration"
+                        | "unsupported_map_snapshot"
+                        | "distro_mismatch"
+                        | "content_forbidden"
+                        | "content_rejected"
+                        | "content_unavailable"
+                        | "content_staging_failed"
+                        | "secret_handoff_failed"
+                        | "log_setup_failed"
+                        | "port_busy"
+                        | "link_setup_failed"
+                        | "spawn_failed"
+                ))
+    }
+}
+
 impl Change for Report {
     type Output = Transition;
 
@@ -1055,7 +1089,12 @@ impl Change for Report {
                 json!({"candidate":trial.candidate,"generation":trial.generation});
             s.dirty = true;
         }
-        if let Some(rollback) = crate::rollout::check_report(&mut s, &reported, self.phase)? {
+        if let Some(rollback) = crate::rollout::check_report(
+            &mut s,
+            &reported,
+            self.phase,
+            self.failed_before_start(phase),
+        )? {
             effects.changes["rollout_rolled_back"] = rollback;
         }
         let mut prepared = s.prepare(output, effects);

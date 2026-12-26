@@ -2975,7 +2975,7 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let data = dir.path();
     let password = bootstrap(data, true).await?;
-    let range = free_ports(23_000..23_100)?;
+    let range = free_ports(23_400..23_500)?;
     let (network, ready) = Network::start_with_args(data, true, &["--game-ports", &range]).await?;
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(Scope::Network(ready.network_id));
@@ -3085,6 +3085,45 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
         "Builder",
     )
     .await?;
+    // The writer cannot be drained for an upgrade whose credentials are missing.
+    // Prove the same player can still use the same world after the refusal.
+    let templates = staff.read::<Vec<Value>>("template.list", &id).await?.output;
+    let current = templates
+        .iter()
+        .find(|t| t["id"] == template["id"])
+        .context("survival template")?;
+    let revision = server["revision"].as_u64().context("writer revision")?;
+    let mut replacement = current["revisions"][revision.to_string()].clone();
+    replacement["secrets"] = json!(["database"]);
+    let published = replanned(
+        &staff,
+        "template.publish",
+        json!({
+            "network_id": ready.network_id, "template_id":template["id"], "manifest":replacement
+        }),
+    )
+    .await?;
+    let mut rollout = world.group();
+    rollout["expected_revision"] = json!(revision);
+    rollout["revision"] = published["revision"].clone();
+    rollout["settings"] = json!({"canary":1, "batch":1, "migration":"restore_required",
+        "limits":{"max_startup_seconds":120, "max_tick_ns":50000000,
+        "max_rss_bytes":1073741824, "min_tps_milli":18000}});
+    let error = staff
+        .plan("group.rollout.begin", &rollout)
+        .await
+        .unwrap_err();
+    ensure!(
+        error.message.contains("survival") && error.message.contains("database"),
+        "{error}"
+    );
+    builder.chat("still building").await?;
+    builder
+        .wait_for(
+            |event| matches!(event, BotEvent::Chat { text, .. } if text.contains("still building")),
+            WAIT,
+        )
+        .await?;
     let mut guest = Bot::connect(ready.public, collector("Guest")).await?;
     travel(&staff, &ready, &ids[2], &server["id"], &mut guest, "Guest").await?;
     // Everything happens in the protected spawn, where operators build.

@@ -395,11 +395,8 @@ async fn an_active_match_finishes_on_the_previous_revision() {
     assert_eq!(group["revision"], to);
 }
 
-#[tokio::test]
-async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
-    let dir = TempDir::new().unwrap();
-    let host = Host::open(&dir);
-    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+async fn survival(host: &Host) -> (Fixture, Value, Value, u64) {
+    let f = Fixture::with_replicas(host, json!({"players":20}), "lobby", 0).await;
     let op = host.operator();
     let mut writable = f.template.clone();
     writable["manifest"]["distro"] = json!("survival");
@@ -419,7 +416,88 @@ async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
         )
         .await;
     let group = json!({"network_id":f.network,"group_id":created["id"]});
-    serve(&host, &f.node, &group, 100_000, None).await;
+    serve(host, &f.node, &group, 100_000, None).await;
+    (f, group, writable, from)
+}
+
+#[tokio::test]
+async fn a_writer_stays_online_until_its_node_and_secrets_are_ready() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, group, mut writable, from) = survival(&host).await;
+    let admin = super::secrets::manager(&host);
+    writable["manifest"]["secrets"] = json!(["database"]);
+    let to = admin.change("template.publish", writable).await["revision"]
+        .as_u64()
+        .unwrap();
+    let mut input = begin(&group, from, to, settings(1, 1));
+    input["settings"]["migration"] = json!("restore_required");
+    let original = f.node.poll(&host).await;
+    let error = admin.preview(BEGIN, input.clone()).await.unwrap_err();
+    assert!(error.message.contains("service secret support"));
+    let mut sample = f.node.ready_heartbeat(&original);
+    sample["service_secrets"] = json!(true);
+    f.node
+        .client(&host)
+        .change(control::NODE_HEARTBEAT, sample)
+        .await;
+    let set = |service: &str| {
+        json!({"network_id": f.network, "environment":"dev",
+        "service":service, "name":"database", "value":"synthetic-database"})
+    };
+    admin.change("secret.set", set("other")).await;
+    let error = admin.preview(BEGIN, input.clone()).await.unwrap_err();
+    assert!(error.message.contains("database") && error.message.contains("hub"));
+    let delete =
+        json!({"network_id": f.network, "environment":"dev", "service":"world", "name":"database"});
+    admin.change("secret.set", set("world")).await;
+    let stale = admin.plan(BEGIN, &input).await;
+    admin.change("secret.delete", delete.clone()).await;
+    assert_eq!(
+        admin
+            .apply(BEGIN, input.clone(), &stale)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        f.node.poll(&host).await["assignments"],
+        original["assignments"]
+    );
+    assert_eq!(admitting(&host, &group).await.len(), 1);
+
+    // Loss after the preflight still fails at delivery. No new writer opened the checkpoint.
+    admin.change("secret.set", set("world")).await;
+    admin.change(BEGIN, input).await;
+    admin.change("secret.delete", delete).await;
+    let a = &original["assignments"][0];
+    for phase in ["draining", "saving"] {
+        f.node.report(&host, a, phase).await;
+    }
+    let mut stopped = f.node.observation(a, "stopped");
+    stopped["outcome"] =
+        json!({"saved":{"generation":1,"digest":host.store.blobs().put(b"checkpoint").unwrap()}});
+    let node = f.node.client(&host);
+    node.change(control::NODE_REPORT, stopped).await;
+    admin.change(ADVANCE, group.clone()).await;
+    let next = &f.node.poll(&host).await["assignments"][0];
+    f.node.report(&host, next, "preparing").await;
+    let mut failed = f.node.observation(next, "failed");
+    failed["reason"] = json!("missing_secret_0");
+    node.change(control::NODE_REPORT, failed).await;
+    let restored = admin.read("group.get", group).await;
+    assert_eq!(restored["revision"], from);
+    assert_eq!(restored["rollout"]["status"], "rolled_back");
+    assert_eq!(restored["rollout"]["failure"]["gate"], "not_started");
+}
+
+#[tokio::test]
+async fn a_writable_world_never_has_two_writers_during_an_upgrade() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let (f, group, writable, from) = survival(&host).await;
+    let op = host.operator();
     let writer = instances(&host, &group).await.remove(0).assignment;
     let to = publish(&host, &writable, b"world2").await;
     let mut input = begin(&group, from, to, settings(1, 1));

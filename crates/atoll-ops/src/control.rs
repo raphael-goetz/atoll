@@ -276,7 +276,7 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let prepared = input.preview(
+        let mut prepared = input.preview(
             tx,
             &ctx.service::<WriteServices>()?.store,
             boundary(ctx)?,
@@ -294,6 +294,9 @@ where
                 preview.impact.changes["secrets"] = serde_json::json!(grants);
             }
         }
+        prepared.check_writer_secrets(|network, grant| {
+            crate::secrets::require_names(tx, network, grant)
+        })?;
         if input.component() || !grants.is_empty() {
             preview.impact.approvals.extend(component_consent(ctx));
         }
