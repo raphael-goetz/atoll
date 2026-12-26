@@ -293,7 +293,7 @@ impl<'a> Session<'a> {
         let Some(identity) = &self.registration.identity else {
             return self.work(work).await;
         };
-        let mut watch = match self.watch.take() {
+        let mut watch: Watch = match self.watch.take() {
             Some(watch) => watch,
             None => {
                 let (sender, receiver) = mpsc::channel(32);
