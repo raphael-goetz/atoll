@@ -1,6 +1,74 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
+/// Longest development capture, in wall-clock seconds.
+pub const MAX_PROFILE_SECONDS: u32 = 60;
+/// A sprinting server also stops after this many complete ticks.
+pub const MAX_PROFILE_TICKS: u32 = MAX_PROFILE_SECONDS * 20;
+/// Stable names of the four ticker phases and five measured world systems.
+pub const PROFILE_SYSTEMS: [&str; 9] = [
+    "commands",
+    "content",
+    "simulation",
+    "end_event",
+    "packets",
+    "chunks",
+    "players",
+    "entities",
+    "block_entities",
+];
+
+/// One timed system. World work is summed across all worlds in a tick, so
+/// parallel work may exceed the wall-clock duration of simulation.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProfileSystem {
+    /// Fixed engine label. Content is a subset of command work.
+    #[schemars(length(max = 32))]
+    pub name: String,
+    /// Arithmetic mean per tick in nanoseconds.
+    pub mean_ns: u64,
+    /// Highest time in any one tick, in nanoseconds.
+    pub max_ns: u64,
+}
+
+/// One development capture. The last summary stays available until the next start.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TickProfile {
+    /// More completed ticks can still contribute.
+    pub active: bool,
+    /// Number of completed ticks in the sample.
+    #[schemars(range(max = 1200))]
+    pub ticks: u32,
+    /// Ticks in the sample that missed their deadline.
+    pub missed: u32,
+    /// Average whole tick duration in nanoseconds.
+    pub mean_ns: u64,
+    /// Longest whole tick in nanoseconds.
+    pub max_ns: u64,
+    /// Per-phase and per-system durations, highest average first.
+    #[schemars(length(max = 16))]
+    pub systems: Vec<ProfileSystem>,
+}
+
+impl TickProfile {
+    /// Check the bounds and names before accepting a remote observation.
+    pub fn valid(&self) -> bool {
+        self.ticks <= MAX_PROFILE_TICKS
+            && self.missed <= self.ticks
+            && self.mean_ns <= self.max_ns
+            && self.systems.len() <= PROFILE_SYSTEMS.len()
+            && self.systems.iter().enumerate().all(|(index, system)| {
+                PROFILE_SYSTEMS.contains(&system.name.as_str())
+                    && system.mean_ns <= system.max_ns
+                    && !self.systems[..index]
+                        .iter()
+                        .any(|other| other.name == system.name)
+            })
+    }
+}
+
 /// Fixed-size observation of one game instance, suitable for bounded node history.
 ///
 /// Tick measurements describe the last completed tick. Counters start from zero
