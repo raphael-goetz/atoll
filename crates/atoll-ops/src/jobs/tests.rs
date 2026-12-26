@@ -453,7 +453,7 @@ async fn stale_revision_or_failed_audit_cannot_publish() {
 
 #[tokio::test]
 async fn history_sweep_expires_private_replay_and_jobs_but_not_running_work() {
-    use crate::{Applied, privacy};
+    use crate::{Applied, jobs::HISTORY, privacy};
 
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -481,7 +481,7 @@ async fn history_sweep_expires_private_replay_and_jobs_but_not_running_work() {
             assert_eq!(privacy::prune_history(tx, cutoff)?, count);
             assert_eq!(privacy::prune_history(tx, cutoff)?, 0);
             assert!(tx.get(JOBS, &job.job_id)?.is_none());
-            assert!(tx.get(HISTORY, &ctx.principal.id)?.is_none());
+            assert!(tx.get(HISTORY, ctx.principal.id.as_str())?.is_none());
             assert!(tx.get(STAGING, &active.job_id)?.is_some());
             Ok(())
         })
