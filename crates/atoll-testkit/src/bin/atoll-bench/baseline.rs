@@ -360,7 +360,13 @@ pub(crate) fn faults(record: &Value) -> Vec<String> {
     }
     if let Some(wanted) = record["expected_displays"].as_f64() {
         for process in record["processes"].as_array().into_iter().flatten() {
-            let shown = low(&process["figures"]["displays"]);
+            // Records of older builds hold null for a server without figures.
+            let none = if wanted == 0.0 {
+                0.0
+            } else {
+                f64::NEG_INFINITY
+            };
+            let shown = process["figures"]["displays"].as_f64().unwrap_or(none);
             if shown != wanted {
                 found.push(format!(
                     "the bots saw {shown:.0} displays of figures instead of {wanted:.0}"
@@ -1606,17 +1612,25 @@ mod tests {
 
     #[test]
     fn figures_that_nobody_saw_refuse_the_record() -> Result<()> {
-        let mut record = crate::record::sample::figures(60_000);
+        let mut record = crate::record::sample::figures(Some(60_000), 60_000);
         assert_eq!(faults(&record), Vec::<String>::new());
         let text = summary(std::slice::from_ref(&record))?;
         // 150 updates of every display in 15 seconds.
         assert!(text.contains("| 60000 | 10.0 | 3.0 |"), "{text}");
-        let missing = crate::record::sample::figures(48_000);
+        let missing = crate::record::sample::figures(Some(48_000), 60_000);
         let reason = faults(&missing).join("; ");
         assert_eq!(
             reason,
             "the bots saw 48000 displays of figures instead of 60000"
         );
+        // Without figures the server reports no number.
+        let mut none = crate::record::sample::figures(None, 0);
+        assert_eq!(none["processes"][0]["figures"]["displays"], 0.0);
+        assert_eq!(faults(&none), Vec::<String>::new());
+        none["processes"][0]["figures"]["displays"] = Value::Null;
+        assert_eq!(faults(&none), Vec::<String>::new());
+        none["expected_displays"] = json!(60_000);
+        assert_eq!(faults(&none).len(), 1);
         record["processes"][0]["content"]["ticks"] = json!(200);
         assert!(faults(&record)[0].starts_with("the content time of 200 of 300 ticks"));
         Ok(())
