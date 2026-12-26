@@ -260,8 +260,8 @@ starts the match and the next round of its game.
 
 `game.test` and `game.build.push` run foreign code through the `GameLab` trait
 of `atoll-ops`. Its implementation (`crates/atoll/src/games`) starts the
-executable again as `atoll game-probe <directory>`, one test at a time. The
-child gets a temporary directory with the component, the job and an exported
+executable again with the arguments `game-probe <directory>`, one test at a
+time. The child gets a temporary directory with the component, the job and an exported
 copy of the map. It gets no environment and no path of the installation, and
 it ends when the host ends. It is an ordinary process of the same user, not an
 operating system sandbox: the boundary against the component is Wasmtime.
