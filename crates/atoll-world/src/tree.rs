@@ -616,7 +616,9 @@ mod tests {
         }
         let archive = anvil_archive(root)?;
         let zip = zip::ZipArchive::new(archive.reopen()?)?;
-        let mut names = zip.file_names().collect::<Vec<_>>();
+        let mut names = zip
+            .file_names()
+            .collect::<zip::result::ZipResult<Vec<_>>>()?;
         names.sort_unstable();
         assert_eq!(names, expected);
         fs::write(root.join("region/r.1.0.pump"), b"unconverted")?;
