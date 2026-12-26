@@ -276,8 +276,12 @@ async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> 
         ["Ready", "Round", "Take cover", "Time", "Last minute"]
     );
 
-    // Releasing one viewer must not end the other viewer's playback.
-    f.game.clear(&f.world, viewer);
+    // A transfer detaches this player without a network leave event. Its
+    // old world must release the socket before the guest's next boundary.
+    assert!(f.world.remove_player(&a, false).await.is_some());
+    assert_eq!(sounds.active(PlayerId(a.gameprofile.id)), 0);
+    assert!(lock(&a.title_owner).is_none());
+    // The following roster diff must not replay the cleanup.
     f.game.clear(&f.world, viewer);
     let ended = collect(&a, &mut first).await?;
     assert_eq!(

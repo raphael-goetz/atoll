@@ -333,7 +333,7 @@ impl Arena {
     ) {
         let presentation = Arc::new(presentation::GamePresentation::new(&self.presentation));
         let players = Arc::new(players::GamePlayers::default());
-        players.install(world, Arc::clone(&presentation.rules));
+        players.install(world, Arc::clone(&presentation));
         (players, presentation)
     }
 

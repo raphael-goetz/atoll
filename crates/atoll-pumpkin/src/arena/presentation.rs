@@ -7,7 +7,7 @@ mod environment;
 mod screen;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, hash_map::Entry},
     sync::{Arc, Mutex, Weak},
 };
 
@@ -19,8 +19,7 @@ use super::lock;
 use crate::{Huds, Sounds, hud, scenes::connected, sounds};
 use audio::{Audio, Clip};
 use dust::Dust;
-pub(super) use environment::MatchRules;
-use environment::{Bolt, Environment};
+use environment::{Bolt, Environment, MatchRules};
 use screen::Screen;
 
 /// Games and scenes use the same release, even if installed after the world.
@@ -57,9 +56,10 @@ impl Services {
     }
 }
 
+#[derive(Default)]
 pub(super) struct GamePresentation {
     services: Services,
-    pub(super) rules: Arc<MatchRules>,
+    pub(super) rules: MatchRules,
     state: Mutex<State>,
 }
 
@@ -90,7 +90,7 @@ impl Viewer {
 }
 
 impl State {
-    fn clear_all(&mut self, world: &Arc<World>, rules: &MatchRules, active: &Active) {
+    fn clear_all(&mut self, world: &World, rules: &MatchRules, active: &Active) {
         for (_, mut viewer) in self.viewers.drain() {
             viewer.clear(active);
         }
@@ -134,8 +134,7 @@ impl GamePresentation {
     pub(super) fn new(services: &Services) -> Self {
         Self {
             services: services.clone(),
-            rules: Arc::default(),
-            state: Mutex::default(),
+            ..Default::default()
         }
     }
 
@@ -257,6 +256,18 @@ impl GamePresentation {
             viewer.bolt.tick(&player, now);
             true
         });
+    }
+
+    /// A world switch keeps its socket. Release claims before a new world
+    /// can write to the same client, even between two game ticks.
+    pub(super) fn departed(&self, player: &Arc<Player>) {
+        let mut state = lock(&self.state);
+        let id = player.gameprofile.id;
+        if let Entry::Occupied(entry) = state.viewers.entry(id)
+            && entry.get().connection.ptr_eq(&Arc::downgrade(player))
+        {
+            entry.remove().clear(&self.services.active());
+        }
     }
 
     pub(super) fn clear(&self, world: &Arc<World>, player: Option<Uuid>) {

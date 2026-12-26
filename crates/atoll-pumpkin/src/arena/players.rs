@@ -23,7 +23,7 @@ use pumpkin_util::{
 use uuid::Uuid;
 
 use self::{condition::Condition, items::Inventory, view::View};
-use super::{lock, presentation::MatchRules};
+use super::{lock, presentation::GamePresentation};
 
 /// An identity alone cannot distinguish a reconnect between two game ticks.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -185,12 +185,14 @@ pub(crate) struct GamePlayers {
     // A hit, use or tracker callback must never wait for an engine operation.
     retired: Mutex<bool>,
     state: Mutex<State>,
-    rules: OnceLock<Arc<MatchRules>>,
+    presentation: OnceLock<Arc<GamePresentation>>,
 }
 
 impl GamePlayers {
-    pub(crate) fn install(self: &Arc<Self>, world: &World, rules: Arc<MatchRules>) {
-        if self.rules.set(rules).is_err() || world.player_policy.set(self.clone()).is_err() {
+    pub(super) fn install(self: &Arc<Self>, world: &World, presentation: Arc<GamePresentation>) {
+        if self.presentation.set(presentation).is_err()
+            || world.player_policy.set(self.clone()).is_err()
+        {
             tracing::error!("A match world already has a player policy");
         }
     }
@@ -380,19 +382,27 @@ impl GamePlayers {
 
 impl PlayerPolicy for GamePlayers {
     fn hunger(&self) -> bool {
-        self.rules.get().is_none_or(|r| r.hunger.load(Relaxed))
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.hunger.load(Relaxed))
     }
 
     fn may_place(&self) -> bool {
-        self.rules.get().is_none_or(|r| r.placing.load(Relaxed))
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.placing.load(Relaxed))
     }
 
     fn may_break(&self) -> bool {
-        self.rules.get().is_none_or(|r| r.breaking.load(Relaxed))
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.breaking.load(Relaxed))
     }
 
     fn allow_drops(&self) -> bool {
-        self.rules.get().is_none_or(|r| r.drops.load(Relaxed))
+        self.presentation
+            .get()
+            .is_none_or(|p| p.rules.drops.load(Relaxed))
     }
 
     fn allow_damage(&self, victim: &Player, attacker: Option<&Player>) -> bool {
@@ -466,6 +476,9 @@ impl PlayerPolicy for GamePlayers {
     }
 
     fn departed(&self, world: &World, player: &Arc<Player>) {
+        if let Some(presentation) = self.presentation.get() {
+            presentation.departed(player);
+        }
         let _guard = lock(&self.retired);
         let (actor, _) = self.state().take(Session::of(player));
         if let Some(actor) = actor {
