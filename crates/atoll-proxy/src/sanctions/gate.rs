@@ -194,6 +194,9 @@ impl Identity {
             loop {
                 let mut context = current.borrow_and_update().clone();
                 let epoch = context.epoch;
+                // Without a server yet, a rule about some server or group is
+                // not a reason. The destination's own check decides on that.
+                let placed = context.server.is_some();
                 context.check = Check::Live;
                 let local = cache.clone();
                 let (decision, issued) = spawn_blocking(move || {
@@ -215,7 +218,14 @@ impl Identity {
                 .map_err(|_| ProxyError::Cache)??;
                 // A transfer can complete while the durable claim is pending.
                 // Never let an old epoch's kick evict the replacement.
-                if current.borrow().epoch == epoch && !decision.policy.allowed {
+                let ended = if placed {
+                    !decision.policy.allowed
+                } else {
+                    decision.policy.effects.iter().any(|effect| {
+                        effect.blocks && !matches!(effect.kind, SanctionKind::Confine { .. })
+                    })
+                };
+                if current.borrow().epoch == epoch && ended {
                     return Ok((reason(&decision), issued));
                 }
                 for effect in decision.policy.effects {

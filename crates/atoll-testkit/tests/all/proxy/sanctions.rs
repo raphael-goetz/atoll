@@ -696,6 +696,70 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
     .await
 }
 
+/// The player gets the first world only after the resource pack. The ban does
+/// not wait for that, and a ban for another group changes nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_ban_ends_a_player_who_is_still_loading() -> Result {
+    use atoll_pack::{host::PackHost, offer::Action};
+    use atoll_wire::packs::Status as Reply;
+
+    forwarded(async |server, key| {
+        let dir = tempfile::tempdir()?;
+        let (control, [config]) = Control::start::<1>(dir.path()).await?;
+        let store = Store::open(dir.path().join("packs"))?;
+        let mut lobby = route("lobby", server);
+        lobby.release = Some(super::packs::publish_base(&store, true)?.to_string());
+        let mut packs = PackConfig::new(PackHost::new(store), "test", Default::default());
+        let offers = Arc::new(AtomicU64::new(0));
+        let observed = offers.clone();
+        packs.observe = Some(Arc::new(move |event| {
+            if matches!(event.change, Change::Action(Action::Push(_))) {
+                observed.fetch_add(1, SeqCst);
+            }
+        }));
+        let edge = Gateway::start_with_packs(config, &key, vec![lobby], Some(packs)).await?;
+        let options = |delay| BotOptions {
+            pack_responses: vec![vec![Reply::Accepted, Reply::Loaded]],
+            pack_delay: delay,
+            ..BotOptions::named("Loading")
+        };
+        let bot = Bot::connect(edge.addr, options(Duration::ZERO)).await?;
+        let (player, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        let id = bot.uuid();
+        bot.disconnect().await?;
+        timeout(WAIT, async {
+            while edge.switches.identity(id).is_some() {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let mut elsewhere = decision(player, 0, SanctionKind::Ban, "Group unavailable");
+        elsewhere.scope = SanctionScope::Group(GroupId::generate());
+        control.issue(elsewhere).await?;
+        edge.synced(1).await?;
+        let mut login = tokio::spawn(Bot::connect(edge.addr, options(Duration::from_secs(60))));
+        timeout(WAIT, async {
+            while offers.load(SeqCst) < 2 {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        let early = timeout(Duration::from_millis(500), &mut login).await;
+        assert!(early.is_err(), "the other group's ban ended the login");
+        control
+            .issue(decision(player, 1, SanctionKind::Ban, "Access suspended"))
+            .await?;
+        match timeout(WAIT, login).await?? {
+            Err(BotError::Disconnected(reason)) => assert_eq!(reason, "Access suspended"),
+            Err(error) => return Err(error.into()),
+            Ok(_) => return Err("the banned player joined".into()),
+        }
+        edge.stop().await;
+        control.stop().await
+    })
+    .await
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_banned_player_who_stalled_never_reads_a_general_reason() -> Result {
     use tokio::{io::copy_bidirectional, net::TcpSocket};

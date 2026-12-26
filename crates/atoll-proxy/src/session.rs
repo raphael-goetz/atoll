@@ -84,6 +84,13 @@ struct Play<'a> {
     started: Instant,
 }
 
+/// The part of a session that runs beside the watch on its player.
+#[derive(Clone, Copy)]
+enum Work {
+    Join,
+    Play,
+}
+
 /// Where a session stands. The log names it when the proxy ends a connection.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum Step {
@@ -203,16 +210,7 @@ impl<'a> Session<'a> {
     pub(super) async fn begin(&mut self, deadline: Instant) -> Result<(), ProxyError> {
         let arrived = self.play.arrived.subscribe();
         let entered = {
-            let entering = async {
-                match self.play.enter(&mut self.registration, &self.host).await {
-                    Err(ProxyError::Backend) => self.recover(true).await,
-                    Ok(()) => {
-                        self.confirm();
-                        Ok(())
-                    }
-                    Err(error) => Err(error),
-                }
-            };
+            let entering = self.monitored(Work::Join);
             tokio::pin!(entering);
             match timeout_at(deadline, &mut entering).await {
                 Ok(result) => result,
@@ -227,7 +225,7 @@ impl<'a> Session<'a> {
     }
 
     pub(super) async fn run(mut self) -> Result<(), ProxyError> {
-        let result = self.monitored().await;
+        let result = self.monitored(Work::Play).await;
         if let Err(error) = &result
             && !self.migrating
         {
@@ -263,11 +261,35 @@ impl<'a> Session<'a> {
         result
     }
 
-    async fn monitored(&mut self) -> Result<(), ProxyError> {
+    async fn join(&mut self) -> Result<(), ProxyError> {
+        match self.play.enter(&mut self.registration, &self.host).await {
+            Err(ProxyError::Backend) => self.recover(true).await,
+            Ok(()) => {
+                self.confirm();
+                Ok(())
+            }
+            Err(error) => Err(error),
+        }
+    }
+
+    async fn work(&mut self, work: Work) -> Result<(), ProxyError> {
+        match work {
+            Work::Join => self.join().await,
+            Work::Play => self.process().await,
+        }
+    }
+
+    /// A ban or a lost ownership ends the session at once, also while the
+    /// player is still loading.
+    async fn monitored(&mut self, work: Work) -> Result<(), ProxyError> {
         let Some(identity) = &self.registration.identity else {
-            return self.process().await;
+            return self.work(work).await;
         };
         let (sender, receiver) = mpsc::channel(32);
+        // A warning is claimed once. Keep those that found no time to be shown.
+        while let Some(warning) = self.play.warnings.as_mut().and_then(|w| w.try_recv().ok()) {
+            let _ = sender.try_send(warning);
+        }
         self.play.warnings = Some(receiver);
         let monitor = identity.monitor(sender);
         let mut stale = self.registration.stale.clone();
@@ -275,7 +297,7 @@ impl<'a> Session<'a> {
             biased;
             result = monitor => result?,
             _=stale.wait_for(|fenced|*fenced)=>("Session ownership changed".into(),None),
-            result = self.process() => return result,
+            result = self.work(work) => return result,
         };
         if let Some(waiting) = &mut self.play.waiting {
             waiting.denied();
