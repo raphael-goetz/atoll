@@ -3132,6 +3132,40 @@ async fn furniture_survives_a_hard_stop_of_its_server() -> Result<()> {
     .await
     .context("removing the stool")?;
     ensure!(!seen.iter().any(|event| stools(event, 2)), "two items");
+
+    // Staff see the next piece and take it away without a click.
+    aim(&mut builder, [x + 2, y - 1, z]).await?;
+    builder.use_item_on([x + 2, y - 1, z], 1).await?;
+    piece(&mut builder).await.context("placing it again")?;
+    let mut input = world.group();
+    input["instance_id"] = restarted["id"].clone();
+    input["generation"] = restarted["generation"].clone();
+    let listed = async |count: usize| -> Result<Vec<Value>> {
+        timeout(WAIT, async {
+            loop {
+                let page = staff.read::<Value>("furniture.list", &input).await?.output;
+                let pieces = page["pieces"].as_array().context("pieces")?;
+                if pieces.len() == count {
+                    return Ok(pieces.clone());
+                }
+                sleep(Duration::from_millis(200)).await;
+            }
+        })
+        .await
+        .context("waiting for the list of furniture")?
+    };
+    let pieces = listed(1).await?;
+    ensure!(pieces[0]["cell"] == json!(cell), "{pieces:?}");
+    ensure!(pieces[0]["owner"] == json!(builder.uuid()), "{pieces:?}");
+    ensure!(pieces[0]["known"] == true && pieces[0]["kind"] == ids[4]);
+    let mut remove = input.clone();
+    remove["target"] = json!({"kind": ids[4]});
+    change(&staff, "furniture.remove", remove).await?;
+    builder
+        .wait_for(|event| stools(event, 1), WAIT)
+        .await
+        .context("the item of the removed piece")?;
+    listed(0).await?;
     builder.disconnect().await?;
     network.shutdown().await
 }
