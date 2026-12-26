@@ -833,28 +833,34 @@ mod tests {
     }
 
     #[cfg(feature = "arena")]
-    async fn arena_game(
-        root: &Path,
-        mode: &str,
-    ) -> Result<(RunningEngine, Arc<MatchGames>, MatchId)> {
-        use atoll_game_host::{Capability, GameManifest, testing};
-
+    async fn fixture() -> Result<std::path::PathBuf> {
         let binary = std::env::current_exe()?;
         let target = binary
             .ancestors()
             .find(|dir| dir.join(".rustc_info.json").exists())
             .context("target directory")?
             .join("tmp");
-        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
-            .await?
-            .map_err(anyhow::Error::msg)?;
+        let guests =
+            tokio::task::spawn_blocking(move || atoll_game_host::testing::fixtures(&target))
+                .await?
+                .map_err(anyhow::Error::msg)?;
+        Ok(guests.first)
+    }
+
+    #[cfg(feature = "arena")]
+    async fn arena_game(
+        root: &Path,
+        mode: &str,
+    ) -> Result<(RunningEngine, Arc<MatchGames>, MatchId)> {
+        use atoll_game_host::{Capability, GameManifest};
+
         let games = MatchGames::new(HostPolicy::default())?;
         let manifest = GameManifest::new("fixture", "1")
             .with_capability(Capability::Blocks)
             .with_setting("mode", mode);
         games
             .host()
-            .activate(manifest, &std::fs::read(guests.first)?)?;
+            .activate(manifest, &std::fs::read(fixture().await?)?)?;
         games.results().set_dir(
             root.join("results"),
             (atoll_types::InstanceId::generate(), 1),
@@ -976,6 +982,60 @@ mod tests {
         driver.abort();
         engine.shutdown().await?;
         Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    /// The limit counts for the whole server. A new match hears of it before anyone
+    /// is seated.
+    #[cfg(feature = "arena")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_new_match_gets_no_game_while_128_results_wait() -> Result<()> {
+        use atoll_game_host::{MAX_PENDING_ROUNDS, RoundOutcome};
+
+        let root = tempfile::tempdir()?;
+        let (engine, games, id) = arena_game(root.path(), "lifecycle").await?;
+        let next = engine.create_match(match_template(None, 1)).await?.id;
+        let build = games
+            .with(id, |game| game.build().digest())
+            .context("no game")?
+            .parse()?;
+        let assign = || {
+            command(ArenaAction::Game {
+                match_id: next.0,
+                build,
+            })
+        };
+        for _ in 0..MAX_PENDING_ROUNDS {
+            assert!(games.start_round(id));
+            games.end_round(id, RoundOutcome::Finished);
+        }
+        assert_eq!(games.pending_results(), MAX_PENDING_ROUNDS);
+        assert!(!games.start_round(id));
+        assert!(
+            apply_match(&engine, assign(), None, Some(&games))
+                .await
+                .is_err()
+        );
+        assert_eq!(games.status(next), None);
+        games.flush_results().await?;
+        apply_match(&engine, assign(), None, Some(&games)).await?;
+        let start = command(ArenaAction::Start { match_id: next.0 });
+        apply_match(&engine, start, None, Some(&games)).await?;
+        assert_eq!(games.with(next, |game| game.round_active()), Some(true));
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "arena")]
+    async fn healthy_match(engine: &RunningEngine, games: &MatchGames) -> Result<MatchId> {
+        let id = engine.create_match(match_template(None, 1)).await?.id;
+        games.host().activate(
+            atoll_game_host::GameManifest::new("healthy", "1"),
+            &std::fs::read(fixture().await?)?,
+        )?;
+        games.attach(id, 2, "healthy")?;
+        Ok(id)
     }
 
     #[cfg(feature = "arena")]

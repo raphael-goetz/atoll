@@ -544,6 +544,13 @@ impl MatchGames {
             game.assign(build);
             return Ok(());
         }
+        // Refuse here, before anyone has a seat, and not at the start of the round.
+        let waiting = self.pending_results();
+        if waiting >= MAX_PENDING_ROUNDS {
+            return Err(MatchError::Rejected(format!(
+                "{waiting} results wait for the disk"
+            )));
+        }
         let instance = self.host.create_match_on(id.0, seed, build)?;
         self.replace(&mut matches, id, instance);
         Ok(())
