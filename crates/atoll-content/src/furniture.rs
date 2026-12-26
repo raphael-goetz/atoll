@@ -192,7 +192,9 @@ mod tests {
     #[test]
     fn height_counts_and_an_oversized_piece_stops_early() {
         let tall = piece(json!([{"min": [-0.4, 0, -0.4], "max": [0.4, 2.2, 0.4]}]));
-        assert_eq!(tall.most_cells(), 3);
+        assert_eq!(tall.cells(0.).len(), 3);
+        // At a slant its corners reach the four cells around it.
+        assert_eq!(tall.most_cells(), 15);
         assert!(piece(json!([])).cells(0.).is_empty());
         let huge = piece(json!([{"min": [-900, 0, -900], "max": [900, 900, 900]}]));
         assert_eq!(huge.most_cells(), MAX_FURNITURE_CELLS + 1);
