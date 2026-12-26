@@ -149,8 +149,10 @@ fn a_game_that_can_be_won_passes_on_a_server_with_its_timeline() {
 
 #[test]
 fn a_game_that_cannot_be_won_starts_and_is_not_playable() {
-    // The hill needs more points than the time limit allows.
-    let found = probe(&guests().capture, &capture(&[("target", "1000")]));
+    // Nobody reaches the hill before the time limit. With one point the leader
+    // would win then, whatever the target is.
+    let far = capture(&[("zone", "900 64 900 902 70 902")]);
+    let found = probe(&guests().capture, &far);
     assert_eq!(found["startup"]["passed"], true, "{found}");
     assert_eq!(found["playability"]["passed"], false, "{found}");
 }
@@ -235,7 +237,7 @@ fn a_project_plays_its_suite_locally_and_a_broken_objective_fails_it() {
     let guests = guests();
     let root = tempfile::tempdir().unwrap();
     for (name, component, breaks) in [
-        ("capture", &guests.capture, "target"),
+        ("capture", &guests.capture, "zone"),
         ("ring", &guests.ring, "ring"),
         ("parkour", &guests.parkour, "finish"),
     ] {
@@ -250,13 +252,12 @@ fn a_project_plays_its_suite_locally_and_a_broken_objective_fails_it() {
         let found: Value = serde_json::from_slice(&checked.stdout).unwrap();
         assert_eq!(found["playability"]["passed"], true, "{name}: {found}");
 
-        // An objective out of reach: more points than time, or an area
-        // where nobody can lose or arrive.
+        // An objective out of reach: an area where nobody can lose, or one
+        // that nobody reaches in time.
         let path = dir.join("game.json");
         let mut project: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         project["settings"][breaks] = json!(match breaks {
-            "target" => "100000",
-            "ring" => "-200 0 -200 200 200 200",
+            "ring" => "-200 64 -200 200 200 200",
             _ => "900 64 900 902 70 902",
         });
         if breaks == "finish" {
