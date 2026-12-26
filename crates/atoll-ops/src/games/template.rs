@@ -1,8 +1,13 @@
-//! The three game templates: the values a creator may choose, the world and
+//! The game templates: the values a creator may choose, the world and
 //! content made from them, and the settings a component is started with.
 //! Everything here is pure, so equal input gives equal output on every surface.
 
-use std::collections::{BTreeMap, BTreeSet};
+mod ghost;
+
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+};
 
 use atoll_kraken::builtin::{Game, Kit, KitSlot, Setting, SettingInput};
 use atoll_types::{ApiError, ErrorCode};
@@ -38,6 +43,9 @@ pub enum Template {
     Ring,
     /// Players run a course with checkpoints against the clock.
     Parkour,
+    /// Escape a haunted manor before the ghosts catch everyone.
+    #[serde(rename = "ghost-house")]
+    GhostHouse,
 }
 
 /// One stack of a kit.
@@ -104,6 +112,12 @@ pub enum NumberGroup {
     Phase,
     /// A value of the objective.
     Objective,
+    /// Phase lengths, cooldowns and effect durations.
+    Duration,
+    /// Roster, equipment and objective counts.
+    Count,
+    /// Health, ranges and ability strengths.
+    Strength,
 }
 
 /// One number a template declares.
@@ -224,7 +238,7 @@ fn position(at: [f64; 3]) -> Position {
 
 impl Template {
     /// Every template, in the order of the gallery.
-    pub const ALL: [Self; 3] = [Self::Capture, Self::Ring, Self::Parkour];
+    pub const ALL: [Self; 4] = [Self::Capture, Self::Ring, Self::Parkour, Self::GhostHouse];
 
     /// Name on every surface.
     pub fn name(self) -> &'static str {
@@ -232,6 +246,7 @@ impl Template {
             Self::Capture => "capture",
             Self::Ring => "ring",
             Self::Parkour => "parkour",
+            Self::GhostHouse => "ghost-house",
         }
     }
 
@@ -243,6 +258,7 @@ impl Template {
     fn numbers(self) -> Vec<Number> {
         use NumberGroup::{Objective, Phase};
         match self {
+            Self::GhostHouse => ghost::numbers(),
             Self::Capture => vec![
                 number("time_limit", Phase, "Round length", (200, 72_000, 2_400)),
                 number("target", Objective, "Points to win", (1, 100, 3)),
@@ -278,12 +294,16 @@ impl Template {
 
     /// Whether two teams play.
     pub fn has_teams(self) -> bool {
-        self != Self::Parkour
+        matches!(self, Self::Capture | Self::Ring)
     }
 
     /// The template and its form.
     pub fn info(self) -> TemplateInfo {
         let (title, summary) = match self {
+            Self::GhostHouse => (
+                "Ghost House",
+                "Find your key and open the locks before the ghosts catch you. When the lights come on, run for the exits or fight back.",
+            ),
             Self::Capture => (
                 "Capture",
                 "Two teams fight for a hill. Standing on it scores points, and the first team to reach the target wins.",
@@ -308,6 +328,10 @@ impl Template {
             values.teams = TEAMS.map(|team| (team.to_owned(), 4)).into();
         }
         match self {
+            Self::GhostHouse => {
+                values.players = Some(16);
+                values.rewards.clear();
+            }
             Self::Capture => {
                 values.kits = [
                     (
@@ -369,6 +393,28 @@ impl Template {
     /// Host capabilities of the shipped component.
     pub fn capabilities(self) -> BTreeSet<String> {
         let names: &[&str] = match self {
+            Self::GhostHouse => &[
+                "messages",
+                "teleport",
+                "blocks",
+                "timers",
+                "scores",
+                "kits",
+                "stats",
+                "results",
+                "positions",
+                "sounds",
+                "screen",
+                "particles",
+                "condition",
+                "visibility",
+                "combat",
+                "events",
+                "watching",
+                "world-view",
+                "items",
+                "rules",
+            ],
             Self::Capture => &[
                 "messages",
                 "teleport",
@@ -397,6 +443,7 @@ impl Template {
             Self::Capture => (&["blue", "red"], &["hill"]),
             Self::Ring => (&["blue", "red", "spectate"], &["ring"]),
             Self::Parkour => (&["spawn"], &["start", "finish"]),
+            Self::GhostHouse => (&[], &[]),
         }
     }
 
@@ -412,6 +459,8 @@ impl Template {
                     "/values/players",
                     "set the seats of each team instead",
                 ));
+            } else if self == Self::GhostHouse && !(2..=16).contains(&players) {
+                issues.push(Issue::new("/values/players", "allow 2 to 16 players"));
             } else if !(1..=16).contains(&players) {
                 issues.push(Issue::new("/values/players", "allow 1 to 16 players"));
             }
@@ -483,7 +532,11 @@ impl Template {
             }
             values.markers.insert(name.clone(), marker.clone());
         }
-        check_markers(self, &values, &mut issues);
+        if self == Self::GhostHouse {
+            ghost::check(&values, &mut issues);
+        } else {
+            check_markers(self, &values, &mut issues);
+        }
         if issues.is_empty() {
             Ok(values)
         } else {
@@ -494,6 +547,13 @@ impl Template {
     /// Phase graph of the Kraken game definition.
     pub(super) fn phases(self) -> (&'static str, BTreeMap<String, Vec<String>>) {
         let graph: &[(&str, &[&str])] = match self {
+            Self::GhostHouse => &[
+                ("waiting", &["hiding"]),
+                ("hiding", &["hunt", "end"]),
+                ("hunt", &["escape", "end"]),
+                ("escape", &["end"]),
+                ("end", &[]),
+            ],
             Self::Capture => &[
                 ("waiting", &["playing"]),
                 ("playing", &["finished"]),
@@ -547,8 +607,22 @@ impl Template {
         (schema, chosen)
     }
 
-    /// The template's world: floors under every marker and nothing else.
-    pub(super) fn world(self, values: &Values) -> Platform {
+    /// Some kits follow equipment choices and must stay in the slots the game reads.
+    pub(super) fn kits(self, values: &Values) -> Cow<'_, BTreeMap<String, Vec<KitItem>>> {
+        match self {
+            Self::GhostHouse => Cow::Owned(ghost::kits(values)),
+            _ => Cow::Borrowed(&values.kits),
+        }
+    }
+
+    /// The template's world, including the named places saved in the map.
+    pub(super) fn world(self, values: &Values, seed: u64) -> Platform {
+        let goal = match self {
+            Self::GhostHouse => return atoll_world::manor::generate(seed),
+            Self::Capture => "hill",
+            Self::Ring => "ring",
+            Self::Parkour => "finish",
+        };
         let mut metadata = MapMetadata::default();
         let mut blocks = Vec::new();
         for (team, &seats) in &values.teams {
@@ -608,11 +682,6 @@ impl Template {
                 }
             }
         }
-        let goal = match self {
-            Self::Capture => "hill",
-            Self::Ring => "ring",
-            Self::Parkour => "finish",
-        };
         if let Some(marker) = values.markers.get(goal) {
             metadata.objectives.insert(
                 goal.into(),
@@ -633,6 +702,7 @@ impl Template {
             });
         };
         match self {
+            Self::GhostHouse => {}
             Self::Capture => {
                 let y = low[1];
                 let (min, max) = ([low[0] - 4, y, low[2] - 4], [high[0] + 7, y, high[2] + 4]);
@@ -785,6 +855,7 @@ impl Template {
             }
         }
         match self {
+            Self::GhostHouse => ghost::settings(&mut settings, game, kits, map)?,
             Self::Capture => {
                 settings.insert("zone".into(), block_box(region("hill")?));
             }
@@ -816,8 +887,12 @@ impl Template {
         Ok(settings)
     }
 
-    /// The suite for a game with these guest settings.
+    /// The suite for a game with these guest settings and the default seed.
     pub fn scenario(self, settings: &BTreeMap<String, String>) -> Scenario {
+        self.scenario_for(settings, 1)
+    }
+
+    pub(super) fn scenario_for(self, settings: &BTreeMap<String, String>, seed: u64) -> Scenario {
         let number = |name: &str, default: u32| {
             settings
                 .get(name)
@@ -834,6 +909,7 @@ impl Template {
             act,
         };
         match self {
+            Self::GhostHouse => ghost::scenario(settings, seed),
             Self::Capture => Scenario {
                 players: 2,
                 steps: vec![
@@ -1109,6 +1185,7 @@ fn check_markers(template: Template, values: &Values, issues: &mut Vec<Issue>) {
         .map(|(team, seats)| (team, at(team, *seats)))
         .collect();
     match template {
+        Template::GhostHouse => return,
         Template::Capture => {
             let hill = zone("hill");
             let floor = values.markers.values().map(|m| area(m).0[1]).min();

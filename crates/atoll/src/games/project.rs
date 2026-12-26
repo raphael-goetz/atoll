@@ -20,6 +20,30 @@ use crate::{invalid, remote};
 /// The part of a project that Atoll reads.
 const GAME: &str = "game.json";
 
+macro_rules! ghost_sources {
+    ($($file:literal),+ $(,)?) => {
+        &[$((concat!("src/", $file), include_str!(concat!("../../../atoll-game-sdk/examples/ghost-house/", $file)))),+]
+    };
+}
+
+/// Keep the same module tree in a project so the native rule tests run too.
+const GHOST_SOURCES: &[(&str, &str)] = ghost_sources![
+    "abilities.rs",
+    "abilities/cast.rs",
+    "abilities/tests.rs",
+    "assets.rs",
+    "combat.rs",
+    "gear.rs",
+    "haunting.rs",
+    "haunting/fixtures.rs",
+    "haunting/tests.rs",
+    "manor.rs",
+    "objectives.rs",
+    "rules.rs",
+    "screen.rs",
+    "tests.rs",
+];
+
 /// Sources that every project gets. The SDK is `MIT OR Apache-2.0`.
 const SDK: [(&str, &str); 11] = [
     (
@@ -261,6 +285,14 @@ fn create(dir: &Path, template: Template) -> Result<Value, ApiError> {
         Template::Capture => include_str!("../../../atoll-game-sdk/examples/capture.rs"),
         Template::Ring => include_str!("../../../atoll-game-sdk/examples/ring.rs"),
         Template::Parkour => include_str!("../../../atoll-game-sdk/examples/parkour.rs"),
+        Template::GhostHouse => {
+            include_str!("../../../atoll-game-sdk/examples/ghost-house/main.rs")
+        }
+    };
+    let modules = if template == Template::GhostHouse {
+        GHOST_SOURCES
+    } else {
+        &[]
     };
     let sdk = format!(
         "[package]\nname = \"atoll-game-sdk\"\nversion = \"{}\"\nedition = \"2024\"\nlicense = \"MIT OR Apache-2.0\"\npublish = false\n\n[dependencies]\n{BINDGEN}\n",
@@ -281,7 +313,8 @@ fn create(dir: &Path, template: Template) -> Result<Value, ApiError> {
         ("sdk/Cargo.toml", sdk),
     ]
     .into_iter()
-    .chain(SDK.map(|(path, text)| (path, text.to_owned())));
+    .chain(SDK.map(|(path, text)| (path, text.to_owned())))
+    .chain(modules.iter().map(|&(path, text)| (path, text.to_owned())));
     let mut files = Vec::new();
     for (path, text) in written {
         let to = dir.join(path);
@@ -451,6 +484,11 @@ mod tests {
             );
             for (path, text) in SDK {
                 assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text);
+            }
+            if template == Template::GhostHouse {
+                for &(path, text) in GHOST_SOURCES {
+                    assert_eq!(fs::read_to_string(dir.join(path)).unwrap(), text);
+                }
             }
             let manifest: toml::Table =
                 toml::from_str(&fs::read_to_string(dir.join("Cargo.toml")).unwrap()).unwrap();

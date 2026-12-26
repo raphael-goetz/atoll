@@ -85,7 +85,7 @@ struct ScaffoldInput {
     /// Chosen values. The template's own are used for all others.
     #[serde(default)]
     values: Values,
-    /// Seed of the test matches.
+    /// Seed of the test matches and any generated terrain.
     #[serde(default = "first_seed")]
     seed: u64,
 }
@@ -179,7 +179,7 @@ fn stage(ctx: &Context, input: &ScaffoldInput, known: Option<&Record>) -> Result
             (BlobId::digest(&bytes), Some(bytes), None)
         }
     };
-    let platform = input.template.world(&values);
+    let platform = input.template.world(&values, input.seed);
     let maps = MapStore::new(Store::open(scratch.path())?);
     let world = maps.portable(&maps.stage_platform(&platform)?)?;
     let generated = generate(&Source {
@@ -216,7 +216,7 @@ pub fn starter(store: &Store, template: Template) -> Result<BuildManifest, ApiEr
     let values = template
         .resolve(&Values::default())
         .map_err(|issues| refuse(&issues))?;
-    let platform = template.world(&values);
+    let platform = template.world(&values, first_seed());
     let world = MapStore::new(store.clone()).stage_platform(&platform)?;
     let generated = generate(&Source {
         template,
@@ -876,7 +876,7 @@ impl Push {
                 scenario: input
                     .scenario
                     .clone()
-                    .unwrap_or_else(|| known.template.scenario(&manifest.settings)),
+                    .unwrap_or_else(|| known.template.scenario_for(&manifest.settings, known.seed)),
             },
         })
     }

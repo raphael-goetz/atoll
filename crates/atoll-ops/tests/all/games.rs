@@ -383,7 +383,7 @@ fn id_of(written: &Value, key: &str) -> Value {
 #[tokio::test]
 async fn every_template_makes_a_definition_without_problems() {
     let f = Fixture::new().await;
-    for template in ["capture", "ring", "parkour"] {
+    for template in Template::ALL.map(Template::name) {
         let input = json!({"template": template, "key": template, "name": "A game"});
         // The plan names the entries before anything is written.
         let plan = f.call("game.scaffold", Mode::DryRun, &input).await.unwrap();
@@ -406,7 +406,7 @@ async fn every_template_makes_a_definition_without_problems() {
     }
     // The bots play what the manifest shows.
     let trials = f.lab.trials.lock().unwrap();
-    assert_eq!(trials.len(), 3);
+    assert_eq!(trials.len(), Template::ALL.len());
     assert_eq!(trials[0].manifest.settings["target"], "3");
     assert_eq!(trials[0].manifest.settings["zone"], "9 64 -2 14 71 4");
     assert_eq!(
@@ -414,6 +414,90 @@ async fn every_template_makes_a_definition_without_problems() {
         "e1=minecraft:iron_sword*1@0, e2=minecraft:bread*4@8"
     );
     assert_eq!(trials[2].manifest.settings["fall_y"], "61");
+    let house = &trials[3];
+    let settings = &house.manifest.settings;
+    assert_eq!(settings["timing"], "45 10 120 10 15 3 30 20");
+    assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
+    assert_eq!(settings["scoreboard"], "keys locks escapes kills deaths");
+    assert_eq!(settings["keys"], "hidden");
+    assert_eq!(settings["weapon"], "sword");
+    assert_eq!(settings["face"], "true");
+    assert!(settings["kit.ghost"].contains("minecraft:iron_sword*1@0"));
+    assert!(settings["kit.escape"].contains("minecraft:arrow*2@3"));
+    assert!(settings.len() <= 64 && settings.values().all(|v| v.len() <= 1024));
+    for (name, minimum) in [
+        ("ghost", 3),
+        ("haunted", 15),
+        ("lock", 16),
+        ("key", 24),
+        ("exit", 2),
+        ("lamp", 1),
+        ("door", 1),
+        ("candle", 1),
+        ("sound", 1),
+    ] {
+        assert!(
+            settings[name].split(';').count() >= minimum,
+            "missing {name}"
+        );
+    }
+    assert_eq!(
+        json!(house.scenario.expect),
+        json!({"end":"opponents","winner":"haunted","opponent":"ghost"})
+    );
+    assert!(house.scenario.check(settings).is_ok());
+}
+
+#[tokio::test]
+async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
+    let f = Fixture::new().await;
+    let input = |values: Value| json!({"template":"ghost-house", "key":"manor", "name":"Manor", "seed":17, "values":values});
+    let error = f.call("game.scaffold", Mode::DryRun, &input(json!({
+        "players":1, "numbers":{"whisper_min_seconds":70,"whisper_max_seconds":65,"quota":49}
+    }))).await.unwrap_err();
+    let paths = error.details["field_paths"].as_array().unwrap();
+    for path in [
+        "/values/players",
+        "/values/numbers/quota",
+        "/values/numbers/whisper_max_seconds",
+    ] {
+        assert!(paths.contains(&json!(path)), "{error:?}");
+    }
+    let written = f
+        .change(
+            "game.scaffold",
+            input(json!({
+                "players":2,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":1,"hunt_minutes":3}
+            })),
+        )
+        .await;
+    let manifest = &written["manifest"];
+    let settings = &manifest["guest"]["settings"];
+    assert_eq!(settings["keys"], "carried");
+    assert_eq!(settings["weapon"], "scythe");
+    assert_eq!(settings["face"], "false");
+    assert_eq!(settings["timing"], "45 3 120 10 15 3 30 20");
+    assert!(
+        settings["kit.ghost"]
+            .as_str()
+            .unwrap()
+            .contains("minecraft:iron_hoe*1@0")
+    );
+    assert!(
+        !settings["kit.escape"]
+            .as_str()
+            .unwrap()
+            .contains("minecraft:arrow")
+    );
+    assert!(
+        !manifest["scenario"]["steps"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["act"]["slot"] == 0)
+    );
+    let map = f.read("game.get", json!({"key":"manor"})).await;
+    assert_eq!(map["problems"], json!([]));
 }
 
 #[tokio::test]

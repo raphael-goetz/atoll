@@ -184,7 +184,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
 
     let (mut settings_schema, mut settings) = template.settings(values);
     let mut specs = BTreeMap::new();
-    for (team, stacks) in &values.kits {
+    for (team, stacks) in template.kits(values).iter() {
         let mut kit = Kit {
             inventory_slots: stacks.iter().map(|s| s.slot + 1).max().unwrap_or(1).max(9),
             entries: Vec::new(),
@@ -299,7 +299,7 @@ pub(super) fn generate(source: &Source<'_>) -> Result<Generated, ApiError> {
     let scenario = source
         .pushed
         .and_then(|p| p.scenario.clone())
-        .unwrap_or_else(|| template.scenario(&guest.settings));
+        .unwrap_or_else(|| template.scenario_for(&guest.settings, source.seed));
     let mut listed = entries
         .iter()
         .map(|entry| {
@@ -565,7 +565,7 @@ fn derive(
     };
     let scenario = pushed
         .and_then(|pushed| pushed.scenario.clone())
-        .unwrap_or_else(|| record.template.scenario(&guest.settings));
+        .unwrap_or_else(|| record.template.scenario_for(&guest.settings, record.seed));
     if let Err(issues) = scenario.check(&guest.settings) {
         return Ok(Err(issues.into_iter().next().unwrap_or_else(|| {
             Issue::new("/scenario", "repair the scenario")
