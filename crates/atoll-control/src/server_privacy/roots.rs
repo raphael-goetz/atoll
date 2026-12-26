@@ -201,7 +201,7 @@ fn generations(
 }
 
 impl Inventory {
-    pub fn open(
+    pub(super) fn open(
         tx: &impl ReadTransaction,
         data: &Path,
         scope: Option<NetworkId>,
@@ -338,17 +338,17 @@ impl Inventory {
         Ok(())
     }
 
-    pub fn binding(&self, network: NetworkId) -> io::Result<Binding> {
+    pub(super) fn binding(&self, network: NetworkId) -> io::Result<Binding> {
         self.groups
             .get(&network)
             .map_or_else(|| Group::default().binding(), Group::binding)
     }
 
-    pub fn complete(&self) -> bool {
+    pub(super) fn complete(&self) -> bool {
         self.groups.values().all(Group::complete)
     }
 
-    pub fn pins(&self, network: NetworkId) -> Vec<BlobId> {
+    pub(super) fn pins(&self, network: NetworkId) -> Vec<BlobId> {
         self.groups
             .get(&network)
             .into_iter()
@@ -359,7 +359,7 @@ impl Inventory {
     /// The plan and publication bind the exact inventory. From that point,
     /// newly enrolled hosts cannot invalidate an already committed deletion.
     /// Every host that existed at publication must still be accounted for.
-    pub fn covers(&self, job: &Erasure) -> bool {
+    pub(super) fn covers(&self, job: &Erasure) -> bool {
         let Some(group) = self.groups.get(&job.network) else {
             return false;
         };
