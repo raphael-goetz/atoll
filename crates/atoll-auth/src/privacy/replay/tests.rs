@@ -237,6 +237,107 @@ fn failed_owner_rolls_back_one_decision_and_restart_resumes_at_that_decision() {
     assert_eq!(restored.read(|tx| tx.outbox_tail()).unwrap(), tail);
 }
 
+fn ban(
+    source: &Store,
+    who: Target,
+    at: Timestamp,
+) -> (atoll_types::moderation::SanctionId, AccountId) {
+    use atoll_moderation::decisions::{self, Confirmation, NetworkPolicy, RoleLimits};
+    use atoll_types::{
+        CaseId,
+        moderation::{Explanation, SanctionKind, SanctionScope},
+        sanctions::Issue,
+    };
+    let issuer = AccountId::generate();
+    let reviewer = AccountId::generate();
+    let network = who.subject.network;
+    let input = Issue {
+        subject: who.reference,
+        expected_revision: 0,
+        case_id: CaseId::generate(),
+        reason: "Private rationale".into(),
+        address: None,
+        kind: SanctionKind::Ban,
+        scope: SanctionScope::Network,
+        explanation: Explanation::plain("Private explanation"),
+        starts_at: at,
+        expires_at: Some(
+            at.checked_add(std::time::Duration::from_secs(3600))
+                .unwrap(),
+        ),
+    };
+    source
+        .write(|tx| {
+            let policy = NetworkPolicy {
+                staff: [issuer, reviewer]
+                    .map(|id| (id, RoleLimits::network(2, 3600)))
+                    .into(),
+                bindings: Default::default(),
+            };
+            decisions::configure(tx, network, &policy, 0)?;
+            let receipt = decisions::commit(
+                tx,
+                network,
+                Confirmation {
+                    requester: issuer,
+                    reviewer: issuer,
+                    permanent: false,
+                },
+                decisions::Change::Issue(&input),
+                at,
+            )?;
+            Ok((receipt.id, reviewer))
+        })
+        .unwrap()
+}
+
+#[test]
+fn the_legal_hold_survives_replay_and_the_end_of_enforcement() {
+    let root = tempfile::tempdir().unwrap();
+    let source = Store::open(root.path().join("source")).unwrap();
+    let network = NetworkId::generate();
+    let (who, _) = login(&source, network, 1, "Fixture");
+    let at = Timestamp::now();
+    let (id, _) = ban(&source, who, at);
+    let restored = snapshot(&source, &root);
+    let review = at.checked_add(days(30)).unwrap();
+    let independent = source
+        .write(|tx| {
+            let limits = Retention::load(tx, at)?;
+            Ok(limits.protect(
+                tx,
+                "sanctions",
+                &(network, id),
+                Grounds::LegalObligation,
+                review,
+                None,
+            )?)
+        })
+        .unwrap();
+    stage(&source, &restored, who, at);
+    let registry = Registry::default();
+    assert_eq!(registry.replay(&restored).unwrap(), 1);
+    let holds = |now| {
+        restored
+            .read(|tx| {
+                Ok(registry
+                    .report(tx, now)?
+                    .protected
+                    .into_iter()
+                    .filter(|item| item.source == "sanctions")
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+    };
+    assert_eq!(holds(at).len(), 2);
+    let later = at.checked_add(days(2)).unwrap();
+    registry.maintain(&restored, later).unwrap();
+    let surviving = holds(later);
+    assert_eq!(surviving.len(), 1);
+    assert_eq!(surviving[0].id, independent);
+    assert_eq!(surviving[0].review_at, review);
+}
+
 #[test]
 fn decisions_restore_only_matching_evidence_holds_with_their_original_deadlines() {
     let root = tempfile::tempdir().unwrap();

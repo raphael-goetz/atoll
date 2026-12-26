@@ -323,10 +323,12 @@ pub fn erase(
             return Ok(());
         }
         if key.0 == who.network && record.original.subject == who.reference {
+            // A legal hold is independent of the enforcement deadline.
+            let preservation = protection(key)?;
             if let Some(terms) = current(record).filter(|r| mandatory(r, now)) {
                 required = true;
                 result.deferred.push((key, terms.expires_at));
-            } else if protection(key)? != Protection::Held {
+            } else if preservation != Protection::Held {
                 result.removed.push(key);
                 cleanup.removed.insert(key.1);
                 return Ok(());

@@ -28,11 +28,12 @@ pub(super) fn enforcement(key: Key) -> (&'static str, Key) {
 
 fn protection(limits: &Retention, key: Key) -> Result<Protection, ApiError> {
     let case = limits.disposition(NAME, &key)?;
+    let binding = enforcement(key);
+    let restriction = limits.disposition(NAME, &binding)?;
     if case == Disposition::Protected {
         return Ok(Protection::Held);
     }
-    let binding = enforcement(key);
-    Ok(match limits.disposition(NAME, &binding)? {
+    Ok(match restriction {
         Disposition::Ordinary if case == Disposition::Ordinary => Protection::Ordinary,
         Disposition::Ordinary | Disposition::Purge => Protection::Pending,
         Disposition::Protected if limits.grounds(NAME, &binding)? == Some(Grounds::ActiveCase) => {
