@@ -4,7 +4,7 @@ use crate::{
 };
 use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
-use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
 use std::sync::{
     Arc, Mutex,
@@ -190,7 +190,14 @@ impl ServerPlayerData {
     /// cannot be read is an error, and nobody may play and be saved over it.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         let (found, data) = self.storage.load_player_data(uuid)?;
-        Ok(found.then_some(data))
+        if !found {
+            return Ok(None);
+        }
+        check_sections(&data).map_err(|section| {
+            error!("Cannot read a player data file: {section} is damaged");
+            PlayerDataError::Nbt(format!("{section} is damaged"))
+        })?;
+        Ok(Some(data))
     }
 
     /// Extracts and saves data from a player.
@@ -229,6 +236,61 @@ impl ServerPlayerData {
         player.write_nbt(&mut nbt);
         Some((player.gameprofile.id, nbt))
     }
+}
+
+/// Names the first section that is there but does not have the shape that is saved.
+/// Loading skips what it does not understand, and the next save would drop it. An
+/// item of the right shape that this version does not know is not found here.
+fn check_sections(data: &NbtCompound) -> Result<(), &'static str> {
+    let item = |item: &NbtCompound| {
+        item.get_string("id").is_some_and(|id| !id.is_empty())
+            && item.get("count").is_none_or(|_| {
+                item.get_numeric_int("count")
+                    .is_some_and(|count| (1..=99).contains(&count))
+            })
+            && (item.get("components").is_none() || item.get_compound("components").is_some())
+    };
+    let list = |name, slots: fn(i8) -> bool| {
+        data.get(name).is_none_or(|_| {
+            data.get_list(name).is_some_and(|items| {
+                items.iter().all(|tag| {
+                    tag.extract_compound()
+                        .is_some_and(|tag| tag.get_byte("Slot").is_some_and(slots) && item(tag))
+                })
+            })
+        })
+    };
+    if !list(
+        "Inventory",
+        |slot| matches!(slot, 0..=40 | 100..=103 | -106),
+    ) {
+        return Err("Inventory");
+    }
+    if !list("EnderItems", |slot| (0..27).contains(&slot)) {
+        return Err("EnderItems");
+    }
+    let worn = |equipment: &NbtCompound| {
+        ["head", "chest", "legs", "feet", "offhand"]
+            .iter()
+            .all(|slot| {
+                equipment.get(slot).is_none() || equipment.get_compound(slot).is_some_and(item)
+            })
+    };
+    if data.get("equipment").is_some() && !data.get_compound("equipment").is_some_and(worn) {
+        return Err("equipment");
+    }
+    let counted = |stats: &NbtCompound| {
+        stats.child_tags.iter().all(|(key, value)| {
+            matches!(value, NbtTag::Int(_))
+                && key.split_once(':').is_some_and(|(category, stat)| {
+                    category.parse::<i32>().is_ok() && stat.parse::<i32>().is_ok()
+                })
+        })
+    };
+    if data.get("Statistics").is_some() && !data.get_compound("Statistics").is_some_and(counted) {
+        return Err("Statistics");
+    }
+    Ok(())
 }
 
 #[cfg(test)]

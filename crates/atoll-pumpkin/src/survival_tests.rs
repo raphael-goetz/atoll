@@ -166,6 +166,91 @@ async fn nobody_comes_back_before_their_last_save_has_ended() -> Result {
     Ok(())
 }
 
+#[test]
+fn a_player_file_that_ends_early_or_has_a_wrong_shape_is_not_read() -> Result {
+    use pumpkin_core::data::player_server::ServerPlayerData;
+    use pumpkin_nbt::{compound::NbtCompound, nbt_compress::write_gzip_compound_tag, tag::NbtTag};
+
+    let dir = tempfile::tempdir()?;
+    let storage = ServerPlayerData::new(dir.path(), Duration::ZERO, true);
+    let id = uuid::Uuid::new_v4();
+    let file = dir.path().join(format!("{id}.dat"));
+    let item = |count: i32| {
+        let mut item = NbtCompound::new();
+        item.put_byte("Slot", 0);
+        item.put_string("id", "minecraft:diamond".into());
+        item.put_int("count", count);
+        item
+    };
+    let list = |item: NbtCompound| NbtTag::List(vec![NbtTag::Compound(item)]);
+    let save = |field: Option<(&str, NbtTag)>| -> Result {
+        let mut data = NbtCompound::new();
+        if let Some((field, value)) = field {
+            data.put(field, value);
+        }
+        Ok(write_gzip_compound_tag(
+            data,
+            std::fs::File::create(&file)?,
+        )?)
+    };
+    // What is not there is not damaged.
+    save(None)?;
+    assert!(storage.load_data(&id)?.is_some());
+    for field in ["Inventory", "EnderItems"] {
+        for good in [list(item(3)), NbtTag::List(Vec::new())] {
+            save(Some((field, good)))?;
+            assert!(storage.load_data(&id)?.is_some(), "{field}");
+        }
+        let mut no_slot = item(1);
+        no_slot.put("Slot", NbtTag::Int(0));
+        let mut elsewhere = item(1);
+        elsewhere.put_byte("Slot", 90);
+        for bad in [
+            NbtTag::Int(1),
+            NbtTag::List(vec![NbtTag::Int(1)]),
+            list(item(-1)),
+            list(no_slot),
+            list(elsewhere),
+        ] {
+            save(Some((field, bad)))?;
+            assert!(storage.load_data(&id).is_err(), "{field}");
+        }
+    }
+    let mut equipment = NbtCompound::new();
+    equipment.put_compound("head", item(-1));
+    save(Some(("equipment", NbtTag::Compound(equipment))))?;
+    assert!(storage.load_data(&id).is_err());
+    let mut stats = NbtCompound::new();
+    stats.put_int("1:2", 7);
+    save(Some(("Statistics", NbtTag::Compound(stats.clone()))))?;
+    assert!(storage.load_data(&id)?.is_some());
+    stats.put_string("1:3", "many".into());
+    save(Some(("Statistics", NbtTag::Compound(stats))))?;
+    assert!(storage.load_data(&id).is_err());
+
+    // Complete gzip data around a document without its end: the first one holds
+    // nothing at all, the second one a whole score.
+    for early in [
+        &[
+            31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 1, 3, 0, 252, 255, 10, 0, 0, 196, 92, 214, 242, 3,
+            0, 0, 0,
+        ][..],
+        &[
+            31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 1, 15, 0, 240, 255, 10, 0, 0, 3, 0, 5, 83, 99, 111,
+            114, 101, 0, 0, 0, 7, 246, 64, 114, 192, 15, 0, 0, 0,
+        ][..],
+        // The last byte of the score is missing.
+        &[
+            31, 139, 8, 0, 0, 0, 0, 0, 0, 255, 1, 14, 0, 241, 255, 10, 0, 0, 3, 0, 5, 83, 99, 111,
+            114, 101, 0, 0, 0, 94, 43, 70, 199, 14, 0, 0, 0,
+        ][..],
+    ] {
+        std::fs::write(&file, early)?;
+        assert!(storage.load_data(&id).is_err());
+    }
+    Ok(())
+}
+
 /// A save that dies halfway must not leave half a file, which would refuse the
 /// player's next login.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
