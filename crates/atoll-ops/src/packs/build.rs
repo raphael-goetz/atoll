@@ -3,7 +3,10 @@
 use std::{
     cell::RefCell,
     collections::{BTreeMap, BTreeSet, HashSet, VecDeque},
-    sync::{Mutex, MutexGuard, PoisonError, TryLockError},
+    sync::{
+        Mutex, MutexGuard, PoisonError, TryLockError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -493,8 +496,7 @@ fn issue(
 const PERMIT_WAIT: Duration = Duration::from_secs(10);
 
 /// Bound the number of expanded asset sets resident in the embedded host.
-/// Whoever holds the permit only reads, so a caller inside a write
-/// transaction can wait for it.
+/// Never ask for it inside a write transaction, see [Reviewed].
 fn permit() -> Result<MutexGuard<'static, ()>, ApiError> {
     static COMPILER: Mutex<()> = Mutex::new(());
     let end = Instant::now() + PERMIT_WAIT;
@@ -524,15 +526,36 @@ type Files = BTreeMap<String, BlobId>;
 /// The answer for equal inputs stays true, so the writer need not compile.
 static CHECKED: Mutex<VecDeque<(BlobId, Files)>> = Mutex::new(VecDeque::new());
 
+/// The packs that one operation checked before its write transaction. Closed
+/// inside it: a pack that is not among them is not compiled there.
+#[derive(Default)]
+pub(crate) struct Reviewed {
+    packs: Mutex<BTreeMap<BlobId, Files>>,
+    closed: AtomicBool,
+}
+
+impl Reviewed {
+    pub(crate) fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    fn packs(&self) -> MutexGuard<'_, BTreeMap<BlobId, Files>> {
+        self.packs.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
 /// Compile the pack that a changeset would lead to, before anybody reviews
 /// it. A missing file, bone or clip would otherwise show only after the
 /// publication, when servers cannot follow the release. The error names the
 /// entry and the file. The release is bound to the files in the answer, so a
 /// file that somebody replaces later does not change it.
+///
+/// `reviewed` keeps the answer for the caller's own write transaction.
 pub(crate) fn review(
     store: &Store,
     network: NetworkId,
     proposed: &ProposedRelease<'_>,
+    reviewed: Option<&Reviewed>,
 ) -> Result<Files, ApiError> {
     if !proposed
         .content
@@ -572,13 +595,30 @@ pub(crate) fn review(
         library
     ]);
     let key = BlobId::digest(key.to_string().as_bytes());
+    if let Some(reviewed) = reviewed {
+        if let Some(files) = reviewed.packs().get(&key) {
+            return Ok(files.clone());
+        }
+        if reviewed.closed.load(Ordering::Acquire) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "The asset library or the content changed at the same moment. Create a new plan",
+            ));
+        }
+    }
+    let answer = |files: Files| {
+        if let Some(reviewed) = reviewed {
+            reviewed.packs().insert(key, files.clone());
+        }
+        Ok(files)
+    };
     let checked = || CHECKED.lock().unwrap_or_else(PoisonError::into_inner);
     let known = checked()
         .iter()
         .find(|(inputs, _)| *inputs == key)
         .map(|(_, files)| files.clone());
     if let Some(files) = known {
-        return Ok(files);
+        return answer(files);
     }
     let inputs = Inputs {
         snapshot: PackSnapshot {
@@ -604,7 +644,8 @@ pub(crate) fn review(
         checked.pop_front();
     }
     checked.push_back((key, compiled.files.clone()));
-    Ok(compiled.files)
+    drop(checked);
+    answer(compiled.files)
 }
 
 // The first finding becomes the message, with its entry and field. The rest
@@ -914,7 +955,7 @@ mod tests {
             let network = NetworkId::generate();
             let mut principal = Principal::new(
                 AccountId::generate().to_string(),
-                ["content.read", "cms.write"],
+                ["content.read", "cms.write", "content.publish"],
             )
             .authenticated(
                 PrincipalKind::Staff,
@@ -1063,6 +1104,96 @@ mod tests {
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::Conflict, "{error:?}");
         assert!(f.cms.draft(draft.id).unwrap().candidate.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn other_writes_go_on_while_a_review_waits_for_the_compiler() {
+        let f = Fixture::new();
+        let bind = |path: &str| {
+            let bytes = STANDARD.decode(RED).unwrap();
+            crate::assets::bind(&f.store, &f.scope(), path, &bytes);
+        };
+        bind("demo:textures/coin.png");
+        let coin = f.item("coin");
+        let first = f.release(&[DraftEdit::Pin(coin.reference())]);
+        let mut payload = coin.payload.clone();
+        payload["display_name"] = json!([{"text": "Old coin"}]);
+        let changed = f.cms.update(coin.id, 1, 1, payload).unwrap();
+        let gem = f.item("gem");
+        f.release(&[changed, gem].map(|row| DraftEdit::Pin(row.reference())));
+        let author = f.ctx.principal.id.parse().unwrap();
+        let draft = f.cms.create_draft("dev", "Ticket", author).unwrap();
+        let edits = [DraftEdit::Pin(f.item("ticket").reference())];
+        let draft = f
+            .cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+
+        let registry = std::sync::Arc::new(Registry::standard().unwrap());
+        for (n, (operation, input)) in [
+            (
+                "kraken.review.request",
+                json!({"draft_id": draft.id, "expected": draft.edit_version}),
+            ),
+            (
+                "kraken.release.restore",
+                json!({"release_id": first, "entries": [coin.id]}),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut call = crate::Call {
+                mode: Mode::Plan,
+                input,
+                plan_id: None,
+            };
+            let plan = registry
+                .dispatch(&f.ctx, operation, call.clone())
+                .await
+                .unwrap();
+            call.mode = Mode::Apply;
+            call.plan_id = serde_json::from_value(plan["plan_id"].clone()).unwrap();
+            // With another file in the library the pack is compiled again.
+            bind(&format!("demo:textures/unused_{n}.png"));
+            let ctx = f.ctx.fresh();
+            let apply = {
+                let _compiling = permit().unwrap();
+                let (registry, ctx, call) = (registry.clone(), ctx.clone(), call.clone());
+                let apply =
+                    tokio::spawn(async move { registry.dispatch(&ctx, operation, call).await });
+                for _ in 0..50 {
+                    f.store.write(|_| Ok(())).unwrap();
+                    std::thread::sleep(Duration::from_millis(10));
+                }
+                apply
+            };
+            let done = apply.await.unwrap().unwrap();
+            // The change is done, so a repeated request only gets its receipt.
+            let again = registry.dispatch(&ctx, operation, call).await.unwrap();
+            assert_eq!(again, done);
+        }
+    }
+
+    #[test]
+    fn under_the_writer_no_pack_is_compiled() {
+        let f = Fixture::new();
+        let texture = STANDARD.decode(RED).unwrap();
+        crate::assets::bind(&f.store, &f.scope(), "demo:textures/coin.png", &texture);
+        let first = f.release(&[DraftEdit::Pin(f.item("coin").reference())]);
+        let content = f.cms.release(first).unwrap().content;
+        let proposed = ProposedRelease {
+            content: &content,
+            parent: None,
+            restores: None,
+        };
+        let reviewed = Reviewed::default();
+        let review = || review(&f.store, f.network, &proposed, Some(&reviewed));
+        let files = review().unwrap();
+        reviewed.close();
+        assert_eq!(review().unwrap(), files);
+        crate::assets::bind(&f.store, &f.scope(), "demo:textures/gem.png", &texture);
+        assert_eq!(review().unwrap_err().code, ErrorCode::Conflict);
     }
 
     #[test]

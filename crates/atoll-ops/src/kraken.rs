@@ -1,10 +1,14 @@
 //! Registry wiring for Kraken. Authority always comes from the authenticated
 //! context. The domain owns version checks, projection, review and publication.
 
-use std::{collections::BTreeSet, marker::PhantomData, sync::OnceLock};
+use std::{
+    collections::BTreeSet,
+    marker::PhantomData,
+    sync::{Arc, OnceLock},
+};
 
 use atoll_kraken::{
-    Kraken, ProposedRelease,
+    Kraken, ProposedRelease, Verified,
     builtin::{NETWORK_SETTINGS, NetworkSettings},
     distribution::Grant,
     history::{Attribution, Reason},
@@ -80,10 +84,57 @@ pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     if let Ok(changes) = ctx.service::<crate::Changes>() {
         cms = cms.with_operations(changes.0.keys().map(ToString::to_string));
     }
+    let ahead = ctx.service::<Ahead>().ok();
+    if let Some(ahead) = ahead {
+        cms = cms.with_verified(ahead.files.clone());
+    }
+    let packs = ahead.map(|ahead| ahead.packs.clone());
     Ok(cms.with_release_check(move |proposed| {
         check_routes(&store, network, proposed)?;
-        crate::packs::review(&store, network, proposed)
+        crate::packs::review(&store, network, proposed, packs.as_deref())
     }))
+}
+
+/// What an operation found out before it took the only database writer. Every
+/// other write waits for the writer, so nothing may compile a pack or hash the
+/// files of a release while holding it. The preview that runs under the writer
+/// gets the answers from here. A question that is not among them means that
+/// somebody changed something in between, and the operation is refused.
+#[derive(Clone, Default)]
+struct Ahead {
+    packs: Arc<crate::packs::Reviewed>,
+    files: Arc<Verified>,
+    failure: Option<ApiError>,
+}
+
+/// Run the preview of an operation outside the write transaction and keep its
+/// answers for the one inside. Its preview must start with [ready].
+pub(super) fn inspect_ahead<O: Mutation>(
+    op: &O,
+    ctx: &Context,
+    input: &O::Input,
+) -> Result<Context, ApiError> {
+    let mut ahead = Ahead::default();
+    let open = ctx.clone().with_service(ahead.clone());
+    let store = &ctx.service::<WriteServices>()?.store;
+    let result = store.read(|tx| Ok(op.preview(&open, input, tx).map(drop)?));
+    // A repeated request gets its receipt although the change is done and can
+    // not be previewed again. So the error waits for the preview.
+    ahead.failure = result.err().map(ApiError::from);
+    ahead.packs.close();
+    ahead.files.close();
+    Ok(ctx.clone().with_service(ahead))
+}
+
+/// The error of the preview before the write transaction, if it had one.
+pub(super) fn ready(ctx: &Context) -> Result<(), ApiError> {
+    match ctx.service::<Ahead>() {
+        Ok(Ahead {
+            failure: Some(error),
+            ..
+        }) => Err(error.clone()),
+        _ => Ok(()),
+    }
 }
 
 /// Refuse network settings that send players to a group that does not exist.
@@ -272,17 +323,13 @@ where
     }
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         // Also protect the receipt fast path from a subsequently restricted view.
-        let caller = actor(ctx)?;
-        if Self::NAME == REQUEST_REVIEW {
-            // Compile the pack before the writer is taken. The preview inside
-            // it finds the answer and reports what is wrong.
-            let cms = service(ctx)?;
-            let store = &ctx.service::<WriteServices>()?.store;
-            let _ = store.read(|tx| Ok(input.preview(tx, &cms, caller).map(drop)?));
-        }
-        Ok(ctx
-            .clone()
-            .with_service(Decision::<I::Output>(OnceLock::new())))
+        actor(ctx)?;
+        let ctx = if CHECKS_RELEASE.contains(&Self::NAME) {
+            inspect_ahead(self, ctx, input)?
+        } else {
+            ctx.clone()
+        };
+        Ok(ctx.with_service(Decision::<I::Output>(OnceLock::new())))
     }
     fn preview(
         &self,
@@ -290,6 +337,7 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
+        ready(ctx)?;
         let cms = in_use(ctx, service(ctx)?, tx, Self::NAME)?;
         if let Some(candidate) = game_release::<I>(Self::NAME, input, &cms)? {
             crate::games::gate(ctx, tx, &cms, &candidate.manifest)?;
@@ -348,8 +396,18 @@ where
     }
 }
 
-const REQUEST_REVIEW: &str = "kraken.review.request";
 const PUBLISH_DRAFT: &str = "kraken.release.publish";
+
+/// Operations that compile a pack or compare the files of a release with their
+/// digests.
+const CHECKS_RELEASE: [&str; 6] = [
+    "kraken.review.request",
+    PUBLISH_DRAFT,
+    "kraken.release.promote",
+    "kraken.release.restore",
+    "kraken.rollout.schedule",
+    "kraken.rollout.finish",
+];
 
 /// The frozen candidate of an operation that brings one to players. Games in
 /// it need a report for exactly their entries.

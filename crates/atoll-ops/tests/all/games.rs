@@ -949,6 +949,32 @@ async fn a_release_asks_for_every_changed_game_and_for_no_other() {
 }
 
 #[tokio::test]
+async fn a_test_of_a_draft_reports_that_its_pack_does_not_compile() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &hill["draft_id"];
+    let model = json!({"path": "demo:models/gone.json", "hash": "0".repeat(64)});
+    f.change(
+        "kraken.draft.add",
+        json!({
+            "draft_id": draft, "expected": f.version(draft).await, "key": "demo:token",
+            "schema": atoll_kraken::builtin::ITEM, "version": 1, "payload": {
+                "material": "minecraft:paper", "display_name": [{"text": "Token"}],
+                "model": model,
+            },
+        }),
+    )
+    .await;
+    // The job is accepted without the compiler. The last level names the file.
+    let report = f.test_draft("hill", draft).await;
+    assert_eq!(report["passed"], false, "{report}");
+    let levels = report["report"]["levels"].as_array().unwrap();
+    assert_eq!(levels[3]["passed"], true, "{report}");
+    let release = levels[4]["detail"].as_str().unwrap();
+    assert!(release.contains("demo:models/gone.json"), "{report}");
+}
+
+#[tokio::test]
 async fn an_older_release_and_another_draft_need_their_own_evidence() {
     let f = Fixture::new().await;
     let written = f.change("game.scaffold", capture(json!({}))).await;

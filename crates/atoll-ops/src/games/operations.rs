@@ -1053,17 +1053,14 @@ pub(super) fn drafted(
     draft: DraftId,
 ) -> Result<definition::Rows, ApiError> {
     let version = cms.draft(draft)?.edit_version;
-    let release = Submission::new(draft, version).candidate(tx, cms)?.manifest;
+    // Its pack is a finding of the report, and compiling it takes too long here:
+    // a job is accepted inside the write transaction.
+    let content = Submission::new(draft, version).entries(tx, cms)?;
     let id = content_id(&content_key(key, "game")?);
-    if !release.content.contains_key(&id) {
+    if !content.contains_key(&id) {
         return Err(conflict("This draft releases no such game"));
     }
-    definition::collect(
-        &ctx.service::<WriteServices>()?.store,
-        cms,
-        id,
-        &release.content,
-    )
+    definition::collect(&ctx.service::<WriteServices>()?.store, cms, id, &content)
 }
 
 /// Where to find an entry that a problem names.

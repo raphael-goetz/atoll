@@ -161,6 +161,26 @@ impl Submission {
         Self { draft_id, expected }
     }
 
+    /// The entries of the release this draft proposes, without a check of its
+    /// pack and its files. [Self::candidate] checks them.
+    pub fn entries(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+    ) -> Result<BTreeMap<ContentId, RevisionMetadata>> {
+        let n = cms.network;
+        let item = draft::draft(tx, n, self.draft_id)?;
+        item.check_version(self.expected)?;
+        if let Some(digest) = item.candidate {
+            let frozen = publish::candidate(tx, n, digest)?;
+            let env = release::environment(tx, n, &item.environment)?;
+            publish::check_submission(tx, n, &item, &frozen, &env)?;
+            return Ok(frozen.manifest.content);
+        }
+        let rows = pending(tx, n, item.id)?;
+        publish::proposed_content(tx, n, &item, self.expected, &rows)
+    }
+
     /// The release this draft proposes: the frozen candidate once it was
     /// submitted, and what a submission would freeze before that.
     pub fn candidate(&self, tx: &impl ReadTransaction, cms: &Kraken) -> Result<Candidate> {

@@ -237,6 +237,22 @@ fn inputs(
     Ok((env, inputs))
 }
 
+/// The entries that a submission would release now, without the host's check.
+/// Who only wants to look at them need not wait for a compiler.
+pub(crate) fn proposed_content(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    item: &Draft,
+    expected: u64,
+    pending: &Content,
+) -> Result<Content> {
+    let (_, inputs) = inputs(tx, network, item, expected, pending, Provider::Check)?;
+    Ok(match inputs {
+        Inputs::Changes { content, .. } => content,
+        Inputs::Retained(source) => source.content,
+    })
+}
+
 fn candidate_digest(
     network: NetworkId,
     item: &Draft,
@@ -634,10 +650,49 @@ impl<S: Storage> Kraken<S> {
     pub(crate) fn verify(&self, manifest: &ReleaseManifest) -> Result<()> {
         // A reviewer or publisher inspects an immutable, previously authorized
         // submission. The reviewer's permissions cannot authorize a draft.
-        self.verify_with(manifest, None, &|_, _| true)
+        let check = hash(("kraken.verified", manifest.digest))?;
+        self.verify_once(&[check], || self.verify_with(manifest, None, &|_, _| true))
+    }
+
+    /// Skip a check that this handle's [Verified](crate::Verified) contains.
+    /// All of them count as done when the first one is.
+    fn verify_once(&self, checks: &[BlobId], check: impl FnOnce() -> Result<()>) -> Result<()> {
+        let Some(verified) = &self.verified else {
+            return check();
+        };
+        if let Some(first) = checks.first()
+            && verified.contains(*first)?
+        {
+            return Ok(());
+        }
+        check()?;
+        verified.done().extend(checks);
+        Ok(())
     }
 
     pub(crate) fn verify_draft(
+        &self,
+        manifest: &ReleaseManifest,
+        kind: ReleaseKind,
+        allows: &dyn Fn(&str) -> bool,
+    ) -> Result<()> {
+        let permissions: BTreeSet<_> = self.binding_permissions.iter().collect();
+        let draft = hash((
+            "kraken.verified.draft",
+            manifest.digest,
+            manifest.parent,
+            kind,
+            permissions,
+            ["content.read", "cms.write"].map(allows),
+        ))?;
+        // Whoever reads the frozen candidate later asks for less.
+        let frozen = hash(("kraken.verified", manifest.digest))?;
+        self.verify_once(&[draft, frozen], || {
+            self.verify_editable(manifest, kind, allows)
+        })
+    }
+
+    fn verify_editable(
         &self,
         manifest: &ReleaseManifest,
         kind: ReleaseKind,

@@ -610,12 +610,17 @@ impl Mutation for Publish {
         Ok(vec![READ.into(), EDIT.into()])
     }
 
+    fn prepare(&self, ctx: &Context, input: &GameRef) -> Result<Context, ApiError> {
+        kraken::inspect_ahead(self, ctx, input)
+    }
+
     fn preview(
         &self,
         ctx: &Context,
         input: &GameRef,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
+        kraken::ready(ctx)?;
         let known = record(tx, super::network(ctx)?, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
         let draft = Self::draft(ctx, &known)?;

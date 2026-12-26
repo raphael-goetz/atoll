@@ -164,7 +164,10 @@ mod storage;
 #[cfg(not(target_arch = "wasm32"))]
 use std::{
     collections::{BTreeMap, BTreeSet, HashSet},
-    sync::Arc,
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -215,6 +218,42 @@ pub struct Kraken<S = Store> {
     servers: Vec<operations::ServerDelivery>,
     release_check: Option<Arc<ReleaseCheck>>,
     operations: Option<Arc<BTreeSet<String>>>,
+    verified: Option<Arc<Verified>>,
+}
+
+/// Releases whose files and definitions were checked. Give a handle one with
+/// [Kraken::with_verified], run the decision, [close](Self::close) it and run
+/// the decision again inside the write transaction. That one then compares no
+/// file with its digest, which could take long while every other write waits.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+pub struct Verified {
+    done: Mutex<HashSet<BlobId>>,
+    closed: AtomicBool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Verified {
+    /// Refuse every release that was not checked until now.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    fn done(&self) -> MutexGuard<'_, HashSet<BlobId>> {
+        self.done.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn contains(&self, check: BlobId) -> Result<bool> {
+        if self.done().contains(&check) {
+            return Ok(true);
+        }
+        if self.closed.load(Ordering::Acquire) {
+            return Err(release::conflict(
+                "the content changed at the same moment, create a new plan",
+            ));
+        }
+        Ok(false)
+    }
 }
 
 /// A changeset that asks for review, with everything it would release.
@@ -247,7 +286,14 @@ impl<S: Storage> Kraken<S> {
             servers: Vec::new(),
             release_check: None,
             operations: None,
+            verified: None,
         }
+    }
+
+    /// Remember which releases were checked. See [Verified].
+    pub fn with_verified(mut self, verified: Arc<Verified>) -> Self {
+        self.verified = Some(verified);
+        self
     }
 
     /// Check every changeset with the host's pack compiler before it can enter
