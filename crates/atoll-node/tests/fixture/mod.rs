@@ -101,7 +101,7 @@ pub(super) fn synthetic(template: TemplateId, generation: u64) -> String {
 
 fn credentials(link: &mut RuntimeLink, schema: Option<i64>) -> io::Result<()> {
     let values = link.take_secrets();
-    if schema.is_none() && !Path::new("../data/expect-secrets").try_exists()? {
+    if !Path::new("../data/expect-secrets").try_exists()? {
         return if values.is_empty() {
             Ok(())
         } else {

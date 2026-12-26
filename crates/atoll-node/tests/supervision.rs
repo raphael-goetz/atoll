@@ -80,6 +80,15 @@ impl Host {
         Ok(self.owner.read("instance.list", &self.group).await?.output)
     }
 
+    async fn expect_secrets(&self) -> Result {
+        let initial = self.instances().await?;
+        let writer = initial.first().ok_or("missing initial assignment")?;
+        let data = self.dir(writer).with_file_name("data");
+        fs::create_dir_all(&data)?;
+        fs::write(data.join("expect-secrets"), [])?;
+        Ok(())
+    }
+
     async fn until(
         &self,
         agent: &mut Agent,
@@ -1021,10 +1030,7 @@ async fn local_recovery(
     };
     let ready = |items: &[Instance]| items.len() == 1 && items[0].phase == Phase::Ready;
     if matches!(scenario, Scenario::LocalSecrets) {
-        let initial = host.instances().await?;
-        let data = host.dir(&initial[0]).with_file_name("data");
-        fs::create_dir_all(&data)?;
-        fs::write(data.join("expect-secrets"), [])?;
+        host.expect_secrets().await?;
     }
     let first = host.until(&mut agent, ready).await?;
     let filter = json!({"environment":"dev","service":"integrated"});

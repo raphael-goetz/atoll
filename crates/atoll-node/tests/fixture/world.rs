@@ -148,12 +148,14 @@ async fn provision(
         }),
     )
     .await?;
-    Ok(Host {
+    let host = Host {
         owner: owner.clone(),
         owner_origin: previous.owner_origin.clone(),
         group: json!({"network_id":network,"group_id":group["id"]}),
         root: previous.root.clone(),
-    })
+    };
+    host.expect_secrets().await?;
+    Ok(host)
 }
 
 async fn halted(host: &Host) -> Result {
@@ -246,7 +248,9 @@ async fn rollback_waits_for_the_previous_revisions_secret(
         return Err("restore accepted a deleted service secret".into());
     };
     assert_eq!(error.code, ErrorCode::NotFound);
-    let error = owner.plan(ROLLBACK, &host.group).await.unwrap_err();
+    let Err(error) = owner.plan(ROLLBACK, &host.group).await else {
+        return Err("restore planned with a missing service secret".into());
+    };
     assert!(error.message.contains("database_v1") && error.message.contains("persistent"));
     halted(host).await?;
     assert_eq!(checkpoint_digest(saved)?, digest);
