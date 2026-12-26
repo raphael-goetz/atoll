@@ -64,6 +64,9 @@ pub struct Trial {
     pub manifest: GuestManifest,
     /// Map revision.
     pub world: BlobId,
+    /// Follow map lighting in the real arena just as a deployment would.
+    #[serde(default)]
+    pub dynamic_light: bool,
     /// Bots and their steps.
     pub scenario: Scenario,
     /// Seed of the match.

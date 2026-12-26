@@ -58,6 +58,7 @@ pub(super) enum Job {
     Play {
         manifest: GuestManifest,
         scenario: Scenario,
+        dynamic_light: bool,
         seed: u64,
     },
 }
@@ -110,7 +111,8 @@ async fn answer(dir: &Path) -> anyhow::Result<Finding> {
             manifest,
             scenario,
             seed,
-        } => test(dir, &manifest, &component, &scenario, seed).await?,
+            dynamic_light,
+        } => test(dir, &manifest, &component, &scenario, seed, dynamic_light).await?,
     })
 }
 
@@ -289,6 +291,7 @@ async fn test(
     component: &[u8],
     scenario: &Scenario,
     seed: u64,
+    dynamic_light: bool,
 ) -> anyhow::Result<Finding> {
     let host = match block_in_place(|| activate(manifest, component)) {
         Ok(host) => host,
@@ -300,7 +303,16 @@ async fn test(
     say(&Line::Progress(40))?;
 
     let ticks = simulated.result.as_ref().ok().map(|round| round.ticks);
-    let server = on_server(dir, manifest, component, scenario, seed, ticks).await?;
+    let server = on_server(
+        dir,
+        manifest,
+        component,
+        scenario,
+        seed,
+        ticks,
+        dynamic_light,
+    )
+    .await?;
     let mut timeline = simulated.timeline;
     timeline.extend(server.timeline);
     let (playability, limit) = match (simulated.result, server.played) {
@@ -356,10 +368,11 @@ async fn on_server(
     scenario: &Scenario,
     seed: u64,
     ticks: Option<u64>,
+    dynamic_light: bool,
 ) -> anyhow::Result<Served> {
-    let server = Engine::start(arena(dir))
-        .await
-        .context("starting a server")?;
+    let mut config = arena(dir);
+    config.capabilities.dynamic_light = dynamic_light;
+    let server = Engine::start(config).await.context("starting a server")?;
     let games = MatchGames::new(HostPolicy::default())?;
     let served = match guest(manifest) {
         Ok(guest) => {

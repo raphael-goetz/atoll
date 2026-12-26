@@ -408,6 +408,12 @@ fn play(dir: &Path) -> Result<Value, ApiError> {
             settings: project.settings,
         },
         world: start.world,
+        dynamic_light: project
+            .template
+            .info()
+            .values
+            .dynamic_light
+            .unwrap_or_default(),
         scenario: project.scenario,
         seed: start.seed,
     };

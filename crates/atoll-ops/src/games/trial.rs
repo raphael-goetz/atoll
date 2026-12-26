@@ -384,6 +384,7 @@ fn begin(ctx: &Context, input: &TestInput) -> Result<Step, ApiError> {
     let trial = Trial {
         component,
         world: now.candidate.world,
+        dynamic_light: now.dynamic_light,
         seed: now.candidate.seed,
         manifest: now.guest,
         scenario: now.scenario,

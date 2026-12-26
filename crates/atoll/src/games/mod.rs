@@ -295,6 +295,7 @@ fn test(
     MapStore::new(store.clone()).export(trial.world, &dir.path().join(WORLD))?;
     let job = Job::Play {
         manifest: trial.manifest,
+        dynamic_light: trial.dynamic_light,
         scenario: trial.scenario,
         seed: trial.seed,
     };

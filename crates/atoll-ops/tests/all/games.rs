@@ -445,7 +445,7 @@ async fn every_template_makes_a_definition_without_problems() {
 
         let game = f.read("game.get", json!({"key": template})).await;
         assert_eq!(game["problems"], json!([]));
-        assert_eq!(game["values"]["dynamic_light"], false);
+        assert_eq!(game["values"]["dynamic_light"], template == "ghost-house");
         assert_eq!(game["releasable"], false);
         assert_eq!(game["blocked_by"], "This game has not been tested");
 
@@ -464,6 +464,8 @@ async fn every_template_makes_a_definition_without_problems() {
     );
     assert_eq!(trials[2].manifest.settings["fall_y"], "61");
     let house = &trials[3];
+    assert!(house.dynamic_light);
+    assert!(trials[..3].iter().all(|trial| !trial.dynamic_light));
     let settings = &house.manifest.settings;
     assert_eq!(settings["timing"], "45 10 120 10 15 3 30 20");
     assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
@@ -518,13 +520,17 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
         .change(
             "game.scaffold",
             input(json!({
-                "players":2,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3}
+                "players":2,"dynamic_light":false,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3}
             })),
         )
         .await;
     let manifest = &written["manifest"];
     let settings = &manifest["guest"]["settings"];
     assert_eq!(settings["keys"], "hidden");
+    assert_eq!(
+        f.read("game.get", json!({"key":"manor"})).await["values"]["dynamic_light"],
+        false
+    );
     assert_eq!(settings["weapon"], "scythe");
     assert_eq!(settings["face"], "false");
     assert_eq!(settings["timing"], "45 3 120 10 15 3 30 20");

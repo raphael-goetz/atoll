@@ -92,8 +92,10 @@ pub enum Marker {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub struct Values {
-    /// Use the map's light and follow block changes. Arena defaults to full brightness.
-    pub dynamic_light: bool,
+    /// Follow the map's light and block changes. Only Ghost House defaults to this.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "bool")]
+    pub dynamic_light: Option<bool>,
     /// Most players of a game without teams.
     pub players: Option<u32>,
     /// Seats of each team.
@@ -323,6 +325,7 @@ impl Template {
         };
         let numbers = self.numbers();
         let mut values = Values {
+            dynamic_light: Some(self == Self::GhostHouse),
             players: (!self.has_teams()).then_some(8),
             numbers: numbers.iter().map(|n| (n.name.into(), n.default)).collect(),
             rewards: [("win".to_owned(), 10)].into(),
@@ -455,7 +458,7 @@ impl Template {
     pub fn resolve(self, input: &Values) -> Result<Values, Vec<Issue>> {
         let info = self.info();
         let mut values = info.values;
-        values.dynamic_light = input.dynamic_light;
+        values.dynamic_light = input.dynamic_light.or(values.dynamic_light);
         let mut issues = Vec::new();
 
         if let Some(players) = input.players {
@@ -601,12 +604,12 @@ impl Template {
         schema.insert(
             DYNAMIC_LIGHT_CAPABILITY.into(),
             Setting::Boolean {
-                default: Some(false),
+                default: Some(self == Self::GhostHouse),
             },
         );
         chosen.insert(
             DYNAMIC_LIGHT_CAPABILITY.into(),
-            SettingInput::Boolean(values.dynamic_light),
+            SettingInput::Boolean(values.dynamic_light.unwrap_or(self == Self::GhostHouse)),
         );
         for n in self.numbers() {
             schema.insert(
