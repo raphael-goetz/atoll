@@ -111,6 +111,7 @@ impl Network {
     pub(crate) fn click(
         &mut self,
         player: PlayerId,
+        release: Option<atoll_types::ReleaseId>,
         (menu, page, slot): (ContentId, u8, u8),
     ) -> Result<()> {
         let now = Timestamp::now();
@@ -129,6 +130,7 @@ impl Network {
         let sequence = link.next;
         link.next += 1;
         let click = MenuClick {
+            release,
             instance_id: link.instance,
             generation: link.generation,
             sequence,

@@ -186,6 +186,7 @@ mod tests {
         let spool = dir.path().join(CLICKS_DIR);
         fs::create_dir(&spool).unwrap();
         let click = |sequence, generation| MenuClick {
+            release: None,
             instance_id: server.instance,
             generation,
             sequence,

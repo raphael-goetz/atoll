@@ -41,6 +41,9 @@ pub struct MenuClick {
     pub instance_id: InstanceId,
     /// Its process lifetime.
     pub generation: u64,
+    /// Release that rendered the interaction. Older servers omit this pin.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release: Option<ReleaseId>,
     /// Position among the clicks of this lifetime. A repeated number is the
     /// same click and never runs twice.
     pub sequence: u64,
@@ -116,6 +119,9 @@ pub struct LiveValues {
     pub instance_id: InstanceId,
     /// Process lifetime the values are for.
     pub generation: u64,
+    /// How this group delivers its latest content release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reload: Option<ReloadStatus>,
     /// Name of the server: its group and its number in the group.
     pub server: String,
     /// Name of its group.
@@ -128,6 +134,40 @@ pub struct LiveValues {
     pub queue: BTreeMap<PlayerId, u32>,
     /// Clicks that ended within the last minute.
     pub answers: Vec<ClickAnswer>,
+}
+
+/// Last content rollout of one group, including the reason for replacement.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ReloadStatus {
+    /// Release the rollout attempted.
+    pub release: ReleaseId,
+    /// Switch in play or replace the process.
+    pub strategy: crate::Strategy,
+    /// Progress of the group, including rollback.
+    pub status: crate::RolloutStatus,
+    /// Reason for a replacement or rejection, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+impl crate::Desired {
+    pub(crate) fn reload_status(
+        &self,
+        group: &crate::Group,
+    ) -> Result<Option<ReloadStatus>, ApiError> {
+        let Some(rollout) = &group.rollout else {
+            return Ok(None);
+        };
+        Ok(self
+            .manifest(group.template_id, rollout.to)?
+            .content_release
+            .map(|release| ReloadStatus {
+                release,
+                strategy: rollout.strategy,
+                status: rollout.status,
+                reason: rollout.reason.clone(),
+            }))
+    }
 }
 
 /// The file a node writes for one server.
@@ -155,6 +195,8 @@ pub struct LiveInstance {
     pub server: String,
     /// Content release it runs.
     pub release: Option<ReleaseId>,
+    /// How the group delivers the content release.
+    pub reload: Option<ReloadStatus>,
 }
 
 /// The node's running servers, and the group of every server of the network.
@@ -191,6 +233,7 @@ pub fn live_instances(
                 .desired
                 .manifest(a.template_id, a.revision)?
                 .content_release,
+            reload: state.desired.reload_status(group)?,
         });
     }
     Ok((running, groups))

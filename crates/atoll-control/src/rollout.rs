@@ -75,6 +75,8 @@ impl RolloutSettings {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Strategy {
+    /// Activate a compatible snapshot on the existing process generation.
+    Live,
     /// Start a replacement beside each old replica, then drain the old one.
     Surge,
     /// Checkpoint and stop the single writer, then restart it on the new
@@ -172,6 +174,8 @@ pub enum RolloutStatus {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum GateFailure {
+    /// A running server rejected the selected release.
+    Reload,
     /// A tick exceeded its budget.
     Tick,
     /// Resident memory exceeded its budget.
@@ -223,6 +227,9 @@ pub struct Rollout {
     pub to: u64,
     /// Replacement method.
     pub strategy: Strategy,
+    /// Why an automatic update needs replacement or failed to activate.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
     /// Settings supplied at the start.
     pub settings: RolloutSettings,
     /// Slot indexes per batch, canary first. Batches alternate between hosts.
@@ -976,6 +983,7 @@ impl Change for BeginRollout {
             from: group.revision,
             to: self.revision,
             strategy,
+            reason: None,
             settings: self.settings,
             batches,
             slots,
@@ -1024,6 +1032,9 @@ impl Change for BeginRollout {
 
 fn migration_note(strategy: Strategy, migration: Option<Migration>) -> String {
     match (strategy, migration) {
+        (Strategy::Live, _) => {
+            "The same servers switch content at a tick boundary. Players stay connected.".into()
+        }
         (Strategy::Surge, _) => {
             "Each replacement starts beside its replica. Lobby players switch servers and active matches finish on the previous revision".into()
         }
@@ -1061,6 +1072,13 @@ fn start_batch(
             continue;
         }
         match rollout.strategy {
+            Strategy::Live => {
+                slot.new = Some(slot.old);
+                slot.state = SlotState::Replacing;
+                effects
+                    .events
+                    .push(json!({"reload": slot.old, "revision": rollout.to}));
+            }
             Strategy::Surge => {
                 start_replacement(s, env, (group_id, rollout.to), slot, effects)?;
             }

@@ -698,7 +698,7 @@ impl State {
             bail!("player lacks {permission}");
         }
         let place = (source.entry, source.page, source.slot);
-        let asked = self.network.click(player, place);
+        let asked = self.network.click(player, self.release, place);
         if asked.is_err() {
             menus.tell(player, UNAVAILABLE);
         }
@@ -1977,6 +1977,7 @@ mod tests {
         let file = atoll_control::LiveFile {
             at,
             values: atoll_control::LiveValues {
+                reload: None,
                 instance_id: link.0,
                 generation: link.1,
                 server: "lobby-1".into(),
