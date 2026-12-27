@@ -1,12 +1,12 @@
 //! Compare game servers with retained activity. A peak belongs to one
 //! server and period. Adding the peaks would overcount concurrent players.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_types::{GroupId, Timestamp, insights::Activity};
 use atoll_ui::{
     Button, format_number,
-    page::{Details, Trouble, Waiting},
+    page::{Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use futures_util::{StreamExt, stream};
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{ACTIVITY, Group, Period, Session, board, query};
+use crate::live::{Kept, RefreshNotice};
 
 const PAGE_SIZE: usize = 6;
 type Game = (GroupId, String);
@@ -29,12 +30,17 @@ fn games(directory: &[Group], history: &[GroupId]) -> Vec<Game> {
     games
 }
 
-pub(super) fn comparison(directory: &[Group], activity: &Activity, period: Period) -> Element {
+pub(super) fn comparison(
+    directory: &[Group],
+    activity: &Activity,
+    period: Period,
+    numbers: bool,
+) -> Element {
     let targets = games(directory, &activity.groups);
     if targets.is_empty() {
         return rsx! {};
     }
-    rsx! { Comparison { targets, period, updated: activity.coverage.as_of } }
+    rsx! { Comparison { key: "{period.label}", targets, period, numbers, updated: activity.coverage.as_of } }
 }
 
 #[derive(Deserialize)]
@@ -43,7 +49,7 @@ struct Peak {
 }
 
 #[component]
-fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp) -> Element {
+fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp, numbers: bool) -> Element {
     let session = use_context::<Session>();
     let mut page = use_signal(|| 0usize);
     let last = targets.len().saturating_sub(1) / PAGE_SIZE;
@@ -55,31 +61,41 @@ fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp) -> Element
         .collect();
     // Refresh when the network snapshot changes, even with the same filters.
     // Keep successful comparisons if one server cannot be read.
+    let mut readings = use_signal(BTreeMap::<GroupId, Kept<u64>>::new);
     let mut results = use_resource(use_reactive(
         (&visible, &period, &updated),
-        move |(visible, period, updated)| async move {
-            let rows = stream::iter(visible.iter())
-                .map(|(id, name)| async move {
+        move |(visible, period, _)| async move {
+            let fetched = stream::iter(visible.iter())
+                .map(|(id, _)| async move {
                     let input = json!({"range":period.range,"group":id});
                     let result = query::<Peak>(session, ACTIVITY, input).await;
-                    (name.clone(), result.ok().map(|p| p.peak))
+                    (*id, result.map(|reading| reading.peak))
                 })
                 .buffered(2)
                 .collect::<Vec<_>>()
                 .await;
-            (visible, period, updated, rows)
+            let mut rows = readings.write();
+            rows.retain(|id, _| visible.iter().any(|(target, _)| target == id));
+            for (id, result) in fetched {
+                rows.entry(id).or_default().update(result);
+            }
         },
     ));
-    let data = results.read();
-    let matching = data
-        .as_ref()
-        .filter(|(games, range, at, _)| *games == visible && *range == period && *at == updated);
+    let data = readings.read();
+    let matching = visible
+        .iter()
+        .map(|(id, name)| data.get(id).map(|reading| (name.clone(), reading.value)))
+        .collect::<Option<Vec<_>>>();
+    let stale = data.values().filter_map(Kept::stale_since).min();
     rsx! {
         section { class: "trends-section",
             h2 { "Which games do they like?" }
             p { class: "ui-caption", "Peak players by game" }
-            if let Some((_, _, _, rows)) = matching {
-                {peaks(rows)}
+            if let Some(rows) = matching {
+                if let Some(last_success) = stale {
+                    RefreshNotice { last_success, on_retry: move |_| results.restart() }
+                }
+                {peaks(&rows, numbers)}
                 if rows.iter().any(|(_, peak)| peak.is_none()) {
                     Trouble { title: "Some game figures are missing", body: "Try loading these servers again.",
                         on_retry: move |_| results.restart() }
@@ -100,7 +116,7 @@ fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp) -> Element
     }
 }
 
-fn peaks(rows: &[(String, Option<u64>)]) -> Element {
+fn peaks(rows: &[(String, Option<u64>)], numbers: bool) -> Element {
     let Some(max) = rows.iter().filter_map(|(_, peak)| *peak).max() else {
         return rsx! {};
     };
@@ -112,7 +128,7 @@ fn peaks(rows: &[(String, Option<u64>)]) -> Element {
                 }
             }
         }
-        Details { label: "Show the numbers", remember: "trends-games",
+        if numbers {
             table { class: "ui-samples",
                 caption { "Most players online at once" }
                 thead { tr { th { scope: "col", "Game server" } th { scope: "col", "Peak players" } } }
@@ -134,6 +150,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_player_fills_a_quarter_of_the_track_next_to_four() {
+        let html = dioxus::ssr::render_element(peaks(
+            &[("Manor".into(), Some(1)), ("Maze".into(), Some(4))],
+            false,
+        ));
+        assert!(html.contains(r#"<rect width="25""#));
+        assert!(html.contains(r#"<rect width="100""#));
+        assert!(!html.contains("style=") && !html.contains("<table"));
+    }
+
+    #[test]
     fn only_observed_game_servers_are_compared_and_a_failed_read_is_not_zero() {
         let group = |name: &str, kind: &str| Group {
             id: GroupId::generate(),
@@ -151,12 +178,15 @@ mod tests {
             visible,
             vec![(list[0].id, "Manor".into()), (list[2].id, "Maze".into())]
         );
-        let html = dioxus::ssr::render_element(peaks(&[
-            ("Manor".into(), Some(8)),
-            ("Maze".into(), None),
-            ("Ruins".into(), Some(0)),
-        ]));
-        assert!(html.contains("Show the numbers") && html.contains("Most players online at once"));
+        let html = dioxus::ssr::render_element(peaks(
+            &[
+                ("Manor".into(), Some(8)),
+                ("Maze".into(), None),
+                ("Ruins".into(), Some(0)),
+            ],
+            true,
+        ));
+        assert!(html.contains("Most players online at once"));
         assert!(
             html.contains(">8</td>")
                 && html.contains(">0</td>")

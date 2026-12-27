@@ -6,6 +6,7 @@ use atoll_ui::{Button, ButtonVariant, page::ThingCard};
 use dioxus::prelude::*;
 
 use super::model::Place;
+use crate::map_picture::MapPicture;
 
 #[component]
 pub(super) fn OpenPlaces(items: Vec<Place>) -> Element {
@@ -28,18 +29,20 @@ pub(super) fn OpenPlaces(items: Vec<Place>) -> Element {
 
 #[component]
 fn PlaceCard(place: Place, alternate: bool) -> Element {
+    let fallback = if place.lobby {
+        rsx! { LobbyPicture {} }
+    } else {
+        rsx! { GameScene { template: place.template, alternate } }
+    };
     rsx! {
         div { class: "home-place", title: place.round.clone(),
             ThingCard { title: place.name, href: place.href,
                 picture: rsx! {
                     div { class: "home-picture", aria_hidden: "true",
-                        if place.lobby {
-                            LobbyPicture {}
-                        } else {
-                            GameScene { template: place.template, alternate }
-                        }
                         if let Some((map, revision)) = place.picture {
-                            Thumbnail { key: "{map}/{revision}", map, revision }
+                            MapPicture { map, revision, fallback }
+                        } else {
+                            {fallback}
                         }
                     }
                 },
@@ -134,101 +137,4 @@ pub(super) fn CopyAddress(address: String) -> Element {
             variant: ButtonVariant::Quiet, on_press: copy,
         }
     }
-}
-
-#[component]
-fn Thumbnail(map: String, revision: String) -> Element {
-    #[cfg(target_arch = "wasm32")]
-    {
-        let session = use_context::<crate::workspace::Session>();
-        let id = format!("home-map-{}", dioxus::core::current_scope_id().0);
-        let mut visible = use_signal(|| false);
-        rsx! {
-            canvas {
-                id: id.clone(), width: 384, height: 192, hidden: !visible(),
-                onmounted: move |_| {
-                    let (id, map, revision) = (id.clone(), map.clone(), revision.clone());
-                    async move { visible.set(draw(session, &id, &map, &revision).await.is_ok()); }
-                },
-            }
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let _ = (map, revision);
-        rsx! {}
-    }
-}
-
-#[cfg(target_arch = "wasm32")]
-async fn draw(
-    session: crate::workspace::Session,
-    id: &str,
-    map: &str,
-    revision: &str,
-) -> Result<(), web_sys::wasm_bindgen::JsValue> {
-    use atoll_types::Scope;
-    use wasm_bindgen_futures::JsFuture;
-    use web_sys::{
-        AbortController, Blob, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, Request,
-        RequestInit, Response,
-        wasm_bindgen::{JsCast, JsValue},
-    };
-
-    struct Abort(AbortController);
-    impl Drop for Abort {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-
-    // Only the same path segments accepted by the map viewer may enter a URL.
-    for segment in [map, revision] {
-        segment
-            .parse::<crate::maps::Segment>()
-            .map_err(|_| JsValue::NULL)?;
-    }
-    let network = session.network.ok_or(JsValue::NULL)?;
-    let window = web_sys::window().ok_or(JsValue::NULL)?;
-    let canvas: HtmlCanvasElement = window
-        .document()
-        .and_then(|d| d.get_element_by_id(id))
-        .ok_or(JsValue::NULL)?
-        .dyn_into()?;
-    let context: CanvasRenderingContext2d =
-        canvas.get_context("2d")?.ok_or(JsValue::NULL)?.dyn_into()?;
-    let abort = Abort(AbortController::new()?);
-    let init = RequestInit::new();
-    init.set_signal(Some(&abort.0.signal()));
-    let url = format!("/v1/maps/{map}/{revision}/thumbnail?preset=overhead");
-    let request = Request::new_with_str_and_init(&url, &init)?;
-    let scope = serde_json::to_string(&Scope::Network(network)).map_err(|_| JsValue::NULL)?;
-    request.headers().set("x-atoll-scope", &scope)?;
-    crate::live::wait_until_visible().await;
-    let response: Response = JsFuture::from(window.fetch_with_request(&request))
-        .await?
-        .dyn_into()?;
-    if response.status() == 401 {
-        session.expired.call(());
-    }
-    if !response.ok() {
-        return Err(JsValue::NULL);
-    }
-    let blob: Blob = JsFuture::from(response.blob()?).await?.dyn_into()?;
-    let bitmap: ImageBitmap = JsFuture::from(window.create_image_bitmap_with_blob(&blob)?)
-        .await?
-        .dyn_into()?;
-    let width = f64::from(bitmap.width());
-    let height = f64::from(bitmap.height());
-    let scale = (384.0 / width).max(192.0 / height);
-    context.set_image_smoothing_enabled(false);
-    let result = context.draw_image_with_image_bitmap_and_dw_and_dh(
-        &bitmap,
-        (384.0 - width * scale) / 2.0,
-        (192.0 - height * scale) / 2.0,
-        width * scale,
-        height * scale,
-    );
-    bitmap.close();
-    result
 }

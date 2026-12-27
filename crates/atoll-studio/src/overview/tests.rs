@@ -164,6 +164,11 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     assert_eq!(place.round.as_deref(), Some("Round 4"));
     let html = dioxus::ssr::render_element(rsx! { OpenPlaces { items: page.open } });
     assert!(html.contains("Round 4") && html.contains("3 are playing, 1 waiting"));
+    assert!(html.contains("Isometric preview"));
+    assert_eq!(html.matches("<canvas").count(), 1);
+    // Native rendering has no bitmap. The shared canvas stays hidden until
+    // the browser has a complete picture, leaving only the fallback visible.
+    assert!(html.contains("home-game") && html.contains("hidden"));
     assert!(!html.contains("Only from this computer") && !html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
 }
@@ -457,7 +462,6 @@ fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
     let html = dioxus::ssr::render_element(rsx! { {head} {body} });
     for label in [
         "All is well.",
-        "Nobody is online.",
         "players online",
         "game open",
         "players today",
@@ -467,6 +471,8 @@ fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
     ] {
         assert!(html.contains(label), "missing {label}");
     }
+    assert!(!html.contains("Nobody is online.") && !html.contains("ui-page-summary"));
+    assert!(html.contains(">0<"));
     assert!(html.find("Night road").unwrap() < html.find("Ghost House").unwrap());
     assert!(html.contains(&Route::group(Some(network), lobby).to_string()));
     assert!(html.contains("/games/manor?network="));
@@ -483,27 +489,6 @@ fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
     ] {
         assert!(!html.contains(unwanted), "unexpected {unwanted}");
     }
-}
-
-#[test]
-fn the_summary_says_who_is_online_and_never_guesses_a_missing_count() {
-    assert_eq!(
-        summary(Some(7), Some(3)).as_deref(),
-        Some("7 players are online on 3 servers.")
-    );
-    assert_eq!(
-        summary(Some(1), Some(1)).as_deref(),
-        Some("1 player is online on 1 server.")
-    );
-    assert_eq!(
-        summary(Some(0), Some(1)).as_deref(),
-        Some("Nobody is online.")
-    );
-    assert_eq!(
-        summary(Some(7), None).as_deref(),
-        Some("7 players are online.")
-    );
-    assert!(summary(None, Some(3)).is_none());
 }
 
 #[test]
@@ -567,6 +552,7 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
     facts.report_details.insert(
         case,
         reports::Summary {
+            subject: atoll_types::players::PlayerRef::generate(),
             name: Some("Guest42".into()),
             reason: "Advertising in chat <b>again</b>".into(),
         },

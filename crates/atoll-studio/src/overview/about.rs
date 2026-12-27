@@ -26,8 +26,9 @@ pub(crate) fn AboutInstallation() -> Element {
         expired,
         ..
     } = use_context::<Session>();
+    let allowed = use_memo(move || crate::insights::offers(&catalog.read(), "system.info"));
     let mut information = use_resource(move || async move {
-        if !crate::insights::offers(&catalog.read(), "system.info") {
+        if !allowed() {
             return None;
         }
         let result = read::<Info>(&client(), "system.info", &serde_json::json!({})).await;
