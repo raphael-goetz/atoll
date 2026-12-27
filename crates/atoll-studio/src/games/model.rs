@@ -210,7 +210,9 @@ impl Game {
         let mut state = if !self.problems.is_empty() || self.candidate.is_none() {
             (Mood::Bad, "Game files need repair".into())
         } else if let Some(report) = self.current_report().filter(|r| !r.passed()) {
-            let prefix = if self.host().is_some() {
+            let prefix = if self.host().is_some() && self.draft_id.is_none() {
+                "Open"
+            } else if self.host().is_some() {
                 "Changes on hold"
             } else {
                 "Not open yet"
@@ -248,17 +250,11 @@ impl Game {
         };
         if self.host().is_some() {
             if let Some(n) = counts.playing {
-                let playing = if n == 0 {
-                    "nobody playing".into()
-                } else {
-                    format!("{n} playing")
-                };
-                if state.1 == "Open" {
-                    state.1.push_str(", ");
-                } else {
-                    state.1.push_str(" · ");
+                match n {
+                    0 => state.1.push_str(", nobody playing"),
+                    1 => state.1.push_str(", 1 is playing"),
+                    n => state.1.push_str(&format!(", {n} are playing")),
                 }
-                state.1.push_str(&playing);
             }
             if let Some(n) = counts.waiting.filter(|n| *n > 0) {
                 state.1.push_str(&format!(", {n} waiting"));
@@ -304,7 +300,8 @@ pub(super) mod tests {
             ..Counts::default()
         };
         assert_eq!(game.state(counts(0), true).1, "Open, nobody playing");
-        assert_eq!(game.state(counts(8), true).1, "Open, 8 playing");
+        assert_eq!(game.state(counts(1), true).1, "Open, 1 is playing");
+        assert_eq!(game.state(counts(8), true).1, "Open, 8 are playing");
         assert!(!game.needs_opening());
         game.live.as_mut().unwrap().host = None;
         assert_eq!(game.state(counts(0), true).1, "Closed for players");
