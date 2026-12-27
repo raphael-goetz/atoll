@@ -194,8 +194,8 @@ fn IntegrationContent() -> Element {
     }
     rsx! {
         div { class: "ui-stack studio-integrations",
+            if discord { Details { label:"Discord account linking", Discord {} } }
             if webhooks { Notifications {} }
-            if discord { Discord {} }
         }
     }
 }
@@ -409,7 +409,7 @@ fn Notifications() -> Element {
                     rsx!{
                         article {key:"{hook.id}",class:"settings-person ui-stack",
                             strong {"{hook.description}"}
-                            StateText {mood,text}
+                            if mood != Mood::Good { StateText {mood,text} }
                             p {class:"ui-caption", if hook.format=="discord" {"Discord"} else {"Atoll"} " · {hook.url}" }
                             if !hook.events.is_empty() { p { {hook.events.iter().map(|event|event_name(event)).collect::<Vec<_>>().join(", ")} } }
                             if available {
@@ -425,14 +425,8 @@ fn Notifications() -> Element {
                                 }
                             }
                             if hook.failed>0 {
-                                p {"Open failures · {hook.failed}" if let Some(at)=hook.last_failure_at {" · Last failure " Ago { at:at.to_string() }}}
-                            }
-                            Details {label:"Technical details",
-                                CopyField {label:"Destination reference",value:hook.id.clone(),compact:true}
-                                div {class:"ui-row",
-                                    if allowed("webhook.get"){ Button {label:"Inspect destination",href:Route::operations(session.network,"webhook.get".into()).to_string(),shell_link:true}}
-                                    if allowed(HISTORY){ Button {label:"Delivery history",href:Route::operations(session.network,HISTORY.into()).to_string(),shell_link:true}}
-                                }
+                                p { if hook.failed == 1 { "1 open failure" } else { "{hook.failed} open failures" }
+                                    if let Some(at)=hook.last_failure_at {" · Last failure " Ago { at:at.to_string() }} }
                             }
                         }
                     }
@@ -452,7 +446,7 @@ fn Notifications() -> Element {
                                 strong {"{name} · {event}"}
                                 p {{reason(delivery)}}
                                 p {class:"ui-caption",{atoll_ui::format_quantity(delivery.attempts.len(),"attempt","attempts")} " · " Ago {at:delivery.updated_at.to_string()}}
-                                Details {label:"Technical details",
+                                Details {label:"Delivery details", error:true,
                                     if !delivery.event.id.is_empty() {
                                         CopyField {label:"Event reference",value:delivery.event.id.clone(),compact:true}
                                     }
@@ -469,6 +463,21 @@ fn Notifications() -> Element {
                                 }
                             }
                         }
+                    }
+                }
+            }
+            if !found.webhooks.is_empty() {
+                Details {label:"Technical details",
+                    for hook in &found.webhooks {
+                        div { key:"{hook.id}", class:"ui-stack",
+                            strong { "{hook.description}" }
+                            if state(hook).0 == Mood::Good { p { class:"ui-caption", {state(hook).1} } }
+                            CopyField {label:"Destination reference",value:hook.id.clone(),compact:true}
+                        }
+                    }
+                    div {class:"ui-row",
+                        if allowed("webhook.get"){ Button {label:"Inspect destination",href:Route::operations(session.network,"webhook.get".into()).to_string(),shell_link:true}}
+                        if allowed(HISTORY){ Button {label:"Delivery history",href:Route::operations(session.network,HISTORY.into()).to_string(),shell_link:true}}
                     }
                 }
             }
@@ -581,7 +590,7 @@ pub(crate) fn DiscordForm(
     let address = endpoint(&application.interactions_path);
     let reachable = address.starts_with("https://");
     rsx! {
-        section { class:"settings-block ui-stack", h3 { "Discord account linking" }
+        section { class:"settings-block ui-stack",
             div { class: "ui-stack",
                 p { class: "ui-caption",
                     if configured {
