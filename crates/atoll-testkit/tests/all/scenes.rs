@@ -189,7 +189,7 @@ async fn automatic_flight_yields_to_sneak_and_does_not_repeat_on_return() -> Res
     let dir = tempfile::tempdir()?;
     let (server, _huds) = hud::start(dir.path(), None, true).await?;
     let flight = serde_json::from_value(json!({
-        "duration_ticks":12000, "cancellation":"skippable", "starts":{"arrival":"once"},
+        "duration_ticks":400, "cancellation":"skippable", "starts":{"arrival":"once"},
         "tracks":[
             {"kind":"camera","cues":[{"tick":0,"value":{"position":[0,2,0],"yaw":90,"pitch":0}}]},
             {"kind":"display","cues":[{"tick":0,"value":[{

@@ -287,7 +287,8 @@ struct State {
 }
 
 struct Playback {
-    automatic: bool,
+    // The timeline can pause for missing chunks. The automatic limit cannot.
+    automatic_until: Option<u64>,
     owner: Uuid,
     player: Arc<Player>,
     world: Uuid,
@@ -500,7 +501,8 @@ impl State {
         self.playing.insert(
             id,
             Playback {
-                automatic,
+                automatic_until: automatic
+                    .then_some(self.tick + 1 + u64::from(atoll_content::MAX_AUTOMATIC_SCENE_TICKS)),
                 owner: Uuid::new_v4(),
                 world: player.world().uuid,
                 origin: scene
@@ -578,8 +580,12 @@ impl Runtime {
         let Some(p) = state.playing.get_mut(&viewer).filter(|p| p.owner == owner) else {
             return false;
         };
-        let reason = if p.automatic && !self.services.pictures_enabled(&p.player) {
+        let reason = if p.automatic_until.is_some() && !self.services.pictures_enabled(&p.player) {
             SceneEnd::Skipped
+        } else if p.automatic_until.is_some_and(|end| now >= end)
+            && p.timeline.elapsed(now) < atoll_content::MAX_AUTOMATIC_SCENE_TICKS
+        {
+            SceneEnd::Failed
         } else if let Some(reason) = p.interrupted(server) {
             reason
         } else {
@@ -599,6 +605,7 @@ impl Runtime {
                     p.timeline.commit();
                     return true;
                 }
+                Ok(false) if p.automatic_until.is_some_and(|end| now >= end) => SceneEnd::Failed,
                 Ok(false) => {
                     p.timeline.delay(now);
                     return false;

@@ -275,7 +275,38 @@ async fn automatic_intervals_are_shared_and_never_steal_a_manual_scene() -> Resu
     f.runtime.tick(&f.server);
     let state = f.runtime.state();
     assert_eq!(state.playing[&f.id()].owner, manual);
-    assert!(state.playing[&other.gameprofile.id].automatic);
+    assert!(
+        state.playing[&other.gameprofile.id]
+            .automatic_until
+            .is_some()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_scene_releases_a_camera_even_if_its_timeline_stalls() -> Result {
+    let f = Fixture::new().await?;
+    // Let the first camera cue attach, then lose the destination chunk.
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(NEXT);
+    let mut state = f.runtime.state();
+    state.begin(&f.runtime, &f.server, f.player.clone(), f.scene, true)?;
+    let owner = state.playing[&f.id()].owner;
+    drop(state);
+    while f.step(owner, 1) {}
+    assert!(f.player.camera_target_id.load().is_some());
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .unload_chunk(&f.player.client, NEXT);
+    while f.step(owner, 9) {}
+    assert!(f.runtime.state().playing.contains_key(&f.id()));
+    assert!(!f.step(owner, 401));
+    f.clean();
     Ok(())
 }
 

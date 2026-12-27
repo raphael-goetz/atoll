@@ -272,6 +272,8 @@ const MAX_CUES: usize = 4096;
 const MAX_DISPLAYS: usize = 8;
 /// Largest particle burst allowed in a published scene.
 pub const MAX_SCENE_PARTICLES: u32 = 1024;
+/// Twenty seconds at the normal server tick rate, including any stalled cues.
+pub const MAX_AUTOMATIC_SCENE_TICKS: u32 = 400;
 
 /// A per-viewer timeline. Cues at the same tick run in track order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
@@ -654,6 +656,18 @@ impl Scene {
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
         if let Some(starts) = &self.starts {
             starts.inspect(cx);
+            if self.cancellation != CancellationPolicy::Skippable {
+                cx.invalid(
+                    "/cancellation",
+                    "Players must be able to skip an automatic scene",
+                );
+            }
+            if self.duration_ticks > MAX_AUTOMATIC_SCENE_TICKS {
+                cx.invalid(
+                    "/duration_ticks",
+                    "An automatic scene can last up to 20 seconds (400 ticks)",
+                );
+            }
         }
         if let Some(origin) = &self.origin {
             cx.position("/origin", origin);
@@ -1100,6 +1114,31 @@ mod tests {
             let invalid: Scene = serde_json::from_value(data.clone()).unwrap();
             assert_eq!(invalid.analyze().1[0].path, path);
         }
+    }
+
+    #[test]
+    fn only_short_skippable_scenes_can_start_automatically() {
+        let mut scene: Scene = serde_json::from_value(json!({
+            "duration_ticks":400,"cancellation":"skippable","starts":{"arrival":"always"},
+            "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Welcome"}]}]}]
+        }))
+        .unwrap();
+        assert!(scene.analyze().1.is_empty());
+        scene.duration_ticks = 401;
+        scene.cancellation = CancellationPolicy::RuntimeOnly;
+        let issues = scene.analyze().1;
+        assert!(
+            issues
+                .iter()
+                .any(|d| d.path == "/cancellation" && d.message.contains("skip"))
+        );
+        assert!(
+            issues
+                .iter()
+                .any(|d| d.path == "/duration_ticks" && d.message.contains("20 seconds"))
+        );
+        scene.starts = None;
+        assert!(scene.analyze().1.is_empty());
     }
 
     #[test]
