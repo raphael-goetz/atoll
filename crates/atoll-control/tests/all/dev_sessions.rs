@@ -1,4 +1,6 @@
 //! Exercise the real scaling writer, node reports and queue with a controlled idle clock.
+#![cfg(test)]
+
 use std::time::Duration;
 
 use atoll_control::{
