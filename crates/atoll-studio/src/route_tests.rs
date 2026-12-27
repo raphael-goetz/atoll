@@ -61,6 +61,29 @@ fn assert_control_references(html: &str) {
     }
 }
 
+// Literal IDs live in the template. The event handler on the same element
+// supplies the mounted attribute index used by the virtual DOM.
+fn literal_control(nodes: &[dioxus::dioxus_core::TemplateNode], id: &str) -> Option<usize> {
+    use dioxus::dioxus_core::{TemplateAttribute, TemplateNode};
+    nodes.iter().find_map(|node| {
+        let TemplateNode::Element {
+            attrs, children, ..
+        } = node
+        else {
+            return None;
+        };
+        if attrs.iter().any(|attr| {
+            matches!(attr, TemplateAttribute::Static { name: "id", value, .. } if *value == id)
+        }) {
+            return attrs.iter().find_map(|a| match a {
+                TemplateAttribute::Dynamic { id } => Some(*id),
+                _ => None,
+            });
+        }
+        literal_control(children, id)
+    })
+}
+
 // Find mounted elements by their public control IDs. Render order and
 // the numeric IDs assigned during a particular render are incidental.
 fn control(dom: &VirtualDom, node: &VNode, id: &str) -> Option<ElementId> {
@@ -71,6 +94,9 @@ fn control(dom: &VirtualDom, node: &VNode, id: &str) -> Option<ElementId> {
         {
             return node.mounted_dynamic_attribute(index, dom);
         }
+    }
+    if let Some(index) = literal_control(node.template.roots, id) {
+        return node.mounted_dynamic_attribute(index, dom);
     }
     node.dynamic_nodes
         .iter()
