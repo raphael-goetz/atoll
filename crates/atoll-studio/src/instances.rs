@@ -335,8 +335,8 @@ pub(crate) fn ReviewPanel(
     lines.extend(scaling::sentences(proposal.operation, &plan.impact));
     let mut scope = proposal.scope;
     if let Some(session) = try_consume_context::<crate::workspace::Session>()
-        && let (atoll_ui::ReadState::Ready(networks)
-        | atoll_ui::ReadState::Stale { data: networks, .. }) = &*session.networks.read()
+        && let atoll_ui::ReadState::Ready(networks)
+        | atoll_ui::ReadState::Stale { data: networks, .. } = &*session.networks.read()
         && let Some(net) = networks.iter().find(|n| n.id.to_string() == scope.network)
     {
         scope.network.clone_from(&net.name);

@@ -3,7 +3,7 @@
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, DropdownMenu, MenuItem, ReadState, Scope, Select,
+    Button, Choice, DropdownMenu, MenuItem, ReadState, Scope, Select,
     page::{
         Ago, BackLink, CopyField, Details, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting,
     },
@@ -12,7 +12,7 @@ use dioxus::prelude::*;
 use serde_json::json;
 
 use super::{
-    ChangeDialog, GroupInfo, Proposal, Replica, Transition, failure,
+    ChangeDialog, GroupInfo, Proposal, Replica, Transition,
     files::FileBrowser,
     groups::{ChooseNetwork, MissingAccess, ScaleDialog, allowed, refresh_failed, release_warning},
     overview::Overview,
