@@ -56,6 +56,22 @@ fn check_edit(plan: &Plan, input: &Value, resolve: bool) -> Result<(), ApiError>
     Ok(())
 }
 
+/// During the transition a server can serialize either absent optional
+/// clock fields or nulls. Never accept a different duration or an extra term.
+fn same_terms(reviewed: &Value, requested: &Value) -> bool {
+    fn normalized(mut terms: Value) -> Value {
+        if let Some(fields) = terms.as_object_mut() {
+            for field in ["starts_at", "expires_at", "duration_seconds", "address"] {
+                if fields.get(field).is_some_and(Value::is_null) {
+                    fields.remove(field);
+                }
+            }
+        }
+        terms
+    }
+    normalized(reviewed.clone()) == normalized(requested.clone())
+}
+
 impl Decision {
     pub(crate) fn case(self) -> CaseId {
         self.id
@@ -120,7 +136,7 @@ impl Decision {
         if issue {
             if input["subject"] != json!(self.subject)
                 || input["case_id"] != json!(self.id)
-                || plan.impact.changes["proposal"] != *input
+                || !same_terms(&plan.impact.changes["proposal"], input)
             {
                 return Err(problem(&changed()));
             }

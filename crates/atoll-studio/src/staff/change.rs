@@ -116,7 +116,21 @@ pub(crate) fn Change(
     let planned = proposal.clone();
     let mut review = use_resource(move || {
         let planned = planned.clone();
-        async move { client().plan(planned.operation, &planned.input).await }
+        async move {
+            let supports_duration = workspace.catalog.peek().iter().any(|op| {
+                op.name == planned.operation
+                    && op.input_schema["properties"]
+                        .get("duration_seconds")
+                        .is_some()
+            });
+            super::sanctions::plan(
+                &client(),
+                planned.operation,
+                planned.input,
+                supports_duration,
+            )
+            .await
+        }
     });
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -125,7 +139,14 @@ pub(crate) fn Change(
         if *busy.peek() || !workspace.connected() {
             return;
         }
-        let proposal = applying.clone();
+        let mut proposal = applying.clone();
+        let Some(Ok((reviewed, input))) = review.peek().clone() else {
+            return;
+        };
+        if reviewed != plan {
+            return;
+        }
+        proposal.input = input;
         let address = match (report, workspace.network) {
             (Some(decision), Some(network)) => {
                 crate::support::timeline::link(network, decision.case())
@@ -214,7 +235,7 @@ pub(crate) fn Change(
                 atoll_ui::Button { label: "Cancel", on_press: on_close }
             }
         },
-        Some(Ok(plan)) => rsx! {
+        Some(Ok((plan, _))) => rsx! {
             Confirm { plan: plan.clone(), scope, action: proposal.title, destructive: proposal.destructive,
                 connected: workspace.connected(), sentences: vec![explanation],
                 pending: busy().then(|| "Saving".into()), error: error(),

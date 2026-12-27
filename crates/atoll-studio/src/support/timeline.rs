@@ -579,15 +579,15 @@ fn Resolve(id: CaseId, revision: u64, record: Option<Record>) -> Element {
     }
 }
 
-fn appeal_outcome(choice: &str, length: &str, at: Timestamp) -> Option<(Value, String)> {
+fn appeal_outcome(choice: &str, length: &str) -> Option<(Value, String)> {
     match choice {
         "uphold" => Some((json!("uphold"), "Uphold the sanction".into())),
         "lift" => Some((json!("lift"), "Lift the sanction".into())),
         "reduce" => {
-            let end = sanctions::expiry(at, length)?;
+            let duration = sanctions::seconds(length)?;
             let (_, label) = sanctions::LENGTHS.iter().find(|(key, _)| *key == length)?;
             Some((
-                json!({"reduce":{"expires_at":end}}),
+                json!({"reduce":{"duration_seconds":duration}}),
                 format!("Shorten the sanction to {label}"),
             ))
         }
@@ -601,7 +601,7 @@ fn AppealDecision(appeal: AppealId, revision: u64) -> Element {
     let mut reason = use_signal(String::new);
     let mut reply = use_signal(String::new);
     let mut length = use_signal(|| "600".to_owned());
-    let (outcome, action) = appeal_outcome(&choice(), &length(), Timestamp::now()).map_or_else(
+    let (outcome, action) = appeal_outcome(&choice(), &length()).map_or_else(
         || (None, "Decide appeal".to_owned()),
         |(value, title)| (Some(value), title),
     );
@@ -633,23 +633,19 @@ mod tests {
 
     #[test]
     fn appeal_review_names_the_same_change_as_the_recorded_outcome() {
-        let now = Timestamp::now();
         assert_eq!(
-            appeal_outcome("uphold", "", now),
+            appeal_outcome("uphold", ""),
             Some((json!("uphold"), "Uphold the sanction".into()))
         );
         assert_eq!(
-            appeal_outcome("lift", "", now),
+            appeal_outcome("lift", ""),
             Some((json!("lift"), "Lift the sanction".into()))
         );
-        let (decision, review) = appeal_outcome("reduce", "3600", now).unwrap();
-        assert_eq!(
-            decision,
-            json!({"reduce":{"expires_at": sanctions::expiry(now, "3600").unwrap()}})
-        );
+        let (decision, review) = appeal_outcome("reduce", "3600").unwrap();
+        assert_eq!(decision, json!({"reduce":{"duration_seconds": 3600}}));
         assert_eq!(review, "Shorten the sanction to 1 hour");
-        assert_eq!(appeal_outcome("reduce", "forever", now), None);
-        assert_eq!(appeal_outcome("", "", now), None);
+        assert_eq!(appeal_outcome("reduce", "forever"), None);
+        assert_eq!(appeal_outcome("", ""), None);
     }
 
     #[test]
