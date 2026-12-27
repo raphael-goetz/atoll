@@ -379,6 +379,8 @@ fn download_availability_depends_on_the_repository_alone() -> Result<()> {
             );
             let unavailable = "You can’t download Atoll yet.";
             assert_eq!(home.contains(unavailable), !has_repository);
+            let press = page::render(Page::Press, Some(&config), None)?;
+            assert_eq!(press.contains(unavailable), !has_repository);
             if !has_repository {
                 let first = home.split_once("Not yet</h3>").unwrap().1;
                 assert!(first.starts_with(&format!("<ul><li>{unavailable}</li>")));

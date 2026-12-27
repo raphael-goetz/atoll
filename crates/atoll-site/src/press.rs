@@ -33,6 +33,7 @@ pub(crate) fn logo(ink: &str) -> String {
 pub(crate) fn press(publish: Option<&Publish>) -> Element {
     let memory = memory_gib();
     let contact = publish.map(|config| config.email.clone());
+    let has_repository = publish.is_some_and(|config| config.repository.is_some());
     let short_words = SHORT.split_whitespace().count();
     let long_words = LONG.join(" ").split_whitespace().count();
     rsx! {
@@ -64,7 +65,12 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
                 h2 { "Facts" }
                 dl {
                     dt { "Stage" }
-                    dd { "Pre-alpha. No community has run on Atoll yet." }
+                    dd {
+                        "Pre-alpha. No community has run on Atoll yet."
+                        if !has_repository {
+                            " You can’t download Atoll yet."
+                        }
+                    }
                     dt { "Player client" }
                     dd { "Minecraft Java Edition {JAVA}" }
                     dt { "Server platforms" }
