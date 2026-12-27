@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, GroupId, Impact, InstanceId, NetworkId, NodeId, Timestamp, TokenId};
 use schemars::JsonSchema;
 use serde::{Serialize, de::DeserializeOwned};
@@ -121,6 +121,16 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// Prepare immutable inputs before the registry opens its writer. Keep
     /// errors with the input until preview so a saved receipt can replay.
     fn prepare_apply(&self, _store: &Store, _scope: Boundary) {}
+
+    /// Resolve possible lobby starts on a read snapshot. Only the immutable
+    /// lighting result survives this preview. A retry receipt takes precedence
+    /// over any error, and the writer rechecks placement and every selector.
+    fn prepare_maps(&self, store: &Store, scope: Boundary) {
+        let _ = store.read(|tx| {
+            self.preview(tx, store, scope, Timestamp::now())?;
+            Ok(())
+        });
+    }
 
     /// Preview a controller publication with its serving group identified.
     /// Only the content follower supplies this context. It is never a request field.

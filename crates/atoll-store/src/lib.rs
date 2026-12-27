@@ -100,6 +100,12 @@ pub struct Migration {
 
 /// A consistent snapshot, also available inside a write transaction.
 pub trait ReadTransaction {
+    /// True while the shared writer is held. Expensive preparation must
+    /// run against a read snapshot before entering that transaction.
+    fn is_writer(&self) -> bool {
+        false
+    }
+
     /// Visit rows in encoded key order, one at a time in this snapshot.
     /// Collect keys first if a subsequent write needs to prune selected rows.
     fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(

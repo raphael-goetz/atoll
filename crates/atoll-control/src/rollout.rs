@@ -1078,6 +1078,10 @@ pub struct BeginRollout {
 impl Change for BeginRollout {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
+
     fn secret_grants(
         &self,
         tx: &impl ReadTransaction,
@@ -1625,6 +1629,10 @@ pub fn pending_rollouts(
 impl Change for AdvanceRollout {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -1886,6 +1894,10 @@ pub struct RollbackRollout {
 
 impl Change for RollbackRollout {
     type Output = Group;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
 
     fn preview(
         &self,

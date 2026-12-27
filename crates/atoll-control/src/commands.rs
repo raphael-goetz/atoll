@@ -430,6 +430,12 @@ pub struct PublishTemplate {
 impl Change for PublishTemplate {
     type Output = Revision;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.manifest.distro == "lobby" {
+            self.prepare_maps(store, scope);
+        }
+    }
+
     fn preview_follow(
         &self,
         tx: &impl ReadTransaction,
@@ -553,6 +559,12 @@ impl CreateGroup {
 impl Change for CreateGroup {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.kind == GroupKind::Lobby {
+            self.prepare_maps(store, scope);
+        }
+    }
+
     fn secret_grants(
         &self,
         tx: &impl ReadTransaction,
@@ -630,6 +642,10 @@ pub struct ScaleGroup {
 impl Change for ScaleGroup {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -681,6 +697,10 @@ impl Change for ScaleGroup {
 
 impl Change for GroupRef {
     type Output = Group;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
 
     fn preview(
         &self,
@@ -944,6 +964,12 @@ impl Report {
 
 impl Change for Report {
     type Output = Transition;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.restart && self.phase == Phase::Failed {
+            self.prepare_maps(store, scope);
+        }
+    }
 
     fn preview(
         &self,

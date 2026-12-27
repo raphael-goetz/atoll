@@ -308,6 +308,7 @@ impl MapStore {
 
     /// Resolve a static lobby against the same publication, roster and
     /// runtime checks as an arena. A bad lighting input can skip a variant.
+    /// A writer may only consume light already prepared by a reader.
     pub fn resolve_lobby(
         &self,
         tx: &impl ReadTransaction,
@@ -324,7 +325,7 @@ impl MapStore {
                 return Err(invalid("spawns", "the lobby needs a neutral player start"));
             }
             self.check_arena_delivery(source)?;
-            let delivery = self.lobby_revision(source)?;
+            let delivery = self.lobby_revision(source, tx.is_writer())?;
             if source != delivery {
                 selection.lighting = Some((source, delivery));
             }
@@ -348,12 +349,13 @@ impl MapStore {
         {
             return Err(invalid("roster", "invalid player or team count"));
         }
-        // A damaged variant must not keep another one from starting. Only the
-        // database itself ends the selection.
+        // A damaged variant must not keep another one from starting. A cold
+        // cache says nothing about the variant. Retry outside the writer
+        // instead of silently assigning a different world.
         let skip = |choice: &MapSource, release: MapReleaseId, error: WorldError| {
             let map = choice.map;
             let reason = match error {
-                WorldError::Store(_) => return Err(error),
+                WorldError::Store(_) | WorldError::LightingRequired => return Err(error),
                 WorldError::Invalid { reason, .. } => reason,
                 _ => "stored data is missing or damaged",
             };

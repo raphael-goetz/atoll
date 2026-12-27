@@ -3,7 +3,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    sync::{Arc, LazyLock, Mutex, PoisonError},
+    sync::{Arc, LazyLock, Mutex, PoisonError, Weak},
 };
 
 use atoll_store::{BlobId, Storage};
@@ -47,17 +47,79 @@ struct Bake {
     changes: Arc<Changes>,
 }
 
+type Proof = std::result::Result<BlobId, &'static str>;
+
 // Immutable inputs make the result independent of the store and network.
-// Only lighting replacements live here. Every delivery must recheck the
-// authorized source graph, even on a hit. Serialize misses to bound RAM.
+// Every delivery must recheck the authorized source graph, even on a hit.
 #[derive(Default)]
 struct Cache {
+    // Keep selection proofs even when a batch of lobbies needs more than
+    // the payload budget. The node can request the actual bytes later.
+    proofs: HashMap<BlobId, Proof>,
     by_source: HashMap<BlobId, Bake>,
+    pending: HashMap<BlobId, Weak<Mutex<Option<Bake>>>>,
     bytes: usize,
 }
 
 impl Cache {
+    fn remember(&mut self, source: BlobId, proof: Proof) {
+        if self.proofs.len() >= 4096 {
+            self.proofs.clear();
+        }
+        self.proofs.insert(source, proof);
+    }
+
+    fn proof(&self, source: BlobId) -> Option<Result<BlobId>> {
+        self.proofs
+            .get(&source)
+            .copied()
+            .or_else(|| self.by_source.get(&source).map(|bake| Ok(bake.revision)))
+            .map(|proof| proof.map_err(|reason| invalid("map", reason)))
+    }
+
+    fn get_or_bake(
+        cache: &Mutex<Self>,
+        source: BlobId,
+        compute: impl FnOnce() -> Result<Bake>,
+    ) -> Result<Bake> {
+        let pending = {
+            let mut cache = cache.lock().unwrap_or_else(PoisonError::into_inner);
+            if let Some(bake) = cache.by_source.get(&source) {
+                return Ok(bake.clone());
+            }
+            // Never wait or bake under the shared lock. Keep a completed
+            // bake alive for its waiters even if another source evicts it.
+            cache.pending.retain(|_, entry| entry.strong_count() > 0);
+            let entry = cache.pending.entry(source).or_default();
+            let pending = entry.upgrade().unwrap_or_default();
+            *entry = Arc::downgrade(&pending);
+            pending
+        };
+        let mut result = pending.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(bake) = result.as_ref() {
+            return Ok(bake.clone());
+        }
+        if let Some(Err(error)) = cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .proof(source)
+        {
+            return Err(error);
+        }
+        let bake = compute()?;
+        cache
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .put(source, bake.clone());
+        *result = Some(bake.clone());
+        Ok(bake)
+    }
+
     fn put(&mut self, source: BlobId, result: Bake) {
+        self.remember(source, Ok(result.revision));
+        if let Some(previous) = self.by_source.remove(&source) {
+            self.bytes -= previous.changes.bytes;
+        }
         if self.by_source.len() >= 256 || self.bytes + result.changes.bytes > 2 * ARENA_MAP_BYTES {
             self.by_source.clear();
             self.bytes = 0;
@@ -74,10 +136,7 @@ static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 pub(crate) fn remember_lit(revision: BlobId, same_terrain_as: Option<BlobId>) {
     let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
     if let Some(parent) = same_terrain_as
-        && cache
-            .by_source
-            .get(&parent)
-            .is_none_or(|bake| bake.revision != parent)
+        && !matches!(cache.proof(parent), Some(Ok(id)) if id == parent)
     {
         return;
     }
@@ -166,11 +225,25 @@ fn bake_tile(
 
 impl MapStore {
     fn bake_lobby(&self, source: BlobId) -> Result<Bake> {
-        let mut cache = CACHE.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(bake) = cache.by_source.get(&source) {
-            return Ok(bake.clone());
-        }
-        let objects = self.arena_tree(source)?;
+        Cache::get_or_bake(&CACHE, source, || {
+            let objects = self.arena_tree(source)?;
+            // Only a verified immutable input can prove a variant unsuitable
+            // in a later writer. Never remember storage or I/O failures.
+            self.compute_lobby(source, &objects).inspect_err(|error| {
+                let reason = match error {
+                    WorldError::Invalid { reason, .. } => *reason,
+                    WorldError::Nbt { .. } => "the saved terrain cannot be lit for a lobby",
+                    _ => return,
+                };
+                CACHE
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remember(source, Err(reason));
+            })
+        })
+    }
+
+    fn compute_lobby(&self, source: BlobId, objects: &Objects) -> Result<Bake> {
         let mut manifest = self.manifest(source)?;
         let mut terrain = BTreeMap::new();
         let mut bounds = LitMap::default();
@@ -191,7 +264,7 @@ impl MapStore {
         let mut changes = Changes::default();
         let mut replacements = BTreeMap::new();
         for here in terrain.keys().copied().map(tile).collect::<BTreeSet<_>>() {
-            bake_tile(here, &terrain, &objects, &mut changes, &mut replacements)?;
+            bake_tile(here, &terrain, objects, &mut changes, &mut replacements)?;
         }
         let revision = if replacements.is_empty() {
             source
@@ -223,16 +296,22 @@ impl MapStore {
             self.arena_graph(id, false, Some(&changes.objects))?;
             id
         };
-        let bake = Bake {
+        Ok(Bake {
             revision,
             changes: Arc::new(changes),
-        };
-        cache.put(source, bake.clone());
-        Ok(bake)
+        })
     }
 
-    pub(crate) fn lobby_revision(&self, source: BlobId) -> Result<BlobId> {
-        Ok(self.bake_lobby(source)?.revision)
+    pub(crate) fn lobby_revision(&self, source: BlobId, cached_only: bool) -> Result<BlobId> {
+        let proof = CACHE
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .proof(source);
+        match proof {
+            Some(result) => result,
+            None if cached_only => Err(WorldError::LightingRequired),
+            None => Ok(self.bake_lobby(source)?.revision),
+        }
     }
 
     /// Rebuild a missed cache entry from the same authorized source. A new
@@ -261,6 +340,78 @@ impl MapStore {
 mod tests {
     use super::*;
     use crate::{Cuboid, Manifest, Platform, RegionIndex};
+
+    #[test]
+    fn a_bake_only_blocks_other_readers_of_the_same_source() {
+        use std::{
+            sync::mpsc,
+            thread,
+            time::{Duration, Instant},
+        };
+
+        let cold = BlobId::digest(b"cold");
+        let warm = BlobId::digest(b"warm");
+        let baked = |revision| Bake {
+            revision,
+            changes: Arc::default(),
+        };
+        let cache = &Mutex::new(Cache::default());
+        cache.lock().unwrap().put(warm, baked(warm));
+        let (started, wait) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let timeout = Duration::from_secs(30);
+        thread::scope(|scope| {
+            let first = scope.spawn(move || {
+                Cache::get_or_bake(cache, cold, || {
+                    started.send(()).unwrap();
+                    blocked.recv_timeout(timeout).unwrap();
+                    Ok(baked(cold))
+                })
+                .unwrap()
+            });
+            wait.recv_timeout(timeout).unwrap();
+            let hit = Cache::get_or_bake(cache, warm, || panic!("rebaked a hit")).unwrap();
+            assert_eq!(hit.revision, warm);
+            assert!(cache.lock().unwrap().proof(cold).is_none());
+            let second = scope
+                .spawn(|| Cache::get_or_bake(cache, cold, || panic!("duplicate bake")).unwrap());
+            let start = Instant::now();
+            while cache.lock().unwrap().pending[&cold].strong_count() < 2 {
+                assert!(
+                    start.elapsed() < timeout,
+                    "second reader did not join the bake"
+                );
+                thread::yield_now();
+            }
+            release.send(()).unwrap();
+            let first = first.join().unwrap();
+            let second = second.join().unwrap();
+            assert!(Arc::ptr_eq(&first.changes, &second.changes));
+        });
+    }
+
+    #[test]
+    fn selection_proofs_outlive_evicted_delivery_payloads() {
+        let mut cache = Cache::default();
+        let rejected = BlobId::digest(b"unfinished");
+        cache.remember(rejected, Err("unfinished terrain"));
+        let source = |i: u32| BlobId::digest(&i.to_be_bytes());
+        for i in 0..=256 {
+            cache.put(
+                source(i),
+                Bake {
+                    revision: source(i + 1),
+                    changes: Arc::default(),
+                },
+            );
+        }
+        assert!(!cache.by_source.contains_key(&source(0)));
+        assert_eq!(cache.proof(source(0)).unwrap().unwrap(), source(1));
+        assert!(matches!(
+            cache.proof(rejected),
+            Some(Err(WorldError::Invalid { .. }))
+        ));
+    }
 
     #[test]
     fn lobby_light_respects_the_imported_generation_target() -> Result<()> {
@@ -365,7 +516,7 @@ mod tests {
         let mut imported = maps.manifest(built.id())?;
         imported.parents = vec![built.id()];
         let reviewed = maps.finish(imported)?.id();
-        assert_eq!(maps.lobby_revision(reviewed)?, reviewed);
+        assert_eq!(maps.lobby_revision(reviewed, false)?, reviewed);
         let mut world = maps.manifest(reviewed)?;
         let path = "dimensions/minecraft/overworld/region/r.0.0.pump";
         let mut east = maps.index(world.regions[path])?;
@@ -380,7 +531,7 @@ mod tests {
             maps.store.blobs().put(&region::native_frame(&stale)?)?;
         world.regions.insert(path.into(), maps.put(&east)?);
         let source = maps.finish(world)?.id();
-        let delivery = maps.lobby_revision(source)?;
+        let delivery = maps.lobby_revision(source, false)?;
         assert_ne!(delivery, source);
         let tree = maps.lobby_tree(source, delivery)?;
         let lit: Manifest = serde_json::from_slice(&tree[&delivery])?;

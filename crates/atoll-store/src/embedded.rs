@@ -404,6 +404,10 @@ impl ReadTransaction for Snapshot {
 }
 
 impl ReadTransaction for WriteTx {
+    fn is_writer(&self) -> bool {
+        true
+    }
+
     fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
         &self,
         table: Table<K, V>,

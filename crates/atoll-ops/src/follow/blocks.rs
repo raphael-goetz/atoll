@@ -95,6 +95,7 @@ impl domain::Change for BeginRollout {
                 .read(|tx| Ok(self.verify(tx, store, scope)?))
                 .map_err(Into::into)
         });
+        self.prepare_maps(store, scope);
     }
 
     fn preview(

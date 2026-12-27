@@ -233,6 +233,52 @@ fn a_bad_clock_is_refused_when_selecting_a_lobby_but_has_no_meaning_in_an_arena(
 }
 
 #[test]
+fn a_writer_cannot_bake_a_cold_lobby_or_skip_it_for_a_warm_fallback() {
+    let mut world = TestWorld::managed();
+    let mut metadata = world.maps.metadata(world.base.id()).unwrap();
+    let large = world.deploy(&metadata, None);
+
+    // Simulate an imported revision that has never been prepared in this
+    // process. Changing only a save timestamp keeps the terrain playable.
+    let mut manifest = world.maps.manifest(world.base.id()).unwrap();
+    let path = "dimensions/minecraft/overworld/region/r.0.0.pump";
+    let mut index = world.maps.index(manifest.regions[path]).unwrap();
+    index.slots.get_mut(&0).unwrap().timestamp = 17;
+    let blobs = world.store.blobs();
+    let index = blobs.put(&serde_json::to_vec(&index).unwrap()).unwrap();
+    manifest.regions.insert(path.into(), index);
+    let imported = blobs.put(&serde_json::to_vec(&manifest).unwrap()).unwrap();
+    world.base = world.maps.verify(imported).unwrap();
+    metadata.players.max -= 1;
+    let small = world.deploy(&metadata, None);
+
+    let sources = [channel(&large), channel(&small)];
+    let players = roster(1);
+    let write = |variants: &[MapSource]| {
+        world
+            .store
+            .write(|tx| {
+                Ok(world
+                    .maps
+                    .resolve_lobby(tx, "test", variants, &players, world.runtime()))
+            })
+            .unwrap()
+    };
+    assert_eq!(write(&sources[..1]).unwrap().release, large.id);
+    assert!(matches!(write(&sources), Err(WorldError::LightingRequired)));
+    let selected = world
+        .store
+        .read(|tx| {
+            Ok(world
+                .maps
+                .resolve_lobby(tx, "test", &sources, &players, world.runtime())?)
+        })
+        .unwrap();
+    assert_eq!(selected.release, small.id);
+    assert_eq!(write(&sources).unwrap(), selected);
+}
+
+#[test]
 fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
     let mut world = TestWorld::managed();
     let maps = &world.maps;

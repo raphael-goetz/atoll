@@ -141,10 +141,18 @@ where
     }
 
     fn prepare(&self, ctx: &Context, input: &I::Input) -> Result<Context, ApiError> {
-        let staged = ctx
-            .service::<WriteServices>()?
-            .store
-            .read(|tx| Ok(I::stage(ctx, input, tx)))?;
+        let store = &ctx.service::<WriteServices>()?.store;
+        let staged = store.read(|tx| {
+            let staged = I::stage(ctx, input, tx);
+            if staged.is_ok()
+                && let Some(change) = I::channel(input)
+            {
+                // A channel can select new terrain for several lobby templates.
+                // Recheck the affected groups and approvals in the writer.
+                let _ = atoll_control::affected_groups(tx, store, &ctx.principal.scope, change);
+            }
+            Ok(staged)
+        })?;
         // A replay can legitimately observe a closed round or moved channel.
         // Defer those errors until the registry has checked its retry receipt.
         if let Err(e) = &staged
@@ -463,14 +471,16 @@ impl Mutation for Template {
 
     fn prepare(&self, ctx: &Context, input: &Self::Input) -> Result<Context, ApiError> {
         ctx.principal.authorize("maps.release", None)?;
-        ctx.service::<WriteServices>()?.store.read(|tx| {
-            Ok(authorize_sources(
-                ctx,
-                tx,
-                &input.sources,
-                MapAction::Release,
-            )?)
+        let store = &ctx.service::<WriteServices>()?.store;
+        let scope = boundary(ctx)?;
+        store.read(|tx| {
+            authorize_sources(ctx, tx, &input.sources, MapAction::Release)?;
+            if !input.secret_grants(tx, scope)?.is_empty() {
+                ctx.principal.authorize("secrets.manage", None)?;
+            }
+            Ok(())
         })?;
+        input.prepare_apply(store, scope);
         Ok(ctx.clone().with_service(TemplateDecision(OnceLock::new())))
     }
 

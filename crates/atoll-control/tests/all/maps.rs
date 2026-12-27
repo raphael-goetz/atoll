@@ -23,6 +23,7 @@ use serde_json::json;
 const LOCAL: Boundary = Boundary::Installation;
 
 fn apply<C: Change>(store: &Store, scope: Boundary, change: C) -> Result<C::Output, ApiError> {
+    change.prepare_apply(store, scope);
     Ok(store.write(|tx| {
         let prepared = change.preview(tx, store, scope, Timestamp::now())?;
         Ok(prepared.commit(tx)?)
@@ -357,6 +358,103 @@ fn a_lobby_node_can_fetch_the_planned_lighting_copy_but_not_its_source() {
         request.arena_objects(&s.store, node).unwrap_err().code,
         ErrorCode::Forbidden
     );
+}
+
+#[test]
+fn a_control_restart_prepares_the_lobby_map_before_replacing_a_crashed_server() {
+    // A new process has neither the previous plan's lighting nor the fixture's
+    // generated-world cache. Keep this independent of other tests in the suite.
+    const ROOT: &str = "ATOLL_TEST_COLD_CONTROL_STORE";
+    if let Some(root) = std::env::var_os(ROOT) {
+        let root = std::path::Path::new(&root);
+        let store = Store::open(root).unwrap();
+        let (report, token, reviewed, template): (Report, TokenId, BlobId, PublishMapTemplate) =
+            serde_json::from_slice(&std::fs::read(root.join("restart.json")).unwrap()).unwrap();
+        let node = Boundary::Node(report.network_id, token);
+        let poll = Poll {
+            network_id: report.network_id,
+            node_id: report.node_id,
+            after: 0,
+            world_recovery: true,
+        };
+        let generation = report.generation;
+        let instance = report.instance_id;
+        apply(&store, node, report).unwrap();
+        let replacement = store
+            .read(|tx| Ok(poll.query(tx, node)?.assignments))
+            .unwrap()
+            .into_iter()
+            .find(|work| work.assignment.id == instance)
+            .unwrap();
+        assert_eq!(replacement.assignment.generation, generation + 1);
+        assert_eq!(replacement.manifest.map, Some(reviewed));
+        // A second source is still cold. Publishing it must also prepare
+        // lighting without relying on the earlier process's plan.
+        assert_eq!(apply(&store, LOCAL, template).unwrap().template.revision, 2);
+        std::fs::write(root.join("restarted"), []).unwrap();
+        return;
+    }
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "lobby".into();
+    let revision = apply(&s.store, LOCAL, template).unwrap().template.revision;
+    s.group_for(GroupKind::Lobby, "entrance", revision, 1);
+    let node = Boundary::Node(s.network_id, s.token);
+    let assignment = s
+        .store
+        .read(|tx| {
+            Ok(Poll {
+                network_id: s.network_id,
+                node_id: s.node_id,
+                after: 0,
+                world_recovery: true,
+            }
+            .query(tx, node)?
+            .assignments
+            .remove(0)
+            .assignment)
+        })
+        .unwrap();
+    let report = |phase| Report {
+        network_id: s.network_id,
+        node_id: s.node_id,
+        instance_id: assignment.id,
+        generation: assignment.generation,
+        phase,
+        reason: "test".into(),
+        capacity: None,
+        map: None,
+        outcome: (phase == Phase::Failed).then_some(RuntimeOutcome::EngineFailed),
+        restart: phase == Phase::Failed,
+    };
+    apply(&s.store, node, report(Phase::Preparing)).unwrap();
+    apply(&s.store, node, report(Phase::Starting)).unwrap();
+    let mut next = s.template(MapSelector::Release(s.next));
+    next.template.manifest.distro = "lobby".into();
+    s.plan(&next).unwrap();
+    let state = (report(Phase::Failed), s.token, s.first, next);
+    let Scenario {
+        store,
+        maps,
+        _temp: temp,
+        ..
+    } = s;
+    drop((store, maps));
+    std::fs::write(
+        temp.path().join("restart.json"),
+        serde_json::to_vec(&state).unwrap(),
+    )
+    .unwrap();
+    let status = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "maps::a_control_restart_prepares_the_lobby_map_before_replacing_a_crashed_server",
+        ])
+        .env(ROOT, temp.path())
+        .status()
+        .unwrap();
+    assert!(status.success());
+    assert!(temp.path().join("restarted").is_file());
 }
 
 #[test]

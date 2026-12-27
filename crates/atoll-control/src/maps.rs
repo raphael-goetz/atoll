@@ -295,11 +295,14 @@ impl Binding {
         } else {
             return Err(forbidden());
         };
-        Ok((PublishMapTemplate {
-            template,
-            sources: self.sources,
-            roster: self.roster,
-        }, scope))
+        Ok((
+            PublishMapTemplate {
+                template,
+                sources: self.sources,
+                roster: self.roster,
+            },
+            scope,
+        ))
     }
 
     fn preview_change(&mut self, change: &ChannelChange) -> bool {
@@ -351,6 +354,12 @@ pub struct MapTemplate {
 
 impl Change for PublishMapTemplate {
     type Output = MapTemplate;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.template.manifest.distro == "lobby" {
+            self.prepare_maps(store, scope);
+        }
+    }
 
     fn component(&self) -> bool {
         self.template.component()
