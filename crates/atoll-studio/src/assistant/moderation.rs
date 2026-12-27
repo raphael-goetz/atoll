@@ -107,9 +107,9 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
     let mut scope = session.scope();
     scope.target = "Moderation helper".into();
     rsx! {
-        section { class: "settings-block ui-stack",
-            h3 { "Moderation helper" }
-            p { "Tern can suggest how to handle a report. Staff decide what to do. The helper shares Tern’s provider and budget." }
+        Details { label:"Moderation helper",
+          section { class: "ui-stack",
+            p { "Tern uses the same provider and budget to suggest responses to reports. Staff decide what to do." }
             if let Some(state) = saved {
                 if state.active { p { "The helper is on." } } else { p { {reason(state.off_reason.as_deref())} } }
                 if let Some(at) = &state.paused_at { p { "Paused " Ago { at: at.clone() } } }
@@ -147,6 +147,7 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
                         status.restart();
                     } }
             }
+          }
         }
     }
 }
