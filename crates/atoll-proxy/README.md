@@ -606,6 +606,12 @@ the displayed position when it changes. Placement retries after one second,
 then after two, four and at most eight seconds. If a host installs an admission
 policy it must also implement `subscribe_limbo` to allow waiting without a backend.
 
+Players keep their resource packs in limbo if the client has confirmed
+every layer, including optional ones. Otherwise the proxy removes the whole
+stack on entry and retires its push IDs. When the player joins the next
+server, the proxy keeps matching layers from the bottom up and removes the
+rest before offering replacements. It clears the stack if the server has no pack.
+
 The [admission authority](../atoll-control/README.md#queue-admission-and-mode-selection)
 ranks attached tickets once per configured interval. The proxy batches their
 readiness and lease renewals. Placement requires a valid keepalive reply and
