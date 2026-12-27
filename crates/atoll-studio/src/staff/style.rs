@@ -48,10 +48,12 @@ r#"
 .players-link:hover { border-color:var(--text) }
 .players-observation { position:sticky; inset-block-end:0; background:var(--canvas-band); padding:var(--space-3); border-block-start:1px solid var(--border) }
 .players-chat-log,.players-events,.players-inbox-list,.studio-support-notes ul { margin:0; padding:0; list-style:none }
-.players-filters { align-items:end; margin-block:var(--space-4) }
+.players-chat { display:flex; flex-wrap:wrap; align-items:flex-end; gap:var(--space-4); margin-block:var(--space-4) }
+.players-chat > :not(.players-filters,.players-chat-tools) { flex-basis:100%; min-inline-size:0 }
+.players-filters { align-items:end; max-inline-size:100% }
 .players-filters > .ui-field { min-inline-size:min(13rem,100%) }
 .players-filters summary { padding-block:.5rem; color:var(--muted) }
-.players-chat-tools { margin-block-end:var(--space-3) }
+.players-chat-tools { margin-inline-start:auto; justify-content:flex-end }
 .players-chat-log { max-inline-size:55rem; max-block-size:calc(100dvh - 20rem); min-block-size:10rem; overflow:auto }
 .players-chat-log li { display:grid; grid-template-columns:8rem minmax(0,1fr); gap:var(--space-4);
   padding-block:.625rem; line-height:1.55; border-block-end:1px solid var(--card-edge) }
