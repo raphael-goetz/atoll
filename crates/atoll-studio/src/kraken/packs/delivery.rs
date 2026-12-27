@@ -156,25 +156,24 @@ pub(super) fn Delivery(source: Source, data: Rc<Check>, target: String) -> Eleme
     let input = json!({"release":source.id,"target":target});
     let show_all = use_signal(|| false);
     let args = input.clone();
-    let enabled = target == JAVA && can(cms, "pack.sessions");
-    let mut sessions = use_resource(move || {
+    let can_read = crate::content::use_allowed(cms.session.catalog, &["pack.sessions"]);
+    let enabled = target == JAVA && can_read();
+    let (snapshot, mut sessions) = use_check(use_reactive((&enabled,), move |(enabled,)| {
         let args = args.clone();
         async move {
             if !enabled {
-                return None;
+                return Ok(None);
             }
-            Some(
-                (cms.session.client)()
-                    .read::<Sessions>("pack.sessions", &args)
-                    .await
-                    .map(|r| Rc::new(r.output))
-                    .map_err(|e| failure(cms, e)),
-            )
+            (cms.session.client)()
+                .read::<Sessions>("pack.sessions", &args)
+                .await
+                .map(|r| Some(Rc::new(r.output)))
+                .map_err(|e| read_error(cms, e))
         }
-    });
-    let responses = sessions.read();
+    }));
+    let responses = snapshot.read();
     let connections = rsx! {
-        if let Some(Some(Ok(log))) = responses.as_ref() && log.attached {
+        if enabled && let Some(Some(log)) = &responses.value && log.attached {
             p { "The proxy keeps the latest 512 offers across all versions until it restarts." }
             {log.records(show_all())}
         }
@@ -188,10 +187,11 @@ pub(super) fn Delivery(source: Source, data: Rc<Check>, target: String) -> Eleme
                         loading: sessions.state().cloned() == UseResourceState::Pending,
                         on_press: move |_| sessions.restart() }
                 }
-                match responses.as_ref() {
-                    Some(Some(Ok(log))) => rsx! { Applications { log: log.clone(), show_all } },
-                    Some(Some(Err(message))) => rsx! {
-                        Trouble { title: "Couldn’t load player reports", body: message.clone(),
+                if let Some(at)=responses.stale_since() { RefreshNotice {last_success:at,on_retry:move |_|sessions.restart()} }
+                match (&responses.value,&responses.error) {
+                    (Some(Some(log)),_) => rsx! { Applications { log: log.clone(), show_all } },
+                    (_,Some(error)) => rsx! {
+                        Trouble { title: "Couldn’t load player reports", body: error.message.clone(),
                             on_retry: move |_| sessions.restart() }
                     },
                     _ => rsx! { Waiting { what: "player reports" } },

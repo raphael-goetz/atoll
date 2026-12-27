@@ -331,27 +331,38 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
     let game_names = super::use_allowed(session.catalog, &["game.get"]);
     // Another check would replace the form that waits for its answer.
     let pending = use_signal(|| false);
-    let mut found = use_resource(use_reactive(
+    let (result, mut found) = super::use_check(use_reactive(
         (&block, &id, &allowed),
         move |(block, id, allowed)| async move {
-            let network = session.network?;
-            if id.is_empty() || !allowed {
-                return None;
-            }
-            Some(find(session, network, block, &id, game_names()).await)
+            let Some(network) = session.network.filter(|_| !id.is_empty() && allowed) else {
+                return Ok(None);
+            };
+            find(session, network, block, &id, game_names())
+                .await
+                .map(Some)
         },
     ));
+    let snapshot = result.read();
+    let stale = snapshot.stale_since();
     let body = if !allowed {
         rsx! { p { class: "ui-field-help", "Ask an administrator for permission to view servers and give published items." } }
     } else if id.is_empty() {
         rsx! { Publish { text: format!("Save this {noun}, then publish it to try it in the game."), environment } }
     } else {
-        match found.read().clone().flatten() {
+        match snapshot
+            .value
+            .clone()
+            .flatten()
+            .map(Ok)
+            .or_else(|| snapshot.error.as_ref().map(Err))
+        {
             None => rsx! { p { aria_busy: "true", "Looking for a server with this {noun}…" } },
             Some(Err(error)) => {
                 rsx! { p { class: "ui-field-error", role: "alert", "{error.message}" } }
             }
-            Some(Ok(Found::Servers(servers))) => rsx! { Form { servers, noun, pending } },
+            Some(Ok(Found::Servers(servers))) => {
+                rsx! { Form { servers, noun, pending, unchecked: stale.is_some() || found.state().cloned() == UseResourceState::Pending } }
+            }
             Some(Ok(Found::NoGroup)) => rsx! {
                 p { "No server follows your content yet. Choose a server to receive updates, then publish this {noun} there." }
                 Button { label: "Choose a server", shell_link: true, icon: Glyph::ArrowRight,
@@ -378,11 +389,14 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
     };
     rsx! {
         section { class: "ce-preview", aria_label: "Give this {noun} to a player",
+            if allowed && let Some(at)=stale {
+                live::RefreshNotice {last_success:at,on_retry:move |_|found.restart()}
+            }
             {body}
-            if allowed && !id.is_empty() {
+            if allowed && !id.is_empty() && stale.is_none() {
                 div { class: "ui-row",
                     Button { id: "ce-give-refresh", label: "Check servers again", icon: Glyph::Retry,
-                        variant: ButtonVariant::Ghost, disabled: pending(), on_press: move |_| found.restart() }
+                        variant: ButtonVariant::Ghost, disabled: pending() || found.state().cloned() == UseResourceState::Pending, on_press: move |_| found.restart() }
                 }
             }
         }
@@ -439,7 +453,12 @@ fn Publish(text: String, environment: String) -> Element {
 }
 
 #[component]
-fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Element {
+fn Form(
+    servers: Vec<Server>,
+    noun: &'static str,
+    pending: Signal<bool>,
+    unchecked: bool,
+) -> Element {
     let session = use_context::<Session>();
     // An instance ID. The list can change order after "Check servers again".
     let mut selected = use_signal(String::new);
@@ -458,7 +477,7 @@ fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Elem
         .map(|server| Choice::new(server.instance(), server.label.clone()))
         .collect::<Vec<_>>();
     let give = move |_| {
-        let (Some(count), false) = (valid, pending()) else {
+        let (Some(count), false) = (valid, pending() || unchecked) else {
             return;
         };
         let server = server.clone();
@@ -517,7 +536,7 @@ fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Elem
         }
         div { class: "ui-row",
             Button { id: "ce-give-send", label: "Give to player", variant: ButtonVariant::Primary, loading: pending(),
-                disabled: valid.is_none() || player.read().trim().is_empty(), on_press: give }
+                disabled: unchecked || valid.is_none() || player.read().trim().is_empty(), on_press: give }
         }
         match answer() {
             Some(Answer::Good(message)) => rsx! { p { role: "status", "{message}" } },

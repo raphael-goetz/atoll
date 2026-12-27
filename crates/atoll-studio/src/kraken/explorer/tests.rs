@@ -150,7 +150,7 @@ fn search_combines_display_name_dependency_lifecycle_and_authorship_within_kind(
         ..Default::default()
     };
     let faces = Faces::from([(
-        "a:draft".into(),
+        entry("a", "hub:torch", "draft").portrait(),
         Rc::new(Face {
             name: "Silver light".into(),
             picture: None,

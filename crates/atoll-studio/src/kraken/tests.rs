@@ -233,6 +233,16 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &["Both locales checked.", "Changes requested", "Approve"],
     )
     .await;
+    let mut review = mount(queue(&draft));
+    settle(&mut review, "a comment on the current submission", |html| {
+        html.contains("kr-review-note")
+    })
+    .await;
+    interact(
+        &mut review,
+        "kr-review-note",
+        Some("Check the greeting again"),
+    );
     let approved = change(&staff, "kraken.review.approve", candidate.clone()).await;
     assert_eq!(approved["status"], "approved");
     let board = route(
@@ -377,6 +387,16 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     .await
     .unwrap();
     assert!(compared.is_empty());
+    let mut kept_versions = mount(versions.clone());
+    settle(&mut kept_versions, "the version to keep", |html| {
+        html.contains("kr-version-1")
+    })
+    .await;
+    interact(&mut kept_versions, "kr-version-1", None);
+    settle(&mut kept_versions, "the expanded version", |html| {
+        html.contains("Send to…")
+    })
+    .await;
     {
         let mut dom = mount(versions);
         settle(&mut dom, "comparison offered on demand", |html| {
@@ -405,6 +425,19 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     )
     .await;
     server.abort();
+    let _ = server.await;
+    for (dom, expected) in [
+        (&mut review, "Check the greeting again"),
+        (&mut kept_versions, "Send to…"),
+    ] {
+        interact(dom, "kr-publish-options-trigger", None);
+        interact(dom, "kr-publish-options-menu-item-1", None);
+        let html = settle(dom, "the last successful review or version", |html| {
+            html.contains("Couldn’t refresh")
+        })
+        .await;
+        assert!(html.contains(expected), "{expected}");
+    }
 }
 
 #[tokio::test]
@@ -638,5 +671,28 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     assert!(rendered.contains(&format!("{changed} changed")));
     assert!(rendered.contains("Download size"));
     assert!(!rendered.contains(release.as_str().unwrap()));
+
+    // Refreshing Build options must not discard the selected pack or its report.
+    use dioxus::prelude::VirtualDom;
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&route));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the published pack", |html| {
+        html.contains("Ready for players") && html.contains("No player reports are available")
+    })
+    .await;
     server.abort();
+    let _ = server.await;
+    interact(&mut dom, "kr-pack-refresh", None);
+    let stale = settle(&mut dom, "the last good pack report", |html| {
+        html.contains("Couldn’t refresh")
+    })
+    .await;
+    assert!(
+        stale.contains("Ready for players") && stale.contains("No player reports are available")
+    );
 }
