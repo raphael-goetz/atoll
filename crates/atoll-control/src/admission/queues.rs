@@ -148,7 +148,12 @@ impl Authority {
                         };
                         if let Entrance::Menu { group } = entrance {
                             let state = crate::repository::Snapshot::load(tx, *network)?;
-                            if !crate::live::menu_game_open(tx, &state.desired, *group, None)? {
+                            if !crate::live::menu_entry_open(
+                                tx,
+                                &state.desired,
+                                *group,
+                                settings.policy.room(host),
+                            )? {
                                 return Ok(Err(SeatError::Ineligible));
                             }
                         }

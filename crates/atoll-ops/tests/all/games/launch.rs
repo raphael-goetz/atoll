@@ -640,6 +640,30 @@ async fn ghost_lobby_stops_menu_visits_when_the_game_is_withdrawn_during_the_wai
         .await;
     assert_eq!(restored["group_id"], launched["group_id"]);
     assert_eq!(gate(), Some(MenuTransfer::WaitingRoom));
+
+    // Neither turning off matchmaking nor deleting the room may bypass
+    // the release check at match allocation.
+    let mut queue = f.queue().await;
+    queue["policy"]["rooms"][0]["matchmaking"] = Value::Null;
+    f.change(
+        "queue.settings.set",
+        json!({
+            "network_id":network,"expected_revision":queue["revision"],"policy":queue["policy"]
+        }),
+    )
+    .await;
+    assert_eq!(gate(), None);
+    assert!(matches!(enter("Changed"), Err(SeatError::Ineligible)));
+    let mut queue = f.queue().await;
+    queue["policy"]["rooms"] = json!([]);
+    f.change(
+        "queue.settings.set",
+        json!({
+            "network_id":network,"expected_revision":queue["revision"],"policy":queue["policy"]
+        }),
+    )
+    .await;
+    assert_eq!(gate(), None);
 }
 
 #[tokio::test]

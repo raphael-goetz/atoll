@@ -444,6 +444,25 @@ pub(crate) fn menu_game_open(
     Ok(ReleaseTrial::read(tx, desired.network.id, release)? != ReleaseTrial::Withdrawn)
 }
 
+// A published game needs the managed room to check the actual revision of
+// the allocated match. Removing that room must not turn a gate into a direct
+// transfer, including when a click was handed to the proxy before the edit.
+pub(crate) fn menu_entry_open(
+    tx: &impl ReadTransaction,
+    desired: &Desired,
+    id: GroupId,
+    room: Option<&crate::queues::RoomPolicy>,
+) -> Result<bool, ApiError> {
+    let group = desired.group(id)?;
+    if group.kind == GroupKind::Arena && room.is_none_or(|room| room.matchmaking.is_none()) {
+        let manifest = desired.manifest(group.template_id, group.revision)?;
+        if manifest.game.is_some() && manifest.content_release.is_some() {
+            return Ok(false);
+        }
+    }
+    menu_game_open(tx, desired, id, None)
+}
+
 /// Resolve the group's entry point in the same snapshot as the environment
 /// and kind checks. An unavailable group has no route from this server.
 pub fn menu_transfer(
@@ -464,11 +483,15 @@ pub fn menu_transfer(
         }
         _ => false,
     };
-    if !allowed || !menu_game_open(tx, &state.desired, to, None)? {
+    if !allowed {
         return Ok(None);
     }
     let rooms = crate::queues::settings(tx, network)?.policy.rooms;
-    Ok(Some(if rooms.iter().any(|room| room.group == to) {
+    let room = rooms.iter().find(|room| room.group == to);
+    if !menu_entry_open(tx, &state.desired, to, room)? {
+        return Ok(None);
+    }
+    Ok(Some(if room.is_some() {
         MenuTransfer::WaitingRoom
     } else {
         MenuTransfer::Direct
