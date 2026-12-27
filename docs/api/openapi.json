@@ -76752,6 +76752,15 @@
                 },
                 "type": "array"
               },
+              "destination_online": {
+                "additionalProperties": {
+                  "format": "uint32",
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "description": "Players in each same-environment destination named by a sign in the release.",
+                "type": "object"
+              },
               "generation": {
                 "description": "Process lifetime the values are for.",
                 "format": "uint64",
