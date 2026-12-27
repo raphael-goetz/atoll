@@ -1827,6 +1827,46 @@ mod tests {
     }
 
     #[test]
+    fn a_restart_leaves_a_pending_finish_with_the_old_round()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        let first = GameManifest::new("restart", "1").with_capability(Capability::Events);
+        host.activate(first, &std::fs::read(files.first)?)?;
+        let mut game = host.create_match(1, 1, "restart")?;
+        let player = Uuid::from_u128(1);
+        game.player_joined(player, "One");
+        assert!(game.start_round());
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        assert!(game.input(MatchInput::Hit {
+            player,
+            attacker: None,
+            damage: 2.
+        }));
+        game.end_round(RoundOutcome::Finished);
+        game.tick();
+        assert_eq!(game.data().finish, Some(RoundOutcome::Finished));
+        assert_eq!(game.data().play.deferred.len(), 1);
+
+        host.stage_reload(
+            GameManifest::new("restart", "2"),
+            &std::fs::read(files.next)?,
+        )?
+        .activate(Some(&mut game))?;
+        assert_eq!(game.build().manifest().version, "2");
+        assert_eq!(game.players(), [player]);
+        assert_eq!(game.round(), 2);
+        assert!(game.round_active());
+        assert!(game.data().play.deferred.is_empty());
+        game.tick();
+        assert!(game.round_active());
+        let rounds = game.take_unsettled();
+        assert_eq!(rounds.len(), 1);
+        assert_eq!(rounds[0].outcome, RoundOutcome::Aborted);
+        Ok(())
+    }
+
+    #[test]
     fn a_failed_reload_spends_fuel_without_publishing_changes()
     -> Result<(), Box<dyn std::error::Error>> {
         let files = guests()?;

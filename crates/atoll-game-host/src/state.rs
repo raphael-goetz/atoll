@@ -111,6 +111,7 @@ impl MatchData {
 
     /// Forget what the current round counted. A restart seals it elsewhere.
     pub(crate) fn discard_round(&mut self) {
+        self.finish = None;
         self.round_stats.clear();
         self.result = None;
         self.team_result = false;
