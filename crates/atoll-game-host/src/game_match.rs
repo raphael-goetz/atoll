@@ -817,6 +817,10 @@ impl GameMatch {
             self.seal_round(RoundOutcome::Aborted);
         }
         let data = self.data_mut();
+        // The simulator drains this queue too. Neither it nor a new driver
+        // may see still-undrained guest writes after a signal stopped play.
+        data.effects
+            .retain(|effect| matches!(effect, Effect::Clear(_) | Effect::RoundEnded));
         data.release(None);
         data.roster.clear();
         data.scores.clear();
@@ -1597,6 +1601,7 @@ mod tests {
         host.activate(
             GameManifest::new("start", "1")
                 .with_setting("mode", "finish-on-start")
+                .with_capability(Capability::Blocks)
                 .with_capability(Capability::Results),
             &bytes,
         )?;
@@ -1621,10 +1626,70 @@ mod tests {
                 }
             );
         }
+        game.signal("block", "");
+        assert!(matches!(
+            game.data().effects.as_slice(),
+            [Effect::SetBlock { .. }]
+        ));
         let queued = game.delivery();
         game.signal("trap-on-signal", "");
         assert!(matches!(game.status(), MatchStatus::Ended(_)));
         assert_eq!(queued.strong_count(), 0);
+        assert!(game.take_effects().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_swap_before_publication_discards_both_writes_and_winner()
+    -> Result<(), Box<dyn std::error::Error>> {
+        struct Map(std::sync::Weak<()>);
+        impl WorldView for Map {
+            fn current(&self) -> bool {
+                self.0.strong_count() > 0
+            }
+            fn kit_item(&self, _: &str) -> bool {
+                false
+            }
+            fn state(&self, _: &str) -> Option<u16> {
+                None
+            }
+            fn block(&self, _: [i32; 3]) -> Option<(u16, bool)> {
+                None
+            }
+        }
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("swap", "1")
+                .with_capability(Capability::Blocks)
+                .with_capability(Capability::Results),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "swap")?;
+        let map = Arc::new(());
+        game.set_world(Arc::new(Map(Arc::downgrade(&map))));
+        assert!(game.start_round());
+        game.begin_sample();
+        game.signal("block", "");
+        assert!(
+            results::Host::commit(
+                game.store.data_mut(),
+                results::RoundResult {
+                    winner: Some("blue".into()),
+                    placements: vec![],
+                    summary: String::new(),
+                }
+            )
+            .is_ok()
+        );
+        game.signal("finish", "");
+        game.tick();
+        assert_eq!(game.unsettled().count(), 0);
+        drop(map);
+        assert!(!game.finish_sample(true));
+        let record = game.take_unsettled().pop().ok_or("lost record")?;
+        assert_eq!(record.outcome, RoundOutcome::Aborted);
+        assert!(record.result.is_none());
+        assert!(game.take_effects().is_empty());
         Ok(())
     }
 
