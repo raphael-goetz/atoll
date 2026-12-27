@@ -795,6 +795,10 @@ async fn open(
         area.extend(terrain.iter().map(|&(pos, _)| pos));
         area.sort_unstable_by_key(|pos| (pos.x, pos.y));
         area.dedup();
+        world
+            .level
+            .define_match_air(&area, terrain)
+            .map_err(|error| ArenaError::World(error.to_string()))?;
     }
     {
         let mut loading = lock(&world.level.chunk_loading);

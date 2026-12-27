@@ -160,8 +160,8 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
     }
 }
 
-fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
-    match level.missing_chunks {
+fn missing_chunk(level: &Level, pos: ChunkPos, policy: MissingChunkPolicy) -> RecvChunk {
+    match policy {
         #[cfg(not(feature = "worldgen"))]
         MissingChunkPolicy::Generate => RecvChunk::Refused("Terrain generation is disabled".into()),
         #[cfg(feature = "worldgen")]
@@ -230,15 +230,17 @@ pub async fn io_read_work(
         }
 
         if level.keep_changes {
-            // A changed chunk kept in memory replaces the stored one.
+            // Kept edits take precedence even over a known empty map slot.
             let mut closed = false;
             batch.retain(|pos| {
-                let Some(chunk) = level.kept_chunk(pos) else {
+                let result = if let Some(chunk) = level.kept_chunk(pos) {
+                    RecvChunk::IO(Chunk::Level(chunk))
+                } else if level.match_air.get().is_some_and(|air| air.contains(pos)) {
+                    missing_chunk(&level, *pos, MissingChunkPolicy::Empty)
+                } else {
                     return true;
                 };
-                closed |= send
-                    .send((*pos, RecvChunk::IO(Chunk::Level(chunk))))
-                    .is_err();
+                closed |= send.send((*pos, result)).is_err();
                 false
             });
             if closed {
@@ -306,7 +308,10 @@ pub async fn io_read_work(
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send.send((pos, missing_chunk(&level, pos))).is_err() {
+                    if send
+                        .send((pos, missing_chunk(&level, pos, level.missing_chunks)))
+                        .is_err()
+                    {
                         break;
                     }
                 }

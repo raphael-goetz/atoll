@@ -389,6 +389,10 @@ pub(crate) mod fixture {
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
         let mut settings = crate::Distro::Arena.settings();
+        let primary = directory.path().join("primary");
+        publish(&primary)?;
+        settings.storage.source = Some(primary);
+        settings.storage.missing_chunks = crate::MissingChunkPolicy::Reject;
         settings.data_dir = directory.path().join("arena");
         settings.online_mode = false;
         settings.port = 0;
@@ -416,6 +420,19 @@ pub(crate) mod fixture {
             }
         }
         assert!(!world.level.is_chunk_loaded(&ChunkPos::new(7, 7)));
+        assert_eq!(world.level.kept_chunk_count(), 0);
+        // The ring has sky and no block light. Outside the pinned area the
+        // same host still rejects a missing chunk.
+        let edge = pumpkin_util::math::position::BlockPos::new(96, 64, 96);
+        assert_eq!(world.get_sky_light_level(&edge), 15);
+        assert_eq!(world.get_block_light_level(&edge), Some(0));
+        assert!(
+            world
+                .level
+                .try_get_or_fetch_chunk(ChunkPos::new(7, 7), |_| ())
+                .await
+                .is_none()
+        );
         server.close_match(id).await?;
         server.shutdown().await?;
         Ok(())
