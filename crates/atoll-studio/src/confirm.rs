@@ -1,9 +1,9 @@
 //! Shared plan review. The page owns the request and its pending/error state.
 //! Only the exact plan that was opened may reach the confirmation callback.
-use atoll_types::{Plan, Timestamp};
+use atoll_types::{NetworkId, Plan, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Modal, ModalKind, Scope,
-    page::{Ago, Details},
+    page::{Ago, CopyField, Details},
 };
 use dioxus::prelude::*;
 
@@ -87,8 +87,20 @@ pub fn Confirm(
             summary(sentences, &action),
         )
     });
-    let changed = original.0 != plan || original.1 != scope || original.2 != action;
+    let session = try_consume_context::<crate::workspace::Session>();
+    let network = original.1.network.parse::<NetworkId>().ok();
+    let changed = original.0 != plan
+        || original.1 != scope
+        || original.2 != action
+        || session.is_some_and(|s| network.is_some() && network != s.network);
     let (review, scope, action, lines) = original;
+    // Keep the immutable identifier for comparison and copying. A friendly
+    // name is only a display value and must never select a different target.
+    let name = match (network, session) {
+        (Some(_), Some(session)) => crate::networks::label(network, &session.networks.read()),
+        (Some(_), None) => "Network shown in Technical details".to_owned(),
+        (None, _) => scope.network.clone(),
+    };
     let plan = review.0;
     let busy = pending.is_some();
     let deadline = plan.expires_at;
@@ -102,7 +114,7 @@ pub fn Confirm(
     });
     let unavailable = unavailable(
         &plan,
-        connected,
+        connected && session.is_none_or(|s| s.connected()),
         changed,
         expired() || deadline <= Timestamp::now(),
     );
@@ -131,7 +143,7 @@ pub fn Confirm(
                     } }
             },
             div { class: "ui-stack",
-                p { "{scope.network} · {scope.environment}" if !scope.target.is_empty() { " · {scope.target}" } }
+                p { "{name} · {scope.environment}" if !scope.target.is_empty() { " · {scope.target}" } }
                 if let Some(message) = unavailable { p { role: "alert", "{message}" } }
                 if let Some(message) = error { p { role: "alert", "{message}" } }
                 if !changed {
@@ -148,6 +160,7 @@ pub fn Confirm(
                 if let Some(cost) = &impact.cost { p { "{cost}" } }
                 if let Some(migration) = &impact.migration { p { "{migration}" } }
                 Details { label: "Technical details",
+                    if network.is_some() { CopyField { label: "Network ID", value: scope.network } }
                     p { "Review expires " Ago { at: plan.expires_at.to_string() } }
                     pre { "{raw}" }
                 }
@@ -202,6 +215,27 @@ mod tests {
         }
         assert!(!visible.contains("copies") && !visible.contains("Consequence 6"));
         assert!(technical.contains("copies") && html.contains("Restart Harbor"));
+    }
+
+    #[test]
+    fn network_identifiers_stay_copyable_inside_technical_details() {
+        let network = NetworkId::generate();
+        let mut dom = VirtualDom::new_with_props(
+            |id: NetworkId| {
+                rsx! {
+                    Confirm { plan: plan(), action: "Start Harbor", scope: Scope {
+                        network: id.to_string(), environment: "Live".into(), target: "Harbor".into()
+                    }, on_confirm: |_| {}, on_cancel: |_| {} }
+                }
+            },
+            network,
+        );
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        let (visible, technical) = html.split_once("<details").unwrap();
+        assert!(visible.contains("Live") && visible.contains("Harbor"));
+        assert!(!visible.contains(&network.to_string()));
+        assert!(technical.contains("Copy Network ID") && technical.contains(&network.to_string()));
     }
 
     #[test]
