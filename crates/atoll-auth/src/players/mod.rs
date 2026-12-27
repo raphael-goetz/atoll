@@ -74,7 +74,9 @@ pub(super) fn register(
     discord::register(registry)?;
     menus::register(registry)
 }
-pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
+pub use sessions::{
+    LoginAttempt, PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session,
+};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]

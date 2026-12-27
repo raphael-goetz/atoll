@@ -386,8 +386,17 @@ impl Cluster {
         grant: Option<Box<Claim>>,
     ) -> Result<(), StatusCode> {
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
-        state.handoffs.invalidate(session.subject().player);
         let until = Timestamp::now().checked_add(PREPARING).ok_or(UNAVAILABLE)?;
+        // A replay of the current epoch proves the listener is still there.
+        // It must not consume a migration grant or revoke a later handoff.
+        if let Some(lease) = state.owners.get_mut(&session.subject().player)
+            && lease.owns(session.session().destination.proxy, session.session().epoch)
+        {
+            lease.recovering_from = None;
+            lease.until = until;
+            return Ok(());
+        }
+        state.handoffs.invalidate(session.subject().player);
         let lease = state
             .owners
             .entry(session.subject().player)

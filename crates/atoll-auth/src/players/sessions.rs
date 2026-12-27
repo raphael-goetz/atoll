@@ -22,6 +22,22 @@ pub struct PlayerSession {
     live: LiveSession,
 }
 
+/// One fresh epoch reserved for a proxy login. Only the issuer holds the
+/// single-use value. The listener may refer to it by ID before registration.
+pub struct LoginAttempt(SessionEpoch);
+
+impl LoginAttempt {
+    /// Reserve an identifier without opening a session or claiming a seat.
+    pub fn issue() -> Self {
+        Self(SessionEpoch::generate())
+    }
+
+    /// Identifier of this attempt, also the first epoch if it commits.
+    pub fn id(&self) -> SessionEpoch {
+        self.0
+    }
+}
+
 impl PlayerSession {
     /// Player and network authenticated by the proxy.
     pub fn subject(&self) -> Subject {
@@ -154,6 +170,7 @@ fn start(
     subject: Subject,
     previous: Option<Session>,
     transferred_from: Option<SessionEpoch>,
+    epoch: SessionEpoch,
     destination: Destination,
     now: Timestamp,
 ) -> Result<PlayerSession, ApiError> {
@@ -162,7 +179,7 @@ fn start(
         return Err(invalid("Invalid world identifier"));
     }
     let session = Session {
-        epoch: SessionEpoch::generate(),
+        epoch,
         destination,
         proxy_confirmed_at: now,
         backend_confirmed_at: now,
@@ -206,6 +223,24 @@ fn social(
 }
 
 impl Authenticator {
+    /// Validate the profile of a proxy retry against the initial registration.
+    pub fn check_login_attempt(&self, session: &PlayerSession, name: &str) -> Result<(), ApiError> {
+        self.store
+            .read(|tx| {
+                let active = live(tx, session.subject, session.session().epoch)?;
+                if active.transferred_from.is_some()
+                    || active.session.destination.backend != active.session.destination.proxy
+                    || tx
+                        .get(super::PROFILES, &session.subject)?
+                        .is_none_or(|row| row.value.profile.name != name)
+                {
+                    return Err(stale().into());
+                }
+                Ok(())
+            })
+            .map_err(Into::into)
+    }
+
     /// Register a proxy-authenticated login at a confirmed destination.
     /// A reconnect supersedes any previous session in this network.
     pub fn player_login(
@@ -214,13 +249,25 @@ impl Authenticator {
         profile: Profile,
         destination: Destination,
     ) -> Result<PlayerSession, ApiError> {
+        self.player_login_attempt(subject, profile, destination, LoginAttempt::issue())
+    }
+
+    /// Commit the login under its reserved epoch. A delayed request cannot
+    /// mint a second session from an ID supplied by the listener.
+    pub fn player_login_attempt(
+        &self,
+        subject: Subject,
+        profile: Profile,
+        destination: Destination,
+        attempt: LoginAttempt,
+    ) -> Result<PlayerSession, ApiError> {
         self.store
             .write(|tx| {
                 let now = Timestamp::now();
                 upsert(tx, subject, profile, now)?;
                 let previous = tx.get(LIVE, &subject)?.map(|row| row.value.session);
                 let server = destination.backend;
-                let session = start(tx, subject, previous, None, destination, now)?;
+                let session = start(tx, subject, previous, None, attempt.id(), destination, now)?;
                 super::console::arrived(tx, subject, server, true)?;
                 record(tx, subject, "player.login")?;
                 Ok(session)
@@ -269,6 +316,7 @@ impl Authenticator {
                     subject,
                     Some(active),
                     from,
+                    SessionEpoch::generate(),
                     destination,
                     Timestamp::now(),
                 )?;

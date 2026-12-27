@@ -22,7 +22,13 @@ struct Inner {
     failed: AtomicU64,
     directory: Mutex<(u64, DirectoryPublisher)>,
     counts: Mutex<Counts>,
-    closing: Mutex<BTreeSet<(PlayerId, SessionEpoch)>>,
+    closing: Mutex<BTreeSet<Close>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Close {
+    Attempt(PlayerId, SessionEpoch),
+    Visit(PlayerId, SessionEpoch),
 }
 
 impl super::authority::cluster::Directory {
@@ -129,21 +135,29 @@ impl Network {
     }
 
     pub(crate) async fn close(&self, player: PlayerId, epoch: SessionEpoch) {
-        let sent = self
-            .0
-            .remote
-            .request::<()>(Request::Disconnect { player, epoch })
-            .await;
+        self.finish(Close::Visit(player, epoch)).await;
+    }
+
+    pub(super) async fn cancel_login(&self, player: PlayerId, attempt: SessionEpoch) {
+        self.finish(Close::Attempt(player, attempt)).await;
+    }
+
+    async fn finish(&self, close: Close) {
+        let request = match close {
+            Close::Visit(player, epoch) => Request::Disconnect { player, epoch },
+            Close::Attempt(player, attempt) => Request::CancelLogin { player, attempt },
+        };
+        let sent = self.0.remote.request::<()>(request).await;
         let mut pending = self
             .0
             .closing
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if matches!(sent, Err(Failure::Unavailable)) {
-            pending.insert((player, epoch));
+            pending.insert(close);
             self.failed();
         } else {
-            pending.remove(&(player, epoch));
+            pending.remove(&close);
         }
     }
 
@@ -157,8 +171,8 @@ impl Network {
             .iter()
             .copied()
             .collect();
-        for (player, epoch) in pending {
-            self.close(player, epoch).await;
+        for close in pending {
+            self.finish(close).await;
         }
         let mut records = Vec::with_capacity(BATCH);
         // Also those without a confirmed place. An expired lease of a player who

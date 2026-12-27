@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 fn login(host: &Host, edge: InstanceId, player: PlayerId) -> Result<(), StatusCode> {
     let request = Request::Login {
+        attempt: host.begin_login(edge, player)?,
         shared: true,
         player,
         name: format!("Fixture{}", player.0.as_u128()),
@@ -58,6 +59,99 @@ fn startup<const N: usize>(
     )
     .unwrap()
     .1
+}
+
+#[test]
+fn a_lost_login_can_be_replayed_or_cancelled_only_by_its_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let [edge, other] = edges;
+    let player = PlayerId(Uuid::from_u128(42));
+    let start = || {
+        startup(
+            store.clone(),
+            network,
+            edges,
+            Authority::standalone(),
+            Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+        )
+    };
+    let open = |attempt| Request::Login {
+        attempt,
+        shared: true,
+        player,
+        name: "Fixture42".into(),
+        addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
+    };
+    let cancel = |attempt| Request::CancelLogin { player, attempt };
+    let submit = |host: &Host, edge, request| {
+        host.respond(Principal::new("fixture", [READ]), edge, request, None)
+    };
+    let handle = start();
+    let host = &handle.0;
+    // A login queued on a blocking worker can arrive after cancellation.
+    let early = host.begin_login(edge, player).unwrap();
+    assert!(matches!(
+        submit(host, other, cancel(early)),
+        Err(StatusCode::CONFLICT)
+    ));
+    submit(host, edge, cancel(early)).unwrap();
+    assert!(matches!(
+        submit(host, edge, open(early)),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(handle.counts().unwrap().total(), 0);
+
+    let id = host.begin_login(edge, player).unwrap();
+    assert!(matches!(
+        submit(host, other, open(id)),
+        Err(StatusCode::CONFLICT)
+    ));
+    submit(host, edge, open(id)).unwrap();
+    let original = member(host, player);
+    assert_eq!(original.epoch, id);
+    drop(handle);
+    // No answer was received and the original authority is gone.
+    let handle = start();
+    let host = &handle.0;
+    assert_eq!(handle.counts().unwrap().fenced, 1);
+    for request in [cancel(id), open(id)] {
+        assert!(matches!(
+            submit(host, other, request),
+            Err(StatusCode::CONFLICT)
+        ));
+    }
+    let mut renamed = open(id);
+    if let Request::Login { name, .. } = &mut renamed {
+        *name = "SomeoneElse".into();
+    }
+    assert!(matches!(
+        submit(host, edge, renamed),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(handle.counts().unwrap().fenced, 1);
+    submit(host, edge, open(id)).unwrap();
+    assert_eq!(member(host, player), original);
+    run(host, other, Operation::Available).unwrap();
+    drop(handle);
+    // If the retry's answer is lost as well, close by attempt alone.
+    let handle = start();
+    let host = &handle.0;
+    submit(host, edge, cancel(id)).unwrap();
+    assert_eq!(handle.counts().unwrap().total(), 0);
+    login(host, edge, player).unwrap();
+    login(host, other, PlayerId(Uuid::from_u128(43))).unwrap();
+    assert!(matches!(
+        submit(host, edge, cancel(id)),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert!(matches!(
+        submit(host, edge, open(id)),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(handle.counts().unwrap().total(), 2);
 }
 
 #[test]
@@ -740,6 +834,7 @@ async fn migration_preserves_one_queue_ticket_and_fences_old_or_mismatched_cooki
         submit(
             proxy,
             Request::Migrate {
+                attempt: host.begin_login(proxy, player).unwrap(),
                 player,
                 name: "Fixture42".into(),
                 cookie,
@@ -908,6 +1003,7 @@ fn exercise_migration_grant(replace_grant: bool) {
         Principal::new("fixture", [READ]),
         target,
         Request::Migrate {
+            attempt: host.begin_login(target, player).unwrap(),
             player,
             name: "Fixture42".into(),
             addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
