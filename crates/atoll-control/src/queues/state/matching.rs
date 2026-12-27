@@ -5,7 +5,7 @@ mod allocation;
 mod privacy;
 mod roster;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_routing::{
     CompiledPolicy, Replica,
@@ -13,10 +13,10 @@ use atoll_routing::{
     seats::{Claim, Ledger, Member, PartyRevision, RequestId, ReservationId, Status},
 };
 use atoll_store::{BlobId, Storage, Store, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, GroupId, NetworkId, Timestamp};
+use atoll_types::{ApiError, GroupId, NetworkId, PlayerId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use super::{Book, after};
+use super::{Book, Ticket, after};
 use crate::{
     ArenaAction, Boundary, GetRoutingPolicy, Instance, ListInstances, Query, admission,
     queues::{self, MatchFailure, MatchPhase, MatchView, RoomPolicy},
@@ -57,6 +57,20 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    // Both a positive Start acknowledgement and the round's final result
+    // prove the handoff succeeded. Only consume this roster's own tickets.
+    fn consume_tickets(&self, entries: &mut BTreeMap<PlayerId, Ticket>) {
+        for participant in &self.roster {
+            let player = participant.member.player;
+            if entries
+                .get(&player)
+                .is_some_and(|t| t.id == participant.ticket)
+            {
+                entries.remove(&player);
+            }
+        }
+    }
+
     fn arena(&self) -> bool {
         self.sequence.is_some()
     }
@@ -98,10 +112,12 @@ impl Book {
         }) else {
             return false;
         };
-        lease.finished = true;
-        if lease.view.phase == MatchPhase::Running {
-            lease.view.phase = MatchPhase::Closing;
+        if lease.view.phase == MatchPhase::Starting {
+            lease.consume_tickets(&mut self.entries);
+            self.failures.remove(&lease.view.group);
         }
+        lease.finished = true;
+        lease.view.phase = MatchPhase::Closing;
         true
     }
 
@@ -208,7 +224,8 @@ impl Book {
         let Some(lease) = self.leases.get(&placement.lease) else {
             return false;
         };
-        lease.view.deadline > now
+        !lease.finished
+            && lease.view.deadline > now
             && lease.view.instance.to_string() == claim.target.replica
             && lease.view.generation == claim.target.generation
             && lease.view.slot == placement.slot
@@ -299,6 +316,12 @@ impl Round<'_> {
         ledger: &mut Ledger,
         lease: &mut Lease,
     ) -> Result<bool, ApiError> {
+        // Older coordinators kept an early result in Starting until a
+        // heartbeat arrived. The score already settled its tickets.
+        if lease.finished && lease.view.phase == MatchPhase::Starting {
+            lease.consume_tickets(&mut book.entries);
+            lease.view.phase = MatchPhase::Closing;
+        }
         let Some(instance) = self.instance(lease) else {
             self.abort(book, ledger, lease);
             return Ok(false);
@@ -488,15 +511,7 @@ impl Round<'_> {
             MatchPhase::Closing => {}
         }
         if previous != MatchPhase::Running && lease.view.phase == MatchPhase::Running {
-            for p in &lease.roster {
-                if book
-                    .entries
-                    .get(&p.member.player)
-                    .is_some_and(|t| t.id == p.ticket)
-                {
-                    book.entries.remove(&p.member.player);
-                }
-            }
+            lease.consume_tickets(&mut book.entries);
         }
         if lease.view.phase == MatchPhase::Running
             && (lease.finished || lease.charges(ledger, self.now).is_empty())
