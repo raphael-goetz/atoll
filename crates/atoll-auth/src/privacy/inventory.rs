@@ -28,6 +28,7 @@ const OTHER: &str = "
 
     control.admission_directory control.desired control.follow_retries
     control.health control.health_cursor control.health_latest control.health_partial control.idle
+    control.lobby_maps control.lobby_settings
     control.map_bindings control.menu_operations control.networks control.observed
     control.queue_settings control.reservation_limits control.routing_head
     control.routing_revisions control.scale_demand control.scale_events
@@ -45,7 +46,7 @@ const OTHER: &str = "
     kraken.schemas kraken.search_version
     packs.archives packs.builds packs.index packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
-    ops.games ops.map_builds ops.map_render_roots uploads.staged_worlds
+    ops.games ops.lobby_drafts ops.map_builds ops.map_render_roots uploads.staged_worlds
     world.active_instances world.by_scope world.closing world.collection_epoch
     world.instance_pins world.maps world.retained world.scopes
     world.upload_batches world.upload_checks world.uploads world.writers
@@ -141,6 +142,7 @@ const KINDS: &str = "
     level.dat chunk_tickets.dat forced_chunks.dat {prefix}level.dat
     {stem}.mca c.{x}.{z}.mcc r.{x}.{z}.pump entities edit.json cursor.json arena-map.json
     content.json manifest.json registry.json game.json job.json crate.json
+    assets.json entries.json titles.json lobby.json
     data.json README.txt Thumbs.db ehthumbs.db default.json materials.json
     sounds.json furniture-v1-{page}.json ascii_columns.json unicode_columns.bin unifont.json
     results.jsonl {digest}.json {name}.log profile-{scenario}-{bots}-{}.{extension}
@@ -155,7 +157,7 @@ const KINDS: &str = "
     results refused clicks sanctions db store tmp dev lobby
     proxy.prom cpu.max memory.max .rustc_info.json README.md summary.md
     atoll-proxy atoll-server crates docs game-guests src target release
-    game.wasm test_game.wasm test_game_next.wasm examples completions
+    game.wasm test_game.wasm test_game_next.wasm legacy.wasm play.wasm examples completions
     upload offline .atoll-privacy privacy-nodes
     arena.json space.json new.toml unifont.hex
     base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
