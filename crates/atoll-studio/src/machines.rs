@@ -171,7 +171,28 @@ struct Directory {
     machines: Vec<Machine>,
 }
 
+#[derive(Debug, PartialEq)]
+enum Destination<'a> {
+    Inventory,
+    Machine(&'a Machine),
+    Missing,
+}
+
 impl Directory {
+    fn select(&self, selected: Option<&str>) -> Destination<'_> {
+        match selected {
+            Some(id) => self
+                .machines
+                .iter()
+                .find(|m| m.id.to_string() == id)
+                .map_or(Destination::Missing, Destination::Machine),
+            None => match self.machines.as_slice() {
+                [only] => Destination::Machine(only),
+                _ => Destination::Inventory,
+            },
+        }
+    }
+
     // The bundled node is named "local" even for a remote operator.
     fn identify_local(&mut self, host: &str) {
         let host = host.trim_matches(['[', ']']);
@@ -425,20 +446,15 @@ fn Settings(
         label: "Servers".into(),
         href: Route::groups(Some(network)).to_string(),
     };
-    let target = match selected {
-        Some(id) => match directory.machines.iter().find(|m| m.id.to_string() == id) {
-            Some(machine) => Some(machine),
-            None => {
-                return rsx! {
-                    PageHead { title:"Machine unavailable", back }
-                    p { "Return to Servers and choose a machine on this network." }
-                };
-            }
-        },
-        None => match directory.machines.as_slice() {
-            [only] => Some(only),
-            _ => None,
-        },
+    let target = match directory.select(selected.as_deref()) {
+        Destination::Machine(machine) => Some(machine),
+        Destination::Inventory => None,
+        Destination::Missing => {
+            return rsx! {
+                PageHead { title:"Machine unavailable", back }
+                p { "Return to Servers and choose a machine on this network." }
+            };
+        }
     };
     let machines = target.map_or_else(|| directory.machines.clone(), |m| vec![m.clone()]);
     rsx! {
@@ -522,7 +538,7 @@ fn Machines(
         for machine in &machines {
             section { class: "machine", key: "{machine.id}", aria_label: "{machine.name}",
                 if machines.len() > 1 {
-                    h2 { a { href:machine_link(network,machine.id), "{machine.name}" } }
+                    h2 { Link { to:machine_link(network,machine.id), "{machine.name}" } }
                 }
                 if machine.cordoned { span { "No new servers" } }
                 if machine.pending { span { "Waiting for setup" } }
