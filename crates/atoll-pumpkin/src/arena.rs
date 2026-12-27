@@ -442,6 +442,17 @@ impl MatchActions<'_> {
         self.players.clear(&self.world, player);
         self.presentation.clear(&self.world, player);
     }
+
+    /// A departing player can still be in the world during a configuration
+    /// switch. Removal from the world already releases the original socket.
+    pub fn clear_departed(&self, id: Uuid, entity: i32) {
+        if let Some(viewer) = self.world.get_player_by_uuid(id)
+            && viewer.entity_id() == entity
+        {
+            self.players.clear_connection(&self.world, &viewer);
+            self.presentation.departed(&viewer);
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

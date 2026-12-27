@@ -102,6 +102,9 @@ struct Batch {
     id: MatchId,
     world: Option<Uuid>,
     sessions: BTreeMap<Uuid, i32>,
+    // A reconnect has two different recipients in the same batch. Only
+    // departure cleanup belongs to the connection from the previous sample.
+    departed: BTreeMap<Uuid, i32>,
     effects: Vec<Effect>,
 }
 
@@ -853,6 +856,7 @@ impl MatchGames {
             world: None,
             generation: None,
             sessions: BTreeMap::new(),
+            departed: BTreeMap::new(),
             effects: vec![Effect::Clear(None)],
         });
     }
@@ -977,9 +981,15 @@ impl MatchGames {
                 })
                 .collect();
             game.players_left(&gone);
-            for gone in gone {
-                members.handles.remove(&PlayerId(gone));
-            }
+            let departed = gone
+                .into_iter()
+                .filter_map(|id| {
+                    members
+                        .handles
+                        .remove(&PlayerId(id))
+                        .map(|m| (id, m.entity))
+                })
+                .collect();
             let known: BTreeSet<_> = game.players().into_iter().collect();
             for player in present.iter().filter(|player| known.contains(&player.uuid)) {
                 game.set_position(player.uuid, player.position);
@@ -1040,6 +1050,7 @@ impl MatchGames {
                     world: Some(sample.world),
                     generation: Some(sample.generation),
                     sessions,
+                    departed,
                     effects: changes,
                 });
             }
@@ -1222,6 +1233,7 @@ fn apply(
         world,
         generation,
         sessions,
+        departed,
         effects,
     } in effects
     {
@@ -1261,8 +1273,14 @@ fn apply(
                     actions.end_round();
                     true
                 }
-                Effect::Clear(player) => {
-                    actions.clear(player);
+                Effect::Clear(Some(player)) => {
+                    if let Some(&entity) = departed.get(&player) {
+                        actions.clear_departed(player, entity);
+                    }
+                    true
+                }
+                Effect::Clear(None) => {
+                    actions.clear(None);
                     true
                 }
                 Effect::Broadcast { text } => actions.broadcast(text).is_some(),

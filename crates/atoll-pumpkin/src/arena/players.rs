@@ -620,22 +620,31 @@ impl GamePlayers {
         self.release(world, None);
     }
 
+    pub(super) fn clear_connection(&self, world: &World, viewer: &Arc<Player>) {
+        let _guard = lock(&self.retired);
+        self.release_one(world, viewer);
+    }
+
+    fn release_one(&self, world: &World, viewer: &Arc<Player>) {
+        let (actor, affected) = self.state().take(Session::of(viewer));
+        if let Some(actor) = actor {
+            actor.restore(world, viewer);
+        }
+        for subject in affected {
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity) {
+                tracked.update_player(viewer, world);
+                tracked.refresh_player_flags(viewer);
+            }
+        }
+    }
+
     fn release(&self, world: &World, player: Option<Uuid>) {
         if let Some(player) = player {
             let Some(viewer) = world.get_player_by_uuid(player) else {
                 self.state().inputs.leave(player);
                 return;
             };
-            let (actor, affected) = self.state().take(Session::of(&viewer));
-            if let Some(actor) = actor {
-                actor.restore(world, &viewer);
-            }
-            for subject in affected {
-                if let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity) {
-                    tracked.update_player(&viewer, world);
-                    tracked.refresh_player_flags(&viewer);
-                }
-            }
+            self.release_one(world, &viewer);
             return;
         }
         let released = {

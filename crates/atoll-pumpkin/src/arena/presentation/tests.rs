@@ -689,6 +689,44 @@ async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_departure_leaves_the_new_players_hold_and_private_prop_alone() -> Result {
+    use atoll_types::play::PlayerAction;
+    let f = Fixture::new().await?;
+    let id = f.engine.arena()?.match_of(f.world.uuid).ok_or("match")?;
+    let (a, _peer) = viewer_in(&f.engine.server, &f.world)?;
+    let player = a.gameprofile.id;
+    let entity = a.entity_id();
+    let socket = Arc::clone(&a);
+    let (_, states) = f
+        .engine
+        .commands()
+        .try_enqueue(move |ctx| {
+            let actions = ctx.game_actions(id)?;
+            let observed = || {
+                (
+                    socket.is_movement_locked(),
+                    actions.props().contains_key(&31),
+                )
+            };
+            actions.player(PlayerAction::Hold {
+                player,
+                still: true,
+            });
+            actions.present(lantern(Some(player), "minecraft:lantern"));
+            actions.clear_departed(player, entity.wrapping_add(1));
+            let after_stale = observed();
+            actions.clear_departed(player, entity);
+            Some((after_stale, observed()))
+        })?
+        .wait()
+        .await?;
+    assert_eq!(states, Some(((true, true), (false, false))));
+    a.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn configuration_retires_a_competitor_before_world_removal() -> Result {
     let f = Fixture::new().await?;
     let id = f.engine.arena()?.match_of(f.world.uuid).ok_or("match")?;
