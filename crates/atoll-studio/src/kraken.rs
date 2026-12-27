@@ -5,22 +5,31 @@ mod api;
 mod editor;
 mod explorer;
 mod models;
+mod names;
 mod packs;
+mod picture;
 mod release;
 mod review;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 use atoll_types::NetworkId;
-use atoll_ui::{
-    AlertTone, Banner, Button, Choice, EmptyKind, EmptyState, Glyph, Icon, Select, Tag, TagTone,
-};
+use atoll_ui::{Button, EmptyKind, EmptyState, page::BackLink};
 use dioxus::{prelude::*, router::Navigator};
 use serde_json::json;
 
 use crate::{Route, workspace::Session};
 pub(super) use api::collect;
 pub(super) use editor::use_guard;
+use names::{kind_name, title};
+use picture::Picture;
+
+fn back(cms: Cms) -> BackLink {
+    BackLink {
+        label: "Content".into(),
+        href: View::Explorer.route(Some(cms.network), cms.env).to_string(),
+    }
+}
 
 /// Every network starts with these. `environment.create` adds more.
 const DEFAULTS: &[&str] = &["dev", "staging", "production"];
@@ -48,23 +57,10 @@ fn known(names: &[String]) -> &'static [&'static str] {
     list
 }
 
-fn draft_tag(status: &str) -> Element {
-    let tone = match status {
-        "Published" | "Approved" => TagTone::Green,
-        "In review" => TagTone::Yellow,
-        "Changes requested" => TagTone::Amber,
-        "Editing" | "Draft" => TagTone::Blue,
-        _ => TagTone::Neutral,
-    };
-    rsx! { Tag { label: status, tone } }
-}
-
 pub(super) fn environment_label(name: &str) -> String {
     match name {
-        "dev" => "Development",
         "staging" => "Staging",
-        "production" => "Production",
-        name => name,
+        _ => crate::words::environment(name),
     }
     .to_owned()
 }
@@ -72,6 +68,15 @@ pub(super) fn environment_label(name: &str) -> String {
 #[derive(Clone, Debug, PartialEq)]
 enum View {
     Explorer,
+    Kind {
+        schema: String,
+        version: u32,
+    },
+    New {
+        schema: String,
+        version: u32,
+    },
+    Types,
     Packs,
     Models,
     Designer {
@@ -81,6 +86,10 @@ enum View {
     Entry {
         schema: String,
         version: u32,
+        id: String,
+        draft: String,
+    },
+    History {
         id: String,
         draft: String,
     },
@@ -96,6 +105,10 @@ impl View {
     fn name(&self) -> &'static str {
         match self {
             Self::Explorer => "explorer",
+            Self::Kind { .. } => "kind",
+            Self::New { .. } => "new",
+            Self::Types => "types",
+            Self::History { .. } => "history",
             Self::Packs => "packs",
             Self::Models => "models",
             Self::Designer { .. } => "schema",
@@ -107,7 +120,10 @@ impl View {
 
     fn draft(&self) -> Option<String> {
         match self {
-            Self::Review { draft } | Self::Release { draft } | Self::Entry { draft, .. }
+            Self::Review { draft }
+            | Self::Release { draft }
+            | Self::Entry { draft, .. }
+            | Self::History { draft, .. }
                 if !draft.is_empty() =>
             {
                 Some(draft.clone())
@@ -119,6 +135,8 @@ impl View {
     fn route(&self, network: Option<NetworkId>, env: &str) -> Route {
         let (schema, version) = match self {
             Self::Designer { schema, version }
+            | Self::Kind { schema, version }
+            | Self::New { schema, version }
             | Self::Entry {
                 schema, version, ..
             } if !schema.is_empty() => (Some(schema.clone()), Some(version.to_string())),
@@ -131,7 +149,9 @@ impl View {
             schema,
             version,
             entry: match self {
-                Self::Entry { id, .. } if !id.is_empty() => Some(id.clone()),
+                Self::Entry { id, .. } | Self::History { id, .. } if !id.is_empty() => {
+                    Some(id.clone())
+                }
                 _ => None,
             },
             draft: self.draft(),
@@ -141,6 +161,11 @@ impl View {
     fn render(self) -> Element {
         match self {
             Self::Explorer => rsx! { explorer::Explorer {} },
+            Self::Kind { schema, version } => rsx! { explorer::Explorer { schema, version } },
+            Self::New { schema, version } => {
+                rsx! { explorer::Explorer { schema, version, create: true } }
+            }
+            Self::Types => rsx! { explorer::Types {} },
             Self::Packs => rsx! { packs::Packs {} },
             Self::Models => rsx! { models::Models {} },
             Self::Designer { schema, version } => rsx! { editor::Designer { schema, version } },
@@ -149,7 +174,10 @@ impl View {
                 version,
                 id,
                 draft,
-            } => rsx! { editor::Entry { schema, version, id, draft } },
+            } => rsx! { editor::Entry { schema, version, id, draft, history: false } },
+            Self::History { id, draft } => {
+                rsx! { editor::Entry { schema: String::new(), version: 0, id, draft, history: true } }
+            }
             Self::Review { draft } => rsx! { review::Review { draft } },
             Self::Release { draft } => rsx! { release::Release { draft } },
         }
@@ -201,7 +229,7 @@ pub(super) fn Kraken(
 ) -> Element {
     let session = use_context::<Session>();
     let nav = use_navigator();
-    let listing = use_resource(use_reactive(
+    let mut listing = use_resource(use_reactive(
         (&session.network,),
         move |(network,)| async move {
             let Some(network) = network else {
@@ -233,24 +261,29 @@ pub(super) fn Kraken(
     let Some(network) = session.network else {
         return rsx! {
             EmptyState { kind: EmptyKind::FirstUse, title: "Choose a network",
-                guidance: "Open a network to work on its schemas, drafts and releases.",
+                guidance: "Choose the network whose content you want to edit.",
                 action: rsx! { Button { label: "Switch network", on_press: session.switch_network } }
             }
         };
     };
     let invalid = || {
         rsx! {
-            EmptyState { kind: EmptyKind::Unavailable, title: "Unknown Kraken location",
-                guidance: "Check the environment and the link to this resource.",
-                action: rsx! { Link { to: Route::kraken(Some(network)), "Open explorer" } }
+            EmptyState { kind: EmptyKind::Unavailable, title: "This content link is incomplete",
+                guidance: "Open Content to find what you need.",
+                action: rsx! { Link { to: Route::kraken(Some(network)), "Open Content" } }
             }
         }
     };
     let wanted = environment.as_deref().unwrap_or("dev");
     let envs = match listing.read().as_ref() {
         Some(Ok(names)) => *names,
-        Some(Err(_)) => DEFAULTS,
-        None if DEFAULTS.contains(&wanted) => DEFAULTS,
+        Some(Err(error)) => {
+            return rsx! {
+                EmptyState { kind:EmptyKind::Unavailable, title:"Can’t load places to publish",
+                    guidance:error.message.clone(),
+                    action:rsx! { Button { label:"Try again", on_press:move |_|listing.restart() } } }
+            };
+        }
         None => return rsx! { p { role: "status", "Loading environments…" } },
     };
     let Some(env) = envs.iter().copied().find(|&e| e == wanted) else {
@@ -265,8 +298,8 @@ pub(super) fn Kraken(
     };
     if !cms.can("schema.list") {
         return rsx! {
-            EmptyState { kind: EmptyKind::MissingAccess, title: "Kraken is unavailable",
-                guidance: "Opening this network’s content requires content.read." }
+            EmptyState { kind: EmptyKind::MissingAccess, title: "You can’t view this network’s content",
+                guidance: "Ask an administrator for access to Content." }
         };
     }
     let schema = schema.unwrap_or_default();
@@ -281,6 +314,13 @@ pub(super) fn Kraken(
     let draft = draft.unwrap_or_default();
     let view = match screen.as_deref().unwrap_or("explorer") {
         "explorer" => View::Explorer,
+        "kind" if !schema.is_empty() => View::Kind { schema, version },
+        "new" => View::New { schema, version },
+        "types" => View::Types,
+        "history" if entry.is_some() => View::History {
+            id: entry.unwrap_or_default(),
+            draft,
+        },
         "packs" => View::Packs,
         "models" => View::Models,
         "schema" => View::Designer { schema, version },
@@ -296,7 +336,7 @@ pub(super) fn Kraken(
     };
     rsx! {
         for env in [env] {
-            Environment { key: "{env}", view: view.clone(), environment: env, envs, network }
+            Environment { key: "{network}:{env}", view: view.clone(), environment: env, envs, network }
         }
     }
 }
@@ -308,8 +348,11 @@ fn Environment(
     envs: &'static [&'static str],
     network: NetworkId,
 ) -> Element {
-    let filters = use_signal(explorer::Filters::default);
+    let filters = use_signal(explorer::Filters::remembered);
     use_context_provider(|| filters);
+    let start = use_signal(|| None::<editor::Start>);
+    use_context_provider(|| start);
+    editor::use_undo_handoff();
     // A verified registration survives the designer-to-explorer navigation
     // once, and never crosses a workspace or environment boundary.
     let registered = use_signal(|| None::<(String, u32)>);
@@ -339,7 +382,6 @@ fn Screen(
         envs,
         nav,
     });
-    let guard = use_context::<editor::Guard>();
     let draft = view.draft();
     let mut scope = use_resource(move || {
         let draft = draft.clone();
@@ -349,71 +391,20 @@ fn Screen(
                 if item["environment"] != env {
                     return Err(atoll_types::ApiError::new(
                         atoll_types::ErrorCode::Conflict,
-                        "This draft belongs to a different environment. Open it from the correct review queue.",
+                        "These changes belong to a different environment. Open Content where you saved them.",
                     ));
                 }
             }
             Ok(())
         }
     });
-    let links = [
-        ("Explorer", Glyph::Files, View::Explorer),
-        (
-            "Schema designer",
-            Glyph::Settings,
-            View::Designer {
-                schema: String::new(),
-                version: 0,
-            },
-        ),
-        (
-            "Review",
-            Glyph::Shield,
-            View::Review {
-                draft: view.draft().unwrap_or_default(),
-            },
-        ),
-        (
-            "Releases",
-            Glyph::Box,
-            View::Release {
-                draft: String::new(),
-            },
-        ),
-        ("Packs", Glyph::Box, View::Packs),
-        ("Models", Glyph::Box, View::Models),
-    ];
-    let current = view.name();
     rsx! {
-        section { class: "kraken", aria_label: "Kraken content",
-            div { class: "k-bar",
-                nav { class: "ui-row k-nav", aria_label: "Content workflow",
-                    for (label, icon, destination) in links {
-                        Link { key: "{label}", class: "ui-nav-link", to: destination.route(Some(network), env),
-                            "aria-current": (destination.name() == current).then_some("page"),
-                            onclick_only: true, onclick: move |_| guard.open(destination.route(Some(network), env)),
-                            Icon { glyph: icon } "{label}"
-                        }
-                    }
-                    if current == "entry" {
-                        span { class: "ui-nav-link", aria_current: "page", Icon { glyph: Glyph::Files } "Entry editor" }
-                    }
-                }
-                for blocked in [guard.pending()] {
-                    Select { key: "{blocked}", id: "kraken-environment", label: "Environment", value: environment,
-                        options: envs.iter().map(|&e| Choice::new(e, environment_label(e))).collect(),
-                        on_select: move |name: String| guard.open(View::Explorer.route(Some(network), &name))
-                    }
-                }
-            }
-            if !cms.connected() {
-                Banner { tone: AlertTone::Warning, title: "Offline", body: "Changes are paused until Studio reconnects." }
-            }
+        section { class: "kraken", aria_label: "Content",
             match scope.read().as_ref() {
-                None => rsx! { p { role: "status", "Checking the draft’s environment…" } },
+                None => rsx! { p { role: "status", "Opening Content…" } },
                 Some(Ok(())) => view.render(),
                 Some(Err(error)) => rsx! {
-                    EmptyState { kind: EmptyKind::Unavailable, title: "Cannot open this draft", guidance: error.message.clone(),
+                    EmptyState { kind: EmptyKind::Unavailable, title: "Can’t open these changes", guidance: error.message.clone(),
                         action: rsx! { Button { label: "Retry", on_press: move |_| scope.restart() } }
                     }
                 },

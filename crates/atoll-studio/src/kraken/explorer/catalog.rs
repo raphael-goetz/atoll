@@ -1,0 +1,381 @@
+//! A library item has one stable identity, possibly with several proposals
+//! and a different published pin. Never substitute the network authoring head
+//! for the version people see in this environment.
+
+use super::*;
+use atoll_types::{ApiError, ErrorCode};
+use serde::{Deserialize, de::DeserializeOwned};
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(super) struct Pin {
+    pub id: String,
+    pub key: String,
+    pub revision: u64,
+    pub schema: String,
+    pub schema_version: u32,
+    pub dependencies: Vec<Edge>,
+    pub tombstone: bool,
+    pub digest: String,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(super) struct Edge {
+    pub id: String,
+}
+
+#[derive(Deserialize)]
+struct Proposal {
+    draft_id: String,
+    name: String,
+    status: Value,
+    author: String,
+    agent: Option<String>,
+    source_release: Option<String>,
+    changes: Vec<Pin>,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Entry {
+    pub pin: Pin,
+    pub author: String,
+    pub status: &'static str,
+    pub draft: String,
+    pub name: String,
+    pub delegated: bool,
+}
+
+impl Entry {
+    pub(super) fn selection(&self) -> String {
+        format!("{}:{}", self.pin.id, self.draft)
+    }
+
+    pub(super) fn edit(&self) -> View {
+        if self.pin.tombstone || self.delegated {
+            return View::Review {
+                draft: self.draft.clone(),
+            };
+        }
+        View::Entry {
+            schema: self.pin.schema.clone(),
+            version: self.pin.schema_version,
+            id: self.pin.id.clone(),
+            draft: self.draft.clone(),
+        }
+    }
+
+    pub(super) fn detail(&self, data: &Catalog) -> String {
+        if self.pin.tombstone {
+            return "Marked for removal".into();
+        }
+        if !self.draft.is_empty() {
+            return "Changed, not published".into();
+        }
+        data.used_by
+            .get(&self.pin.id)
+            .cloned()
+            .unwrap_or_else(|| "Published".into())
+    }
+
+    fn matches(&self, filters: &Filters, label: &str, term: &str, data: &Catalog) -> bool {
+        (filters.status.is_empty() || self.status == filters.status)
+            && (filters.author.is_empty() || self.author == filters.author)
+            && ([
+                label,
+                &self.pin.key,
+                &self.pin.id,
+                &self.name,
+                &self.pin.schema,
+            ]
+            .iter()
+            .any(|value| value.to_lowercase().contains(term))
+                || self.pin.dependencies.iter().any(|edge| {
+                    edge.id.to_lowercase().contains(term)
+                        || data
+                            .keys
+                            .get(&edge.id)
+                            .is_some_and(|key| key.to_lowercase().contains(term))
+                }))
+    }
+
+    fn accepts(&self, row: &Value) -> bool {
+        row["id"] == self.pin.id
+            && row["digest"] == self.pin.digest
+            && row["revision"] == self.pin.revision
+            && row["key"] == self.pin.key
+            && row["schema"] == self.pin.schema
+            && row["schema_version"] == self.pin.schema_version
+            && row["tombstone"] == self.pin.tombstone
+    }
+
+    pub(super) async fn read(&self, cms: Cms) -> Result<Value, ApiError> {
+        let row = if self.draft.is_empty() {
+            cms.read(
+                "entry.get",
+                json!({"id":self.pin.id,"revision":self.pin.revision}),
+            )
+            .await?
+        } else {
+            cms.read(
+                "draft.entry",
+                json!({"id":self.pin.id,"draft_id":self.draft}),
+            )
+            .await?
+        };
+        if !self.accepts(&row) {
+            return Err(ApiError::new(
+                ErrorCode::Conflict,
+                "This changed while you were looking at it. Refresh Content and try again.",
+            ));
+        }
+        Ok(row)
+    }
+}
+
+#[derive(Clone, PartialEq, Default)]
+pub(super) struct Catalog {
+    pub versions: BTreeMap<String, BTreeSet<u32>>,
+    pub entries: Vec<Entry>,
+    pub keys: BTreeMap<String, String>,
+    pub drafts: Vec<Choice>,
+    pub generation: u64,
+    pub pending: usize,
+    pub(super) used_by: BTreeMap<String, String>,
+}
+
+fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
+    serde_json::from_value(v).map_err(|_| {
+        ApiError::new(
+            ErrorCode::Internal,
+            "Some content details are missing. Try refreshing Content.",
+        )
+    })
+}
+
+pub(super) type Versions = BTreeMap<String, BTreeSet<u32>>;
+
+pub(super) async fn versions(cms: Cms) -> Result<Versions, ApiError> {
+    let mut families = Versions::new();
+    for row in cms.pages("schema.list", json!({})).await? {
+        let schema: String = decode(row["schema"].clone())?;
+        families
+            .entry(schema)
+            .or_default()
+            .insert(decode(row["version"].clone())?);
+    }
+    Ok(families)
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Kind {
+    pub schema: String,
+    pub version: u32,
+    pub count: usize,
+}
+
+impl Kind {
+    pub(super) fn view(&self) -> View {
+        View::Kind {
+            schema: self.schema.clone(),
+            version: self.version,
+        }
+    }
+}
+
+impl Catalog {
+    pub(super) async fn load(cms: Cms) -> Result<Rc<Self>, ApiError> {
+        let mut catalog = Self {
+            versions: versions(cms).await?,
+            ..Self::default()
+        };
+        let target = json!({"environment":cms.env});
+        let env = cms.read("environment.get", target.clone()).await?;
+        catalog.generation = decode(env["generation"].clone())?;
+        let live: BTreeMap<String, Pin> = if let Some(release) = env["active"].as_str() {
+            let snapshot = cms
+                .read("release.get", json!({"release_id":release}))
+                .await?;
+            decode(snapshot["content"].clone())?
+        } else {
+            BTreeMap::new()
+        };
+        let mut authors = BTreeMap::new();
+        for row in cms.pages("draft.list", target).await? {
+            let proposal: Proposal = decode(row)?;
+            let status = match proposal.status.as_str() {
+                Some("editing") => "Changed, not published",
+                Some("in_review") => "In review",
+                Some("changes_requested") => "Changes requested",
+                Some("approved") => "Approved",
+                _ if proposal.status.get("published").is_some() => {
+                    for change in proposal.changes {
+                        authors.insert((change.id, change.revision), proposal.author.clone());
+                    }
+                    continue;
+                }
+                _ => continue,
+            };
+            if proposal.agent.is_none()
+                && proposal.source_release.is_none()
+                && proposal.status == "editing"
+            {
+                catalog
+                    .drafts
+                    .push(Choice::new(&proposal.draft_id, &proposal.name));
+            }
+            // Promotions reuse existing pins. Their proposal overlay can be
+            // empty even when they would change many things for players.
+            catalog.pending += if proposal.source_release.is_some() {
+                cms.pages("draft.diff", json!({"draft_id":proposal.draft_id}))
+                    .await?
+                    .len()
+            } else {
+                proposal.changes.len()
+            };
+            for pin in proposal.changes {
+                catalog.entries.push(Entry {
+                    pin,
+                    author: proposal.author.clone(),
+                    status,
+                    draft: proposal.draft_id.clone(),
+                    name: proposal.name.clone(),
+                    delegated: proposal.agent.is_some(),
+                });
+            }
+        }
+        // A promotion reuses pins and does not create revisions of its own.
+        // Attribute a pin only to an exact published edit.
+        for source in cms.envs.iter().copied().filter(|&e| e != cms.env) {
+            if live
+                .values()
+                .all(|p| authors.contains_key(&(p.id.clone(), p.revision)))
+            {
+                break;
+            }
+            for row in cms
+                .pages("draft.list", json!({"environment":source}))
+                .await?
+            {
+                if row["status"]["published"].is_string() {
+                    let proposal: Proposal = decode(row)?;
+                    for pin in proposal.changes {
+                        if live.get(&pin.id) == Some(&pin) {
+                            authors.insert((pin.id, pin.revision), proposal.author.clone());
+                        }
+                    }
+                }
+            }
+        }
+        for (id, pin) in live {
+            let author = authors.remove(&(id, pin.revision)).unwrap_or_default();
+            if !pin.tombstone {
+                for edge in &pin.dependencies {
+                    catalog
+                        .used_by
+                        .entry(edge.id.clone())
+                        .or_insert_with(|| words(&pin.key));
+                }
+                catalog.entries.push(Entry {
+                    pin,
+                    author,
+                    status: "Published",
+                    draft: String::new(),
+                    name: String::new(),
+                    delegated: false,
+                });
+            }
+        }
+        for row in &catalog.entries {
+            catalog.keys.insert(row.pin.id.clone(), row.pin.key.clone());
+        }
+        Ok(Rc::new(catalog))
+    }
+
+    pub(super) fn kinds(&self) -> Vec<Kind> {
+        let mut counts = BTreeMap::<&str, BTreeSet<&str>>::new();
+        for row in &self.entries {
+            counts
+                .entry(&row.pin.schema)
+                .or_default()
+                .insert(&row.pin.id);
+        }
+        let mut kinds: Vec<_> = self
+            .versions
+            .iter()
+            .filter_map(|(schema, versions)| {
+                Some(Kind {
+                    schema: schema.clone(),
+                    version: *versions.last()?,
+                    count: counts.get(schema.as_str()).map_or(0, BTreeSet::len),
+                })
+            })
+            .collect();
+        kinds.sort_by_key(|k| names::rank(&k.schema));
+        kinds
+    }
+
+    pub(super) fn visible<'a>(
+        &'a self,
+        schema: &str,
+        filters: &Filters,
+        faces: &Faces,
+    ) -> Vec<(&'a Entry, String)> {
+        let term = filters.search.trim().to_lowercase();
+        let mut seen = BTreeSet::new();
+        let mut rows = Vec::new();
+        // draft.list returns newest proposals first. Filtering comes before
+        // grouping, so Published can still open the deployed version.
+        for row in self.entries.iter().filter(|r| r.pin.schema == schema) {
+            let label = faces
+                .get(&row.selection())
+                .map_or_else(|| words(&row.pin.key), |f| f.name.clone());
+            if row.matches(filters, &label, &term, self) && seen.insert(&row.pin.id) {
+                rows.push((row, label));
+            }
+        }
+        rows.sort_by_cached_key(|(row, label)| {
+            (
+                filters.changed && row.draft.is_empty(),
+                label.to_lowercase(),
+            )
+        });
+        rows
+    }
+}
+
+pub(super) type Faces = BTreeMap<String, Rc<Face>>;
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Face {
+    pub name: String,
+    pub picture: Option<(String, Value)>,
+}
+
+impl Face {
+    pub(super) async fn load(cms: Cms, entry: &Entry, data: &Catalog) -> Result<Self, ApiError> {
+        let mut row = entry.read(cms).await?;
+        let name = title(&entry.pin.key, &row["payload"]);
+        let schema = &entry.pin.schema;
+        if schema == "atoll.mob"
+            && let Some(rig) = row["payload"]["model"].as_str()
+        {
+            // Mob models resolve in the very same proposal or published
+            // manifest. A different draft might refer to a different rig.
+            if entry.draft.is_empty() {
+                if let Some(source) = data
+                    .entries
+                    .iter()
+                    .find(|r| r.draft.is_empty() && r.pin.id == rig)
+                {
+                    row = source.read(cms).await?;
+                }
+            } else {
+                row = cms
+                    .read("draft.entry", json!({"id":rig,"draft_id":entry.draft}))
+                    .await?;
+            }
+        }
+        let family = row["schema"].as_str().unwrap_or_default().to_owned();
+        let picture = picture::card(&family, row["payload"].take()).map(|file| (family, file));
+        Ok(Self { name, picture })
+    }
+}

@@ -19,7 +19,7 @@ pub(crate) const HEIGHT: usize = 360;
 pub(crate) fn Placeholder() -> Element {
     rsx! {
         div { class: "ce-stage ce-empty", role: "note",
-            p { "No model loaded. Choose a model file above to see it in 3D." }
+            p { "No model loaded. Choose a model to see it in 3D." }
         }
     }
 }
@@ -32,6 +32,14 @@ fn draw(
     lines: &[Line],
     camera: &Camera,
 ) -> bool {
+    let mut frame = super::raster::render(triangles, images, camera, WIDTH, HEIGHT);
+    super::raster::overlay(&mut frame, lines, camera);
+    paint(id, &frame)
+}
+
+/// One canvas path for thumbnails and interactive model previews.
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn paint(id: &str, frame: &super::raster::Frame) -> bool {
     use web_sys::wasm_bindgen::{Clamped, JsCast};
     let Some(canvas) = web_sys::window()
         .and_then(|w| w.document())
@@ -48,12 +56,10 @@ fn draw(
     else {
         return false;
     };
-    let mut frame = super::raster::render(triangles, images, camera, WIDTH, HEIGHT);
-    super::raster::overlay(&mut frame, lines, camera);
     match web_sys::ImageData::new_with_u8_clamped_array_and_sh(
         Clamped(&frame.rgba),
-        WIDTH as u32,
-        HEIGHT as u32,
+        frame.width as u32,
+        frame.height as u32,
     ) {
         Ok(data) => ctx.put_image_data(&data, 0., 0.).is_ok(),
         Err(_) => false,

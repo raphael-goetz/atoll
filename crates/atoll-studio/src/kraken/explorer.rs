@@ -1,23 +1,33 @@
-//! Combine only pins deployed to the selected destination with its own
-//! outstanding proposals. A network-wide authoring head can differ from both.
+//! The content library. Changing type is a link. Filters survive a visit to
+//! an editor without putting a search term or a draft in browser storage.
+
+mod catalog;
+mod create;
+mod options;
+#[cfg(test)]
+mod tests;
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     rc::Rc,
 };
 
-use atoll_types::{ApiError, ErrorCode, NetworkId};
 use atoll_ui::{
-    AlertTone, Banner, Button, ButtonVariant, Card, Choice, DataTable, EmptyKind, EmptyState,
-    Glyph, ReadState, Select, Skeleton, TableCell, TableColumn, TableIntent, TableRow,
-    TableSelection, Tag, TagTone, TextField, TextKind, Toolbar, ToolbarAction, ToolbarPriority,
-    Tree, TreeGroup, TreeItem, format_number,
+    AlertTone, Banner, Button, ButtonVariant, Choice, EmptyKind, EmptyState, Glyph, SearchField,
+    Select, Skeleton,
+    page::{Details, PageHead, ThingCard},
+    preferences,
 };
 use dioxus::prelude::*;
-use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{Cms, View};
+use super::{
+    Cms, Picture, View, back, editor, environment_label, kind_name,
+    names::{self, plural, words},
+    picture, title,
+};
+use catalog::{Catalog, Entry, Face, Faces, Kind};
+pub(super) use options::Types;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Filters {
@@ -25,658 +35,458 @@ pub(super) struct Filters {
     schema: String,
     status: String,
     author: String,
-    selected: String,
+    changed: bool,
 }
 
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-struct Pin {
-    id: String,
-    key: String,
-    revision: u64,
-    schema: String,
-    schema_version: u32,
-    dependencies: Vec<Edge>,
-    tombstone: bool,
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-struct Edge {
-    id: String,
-}
-
-#[derive(Deserialize)]
-struct Proposal {
-    draft_id: String,
-    name: String,
-    status: Value,
-    author: String,
-    agent: Option<String>,
-    source_release: Option<String>,
-    changes: Vec<Pin>,
-}
-
-#[derive(Clone, PartialEq)]
-struct Entry {
-    pin: Pin,
-    author: String,
-    status: &'static str,
-    draft: String,
-    name: String,
-    delegated: bool,
-}
-
-impl Entry {
-    fn selection(&self) -> String {
-        format!("{}:{}", self.pin.id, self.draft)
-    }
-
-    fn item(&self) -> TreeItem {
-        let detail = if self.draft.is_empty() {
-            format!("Published · r{}", self.pin.revision)
-        } else if self.pin.tombstone {
-            "Retirement proposed".into()
-        } else {
-            format!("{} · {}", self.status, self.name)
-        };
-        TreeItem {
-            id: self.selection(),
-            label: self.pin.key.clone(),
-            detail,
+impl Filters {
+    pub(super) fn remembered() -> Self {
+        Self {
+            schema: preferences::read("content", "kind")
+                .and_then(names::at)
+                .unwrap_or_default()
+                .into(),
+            changed: preferences::read("content", "sort") == Some(1),
+            ..Self::default()
         }
     }
 
-    fn matches(&self, filter: &Filters, query: &str, keys: &BTreeMap<String, String>) -> bool {
-        (filter.status.is_empty() || self.status == filter.status)
-            && (filter.author.is_empty() || self.author == filter.author)
-            && ([&self.pin.key, &self.pin.id, &self.name, &self.pin.schema]
-                .iter()
-                .any(|value| value.to_lowercase().contains(query))
-                || self.pin.dependencies.iter().any(|edge| {
-                    edge.id.to_lowercase().contains(query)
-                        || keys
-                            .get(&edge.id)
-                            .is_some_and(|key| key.to_lowercase().contains(query))
-                }))
+    fn remember(&self) {
+        preferences::write("content", "sort", usize::from(self.changed));
+        if names::built_in(&self.schema) {
+            preferences::write("content", "kind", names::rank(&self.schema));
+        }
     }
 
-    fn edit(&self) -> View {
-        if self.pin.tombstone || self.delegated {
-            return View::Review {
-                draft: self.draft.clone(),
-            };
+    fn clear(&mut self) {
+        if !self.status.is_empty() {
+            preferences::write("filter", "kr-status", 0);
         }
-        View::Entry {
-            schema: self.pin.schema.clone(),
-            version: self.pin.schema_version,
-            id: self.pin.id.clone(),
-            draft: self.draft.clone(),
-        }
+        self.search.clear();
+        self.status.clear();
+        self.author.clear();
     }
 }
 
-#[derive(Clone, PartialEq, Default)]
-struct Catalog {
-    versions: BTreeMap<String, BTreeSet<u32>>,
-    entries: Vec<Entry>,
-    keys: BTreeMap<String, String>,
-    drafts: Vec<Choice>,
-    generation: u64,
-}
-
-fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
-    serde_json::from_value(v).map_err(|_| {
-        ApiError::new(
-            ErrorCode::Internal,
-            "Kraken returned incomplete content metadata. Refresh the explorer.",
-        )
-    })
-}
-
-impl Catalog {
-    async fn load(cms: Cms) -> Result<Self, ApiError> {
-        let mut catalog = Self::default();
-        for row in cms.pages("schema.list", json!({})).await? {
-            let schema: String = decode(row["schema"].clone())?;
-            catalog
-                .versions
-                .entry(schema)
-                .or_default()
-                .insert(decode(row["version"].clone())?);
-        }
-        let target = json!({"environment":cms.env});
-        let env = cms.read("environment.get", target.clone()).await?;
-        catalog.generation = decode(env["generation"].clone())?;
-        let live: BTreeMap<String, Pin> = if let Some(release) = env["active"].as_str() {
-            let snapshot = cms
-                .read("release.get", json!({"release_id":release}))
-                .await?;
-            decode(snapshot["content"].clone())?
-        } else {
-            BTreeMap::new()
-        };
-        let mut authors = BTreeMap::new();
-        for proposal in cms.pages("draft.list", target).await? {
-            let proposal: Proposal = decode(proposal)?;
-            let status = match proposal.status.as_str() {
-                Some("editing") => "Draft",
-                Some("in_review") => "In review",
-                Some("changes_requested") => "Changes requested",
-                Some("approved") => "Approved",
-                _ if proposal.status.get("published").is_some() => {
-                    for change in proposal.changes {
-                        authors.insert((change.id, change.revision), proposal.author.clone());
-                    }
-                    continue;
-                }
-                _ => continue,
-            };
-            if proposal.agent.is_none() && proposal.source_release.is_none() && status == "Draft" {
-                catalog.drafts.push(Choice::new(
-                    &proposal.draft_id,
-                    format!("{} · {}", proposal.name, proposal.draft_id),
-                ));
-            }
-            for pin in proposal.changes {
-                catalog.entries.push(Entry {
-                    pin,
-                    author: proposal.author.clone(),
-                    status,
-                    draft: proposal.draft_id.clone(),
-                    name: proposal.name.clone(),
-                    delegated: proposal.agent.is_some(),
-                });
-            }
-        }
-        // A promotion reuses pins and does not create revisions of its own.
-        // Attribute a pin only to an exact published edit, never to the
-        // operator who promoted it or to an unpublished lookalike.
-        for source in cms.envs.iter().copied().filter(|&e| e != cms.env) {
-            if live
-                .values()
-                .all(|pin| authors.contains_key(&(pin.id.clone(), pin.revision)))
-            {
-                break;
-            }
-            for proposal in cms
-                .pages("draft.list", json!({"environment":source}))
-                .await?
-            {
-                if proposal["status"]["published"].is_string() {
-                    let proposal: Proposal = decode(proposal)?;
-                    for pin in proposal.changes {
-                        if live.get(&pin.id) == Some(&pin) {
-                            authors.insert((pin.id, pin.revision), proposal.author.clone());
-                        }
-                    }
-                }
-            }
-        }
-        for (id, pin) in live {
-            let author = authors.remove(&(id, pin.revision)).unwrap_or_default();
-            catalog.entries.push(Entry {
-                pin,
-                author,
-                status: "Published",
-                draft: String::new(),
-                name: String::new(),
-                delegated: false,
-            });
-        }
-        catalog
-            .entries
-            .sort_by(|a, b| (&a.pin.key, &a.draft).cmp(&(&b.pin.key, &b.draft)));
-        for row in &catalog.entries {
-            catalog.keys.insert(row.pin.id.clone(), row.pin.key.clone());
-        }
-        Ok(catalog)
-    }
-
-    fn groups(&self, filters: &Filters) -> Vec<TreeGroup> {
-        let term = filters.search.trim().to_lowercase();
-        let mut matches = BTreeMap::<&str, Vec<TreeItem>>::new();
-        for entry in &self.entries {
-            if entry.matches(filters, &term, &self.keys) {
-                matches
-                    .entry(&entry.pin.schema)
-                    .or_default()
-                    .push(entry.item());
-            }
-        }
-        self.versions
-            .iter()
-            .filter_map(|(schema, versions)| {
-                if !filters.schema.is_empty() && *schema != filters.schema {
-                    return None;
-                }
-                let children = matches.remove(schema.as_str()).unwrap_or_default();
-                if children.is_empty()
-                    && (!filters.status.is_empty()
-                        || !filters.author.is_empty()
-                        || !schema.to_lowercase().contains(&term))
-                {
-                    return None;
-                }
-                let version = versions.last()?;
-                Some(TreeGroup {
-                    item: TreeItem {
-                        id: format!("schema:{schema}"),
-                        label: schema.clone(),
-                        detail: format!("v{version} · {}", format_number(children.len())),
-                    },
-                    children,
-                })
-            })
-            .collect()
-    }
-
-    // Both views use the exact same search results and authorized destination.
-    // A published pin and a draft can share a key and still open different views.
-    fn table_rows(
-        &self,
-        groups: &[TreeGroup],
-        selected: &str,
-        network: NetworkId,
-        env: &str,
-    ) -> Vec<TableRow> {
-        let visible: BTreeSet<_> = groups
-            .iter()
-            .flat_map(|group| group.children.iter().map(|item| item.id.as_str()))
-            .collect();
-        self.entries
-            .iter()
-            .filter_map(|row| {
-                let id = row.selection();
-                if !visible.contains(id.as_str()) {
-                    return None;
-                }
-                let label = if row.draft.is_empty() {
-                    format!("{} · r{}", row.pin.key, row.pin.revision)
-                } else {
-                    format!("{} · {}", row.pin.key, row.name)
-                };
-                Some(TableRow {
-                    selected: id == selected,
-                    id,
-                    label,
-                    href: row.edit().route(Some(network), env).to_string(),
-                    cells: vec![
-                        TableCell::Text(row.status.into()),
-                        TableCell::Text(format!("{} v{}", row.pin.schema, row.pin.schema_version)),
-                        if row.author.is_empty() {
-                            TableCell::Unavailable
-                        } else {
-                            TableCell::Text(row.author.clone())
-                        },
-                    ],
-                    actions: vec![],
-                })
-            })
-            .collect()
-    }
+fn first_kind<'a>(kinds: &'a [Kind], requested: &str, remembered: &str) -> Option<&'a Kind> {
+    kinds
+        .iter()
+        .find(|k| k.schema == requested)
+        .or_else(|| kinds.iter().find(|k| k.count > 0 && k.schema == remembered))
+        .or_else(|| kinds.iter().find(|k| k.count > 0))
+        .or_else(|| kinds.first())
 }
 
 #[component]
-pub(super) fn Explorer() -> Element {
+pub(super) fn Explorer(
+    #[props(default)] schema: String,
+    #[props(default)] version: u32,
+    #[props(default)] create: bool,
+) -> Element {
     let cms = use_context::<Cms>();
-    let mut list = use_resource(move || async move { Catalog::load(cms).await.map(Rc::new) });
-    let mut installing = use_signal(|| None::<&'static str>);
-    let mut receipt = use_signal(|| None::<Result<String, String>>);
+    let mut list = use_resource(move || Catalog::load(cms));
     let mut registered = use_context::<Signal<Option<(String, u32)>>>();
     let mut filters = use_context::<Signal<Filters>>();
+    let mut notice = use_signal(|| None::<String>);
+    let mut just_added = use_signal(String::new);
     use_effect(move || {
         if let Some((schema, version)) = registered.write().take() {
-            filters.set(Filters {
-                selected: format!("schema:{schema}"),
-                ..Filters::default()
-            });
-            receipt.set(Some(Ok(format!("Registered {schema} · Version {version}"))));
+            filters.write().clear();
+            filters.write().schema.clone_from(&schema);
+            just_added.set(schema.clone());
+            notice.set(Some(format!(
+                "Added {} · Version {version}",
+                words(&schema)
+            )));
         }
     });
-    let mut install = move |name: &'static str| {
-        if installing().is_some() {
-            return;
-        }
-        installing.set(Some(name));
-        spawn(async move {
-            let result = cms.write(name, json!({})).await;
-            receipt.set(Some(match result {
-                Ok(done) => {
-                    list.restart();
-                    let differing: Vec<_> = done["differing"]
-                        .as_array()
-                        .into_iter()
-                        .flatten()
-                        .filter_map(|id| id.as_str())
-                        .collect();
-                    let mut text =
-                        "The built-in types are installed across this network.".to_owned();
-                    if !differing.is_empty() {
-                        text += &format!(
-                            " These differ from this build and stay as they are: {}.",
-                            differing.join(", ")
-                        );
-                    }
-                    Ok(text)
+    let refresh = move |_| list.restart();
+    let data = list.read();
+    let data = match data.as_ref() {
+        None => {
+            return rsx! {
+                PageHead { title: "Content" }
+                div { class: "k-shelf", aria_busy: "true",
+                    p {role:"status", "Loading content…"}
+                    div { class: "k-cards", for _ in 0..5 { Skeleton {} } }
                 }
-                Err(error) => Err(error.message),
-            }));
-            installing.set(None);
-        });
+            };
+        }
+        Some(Err(error)) => {
+            return rsx! {
+                PageHead { title: "Content" }
+                EmptyState { title: "Can’t open Content", kind: EmptyKind::Unavailable,
+                    guidance: error.message.clone(),
+                    action: rsx! { Button { label: "Try again", on_press: refresh } }
+                }
+            };
+        }
+        Some(Ok(data)) => data.clone(),
     };
-    let mut actions = vec![
-        ToolbarAction::new("New schema", ToolbarPriority::Primary, move || {
-            cms.go(View::Designer {
-                schema: String::new(),
-                version: 0,
-            });
-        })
-        .icon(Glyph::Plus)
-        .variant(ButtonVariant::Primary),
-        ToolbarAction::new("Refresh", ToolbarPriority::Secondary, move || {
-            list.restart()
-        })
-        .icon(Glyph::Retry),
-    ];
-    let name = "schema.install_builtins";
-    if cms.can(name) {
-        actions.push(
-            ToolbarAction::new(
-                "Install built-in types",
-                ToolbarPriority::Tertiary,
-                move || install(name),
-            )
-            .disabled(!cms.connected() || installing().is_some())
-            .pending((installing() == Some(name)).then(|| "Installing".to_owned())),
-        );
+    let kinds = data.kinds();
+    let remembered = filters.read().schema.clone();
+    let request = if create && schema.is_empty() {
+        "atoll.item"
+    } else {
+        &schema
+    };
+    let added = just_added();
+    let selected = if request.is_empty() { &added } else { request };
+    let Some(kind) = first_kind(&kinds, selected, &remembered).cloned() else {
+        return rsx! {
+            PageHead { title: "Content" }
+            div { class: "k-stack",
+                p { "Add types to start making items, blocks, sounds and more." }
+                div { class: "ui-row",
+                    options::Install { on_done: move |message| {
+                        notice.set(Some(message));
+                        list.restart();
+                    } }
+                    Link { to: View::Types.route(Some(cms.network),cms.env), "Own types" }
+                    Link { to: View::Models.route(Some(cms.network),cms.env), "Model editor" }
+                }
+            }
+        };
+    };
+    if !request.is_empty()
+        && (request != kind.schema
+            || version > 0 && !data.versions[&kind.schema].contains(&version))
+    {
+        return rsx! {
+            PageHead { title: "Content" }
+            p { "This type isn’t installed on this network." }
+            Link { to: View::Types.route(Some(cms.network),cms.env), "Own types" }
+            Link { to: View::Explorer.route(Some(cms.network),cms.env), "Open Content" }
+        };
     }
-    let value = list.read();
+    let initial_version = if version > 0 { version } else { kind.version };
     rsx! {
-        section { class: "k-stack", aria_label: "Content explorer",
-            div { class: "k-explorer-heading",
-                h2 { "Content explorer" }
-                Toolbar { label: "Explorer actions", actions }
+        if let Some(message) = notice() {
+            Banner { tone: AlertTone::Success, title: if added.is_empty() { "Types installed" } else { "Type saved" }, body: message,
+                on_dismiss: move |_| notice.set(None) }
+        }
+        for kind in [kind] {
+            Library { key: "{kind.schema}", data:data.clone(), kinds:kinds.clone(), kind, initial_version, create, on_refresh: refresh }
+        }
+    }
+}
+
+fn publish_label(count: usize) -> String {
+    match count {
+        0 => "Publish".into(),
+        1 => "Publish 1 change".into(),
+        n => format!("Publish {n} changes"),
+    }
+}
+
+fn is_text(schema: &str) -> bool {
+    matches!(schema, "atoll.font" | "atoll.message")
+}
+
+// One place in the navigation for fonts and messages. The two forms still
+// have distinct start buttons, searches, versions and shareable addresses.
+fn sections(kinds: &[Kind], selected: &str) -> Vec<(Kind, String, bool)> {
+    let text = kinds
+        .iter()
+        .filter(|k| is_text(&k.schema))
+        .collect::<Vec<_>>();
+    let mut sections = Vec::new();
+    for kind in kinds {
+        if is_text(&kind.schema) && text.len() == 2 {
+            if kind != text[0] {
+                continue;
             }
-            match receipt() {
-                Some(Ok(message)) => rsx! {
-                    Banner { tone: AlertTone::Success, title: "Schema update", body: message,
-                        on_dismiss: move |_| receipt.set(None) }
-                },
-                Some(Err(message)) => rsx! {
-                    Banner { tone: AlertTone::Danger, title: "Installation failed", body: message }
-                },
-                None => rsx! {},
+            let mut active = first_kind(kinds, selected, "")
+                .filter(|k| is_text(&k.schema))
+                .unwrap_or_else(|| if text[0].count > 0 { text[0] } else { text[1] })
+                .clone();
+            active.count = text.iter().map(|k| k.count).sum();
+            sections.push((active, "Fonts and texts".to_owned(), is_text(selected)));
+        } else {
+            sections.push((kind.clone(), plural(&kind.schema), kind.schema == selected));
+        }
+    }
+    sections
+}
+
+#[component]
+fn KindNav(kinds: Vec<Kind>, current: String) -> Element {
+    let cms = use_context::<Cms>();
+    let sections = sections(&kinds, &current);
+    let links = |empty: bool| {
+        rsx! {
+            for (kind, label, active) in sections.iter().filter(|(k,_,active)| (k.count == 0 && !active) == empty) {
+                Link { key: "{kind.schema}", class: "k-kind",
+                    to: kind.view().route(Some(cms.network),cms.env),
+                    "aria-current": (*active).then_some("page"),
+                    span { "{label}" } span { class: "k-kind-count", "{kind.count}" }
+                }
             }
-            match value.as_ref() {
-                None => rsx! {
-                    p { role: "status", "Loading schemas and entries…" }
-                    div { class: "k-stack", aria_busy: "true",
-                        for _ in 0..5 { Skeleton {} }
-                    }
-                },
-                Some(Err(e)) => rsx! {
-                    EmptyState { title: "Cannot open the explorer", kind: EmptyKind::Unavailable,
-                        guidance: e.message.clone(),
-                        action: rsx! { Button { label: "Retry", on_press: move |_| list.restart() } }
-                    }
-                },
-                Some(Ok(data)) if data.versions.is_empty() => rsx! {
-                    EmptyState { title: "No schemas yet", kind: EmptyKind::FirstUse, illustration: true,
-                        guidance: "Install the built-in types for messages, server listings, items, menus and more, or design a schema." }
-                },
-                Some(Ok(data)) => rsx! { Library { data: data.clone() } },
+        }
+    };
+    rsx! {
+        nav { class: "k-kinds", aria_label: "Content kinds",
+            {links(false)}
+            if sections.iter().any(|(k,_,active)| k.count == 0 && !active) {
+                Details { label: "More kinds", remember: "content.kinds",
+                    {links(true)}
+                }
+            }
+            div { class: "k-kinds-tools",
+                for (label, destination) in [
+                    ("Resource pack", View::Packs),
+                    ("Versions", View::Release { draft: String::new() }),
+                    ("Own types", View::Types),
+                ] {
+                    Link { class: "k-kind", to: destination.route(Some(cms.network),cms.env), "{label}" }
+                }
             }
         }
     }
 }
 
 #[component]
-fn Library(data: Rc<Catalog>) -> Element {
+fn Library(
+    data: Rc<Catalog>,
+    kinds: Vec<Kind>,
+    kind: Kind,
+    initial_version: u32,
+    create: bool,
+    on_refresh: EventHandler<()>,
+) -> Element {
     let cms = use_context::<Cms>();
     let mut filters = use_context::<Signal<Filters>>();
-    let f = filters();
-    let groups = data.groups(&f);
-    let current = groups
-        .iter()
-        .flat_map(|group| std::iter::once(&group.item).chain(&group.children))
-        .find(|row| row.id == f.selected)
-        .or_else(|| groups.first().map(|g| &g.item));
-    let selected = current.map(|row| row.id.clone()).unwrap_or_default();
-    let rows = data.table_rows(&groups, &selected, cms.network, cms.env);
-    let count = format_number(rows.len());
-    let authors: BTreeSet<_> = data
-        .entries
-        .iter()
-        .map(|row| &row.author)
-        .filter(|s| !s.is_empty())
-        .collect();
-    let statuses = [
-        "Draft",
-        "In review",
-        "Changes requested",
-        "Approved",
-        "Published",
-    ];
-    let activate = {
-        let data = data.clone();
-        move |selection: String| {
-            if let Some(schema) = selection.strip_prefix("schema:") {
-                if let Some(version) = data.versions.get(schema).and_then(|v| v.last()) {
-                    cms.go(View::Designer {
-                        schema: schema.into(),
-                        version: *version,
-                    });
+    let schema = kind.schema.clone();
+    let current = schema.clone();
+    use_effect(move || {
+        if filters.peek().schema != current {
+            let mut f = filters.write();
+            f.clear();
+            f.schema.clone_from(&current);
+            f.remember();
+        }
+    });
+    // Only the world importer can attest a map's terrain. A generic content
+    // form would let people type fields that the server always rejects.
+    let map = schema == "atoll.map";
+    let mut creating =
+        use_signal(|| create && !map && cms.can("draft.add") && cms.can("draft.create"));
+    let selected_version = use_signal(|| initial_version);
+    let target = use_signal(String::new);
+    let faces = use_signal(Faces::new);
+    let label = kind_name(&schema);
+    let heading = format!("New {label}");
+    let status = (cms.env != "dev").then(|| rsx! { {environment_label(cms.env)} });
+    let publish = View::Review {
+        draft: String::new(),
+    }
+    .route(Some(cms.network), cms.env);
+    let can_create =
+        !map && cms.can("draft.add") && (cms.can("draft.create") || !target.read().is_empty());
+    let can_import = map
+        && ["map.list", "map.import", "upload.begin"]
+            .iter()
+            .all(|name| cms.session.catalog.read().iter().any(|op| &op.name == name));
+    let mut shortcuts = vec![crate::actions::Action::link(
+        publish_label(data.pending),
+        "publish content",
+        Glyph::Box,
+        &publish,
+    )];
+    if can_create {
+        shortcuts.insert(
+            0,
+            crate::actions::Action::link(
+                &heading,
+                "create content",
+                Glyph::Plus,
+                View::New {
+                    schema: schema.clone(),
+                    version: selected_version(),
                 }
-            } else if let Some(entry) = data.entries.iter().find(|row| row.selection() == selection)
-            {
-                cms.go(entry.edit());
+                .route(Some(cms.network), cms.env),
+            ),
+        );
+    }
+    crate::actions::use_actions(shortcuts);
+    let actions = rsx! {
+        Button { label: publish_label(data.pending), href: publish.to_string(), shell_link: true }
+        if can_create && !creating() {
+            Button { id:"kr-new", label: heading.clone(), icon: Glyph::Plus, variant: ButtonVariant::Game,
+                on_press: move |_| creating.set(true) }
+        } else if can_import {
+            Button { label:"Import map", icon:Glyph::Plus, variant:ButtonVariant::Game,
+                href:crate::Route::maps(Some(cms.network)).to_string(),shell_link:true }
+        }
+    };
+    let f = filters();
+    let prompt = match label.as_str() {
+        "item" => "Find an item".into(),
+        "furniture" | "text" => format!("Find {label}"),
+        "NPC" => "Find an NPC".into(),
+        _ => format!("Find a {label}"),
+    };
+    let active_filters = !f.status.is_empty() || !f.author.is_empty();
+    let split_text = is_text(&schema) && kinds.iter().filter(|k| is_text(&k.schema)).count() == 2;
+    let close = {
+        let kind = kind.clone();
+        move |_| {
+            creating.set(false);
+            if create {
+                cms.nav
+                    .replace(kind.view().route(Some(cms.network), cms.env));
             }
         }
     };
     rsx! {
-        div { class: "k-filters",
-            TextField { id: "kr-find", label: "Search content", icon: Glyph::Search, kind: TextKind::Search,
-                placeholder: "Key, type, draft or dependency", value: f.search, clearable: true,
-                on_edit: move |v| filters.write().search = v }
-            Select { id: "kr-family", label: "Type", value: f.schema,
-                options: std::iter::once(Choice::new("", "All schemas"))
-                    .chain(data.versions.keys().map(|id| Choice::new(id, id))).collect(),
-                on_select: move |v| filters.write().schema = v }
-            Select { id: "kr-status", label: "Status", value: f.status,
-                options: std::iter::once(Choice::new("", "All states"))
-                    .chain(statuses.into_iter().map(|s| Choice::new(s,s))).collect(),
-                on_select: move |v| filters.write().status = v }
-            Select { id: "kr-author", label: "Author", value: f.author,
-                options: std::iter::once(Choice::new("", "All authors"))
-                    .chain(authors.into_iter().map(|s| Choice::new(s,s))).collect(),
-                on_select: move |v| filters.write().author = v }
-        }
-        if groups.is_empty() {
-            EmptyState { kind: EmptyKind::NoMatches, title: "No matching content",
-                guidance: "Try a different entry key or clear the filters.",
-                action: rsx! { Button { label: "Clear filters", on_press: move |_| filters.set(Filters::default()) } }
-            }
-        } else {
-            div { class: "k-library",
-                Card { title: "Schemas and entries",
-                    tag: rsx! { Tag { label: "Generation {data.generation}", tone: TagTone::Pink } },
-                    action: rsx! { span { class: "ui-caption", role: "status", "{count} entries" } },
-                    div { class: "k-tree",
-                        Tree { id: "kr-tree", label: "Schemas and entries", groups, selected: selected.clone(),
-                            on_select: move |id| filters.write().selected = id, on_activate: activate }
-                    }
-                    p { class: "ui-field-help", "Use the arrow keys to navigate. Press Enter to open the selection." }
-                }
-                div { class: "k-stack",
-                    if let Some(schema) = selected.strip_prefix("schema:") {
-                        if let Some(versions) = data.versions.get(schema) {
-                            Family { key: "{schema}", schema: schema.to_owned(), versions: versions.clone(), drafts: data.drafts.clone() }
+        PageHead { title: "Content", summary: status, actions }
+        div { class: "k-shelf",
+            KindNav { kinds: kinds.clone(), current: schema.clone() }
+            div { class: "k-shelf-body",
+                if split_text {
+                    nav { class: "ui-row", aria_label: "Fonts and texts",
+                        for sub in kinds.iter().filter(|k| is_text(&k.schema)) {
+                            Link { to: sub.view().route(Some(cms.network),cms.env),
+                                "aria-current": (sub.schema == schema).then_some("page"),
+                                {plural(&sub.schema)} " ({sub.count})"
+                            }
                         }
-                    } else if let Some(row) = data.entries.iter().find(|row| row.selection() == selected) {
-                        Details { key: "{selected}", row: row.clone(), drafts: data.drafts.clone() }
-                    }
-                    DataTable {
-                        id: "kr-entries", title: "Entries", primary: "Key", compact: true, shell_links: true,
-                        columns: ["Status", "Type", "Author"].into_iter().map(|label| TableColumn {
-                            label: label.to_owned(), numeric: false, secondary: label != "Status"
-                        }).collect(),
-                        rows: ReadState::Ready(rows), selection: TableSelection::Single,
-                        on_intent: move |intent| {
-                            if let TableIntent::Select { ids, selected: true } = intent
-                                && let Some(id) = ids.into_iter().next()
-                            {
-                                filters.write().selected = id;
-                            }
-                        },
-                        empty: rsx! { p { class: "ui-field-help", "No entries in these schemas." } }
                     }
                 }
+                div { class: "k-library-tools",
+                    if kind.count > 0 {
+                        SearchField { id:"kr-find", label:prompt.clone(), placeholder:prompt, value:f.search,
+                            on_edit: move |v| filters.write().search = v }
+                        Select { id:"kr-sort", label:"Sort by", value:if f.changed { "changed" } else { "name" },
+                            options: vec![Choice::new("name","Name"),Choice::new("changed","Unpublished first")],
+                            on_select:move |value:String| {
+                                let mut f=filters.write();
+                                f.changed = value == "changed";
+                                f.remember();
+                            } }
+                    }
+                    if matches!(schema.as_str(),"atoll.rig" | "atoll.mob") {
+                        Link { to: View::Models.route(Some(cms.network),cms.env), "Model editor" }
+                    }
+                    options::Options { data:data.clone(), kind:kind.clone(), selected_version, target, on_refresh }
+                }
+                if active_filters {
+                    div { class: "ui-row", role: "status",
+                        "Filters are on"
+                        Button { label: "Clear filters", variant: ButtonVariant::Quiet,
+                            on_press:move |_| filters.write().clear() }
+                    }
+                }
+                if kind.count > 0 {
+                    Results { data:data.clone(), kind:kind.clone(), faces }
+                } else if can_import {
+                    p { class:"ui-field-help", "Import a world in Maps to add it here." }
+                } else if can_create {
+                    p { class:"ui-field-help", "Choose “{heading}” to start your first {label}." }
+                } else {
+                    p { class:"ui-field-help", "There’s no content of this kind yet." }
+                }
             }
+        }
+        if creating() {
+            create::New { data, schema, version:selected_version(), draft:target(), replace:create, faces, on_close: close }
         }
     }
 }
 
-#[component]
-fn DraftTarget(drafts: Vec<Choice>, mut selected: Signal<String>) -> Element {
-    let options = std::iter::once(Choice::new("", "New draft"))
-        .chain(drafts)
-        .collect();
-    rsx! {
-        Select { id: "kr-draft-target", label: "Save into", options, value: selected(),
-            hint: "Only the original author can edit an existing draft.",
-            on_select: move |s| selected.set(s) }
-    }
-}
+const PAGE: usize = 24;
 
 #[component]
-fn Family(schema: String, versions: BTreeSet<u32>, drafts: Vec<Choice>) -> Element {
+fn Results(data: Rc<Catalog>, kind: Kind, mut faces: Signal<Faces>) -> Element {
     let cms = use_context::<Cms>();
-    let latest = versions.last().copied().unwrap_or_default();
-    let mut version = use_signal(|| latest);
-    let family = schema.clone();
-    let selected = use_signal(String::new);
-    rsx! {
-        Card { title: schema.clone(), tag: rsx! { Tag { label: "Schema", tone: TagTone::Blue } },
-            footer: rsx! {
-                if cms.can("draft.add") {
-                    Button { label: "Create entry", icon: Glyph::Plus, variant: ButtonVariant::Game,
-                        on_press: move |_| cms.go(View::Entry { schema: family.clone(), version: version(), id: String::new(), draft: selected() }) }
-                }
-                Button { label: "Evolve schema", on_press: move |_| cms.go(View::Designer { schema: schema.clone(), version: version() }) }
-            },
-            div { class: "k-stack",
-                div { class: "k-grid",
-                    Select { id: "kr-version", label: "Version", value: version().to_string(),
-                        options: versions.into_iter().rev().map(|v| Choice::new(v.to_string(), format!("Version {v}"))).collect(),
-                        on_select: move |value: String| { if let Ok(v) = value.parse() { version.set(v); } } }
-                    if !drafts.is_empty() && cms.can("draft.add") {
-                        DraftTarget { drafts, selected }
+    let mut filters = use_context::<Signal<Filters>>();
+    let mut shown = use_signal(|| PAGE);
+    // Hydrate only this kind, in bounded batches. Keys and dependencies can
+    // already be searched while the separate payload reads are in flight.
+    let mut loading = use_resource(use_reactive(
+        (&data, &kind),
+        move |(data, kind)| async move {
+            faces.set(Faces::new());
+            let mut missed = false;
+            let mut batch = Faces::new();
+            for row in data
+                .entries
+                .iter()
+                .filter(|entry| entry.pin.schema == kind.schema && !entry.pin.tombstone)
+            {
+                match Face::load(cms, row, &data).await {
+                    Ok(face) => {
+                        batch.insert(row.selection(), Rc::new(face));
+                    }
+                    Err(error) => {
+                        missed = true;
+                        if matches!(
+                            error.code,
+                            atoll_types::ErrorCode::Unauthorized
+                                | atoll_types::ErrorCode::RateLimited
+                        ) {
+                            break;
+                        }
                     }
                 }
-                p { class: "ui-field-help", "Schema versions are shared across this network. Drafts apply to the selected environment." }
-            }
-        }
-    }
-}
-
-#[component]
-fn Details(row: Entry, drafts: Vec<Choice>) -> Element {
-    let cms = use_context::<Cms>();
-    let edit = row.edit();
-    let draft = row.draft.clone();
-    let review = matches!(edit, View::Review { .. });
-    let selected = use_signal(String::new);
-    rsx! {
-        Card { title: row.pin.key.clone(),
-            tag: rsx! {
-                div { class: "ui-row",
-                    {super::draft_tag(row.status)}
-                    if row.delegated { Tag { label: "Agent proposal", tone: TagTone::Pink } }
-                }
-            },
-            div { class: "kr-stack",
-                p { "{row.pin.schema} v{row.pin.schema_version} · Revision {row.pin.revision}" }
-                code { "{row.pin.id}" }
-                if !row.author.is_empty() { p { "Author " code { "{row.author}" } } }
-                if !draft.is_empty() { p { "Draft · {row.name}" } }
-                if !row.pin.dependencies.is_empty() {
-                    details { class: "ui-disclosure",
-                        summary { "References ({row.pin.dependencies.len()})" }
-                        for edge in &row.pin.dependencies { p { code { "{edge.id}" } } }
-                    }
-                }
-                if draft.is_empty() {
-                    p { class: "ui-field-help", "Edits start from the latest network revision. The published pin stays live until release." }
-                    if !drafts.is_empty() && cms.can("draft.patch") {
-                        DraftTarget { drafts, selected }
-                    }
-                }
-                div { class: "ui-row",
-                    if !review {
-                        Button { label: "Open entry", variant: ButtonVariant::Primary, on_press: move |_| {
-                            let mut view = edit.clone();
-                            if let View::Entry { draft, .. } = &mut view && draft.is_empty() {
-                                *draft = selected();
-                            }
-                            cms.go(view);
-                        } }
-                    }
-                    if !draft.is_empty() {
-                        Button { label: "Review draft", on_press: move |_| cms.go(View::Review { draft: draft.clone() }) }
-                    }
+                if batch.len() >= 8 {
+                    faces.write().append(&mut batch);
                 }
             }
+            faces.write().append(&mut batch);
+            missed
+        },
+    ));
+    let f = filters();
+    let faces = faces.read();
+    let rows = data.visible(&kind.schema, &f, &faces);
+    let mut illustrated = Vec::new();
+    let mut plain = Vec::new();
+    for (row, name) in rows.iter().take(shown()) {
+        let href = row.edit().route(Some(cms.network), cms.env).to_string();
+        let detail = row.detail(&data);
+        let key = row.selection();
+        if let Some((schema, payload)) = faces.get(&key).and_then(|face| face.picture.as_ref()) {
+            illustrated.push(rsx! {
+                ThingCard { key: "{key}", href, title:name.clone(), detail,
+                    picture:rsx! { Picture { schema:schema.clone(), payload:payload.clone() } } }
+            });
+        } else {
+            plain.push(rsx! {
+                tr { key: "{key}",
+                    th { scope: "row", Link { to: row.edit().route(Some(cms.network),cms.env), "{name}" } }
+                    td { "{detail}" }
+                }
+            });
         }
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn search_combines_dependency_type_lifecycle_and_authorship() {
-        let catalog = Catalog {
-            versions: BTreeMap::from([
-                ("game.menu".into(), BTreeSet::from([1, 2])),
-                ("game.icon".into(), BTreeSet::from([1])),
-            ]),
-            entries: vec![Entry {
-                pin: Pin {
-                    id: "menu".into(),
-                    key: "hub:menu".into(),
-                    revision: 1,
-                    schema: "game.menu".into(),
-                    schema_version: 2,
-                    dependencies: vec![Edge { id: "icon".into() }],
-                    tombstone: false,
-                },
-                author: "author".into(),
-                status: "In review",
-                draft: "draft".into(),
-                name: "Buttons".into(),
-                delegated: false,
-            }],
-            keys: BTreeMap::from([("icon".into(), "hub:badge".into())]),
-            ..Catalog::default()
-        };
-        let mut f = Filters {
-            search: "BADGE".into(),
-            schema: "game.menu".into(),
-            author: "author".into(),
-            status: "In review".into(),
-            selected: String::new(),
-        };
-        let groups = catalog.groups(&f);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].children[0].label, "hub:menu");
-        f.author = "someone else".into();
-        assert!(catalog.groups(&f).is_empty());
-        f.author.clear();
-        f.status = "Published".into();
-        assert!(catalog.groups(&f).is_empty());
-        f.status.clear();
-        f.schema = "game.icon".into();
-        assert!(catalog.groups(&f).is_empty());
-        assert_eq!(catalog.groups(&Filters::default()).len(), 2);
+    let count = rows.len();
+    rsx! {
+        if loading() == Some(true) {
+            div { class: "ui-row", role:"status",
+                "Some names and pictures couldn’t load."
+                Button { label: "Try again", on_press: move |_| loading.restart() }
+            }
+        }
+        if !illustrated.is_empty() {
+            div { class: "k-cards", {illustrated.into_iter()} }
+        }
+        if !plain.is_empty() {
+            table { class: "k-plain", aria_label:plural(&kind.schema),
+                thead { tr { th { scope:"col", "Name" } th { scope:"col", "Used in or status" } } }
+                tbody { {plain.into_iter()} }
+            }
+        }
+        if count == 0 {
+            if loading().is_none() {
+                p { role: "status", "Looking for names…" }
+            } else {
+                EmptyState { kind:EmptyKind::NoMatches, title:"No matches",
+                    guidance:"Try a different name or clear the filters.",
+                    action:rsx! { Button { label:"Clear filters", on_press:move |_| filters.write().clear() } } }
+            }
+        }
+        if count > shown() {
+            Button { label:"Show more", on_press: move |_| shown += PAGE }
+        }
     }
 }

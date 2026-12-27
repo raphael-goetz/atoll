@@ -2,7 +2,7 @@
 //! the first generation there is no left release, so use the draft overlay.
 
 use atoll_ui::{
-    Badge, Button, Card, Choice, CodeBlock, DiffMode, DiffView, Select, Tag, TagTone, TextField,
+    Badge, Button, Choice, CodeBlock, DiffMode, DiffView, Select, Tag, TagTone, TextField,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -23,7 +23,7 @@ fn label(row: &Value) -> &'static str {
     match text(row, "kind") {
         "revision" => "Revision",
         "key" => "Key",
-        "schema" => "Schema",
+        "schema" => "Type",
         "field" => "Field",
         "dependency" => "Reference",
         "dependent" => "Affected entry",
@@ -35,13 +35,15 @@ fn label(row: &Value) -> &'static str {
 
 fn change(number: usize, row: &Value, revision: &str) -> Element {
     let path = text(row, "path");
-    let id = row["id"].as_str().unwrap_or("Release");
+    let id = row["id"].as_str().unwrap_or("Version");
     rsx! {
         article { class: "kr-stack", aria_label: "{id} · {path}",
             div { class: "ui-row",
                 Tag { label: label(row), tone: TagTone::Blue }
                 code { "{path}" }
-                code { "{id}" }
+                if let Some(id) = row["id"].as_str() {
+                    atoll_ui::page::CopyField { label: "Content ID", value: id, compact: true }
+                }
             }
             if matches!(revision, "before" | "after") {
                 CodeBlock {
@@ -94,21 +96,24 @@ fn Report(from: String, to: Value) -> Element {
                     p { class: "ui-field-help", "Build outputs will be compared after submission." }
                 }
                 if rows.is_empty() { p { "No changes between these snapshots." } }
-                if let Some(counts) = summary["counts"].as_object() {
-                    div { class: "ui-row",
-                        for (name, count) in counts {
-                            Badge { key: "{name}", label: "{name} · {count}" }
+                if !rows.is_empty() {
+                    details { class: "ui-disclosure",
+                        summary { "Technical details" }
+                        if let Some(counts) = summary["counts"].as_object() {
+                            div { class: "ui-row",
+                                for (name, count) in counts {
+                                    Badge { key: "{name}", label: "{name} · {count}" }
+                                }
+                            }
+                        }
+                        Select { id: "kr-diff-version", label: "Show revision", value: revision(),
+                            options: vec![Choice::new("both", "Both revisions"), Choice::new("before", "Before"), Choice::new("after", "After")],
+                            on_select: move |v| revision.set(v) }
+                        for (index, row) in rows.iter().take(limit()).enumerate() { {change(index + 1, row, &revision.read())} }
+                        if rows.len() > limit() {
+                            Button { label: "Show more changes", on_press: move |_| limit += 25 }
                         }
                     }
-                }
-                if !rows.is_empty() {
-                    Select { id: "kr-diff-version", label: "Show revision", value: revision(),
-                        options: vec![Choice::new("both", "Both revisions"), Choice::new("before", "Before"), Choice::new("after", "After")],
-                        on_select: move |v| revision.set(v) }
-                }
-                for (index, row) in rows.iter().take(limit()).enumerate() { {change(index + 1, row, &revision.read())} }
-                if rows.len() > limit() {
-                    Button { label: "Show more changes", on_press: move |_| limit += 25 }
                 }
             }
         },
@@ -125,7 +130,7 @@ fn Initial(changes: Vec<Value>) -> Element {
     let mut guard = use_context::<super::ReviewPin>();
     use_effect(move || guard.compared.set(true));
     rsx! {
-        p { class: "ui-field-help", "No previous deployment. Inspect each proposed value in the saved preview." }
+        p { class: "ui-field-help", "This is the first version here." }
         for row in &changes {
             div { class: "kr-stack",
                 div { class: "ui-row",
@@ -159,7 +164,11 @@ async fn histories(cms: Cms) -> Result<Vec<Choice>, atoll_types::ApiError> {
             let id = text(&row, "release_id");
             choices.push(Choice::new(
                 id,
-                format!("{environment} · Generation {} · {id}", row["generation"]),
+                format!(
+                    "{} · Version {}",
+                    crate::kraken::environment_label(environment),
+                    row["generation"]
+                ),
             ));
         }
     }
@@ -179,9 +188,9 @@ fn ReleaseSelect(
         use_signal(|| !selected().is_empty() && !options.iter().any(|o| o.id == selected()));
     let mut typed = use_signal(|| if custom() { selected() } else { String::new() });
     if options.is_empty() {
-        options.push(Choice::new("", "No retained releases here"));
+        options.push(Choice::new("", "No published versions here"));
     }
-    options.push(Choice::new("_custom", "Other retained release…"));
+    options.push(Choice::new("_custom", "Another version…"));
     rsx! {
         div { class: "kr-stack",
             Select {
@@ -193,13 +202,13 @@ fn ReleaseSelect(
                 },
             }
             if custom() {
-                TextField { id: "{id}-external", label: "Release ID", value: typed(),
+                TextField { id: "{id}-external", label: "Version ID", value: typed(),
                     on_edit: move |v| {
                         if let Some(mut pin) = guard { pin.compared.set(false); }
                         typed.set(v);
                         selected.set(String::new());
                     } }
-                Button { label: "Use this release", disabled: typed.read().trim().is_empty(),
+                Button { label: "Use this version", disabled: typed.read().trim().is_empty(),
                     on_press: move |_| selected.set(typed.read().trim().to_owned()) }
             }
         }
@@ -235,10 +244,10 @@ fn Pair(draft: String, baseline: String, changes: Vec<Value>, choices: Vec<Choic
     rsx! {
         div { class: "k-stack",
             if compare && choices.is_empty() {
-                p { "No releases yet. After publication you can compare generations across environments." }
+                p { "Publish your first version to compare it with another one." }
             }
             div { class: "k-grid",
-                ReleaseSelect { id: "kr-from", label: "Baseline", choices: options, selected: from }
+                ReleaseSelect { id: "kr-from", label: "Before", choices: options, selected: from }
                 if compare {
                     ReleaseSelect { id: "kr-to", label: "Compare with", choices, selected: to }
                 }
@@ -250,25 +259,30 @@ fn Pair(draft: String, baseline: String, changes: Vec<Value>, choices: Vec<Choic
                     Report { key: "{left}/{right}", from: left, to: right }
                 }
             } else {
-                p { class: "ui-field-help", "Choose retained releases to see the changes." }
+                p { class: "ui-field-help", "Choose two versions to compare." }
             }
         }
     }
 }
 
 #[component]
-pub(super) fn Comparison(draft: String, baseline: String, changes: Vec<Value>) -> Element {
+pub(in crate::kraken) fn Comparison(
+    draft: String,
+    baseline: String,
+    changes: Vec<Value>,
+) -> Element {
     let cms = use_context::<Cms>();
     let mut history = use_resource(move || histories(cms));
     rsx! {
-        Card { title: if draft.is_empty() { "Compare releases" } else { "Semantic changes" },
+        div { class: "k-stack",
+            if !draft.is_empty() { h3 { "All changes" } }
             match history.read().as_ref() {
                 Some(Ok(choices)) => rsx! { Pair { draft, baseline, changes, choices: choices.clone() } },
                 Some(Err(error)) => rsx! {
                     p { class: "ui-field-error", role: "alert", "{diagnostic(error)}" }
                     Button { label: "Retry history", on_press: move |_| history.restart() }
                 },
-                None => rsx! { p { role: "status", "Loading retained releases…" } },
+                None => rsx! { p { role: "status", "Loading versions…" } },
             }
         }
     }

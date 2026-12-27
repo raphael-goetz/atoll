@@ -49,38 +49,47 @@ impl Consumer {
             ("Active", self.active),
         ];
         rsx! {
-            article { key: "{self.consumer}", class: "kr-stack", aria_label: "{self.consumer}",
+            article { key: "{self.consumer}", class: "kr-stack",
                 div { class: "ui-row k-heading",
-                    code { "{self.consumer}" }
+                    strong { {self.server.as_ref().map_or("Proxy or app", |s| s.group.as_str())} }
                     StatusPill { status, label }
                 }
                 if let Some(server) = &self.server {
-                    p { class: "ui-field-help",
-                        "{server.group} · Server generation {server.generation}"
-                        if server.live { " · Live update" }
-                    }
+                    if server.live { p { class: "kr-subtle", "Updated without restarting" } }
                     if let Some(reason) = &server.replacement_reason {
                         p { strong { "Server replacement" } " · {reason}" }
                     }
                 }
-                dl { class: "k-phases",
-                    for (phase, generation) in phases {
-                        div { key: "{phase}", class: "ui-band",
-                            dt { class: "ui-caption", "{phase}" }
-                            dd { code { {generation.map_or_else(|| "No report".into(), |g| g.to_string())} } }
-                        }
-                    }
-                }
-                if let Some(release) = &self.active_release {
-                    p { class: "ui-field-help", "Runs content release " code { "{release}" } }
+                if let Some(active) = self.active {
+                    p { class: "kr-subtle", "Using version {active}" }
                 }
                 if let Some(reason) = &self.blocked_reason {
                     p { class: "ui-field-error", "Delivery blocked · {reason}" }
                 }
                 if let Some(rejected) = self.rejected {
                     p { class: if status == Status::Failed { "ui-field-error" } else { "ui-field-help" },
-                        "Last rejection · Generation {rejected} · "
+                        "Last rejection · Version {rejected} · "
                         {self.reason.as_deref().unwrap_or("Reason unavailable")}
+                    }
+                }
+                details { class: "ui-disclosure",
+                    summary { "Technical details" }
+                    div { class: "kr-stack",
+                        CopyField { label: "Connection", value: self.consumer.clone(), compact: true }
+                        if let Some(server) = &self.server {
+                            p { "Server generation {server.generation}" }
+                        }
+                        dl { class: "k-phases",
+                            for (phase, generation) in phases {
+                                div { key: "{phase}",
+                                    dt { class: "kr-subtle", "{phase}" }
+                                    dd { {generation.map_or_else(|| "No report".into(), |g| g.to_string())} }
+                                }
+                            }
+                        }
+                        if let Some(release) = &self.active_release {
+                            CopyField { label: "Running version", value: release.clone(), compact: true }
+                        }
                     }
                 }
             }
@@ -95,7 +104,7 @@ fn activation(rows: &[Consumer]) -> Element {
         .count();
     rsx! {
         if !rows.is_empty() {
-            Progress { label: "Consumers at desired generation", variant: ProgressVariant::Pixel,
+            Progress { label: "Servers and apps up to date", variant: ProgressVariant::Pixel,
                 value: active as f64, max: rows.len() as f64 }
         }
     }
@@ -104,23 +113,18 @@ fn activation(rows: &[Consumer]) -> Element {
 /// Keep each set of acknowledgements bound to the exact environment and
 /// avoid replacing the last good reading when a poll fails.
 #[component]
-pub(crate) fn Consumers(environment: String) -> Element {
+pub(crate) fn Consumers(environment: String, #[props(default)] before: bool) -> Element {
     let cms = use_context::<Cms>();
     rsx! {
         if cms.can("consumer.list") {
-            Delivery { key: "{environment}", environment }
-        } else {
-            Card { title: "Consumer delivery",
-                p { class: "ui-field-help", "A CMS reviewer can inspect consumer assignments and rejection reasons." }
-            }
+            Delivery { key: "{environment}", environment, before }
         }
     }
 }
 
 #[component]
-fn Delivery(environment: String) -> Element {
+fn Delivery(environment: String, before: bool) -> Element {
     let cms = use_context::<Cms>();
-    let mut paused = use_signal(|| false);
     let mut error = use_signal(String::new);
     let mut snapshot = use_signal(|| None::<(Timestamp, Vec<Consumer>)>);
     let mut limit = use_signal(|| 25usize);
@@ -139,12 +143,15 @@ fn Delivery(environment: String) -> Element {
                         error.set(String::new());
                     }
                     Err(e) => {
-                        if matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden) {
+                        let denied =
+                            matches!(e.code, ErrorCode::Unauthorized | ErrorCode::Forbidden);
+                        if denied {
                             snapshot.set(None);
                         }
                         error.set(e.message);
-                        paused.set(true);
-                        return;
+                        if denied {
+                            return;
+                        }
                     }
                 }
                 crate::live::interval().await;
@@ -153,36 +160,35 @@ fn Delivery(environment: String) -> Element {
     });
     let view = snapshot.read();
     rsx! {
-        Card { title: "Consumer delivery",
-            action: rsx! {
-                Button {
-                    label: if paused() { "Resume updates" } else { "Pause updates" },
-                    on_press: move |_| {
-                        paused.toggle();
-                        if paused() { polling.cancel(); } else { polling.restart(); }
-                    }
+        if !error.read().is_empty() {
+            div { class: "ui-row",
+                p { role: "alert", class: "ui-field-error", "Could not check delivery. {error}" }
+                if let Some((updated, _)) = view.as_ref() {
+                    span { "Last checked " Ago { at: updated.to_string() } }
                 }
-            },
-            div { class: "k-stack",
-                if !error.read().is_empty() {
-                    p { role: "alert", class: "ui-field-error", "Delivery updates paused. {error}" }
-                }
-                if let Some((updated, rows)) = view.as_ref() {
-                    p { class: "ui-field-help", "{environment} · {rows.len()} consumers · Last updated {updated}" }
-                    if rows.is_empty() {
-                        p { "No consumers have been assigned a release in this environment." }
+                Button { label: "Try again", on_press: move |_| polling.restart() }
+            }
+        }
+        if let Some((_, rows)) = view.as_ref() {
+            if rows.is_empty() {
+                p { class: "kr-subtle", "No server or app reports a version here yet." }
+            } else {
+                Details { label: if before { "Versions in use now" } else { "Servers using this version" },
+                    remember: "content.delivery",
+                    div { class: "kr-stack",
+                        p { class: "kr-subtle", "Showing the latest reports from servers, proxies and apps. Each follows its own assigned version." }
+                        {activation(rows)}
+                        for row in rows.iter().take(limit()) {
+                            {row.row()}
+                        }
+                        if limit() < rows.len() {
+                            Button { label: "Show more", on_press: move |_| limit += 25 }
+                        }
                     }
-                    {activation(rows)}
-                    for row in rows.iter().take(limit()) {
-                        {row.row()}
-                    }
-                    if limit() < rows.len() {
-                        Button { label: "Show more consumers", on_press: move |_| limit += 25 }
-                    }
-                } else if error.read().is_empty() {
-                    p { role: "status", if paused() { "Updates paused" } else { "Checking delivery…" } }
                 }
             }
+        } else if error.read().is_empty() {
+            p { role: "status", "Checking delivery…" }
         }
     }
 }

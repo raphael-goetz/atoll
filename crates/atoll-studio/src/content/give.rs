@@ -14,7 +14,7 @@ use atoll_ui::{Button, ButtonVariant, Choice, Glyph, NumberField, Select, TextFi
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use crate::{Route, control, live, workspace::Session};
+use crate::{Route, control, kraken::environment_label, live, workspace::Session};
 
 const NEEDED: [&str; 4] = ["item.deliver", "item.get", "group.list", "instance.list"];
 
@@ -128,6 +128,7 @@ async fn find(
     let instances: Vec<Value> = control::list(client, "instance.list", scope).await?;
     let mut releases = BTreeMap::new();
     let mut servers = Vec::new();
+    let mut copies = BTreeMap::<String, usize>::new();
     let mut without_item = false;
     for instance in &instances {
         let (Some(group), Some(release)) = (
@@ -139,13 +140,15 @@ async fn find(
         if instance["intent"] != "run" || instance["retiring"] == true {
             continue;
         }
+        let copy = copies.entry(text(&instance["group_id"])).or_default();
+        *copy += 1;
         if !releases.contains_key(release) {
             let row = published(client, release, block, id).await?;
             releases.insert(release.to_owned(), row);
         }
         match releases.get(release) {
             Some(Published::Item(item, limit)) => servers.push(Server {
-                label: format!("{} · {}", text(&group["name"]), text(&instance["id"])),
+                label: crate::words::copy(&text(&group["name"]), *copy),
                 deployment: json!({
                     "network_id": network, "group_id": instance["group_id"],
                     "instance_id": instance["id"], "generation": instance["generation"],
@@ -324,7 +327,28 @@ const SILENT: &str = "Accepted and queued, but the server has not answered yet. 
 
 /// The form under the preview of an item or a block.
 #[component]
-pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
+pub(crate) fn GiveToPlayer(schema: String, id: String, environment: String) -> Element {
+    // Load eligible servers only when asked. Hiding the form must preserve
+    // the in-flight delivery and its result, including an uncertain answer.
+    let mut shown = use_signal(|| None::<bool>);
+    let open = shown() == Some(true);
+    rsx! {
+        div { class:"kr-stack",
+            div { class:"ui-row",
+                Button { id:"ce-give", label:"Give it to me in the game", expanded:open, controls:"ce-give-form",
+                    on_press:move |_|shown.set(Some(!open)) }
+            }
+            div { id:"ce-give-form", hidden:!open,
+                if shown().is_some() {
+                    Delivery { schema, id, environment }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Delivery(schema: String, id: String, environment: String) -> Element {
     let session = use_context::<Session>();
     let block = schema == "atoll.block";
     let noun = if block { "block" } else { "item" };
@@ -347,9 +371,9 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
         },
     ));
     let body = if !allowed {
-        rsx! { p { class: "ui-field-help", "Giving a published {noun} to a player requires content.read, content.write and network.read." } }
+        rsx! { p { class: "ui-field-help", "Ask an administrator for permission to view servers and give published items." } }
     } else if id.is_empty() {
-        rsx! { Publish { text: format!("Missing step: save this {noun}, then publish it to dev."), environment: "dev" } }
+        rsx! { Publish { text: format!("Save this {noun}, then publish it to try it in the game."), environment } }
     } else {
         match found.read().clone().flatten() {
             None => rsx! { p { aria_busy: "true", "Looking for a server with this {noun}…" } },
@@ -358,32 +382,32 @@ pub(crate) fn GiveToPlayer(schema: String, id: String) -> Element {
             }
             Some(Ok(Found::Servers(servers))) => rsx! { Form { servers, noun, pending } },
             Some(Ok(Found::NoGroup)) => rsx! {
-                p { "Missing step: no server group follows an environment. Let one follow dev with group.content.set, then publish this {noun} to dev." }
-                Button { label: "Open group.content.set", shell_link: true, icon: Glyph::ArrowRight,
+                p { "No server follows your content yet. Choose a server to receive updates, then publish this {noun} there." }
+                Button { label: "Choose a server", shell_link: true, icon: Glyph::ArrowRight,
                     href: Route::operations(session.network, "group.content.set".into()).to_string() }
             },
             Some(Ok(Found::Unpublished(environments))) => {
-                let first = if environments.contains("dev") {
-                    "dev".to_owned()
+                let first = if environments.contains(&environment) {
+                    environment
                 } else {
                     environments.first().cloned().unwrap_or_default()
                 };
-                rsx! { Publish { text: format!("Missing step: publish this {noun} to {first}. Your servers follow that environment."), environment: first } }
+                rsx! { Publish { text: format!("Publish this {noun} to {} so a server can use it.",environment_label(&first)), environment: first } }
             }
             Some(Ok(Found::Waiting(groups))) => rsx! {
-                p { "Missing step: this {noun} is published, but no server of {groups} runs that release yet." }
+                p { "This {noun} is published. {groups} has not loaded this version yet." }
             },
             Some(Ok(Found::Blocked(groups))) => rsx! {
                 Reasons { groups, noun, network: session.network }
             },
             Some(Ok(Found::NoItem)) => rsx! {
-                p { "This block cannot be given: Atoll has no operation that hands out or places a block itself. Choose a custom item under Item, publish both, and the player gets the item that places the block." }
+                p { "Choose an item that places this block, then publish both. Players receive the item in their inventory." }
             },
         }
     };
     rsx! {
         section { class: "ce-preview", aria_labelledby: "ce-give-title",
-            h3 { id: "ce-give-title", "Give it to a player" }
+            h3 { id: "ce-give-title", "Try it in the game" }
             {body}
             if allowed && !id.is_empty() {
                 div { class: "ui-row",
@@ -406,14 +430,14 @@ fn Reasons(
     rsx! {
         for (index, blocked) in groups.into_iter().enumerate() {
             div { key: "{index}",
-                p { "This {noun} is published, but {blocked.group} cannot run that release. The host says:" }
+                p { "This {noun} is published, but {blocked.group} cannot load this version." }
                 p { class: "ui-field-error", role: "alert", "{blocked.message}" }
                 if blocked.retrying { p { "The host tries again by itself." } }
             }
         }
-        p { "If the message is about the pack, the pack check names the entry at fault." }
+        p { "If the message is about the pack, check which files need attention." }
         for environment in environments {
-            Button { key: "{environment}", label: "Open the pack check of {environment}", shell_link: true, icon: Glyph::ArrowRight,
+            Button { key: "{environment}", label:format!("Check the pack in {}",environment_label(&environment)), shell_link: true, icon: Glyph::ArrowRight,
                 href: screen(network, environment.clone(), "packs") }
         }
     }
@@ -437,7 +461,7 @@ fn screen(network: Option<NetworkId>, environment: String, name: &str) -> String
 #[component]
 fn Publish(text: String, environment: String) -> Element {
     let session = use_context::<Session>();
-    let href = screen(session.network, environment, "release");
+    let href = screen(session.network, environment, "review");
     rsx! {
         p { "{text}" }
         Button { label: "Open the publish page", href, shell_link: true, icon: Glyph::ArrowRight }
@@ -506,11 +530,13 @@ fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Elem
         });
     };
     rsx! {
-        p { class: "ui-field-help", "The player gets the published {noun}, without the edits on this page." }
+        p { class: "ui-field-help", "Enter your name or another player’s. You’ll get the published {noun}, without changes waiting here." }
         div { class: "ce-target",
             if options.len() > 1 {
                 Select { id: "ce-give-server", label: "Server", value: instance, options, disabled: pending(),
                     on_select: move |value| selected.set(value) }
+            } else if let Some(server) = options.first() {
+                p { "Server · {server.label}" }
             }
             TextField { id: "ce-give-player", label: "Player name", value: player(), required: true, disabled: pending(),
                 hint: "Must be online on this server. A UUID works too.",

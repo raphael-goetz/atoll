@@ -1,22 +1,21 @@
 //! Draft and release review. Every vote is scoped to the displayed candidate
 //! and every new submission invalidates the previous round of decisions.
 
+mod changes;
 mod copy;
 mod diff;
 mod preview;
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Badge, Button, ButtonVariant, Card, Choice, Glyph, Select, Status, StatusPill, Tag, TagTone,
-    TextField, TextKind,
+    Badge, Button, ButtonVariant, Glyph, TextField, TextKind,
+    page::{Ago, CopyField, Details, PageHead},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use super::{
-    Cms, View,
-    release::{Consumers, EffectiveSettings},
-};
+use super::{Cms, View, back, environment_label, release};
+pub(super) use diff::Comparison;
 pub(super) use preview::{Preview, rich};
 
 fn text<'a>(value: &'a Value, key: &str) -> &'a str {
@@ -58,7 +57,7 @@ async fn verify(cms: Cms, guard: Option<ReviewPin>) -> Result<(), ApiError> {
             guard.stale.set(true);
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "The draft changed. Refresh the review queue to inspect the new edit.",
+                "Someone edited these changes. Refresh before continuing.",
             ));
         }
     }
@@ -67,7 +66,7 @@ async fn verify(cms: Cms, guard: Option<ReviewPin>) -> Result<(), ApiError> {
 
 fn status(row: &Value) -> &'static str {
     match text(row, "status") {
-        "editing" => "Editing",
+        "editing" => crate::words::term("draft"),
         "in_review" => "In review",
         "changes_requested" => "Changes requested",
         "approved" => "Approved",
@@ -93,7 +92,7 @@ impl ReviewData {
         if draft["environment"] != cms.environment() || pin(&draft) != pin(listed) {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "The draft changed. Refresh the review queue.",
+                "Someone edited these changes. Refresh before continuing.",
             ));
         }
         let overlay = listed["changes"].as_array().cloned().unwrap_or_default();
@@ -104,6 +103,17 @@ impl ReviewData {
             overlay,
         })
     }
+}
+
+/// Old review and release links share the same gated path. Never let a
+/// missing selection fall through to a different person's draft.
+fn selected<'a>(rows: &'a [Value], id: &str) -> Option<&'a Value> {
+    if !id.is_empty() {
+        return rows.iter().find(|r| r["draft_id"] == id);
+    }
+    let mut open = rows.iter().filter(|row| row["status"].is_string());
+    let first = open.next()?;
+    open.next().is_none().then_some(first)
 }
 
 #[component]
@@ -119,75 +129,78 @@ pub(super) fn Review(draft: String) -> Element {
         round += 1;
         listing.restart();
     };
-    let env = cms.environment();
+    let env = environment_label(cms.env);
     let result = listing.read();
     let rows = match result.as_ref() {
         Some(Ok(rows)) => rows,
         Some(Err(error)) => {
             return rsx! {
                 p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
-                Button { label: "Retry review queue", on_press: move |_| refresh() }
+                Button { label: "Try again", on_press: move |_| refresh() }
             };
         }
-        None => return rsx! { p { role: "status", "Loading review queue…" } },
+        None => return rsx! { p { role: "status", "Finding changes to publish…" } },
     };
-    let mut choices = vec![Choice::new("", "Compare retained releases")];
-    choices.extend(
-        rows.iter()
-            .filter(|row| row["status"].is_string() || row["draft_id"] == draft)
-            .map(|row| {
-                Choice::new(
-                    text(row, "draft_id"),
-                    format!(
-                        "{} · {} · v{}",
-                        text(row, "name"),
-                        status(row),
-                        row["edit_version"]
-                    ),
-                )
-            }),
-    );
-    let selected = rows.iter().find(|row| row["draft_id"] == draft);
+    let pending = rows
+        .iter()
+        .filter(|r| r["status"].is_string())
+        .collect::<Vec<_>>();
+    let chosen = selected(rows, &draft);
+    let listed = chosen.is_none() && draft.is_empty();
+    let subject = chosen.map(|row| text(row, "name")).unwrap_or_default();
+    let published = chosen.is_some_and(|r| r["status"]["published"].is_string());
+    let summary = if subject.is_empty() {
+        env
+    } else {
+        format!("{subject} · {env}")
+    };
     rsx! {
-        div { class: "k-stack",
-            div { class: "ui-row k-heading",
-                h2 { "Review · {env}" }
-                Button { label: "Refresh queue", icon: Glyph::Retry, on_press: move |_| refresh() }
+        div { class: "kr-publication",
+            PageHead {
+                title: if published { "Published changes" } else { "Publish" },
+                back: back(cms),
+                summary: rsx! { "{summary}" },
+                actions: rsx! {
+                    if !listed && pending.len() > 1 {
+                        Link { to: View::Review { draft: String::new() }.route(Some(cms.network),cms.env), "All changes" }
+                    }
+                    Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| refresh() }
+                }
             }
             if draft.is_empty() {
-                Card { title: "Review queue",
-                    div { class: "kr-stack",
-                        if choices.len() == 1 {
-                            p { "No open proposals. Save an entry in a draft to start a review." }
-                            Link { to: View::Explorer.route(Some(cms.network),cms.env), "Open explorer" }
-                        }
-                        for row in rows.iter().filter(|row| row["status"].is_string()).take(limit()) {
-                            article { class: "ui-row k-heading", key: "{text(row, \"draft_id\")}",
-                                Link { to: View::Review { draft: text(row,"draft_id").into() }
-                                    .route(Some(cms.network), cms.env), {text(row, "name")} }
-                                if !row["agent"].is_null() { Badge { label: "Delegated" } }
-                                span { class: "ui-field-help", {format!("Edit {}", row["edit_version"])} }
-                                {super::draft_tag(status(row))}
+                release::DestinationPicker { versions: false }
+            }
+            if listing.state().cloned() != UseResourceState::Ready {
+                p { role: "status", "Refreshing changes…" }
+            } else if let Some(row) = chosen {
+                for id in [text(row, "draft_id").to_owned()] {
+                    DraftReview { key: "{id}/{round}", draft: id, listed: row.clone(),
+                        on_refresh: move |_| refresh() }
+                }
+            } else if !draft.is_empty() {
+                p { role: "alert", "This change is no longer available." }
+                Link { to: View::Review { draft: String::new() }.route(Some(cms.network), cms.env), "See other changes" }
+            } else if pending.is_empty() {
+                p { "Nothing is waiting to be published. Changes you save in Content will appear here." }
+                Link { to: View::Explorer.route(Some(cms.network), cms.env), "Open Content" }
+            } else {
+                section { class: "kr-stack",
+                    h2 { "Choose what to publish" }
+                    p { class: "kr-subtle", "Each set of changes is checked and published together." }
+                    for row in pending.iter().take(limit()) {
+                        article { class: "ui-row kr-list-line", key: "{text(row, \"draft_id\")}",
+                            Link { to: View::Review { draft: text(row,"draft_id").into() }
+                                .route(Some(cms.network), cms.env), {text(row, "name")} }
+                            if !row["agent"].is_null() { span { class: "kr-subtle", "From a tool" } }
+                            if let Some(changes) = row["changes"].as_array().filter(|a| !a.is_empty()) {
+                                span { class: "kr-subtle", {changes::count(changes.len())} }
                             }
-                        }
-                        if choices.len() > limit() + 1 {
-                            Button { label: "Show more proposals", on_press: move |_| limit += 10 }
+                            span { {status(row)} }
                         }
                     }
-                }
-                for round in [round()] {
-                    diff::Comparison { key: "{round}", draft: draft.clone(), baseline: String::new(), changes: vec![] }
-                }
-            } else {
-                Select { id: "kr-review-queue", label: "Review queue", options: choices, value: draft.clone(),
-                    on_select: move |v| cms.go(View::Review { draft: v }) }
-                if listing.state().cloned() != UseResourceState::Ready {
-                    p { role: "status", "Refreshing review…" }
-                } else if let Some(selected) = selected {
-                    DraftReview { key: "{draft}/{round}", draft, listed: selected.clone(),
-                        on_refresh: move |_| refresh() }
-                } else {
-                    p { role: "alert", "This proposal is no longer available. Choose another draft." }
+                    if pending.len() > limit() {
+                        Button { label: "Show more changes", on_press: move |_| limit += 10 }
+                    }
                 }
             }
         }
@@ -197,6 +210,9 @@ pub(super) fn Review(draft: String) -> Element {
 #[component]
 fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> Element {
     let cms = use_context::<Cms>();
+    let mut published = use_signal(|| None::<Value>);
+    let installation = use_hook(crate::origin_client);
+    let mut names = use_resource(move || release::staff_names(cms, installation.clone()));
     let expected = use_signal(|| pin(&listed));
     let stale = use_signal(|| false);
     let compared = use_signal(|| false);
@@ -211,16 +227,19 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
         let listed = listed.clone();
         async move { ReviewData::load(cms, &target, &listed).await }
     });
+    if let Some(receipt) = published() {
+        return rsx! { release::Published { receipt } };
+    }
     let view = data.read();
     let review = match view.as_ref() {
         Some(Ok(review)) => review,
         Some(Err(error)) => {
             return rsx! {
                 p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
-                Button { label: "Refresh review", on_press: on_refresh }
+                Button { label: "Refresh", on_press: on_refresh }
             };
         }
-        None => return rsx! { p { role: "status", "Loading proposal…" } },
+        None => return rsx! { p { role: "status", "Checking what changed…" } },
     };
     let item = &review.draft;
     let version = &item["edit_version"];
@@ -232,65 +251,110 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
         .unwrap_or_default()
         .to_owned();
     let round = text(item, "candidate");
-    let environment = cms.environment();
+    let needs_review = requires_review(item);
+    let directory = names.read();
+    let people = directory.as_ref().and_then(|result| result.as_ref().ok());
     rsx! {
-        div { class: "k-stack",
-            if stale() {
-                p { role: "alert", class: "ui-field-error", "This submission changed. Refresh the queue before reviewing it." }
+        if stale() {
+            p { role: "alert", class: "ui-field-error", "Someone edited these changes. Refresh before continuing." }
+        }
+        section { class: "k-stack",
+            div { class: "ui-row k-heading",
+                h2 { "What changed" }
+                if let Some(name) = people.and_then(|p| p.get(text(item, "author"))) {
+                    span { class: "kr-subtle", "By {name}" }
+                }
+                if delegated { span { class: "kr-subtle", "Submitted by a tool" } }
+                span { {status(item)} }
             }
-            div { class: "k-split",
+            if matches!(directory.as_ref(), Some(Err(_))) {
+                div { class: "ui-row",
+                    p { class: "kr-subtle", "Staff names are unavailable." }
+                    Button { label: "Retry names", on_press: move |_| names.restart() }
+                }
+            }
+            if !item["source_release"].is_null() {
+                p { "These changes come from a published version. You can compare them here." }
+            }
+            {brief(&item["brief"])}
+            if delegated && !immutable && !stale() && !review.overlay.is_empty() && cms.can("draft.create") {
+                copy::CopyProposal { draft: item.clone(), changes: review.overlay.clone() }
+            }
+            if !review.changes.is_empty() {
+                ChangedEntries { draft: draft.clone(), changes: review.changes.clone(),
+                    editable: !immutable && !delegated && cms.can("draft.patch") }
+            }
+            Details { label: "Technical details", remember: "content.publish.changes",
                 div { class: "k-stack",
-                    Card { title: text(item, "name"),
-                        tag: rsx! { {super::draft_tag(status(item))} },
-                        div { class: "kr-stack",
-                            div { class: "ui-row",
-                                span { "Edit {version}" }
-                                if delegated { Tag { label: "Delegated proposal · AI or API", tone: TagTone::Pink } }
-                            }
-                            p { "Author · " code { {text(item, "author")} } }
-                            if let Some(id) = item["source_release"].as_str() {
-                                p { "Locked source · " code { "{id}" } }
-                            }
-                            {brief(&item["brief"])}
-                            if delegated && !immutable && !stale() && !review.overlay.is_empty() && cms.can("draft.create") {
-                                copy::CopyProposal { draft: item.clone(), changes: review.overlay.clone() }
-                            }
-                        }
+                    if let Some(source) = item["brief"]["source"].as_str() {
+                        CopyField { label: "Proposal source", value: source, compact: true }
                     }
-                    diff::Comparison { draft: draft.clone(), baseline, changes: review.changes.clone() }
-                    ChangedEntries { draft: draft.clone(), changes: review.changes.clone(),
-                        editable: !immutable && !delegated && cms.can("draft.patch") }
-                }
-                div { class: "k-stack",
-                    EffectiveSettings { environment: environment.clone() }
-                    Card { title: "Recovery",
-                        if let Some(id) = item["proposal"]["parent"].as_str().or_else(||item["base"].as_str()) {
-                            p { "After publication, restore " code { "{id}" } " as a new generation from Releases." }
-                        } else {
-                            p { "No earlier deployment. Before publishing, revise the draft or request changes." }
-                        }
+                    CopyField { label: "Author", value: text(item, "author"), compact: true }
+                    CopyField { label: "Draft", value: draft.clone(), compact: true }
+                    p { "Edit {version}" }
+                    if let Some(id) = item["source_release"].as_str() {
+                        CopyField { label: "Locked source", value: id, compact: true }
                     }
+                    if !round.is_empty() {
+                        CopyField { label: "Checked changes", value: round, compact: true }
+                    }
+                    if !baseline.is_empty() {
+                        CopyField { label: "Previous version", value: baseline.clone(), compact: true }
+                    }
+                    release::EffectiveSettings { environment: cms.environment() }
+                    Comparison { draft: draft.clone(), baseline, changes: review.changes.clone() }
                 }
             }
-            Consumers { environment }
-            Card { title: "Discussion",
-                div { class: "kr-stack",
-                    if review.discussion.is_empty() { p { class: "ui-field-help", "No comments or decisions yet." } }
-                    for row in &review.discussion { {comment(row, round)} }
+        }
+        if needs_review || !review.discussion.is_empty() {
+            section { class: "kr-stack",
+                h2 { if needs_review { "Who needs to review" } else { "Previous reviews" } }
+                if needs_review {
+                    p { {review_summary(item)} }
                 }
+                for row in &review.discussion { {comment(row, round, people.and_then(|p| p.get(text(row, "reviewer"))))} }
             }
-            if item["status"].is_string() {
-                Decision { key: "{version}/{round}/decide", item: item.clone(), refreshing: data.state().cloned() != UseResourceState::Ready || stale(),
-                    empty: !immutable && review.changes.is_empty() && review.overlay.is_empty(),
-                    on_change: move |_| data.restart(), on_submit: on_refresh }
-            }
+        }
+        if item["status"].is_string() {
+            Decision { key: "{version}/{round}/decide", item: item.clone(),
+                refreshing: data.state().cloned() != UseResourceState::Ready || stale(),
+                empty: !immutable && review.changes.is_empty() && review.overlay.is_empty(),
+                effect: changes::player_effect(&review.changes),
+                on_change: move |_| data.restart(), on_submit: on_refresh,
+                on_publish: move |receipt| published.set(Some(receipt)) }
+        } else {
+            Link { to: View::Release { draft: String::new() }.route(Some(cms.network), cms.env), "See published versions" }
         }
     }
 }
 
+fn requires_review(item: &Value) -> bool {
+    item["required_approvals"].as_u64().unwrap_or_default() > 0 || item["blocked"] == true
+}
+
+fn review_summary(item: &Value) -> String {
+    let required = item["required_approvals"].as_u64().unwrap_or_default();
+    let approvals = item["approvals"].as_u64().unwrap_or_default();
+    if required == 0 {
+        return "A reviewer requested changes. They can approve this edit to withdraw the request."
+            .into();
+    }
+    let who = if item["exclude_author"] == true {
+        "The authors cannot approve their own changes."
+    } else {
+        "Anyone with review access can approve."
+    };
+    let noun = if required == 1 {
+        "approval"
+    } else {
+        "approvals"
+    };
+    format!("{approvals} of {required} {noun}. {who}")
+}
+
 fn brief(value: &Value) -> Element {
     rsx! {
-        if let Some(source) = value["source"].as_str() {
+        if let Some(source) = value["source"].as_str().filter(|s| !s.starts_with("Delegated proposal ")) {
             p { strong { "Proposal source · " } "{source}" }
         }
         for (field, label) in [("assumptions", "Assumptions"), ("questions", "Open questions")] {
@@ -304,7 +368,7 @@ fn brief(value: &Value) -> Element {
     }
 }
 
-fn comment(row: &Value, round: &str) -> Element {
+fn comment(row: &Value, round: &str, name: Option<&String>) -> Element {
     let decision = &row["decision"];
     let (label, note) = if decision == "approve" {
         ("Approved", None)
@@ -317,13 +381,19 @@ fn comment(row: &Value, round: &str) -> Element {
     rsx! {
         article { class: "kr-stack",
             div { class: "ui-row",
+                if let Some(name) = name { strong { "{name}" } }
                 Badge { label }
                 if row["candidate"] != round { Badge { label: "Earlier submission" } }
-                if !row["agent"].is_null() { Badge { label: "Delegated" } }
-                code { {text(row, "reviewer")} }
-                time { datetime: "{at}", "{at}" }
+                if !row["agent"].is_null() { Badge { label: "From a tool" } }
+                if !at.is_empty() { Ago { at: at.to_owned() } }
             }
             if let Some(note) = note { p { "{note}" } }
+            if let Some(reviewer) = row["reviewer"].as_str() {
+                details { class: "ui-disclosure",
+                    summary { "Technical details" }
+                    CopyField { label: "Reviewer", value: reviewer, compact: true }
+                }
+            }
         }
     }
 }
@@ -331,37 +401,50 @@ fn comment(row: &Value, round: &str) -> Element {
 #[component]
 fn ChangedEntries(draft: String, changes: Vec<Value>, editable: bool) -> Element {
     let cms = use_context::<Cms>();
-    let entries = changes
-        .iter()
-        .filter_map(|row| row["after"].as_object().map(|_| &row["after"]))
-        .collect::<Vec<_>>();
     let mut id = use_signal(|| {
-        entries
+        changes
             .first()
             .map(|row| text(row, "id").to_owned())
             .unwrap_or_default()
     });
-    let selected = entries.iter().find(|entry| entry["id"] == id());
-    let options = entries
-        .iter()
-        .map(|entry| Choice::new(text(entry, "id"), text(entry, "key")))
-        .collect::<Vec<_>>();
+    let selected = changes.iter().find(|row| row["id"] == id());
+    let mut limit = use_signal(|| 10usize);
     rsx! {
-        Card { title: "Saved preview",
-            div { class: "k-stack",
-                if let Some(entry) = selected {
-                    Select { id: "kr-preview-entry", label: "Changed entry", value: id(), options, on_select: move |v| id.set(v) }
-                    for selected_id in [id()] {
-                        Preview { key: "{selected_id}", draft: draft.clone(), id: selected_id }
+        div { class: "k-stack",
+            if changes.len() > 1 {
+                p { class: "kr-subtle", {changes::count(changes.len())} " · Choose one to compare." }
+                for row in changes.iter().take(limit()) {
+                    for key in [text(row, "id").to_owned()] {
+                        div { key: "{key}", class: "ui-row kr-list-line",
+                            Button { label: changes::label(row), pressed: key == id(),
+                                on_press: move |_| id.set(key.clone()) }
+                            span { class: "kr-subtle", {changes::description(row)} }
+                        }
                     }
+                }
+                if limit() < changes.len() {
+                    Button { label: "Show more", on_press: move |_| limit += 10 }
+                }
+            }
+            if let Some(row) = selected {
+                for selected_id in [id()] {
+                    changes::BeforeAfter { key: "{selected_id}", draft: draft.clone(), row: row.clone() }
+                }
+                if let Some(entry) = row.get("after").filter(|v| v.is_object()) {
                     if editable {
                         Link { to: View::Entry {
                             id: id(), draft: draft.clone(), schema: text(entry,"schema").to_owned(),
                             version: entry["schema_version"].as_u64().unwrap_or_default() as u32,
-                        }.route(Some(cms.network), cms.env), "Edit this entry" }
+                        }.route(Some(cms.network), cms.env), "Edit this {crate::kraken::kind_name(text(entry, \"schema\"))}" }
                     }
-                } else {
-                    p { "No added or updated entries to preview." }
+                    Details { label: if matches!(text(entry, "schema"), "atoll.message" | "atoll.motd"
+                            | "atoll.tab_list" | "atoll.sidebar" | "atoll.server_list" | "atoll.item") {
+                        "Preview in the game"
+                    } else { "Saved fields" }, remember: "content.publish.preview",
+                        for selected_id in [id()] {
+                            Preview { key: "{selected_id}", draft: draft.clone(), id: selected_id }
+                        }
+                    }
                 }
             }
         }
@@ -401,7 +484,7 @@ async fn decide(
     if checked.as_ref() != plan.impact.changes.get("proposal") || checked.is_none() {
         return Err(ApiError::new(
             ErrorCode::Conflict,
-            "The release graph or settings changed. Run checks again before submitting.",
+            "The content or its settings changed. Run the checks again.",
         ));
     }
     cms.save(op, input, plan).await
@@ -412,8 +495,10 @@ fn Decision(
     item: Value,
     refreshing: bool,
     empty: bool,
+    effect: String,
     on_change: EventHandler<()>,
     on_submit: EventHandler<()>,
+    on_publish: EventHandler<Value>,
 ) -> Element {
     let cms = use_context::<Cms>();
     let guard = use_context::<ReviewPin>();
@@ -442,7 +527,13 @@ fn Decision(
     let act = {
         let snapshot = item.clone();
         use_callback(move |op: &'static str| {
-            if pending().is_some() || unavailable || !cms.connected() {
+            if pending().is_some()
+                || unavailable
+                || !cms.connected()
+                || (guard.stale)()
+                || (matches!(op, "review.approve" | "review.request")
+                    && (!verified || !compared || empty))
+            {
                 return;
             }
             pending.set(Some(op));
@@ -480,92 +571,95 @@ fn Decision(
     let submit = item["candidate"].is_null();
     let approved = item["status"] == "approved";
     let candidate = text(&item, "candidate");
-    let approvals = &item["approvals"];
-    let required = &item["required_approvals"];
     let can_submit = cms.can("review.request") && item["agent"].is_null();
-    let network = cms.network();
-    let env = cms.environment();
+    let required = requires_review(&item);
     let id = text(&item, "draft_id");
+    let ready = !unavailable && !busy && verified && compared && !empty;
     rsx! {
-        Card { title: "Review checks",
-            div { class: "k-stack",
-                p { "Network " code { "{network}" } " · {env} · " code { "{id}" } }
-                if checking { p { role: "status", "Checking the release graph…" } }
-                else {
-                    match checks.read().as_ref() {
-                        Some(Ok(report)) => rsx! {
-                            div { class: "ui-row",
-                                StatusPill { status: Status::Healthy, label: "Checks passed" }
-                                span { {format!("Generation {} · {} entries · {} artifacts · Settings v{}",
-                                    report["generation"], report["entries"], report["artifacts"], report["settings_version"])} }
-                            }
-                            for warning in warnings(report) {
-                                p { key: "{warning}", class: "ui-field-help", "{warning}" }
-                            }
-                            details { class: "ui-disclosure",
-                                summary { "Verified snapshot" }
-                                code { {text(report, "digest")} }
-                            }
-                        },
-                        Some(Err(e)) => rsx! {
-                            p { class: "ui-field-error", role: "alert", "Checks failed · {diagnostic(e)}" }
-                            if let Some(entry) = e.details["id"].as_str() {
-                                Link { to: View::Entry { schema: String::new(), version: 0, draft: id.into(), id: entry.into() }
-                                    .route(Some(cms.network), cms.env), "Inspect entry {entry}" }
-                            }
-                        },
-                        None => rsx! {},
-                    }
+        if required && !submit {
+            div { class: "kr-stack",
+                if cms.can("review.comment") || cms.can("review.request_changes") {
+                    TextField { id: "kr-review-note", kind: TextKind::Multiline,
+                        label: "Comment", value: note(), disabled: busy, on_edit: move |v| note.set(v),
+                        hint: "Say what needs work before asking for changes.",
+                        error: too_long.then(|| "Shorten your comment to 2,048 bytes or less.".to_owned()) }
                 }
                 div { class: "ui-row",
-                    Button { label: "Run checks again", disabled: checking || busy, on_press: move |_| checks.restart() }
-                    span { "{approvals} of {required} approvals" }
-                    if item["exclude_author"] == true { Badge { label: "Independent reviewer required" } }
-                    if item["blocked"] == true { StatusPill { status: Status::Blocked, label: "Changes requested" } }
-                }
-                if empty {
-                    p { "Add a change to this draft before requesting review." }
-                } else if !compared {
-                    p { "Load the comparison before submitting or approving these changes." }
-                }
-                if submit {
-                    if can_submit {
-                        p { "Only the author can submit. Submission freezes this edit, its dependencies and destination for review." }
-                        Button { label: "Request review", variant: ButtonVariant::Primary,
-                            disabled: unavailable || busy || !verified || !compared || empty, pending: busy.then(|| "Submitting…".to_owned()),
-                            on_press: move |_| act.call("review.request") }
-                    } else {
-                        p { "Only the originating author and credential can submit this proposal." }
-                    }
-                } else {
-                    p { "Decisions apply only to candidate " code { "{candidate}" } ". Publication is separate." }
                     if cms.can("review.comment") {
-                        TextField { id: "kr-review-note", kind: TextKind::Multiline,
-                            label: "Review comment", value: note(), disabled: busy, on_edit: move |v| note.set(v),
-                            hint: "A comment is required when requesting changes.",
-                            error: too_long.then(|| "Limit comments to 2,048 bytes.".to_owned()) }
+                        Button { label: "Add comment", disabled: unavailable || busy || note_invalid,
+                            on_press: move |_| act.call("review.comment") }
                     }
-                    div { class: "ui-row",
-                        if cms.can("review.comment") {
-                            Button { label: "Add comment", disabled: unavailable || busy || note_invalid,
-                                on_press: move |_| act.call("review.comment") }
-                            Button { label: "Request changes", disabled: unavailable || busy || note_invalid,
-                                on_press: move |_| act.call("review.request_changes") }
-                        }
-                        if cms.can("review.approve") {
-                            Button { label: "Approve", disabled: unavailable || busy || !verified || !compared,
-                                variant: if approved { ButtonVariant::Neutral } else { ButtonVariant::Primary },
-                                on_press: move |_| act.call("review.approve") }
-                        }
-                        if approved && cms.can("release.publish") {
-                            Link { to: View::Release { draft: id.into() }.route(Some(cms.network),cms.env), "Review publication" }
-                        }
+                    if cms.can("review.request_changes") {
+                        Button { label: "Request changes", disabled: unavailable || busy || note_invalid,
+                            on_press: move |_| act.call("review.request_changes") }
+                    }
+                    if cms.can("review.approve") {
+                        Button { label: "Approve", disabled: !ready,
+                            variant: if approved { ButtonVariant::Neutral } else { ButtonVariant::Game },
+                            on_press: move |_| act.call("review.approve") }
                     }
                 }
-                if busy { p { role: "status", "Saving decision…" } }
-                if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }
-                if !receipt.read().is_empty() { p { role: "status", "{receipt}" } }
             }
+        }
+        section { class: "kr-stack",
+            h2 { "What players will see" }
+            p { "{effect}" }
+            release::Consumers { environment: cms.environment(), before: true }
+        }
+        section { class: "kr-stack",
+            if checking {
+                p { role: "status", "Checking the changes…" }
+            } else {
+                match checks.read().as_ref() {
+                    Some(Ok(report)) => rsx! {
+                        div { class: "ui-row",
+                            span { role: "status", "Checks passed" }
+                            Button { label: "Run checks again", variant: ButtonVariant::Quiet,
+                                disabled: busy, on_press: move |_| checks.restart() }
+                        }
+                        for warning in warnings(report) {
+                            p { key: "{warning}", class: "ui-field-help", "{warning}" }
+                        }
+                        details { class: "ui-disclosure",
+                            summary { "Technical details" }
+                            p { {format!("Version {} · {} entries · {} artifacts · Settings v{}",
+                                report["generation"], report["entries"], report["artifacts"], report["settings_version"])} }
+                            CopyField { label: "Snapshot", value: text(report, "digest"), compact: true }
+                        }
+                    },
+                    Some(Err(e)) => rsx! {
+                        p { class: "ui-field-error", role: "alert", "Checks failed · {diagnostic(e)}" }
+                        if let Some(entry) = e.details["id"].as_str() {
+                            Link { to: View::Entry { schema: String::new(), version: 0, draft: id.into(), id: entry.into() }
+                                .route(Some(cms.network), cms.env), "Open the problem" }
+                        }
+                        Button { label: "Run checks again", disabled: busy, on_press: move |_| checks.restart() }
+                    },
+                    None => rsx! {},
+                }
+            }
+            if empty {
+                p { "Save a change in Content before publishing." }
+            } else if !compared {
+                p { role: "status", "Waiting for the comparison. Open Technical details above to retry." }
+            }
+            if submit {
+                if can_submit {
+                    p { class: "kr-subtle", "Only the author can prepare these changes. Editing them again starts a new check." }
+                    Button { id: "kr-submit", label: if required { "Request review" } else { "Prepare to publish" },
+                        variant: ButtonVariant::Game, disabled: !ready, pending: busy.then(|| "Preparing…".to_owned()),
+                        on_press: move |_| act.call("review.request") }
+                } else {
+                    p { "Ask the original author to prepare these changes." }
+                }
+            } else if approved && ready {
+                release::Publication { draft: id.to_owned(), candidate: candidate.to_owned(), on_reload: on_submit, on_publish }
+            } else if !approved && !busy {
+                p { "Waiting for approval before publishing." }
+            }
+            if busy { p { role: "status", "Saving…" } }
+            if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }
+            if !receipt.read().is_empty() { p { role: "status", "{receipt}" } }
         }
     }
 }
@@ -573,6 +667,35 @@ fn Decision(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_single_open_change_is_selected_but_a_missing_link_never_picks_another() {
+        let mut rows = vec![
+            json!({"draft_id":"a", "status":{"published":"earlier"}}),
+            json!({"draft_id":"b", "status":"editing"}),
+        ];
+        assert_eq!(selected(&rows, ""), Some(&rows[1]));
+        assert_eq!(selected(&rows, "a"), Some(&rows[0]));
+        assert!(selected(&rows, "unknown").is_none());
+        rows.push(json!({"draft_id":"c", "status":"approved"}));
+        assert!(selected(&rows, "").is_none());
+        assert_eq!(selected(&rows, "c"), Some(&rows[2]));
+    }
+
+    #[test]
+    fn solo_authors_skip_discussion_but_cannot_ignore_an_objection() {
+        let mut item = json!({"required_approvals":0, "approvals":0, "blocked":false});
+        assert!(!requires_review(&item));
+        item["blocked"] = json!(true);
+        assert!(requires_review(&item));
+        assert!(review_summary(&item).contains("requested changes"));
+        let independent = json!({"required_approvals":2, "approvals":1, "exclude_author":true});
+        assert!(requires_review(&independent));
+        assert_eq!(
+            review_summary(&independent),
+            "1 of 2 approvals. The authors cannot approve their own changes."
+        );
+    }
 
     #[test]
     fn a_vote_keeps_the_same_comparison_but_an_edit_resubmission_or_publication_invalidates_it() {
@@ -616,8 +739,8 @@ mod tests {
         let mut dom = VirtualDom::new(|| {
             rsx! {
                 {brief(&json!({"source":"<script>brief</script>","questions":["Which locale?"],"assumptions":["Live updates"]}))}
-                {comment(&json!({"candidate":"previous","decision":"approve"}), "current")}
-                {comment(&json!({"candidate":"current","decision":{"request_changes":"Check the <link>"}}),"current")}
+                {comment(&json!({"candidate":"previous","decision":"approve"}), "current", None)}
+                {comment(&json!({"candidate":"current","decision":{"request_changes":"Check the <link>"}}),"current", None)}
             }
         });
         dom.rebuild_in_place();

@@ -184,7 +184,9 @@ pub(super) fn CopyProposal(draft: Value, changes: Vec<Value>) -> Element {
             let result = async {
                 let rows = read_source(cms, &draft, &changes).await?;
                 let source = text(&draft, "draft_id");
-                let input = json!({"environment":draft["environment"], "name":format!("Revision of {source}"),
+                let name = text(&draft, "name");
+                let name = &name[..name.floor_char_boundary(120)];
+                let input = json!({"environment":draft["environment"], "name":format!("Copy of {name}"),
                     "brief":{"source":format!("Delegated proposal {source} at edit {}",draft["edit_version"])}});
                 let copy = cms.write("draft.create", input).await.map_err(|e| diagnostic(&e))?;
                 partial.set(text(&copy, "draft_id").to_owned());
@@ -199,12 +201,12 @@ pub(super) fn CopyProposal(draft: Value, changes: Vec<Value>) -> Element {
     };
     rsx! {
         div { class: "kr-stack",
-            p { "Create a personal draft to edit and re-check these changes. The original proposal and its votes stay separate. New entries receive fresh IDs." }
+            p { "Make a copy to edit these changes yourself. It will need its own checks and approvals." }
             if partial.read().is_empty() || pending() {
                 Button { label: "Edit a personal copy", pending: pending().then(|| "Copying changes…".to_owned()),
                     disabled: !cms.connected(), on_press: copy }
             } else {
-                p { "The copy is incomplete. Check the saved entries before continuing." }
+                p { "The copy is incomplete. Check what was saved before continuing." }
                 Button { label: "Open partial copy", on_press: move |_| cms.go(View::Review { draft: partial() }) }
             }
             if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }

@@ -910,7 +910,7 @@ async fn a_block_with_a_java_model_is_previewed_from_the_library() {
         "<td>32 × 32 pixels</td>",
         "12 triangles · 12 textured",
         "Default · turned 0° around X and 0° around Y",
-        "Matches model.hash in this definition",
+        "Matches the selected model",
     ] {
         assert!(html.contains(part), "missing {part}");
     }

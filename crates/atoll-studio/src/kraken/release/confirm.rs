@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
+use crate::confirm::Confirm as PlanDialog;
 use atoll_types::Plan;
-use atoll_ui::{Modal, ModalKind, Stepper};
 
 use super::*;
 
@@ -42,19 +42,6 @@ pub(super) enum Action {
 }
 
 impl Action {
-    fn steps(&self, confirming: bool) -> Element {
-        let (label, source, finish) = match self {
-            Self::Publish { .. } => ("Publication", "Approved draft", "Publish"),
-            Self::Promote { .. } => ("Promotion", "Source release", "Submit promotion"),
-            Self::Restore { .. } => ("Restore", "Source release", "Submit restore"),
-            Self::Schedule { .. } | Self::Finish { .. } | Self::Policy { .. } => return rsx! {},
-        };
-        rsx! {
-            Stepper { label, current: if confirming { 2 } else { 1 },
-                steps: vec![source.into(), self.review_label().into(), finish.into()] }
-        }
-    }
-
     fn operation(&self) -> &'static str {
         match self {
             Self::Publish { .. } => "release.publish",
@@ -67,27 +54,17 @@ impl Action {
     }
 
     fn label(&self, target: &str) -> String {
+        let target = environment_label(target);
         match self {
             Self::Publish { draft, gate, .. } if gate.lost(draft) => {
-                format!("Publish without guard to {target}")
+                format!("Publish to {target} without a trial")
             }
             Self::Publish { .. } => format!("Publish to {target}"),
-            Self::Promote { .. } => format!("Submit promotion to {target}"),
-            Self::Restore { .. } => format!("Submit restore for {target}"),
-            Self::Schedule { .. } => format!("Schedule guard for {target}"),
+            Self::Promote { .. } => format!("Prepare for {target}"),
+            Self::Restore { .. } => format!("Prepare restore for {target}"),
+            Self::Schedule { .. } => format!("Schedule delivery for {target}"),
             Self::Finish { label, .. } => format!("{label} for {target}"),
             Self::Policy { .. } => format!("Change review policy of {target}"),
-        }
-    }
-
-    fn review_label(&self) -> &'static str {
-        match self {
-            Self::Publish { .. } => "Review release",
-            Self::Promote { .. } => "Review promotion",
-            Self::Restore { .. } => "Review restore",
-            Self::Schedule { .. } => "Review guard",
-            Self::Finish { .. } => "Review rollout change",
-            Self::Policy { .. } => "Review policy change",
         }
     }
 
@@ -134,66 +111,69 @@ impl Action {
         }
     }
 
-    fn description(&self) -> Element {
+    fn description(&self) -> Vec<String> {
         match self {
-            Self::Publish {
-                draft,
-                candidate,
-                gate,
-            } => rsx! {
-                p { "Publish approved draft " code { "{draft}" } }
-                p { "Candidate " code { "{candidate}" } }
-                if let Some(schedule) = gate.plan.as_ref().filter(|p| p.generation > gate.generation) {
-                    p { "Delivery · " {schedule.audience()} }
+            Self::Publish { draft, gate, .. } => {
+                if let Some(schedule) = gate
+                    .plan
+                    .as_ref()
+                    .filter(|p| p.generation > gate.generation)
+                {
+                    vec![schedule.audience()]
                 } else if gate.lost(draft) {
-                    p { class: "ui-field-error", "The guard of this draft expired. Schedule it again, or publish to every consumer at once." }
+                    vec!["The trial expired. Everyone will get this version at once without automatic recovery.".into()]
                 } else if gate.plan.is_some() && gate.restored.is_none() {
-                    p { "The existing guard will hold delivery. Finish that rollout separately to resume updates." }
+                    vec!["Delivery is on hold. Finish the current trial to resume updates.".into()]
                 } else {
-                    p { "All consumers can activate this generation at their next safe boundary." }
+                    vec!["Servers and proxies can switch as soon as it is safe.".into()]
                 }
-            },
-            Self::Promote { release, .. } | Self::Restore { release, .. } => rsx! {
-                p { "Source release " code { "{release}" } }
-                if let Self::Restore { entries: Some(entries), .. } = self {
-                    p { "Restore {entries.len()} entries. Keep all other current pins." }
-                    for entry in entries { code { key: "{entry}", "{entry}" } }
+            }
+            Self::Promote { .. } | Self::Restore { .. } => vec![
+                if let Self::Restore {
+                    entries: Some(entries),
+                    ..
+                } = self
+                {
+                    format!(
+                        "Bring back {} selected entries and keep everything else as it is.",
+                        entries.len()
+                    )
                 } else {
-                    p { "Reuse all pinned revisions and artifacts." }
-                }
-                p { "This opens a locked draft for destination review. The live release stays in place until publication." }
-            },
-            Self::Schedule {
-                candidate,
-                schedule,
-            } => rsx! {
-                p { "Guard generation {schedule.generation}. Publish separately after scheduling." }
-                p { "Candidate " code { "{candidate}" } }
-                p { {schedule.audience()} }
-                p { "Authorize automatic recovery to the current release if the threshold is reached." }
-                p { {GUARD_TIMES} }
-            },
+                    "Use all content and files from this version.".into()
+                },
+                "Players keep the current version until you publish these changes.".into(),
+            ],
+            Self::Schedule { schedule, .. } => vec![
+                format!(
+                    "Schedule a trial for version {} before you publish it.",
+                    schedule.generation
+                ),
+                schedule.audience(),
+                "If enough servers reject the new version, Atoll will restore the current one."
+                    .into(),
+                GUARD_TIMES.into(),
+            ],
             Self::Finish {
                 generation,
                 effect,
                 gate,
                 ..
-            } => rsx! {
-                p { "Remove the guard on generation {generation}." }
+            } => {
+                let mut lines = vec![format!("End the trial for version {generation}.")];
                 if let Some(schedule) = &gate.plan {
-                    p { "Current guard · " {schedule.audience()} }
+                    lines.push(schedule.audience());
                 }
-                if *effect == "cancel" {
-                    p { "The unpublished candidate will no longer have an automatic recovery rule." }
-                } else if *effect == "withdraw" {
-                    p { "The release has not started. This withdraws it and publishes the baseline again." }
-                } else {
-                    p { "All eligible groups can receive the current release." }
-                }
-            },
-            Self::Policy { review, .. } => rsx! {
-                p { "New review policy: " {review.text()} }
-            },
+                lines.push(match *effect {
+                    "cancel" => "If you publish these changes, automatic recovery will be off.",
+                    "withdraw" => "This withdraws the scheduled version and publishes the previous one again.",
+                    _ => "All eligible servers can receive the current version.",
+                }.into());
+                lines
+            }
+            Self::Policy { review, .. } => vec![
+                format!("{}.", review.text()),
+                "Authors must submit open changes again.".into(),
+            ],
         }
     }
 }
@@ -219,7 +199,7 @@ impl Request {
         {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "The environment changed. Refresh releases to review the current settings.",
+                "The destination changed. Refresh to see the current settings.",
             ));
         }
         // The registry binds delivery policy as a precondition on publication
@@ -232,7 +212,7 @@ impl Request {
             if &current != gate {
                 return Err(ApiError::new(
                     ErrorCode::Conflict,
-                    "Delivery changed. Refresh releases to check the guard.",
+                    "Delivery changed. Refresh to check the current settings.",
                 ));
             }
         }
@@ -298,29 +278,52 @@ impl Request {
             && summary["generation"].as_u64() == self.target.generation.checked_add(1)
     }
 
-    fn effects(&self, plan: &Plan) -> Element {
+    fn effects(&self, plan: &Plan) -> Vec<String> {
         let changes = &plan.impact.changes;
-        let summary = changes.get("proposal").or_else(|| changes.get("publish"));
-        let entries = &changes["entries"];
-        rsx! {
-            p { strong { "Network " } code { "{self.network}" } }
-            p { "Workspace · {self.origin}" }
-            {self.target.summary()}
-            {self.action.description()}
-            if let Some(summary) = summary {
-                p { "Next generation · " {summary["generation"].to_string()} }
-                p { {entries["added"].to_string()} " added · " {entries["updated"].to_string()} " updated · " {entries["removed"].to_string()} " removed" }
-                p { "Snapshot " code { {summary["digest"].as_str().unwrap_or_default()} } }
-            }
-            if let Some(ids) = changes["retirements"].as_array().filter(|v| !v.is_empty()) {
-                p { class: "ui-field-error", "Permanently retire {ids.len()} identities" }
-                for id in ids { code { {id.as_str().unwrap_or_default()} } }
-            }
-            for warning in &plan.impact.warnings { p { "{warning}" } }
-            for recovery in &plan.impact.recovery { p { "{recovery}" } }
-            for grant in &plan.impact.approvals { p { "Requires confirmation with " code { "{grant}" } } }
-            p { class: "ui-field-help", "Plan expires {plan.expires_at}" }
-            code { "{plan.digest}" }
+        let mut lines = self.action.description();
+        if let Some(ids) = changes["retirements"].as_array().filter(|v| !v.is_empty()) {
+            lines.insert(
+                0,
+                format!(
+                    "Permanently retire {} content IDs. They cannot be used again.",
+                    ids.len()
+                ),
+            );
+        }
+        if let Some(entries) = changes.get("entries").filter(|value| value.is_object()) {
+            lines.push(format!(
+                "{} added · {} updated · {} removed",
+                entries["added"], entries["updated"], entries["removed"]
+            ));
+        }
+        if matches!(self.action, Action::Promote { .. } | Action::Restore { .. }) {
+            lines.push(format!("{}.", self.target.settings.review.text()));
+        }
+        lines
+    }
+
+    fn scope(&self, network: String, plan: &Plan) -> atoll_ui::Scope {
+        let changes = &plan.impact.changes;
+        let version = changes
+            .get("proposal")
+            .or_else(|| changes.get("publish"))
+            .and_then(|proposal| proposal["generation"].as_u64());
+        let target = environment_label(&self.target.name);
+        atoll_ui::Scope {
+            network: if network == self.network {
+                "Selected network".into()
+            } else {
+                network
+            },
+            environment: if self.target.name == self.origin {
+                target
+            } else {
+                format!("{} → {target}", environment_label(&self.origin))
+            },
+            target: version.map_or_else(
+                || crate::words::term("kraken").to_owned(),
+                |v| format!("Version {v}"),
+            ),
         }
     }
 }
@@ -333,6 +336,39 @@ struct Review {
 }
 
 impl Review {
+    /// Only call after matching the receipt to this plan. A transfer or a
+    /// restore opens a proposal, so its link leads to review, not a live version.
+    fn feedback(&self, cms: Cms, receipt: &Value, notices: crate::actions::Feedback) {
+        let destination = &self.request.target.name;
+        let place = environment_label(destination);
+        let summary = match &self.request.action {
+            Action::Publish { .. } => {
+                format!("Published version {} to {place}.", receipt["generation"])
+            }
+            Action::Promote { .. } => format!("Changes ready for review in {place}."),
+            Action::Restore { .. } => format!("Restore ready for review in {place}."),
+            Action::Schedule { .. } => format!("Delivery scheduled for {place}."),
+            Action::Finish { .. } => format!("Delivery updated in {place}."),
+            Action::Policy { .. } => format!("Review rules updated in {place}."),
+        };
+        let view = match receipt["draft_id"].as_str() {
+            Some(id)
+                if matches!(
+                    self.request.action,
+                    Action::Promote { .. } | Action::Restore { .. }
+                ) =>
+            {
+                View::Review {
+                    draft: id.to_owned(),
+                }
+            }
+            _ => View::Release {
+                draft: String::new(),
+            },
+        };
+        notices.saved(summary, view.route(Some(cms.network), destination));
+    }
+
     fn current(&self, request: &Request, serial: u64) -> bool {
         self.serial == serial && &self.request == request && self.plan.expires_at > Timestamp::now()
     }
@@ -377,6 +413,7 @@ pub(super) fn Confirm(
     on_done: EventHandler<Value>,
 ) -> Element {
     let cms = use_context::<Cms>();
+    let notices = use_context::<crate::actions::Feedback>();
     let Sequence(mut serial) = use_context::<Sequence>();
     let mut pending = use_signal(|| false);
     let mut review = use_signal(|| None::<Review>);
@@ -414,24 +451,46 @@ pub(super) fn Confirm(
                     plan,
                     serial: ticket,
                 })),
-                Ok(_) => error.set(
-                    "The destination or pinned snapshot changed. Refresh releases to review again."
-                        .into(),
-                ),
+                Ok(_) => error
+                    .set("The destination or content changed. Refresh before continuing.".into()),
                 Err(e) => error.set(e.message),
             }
         });
     };
-    let trigger = request.action.review_label();
-    let steps = request.action.steps(false);
+    let trigger = request.action.label(&request.target.name);
     let dialog = review().filter(|r| r.serial == serial()).map(|open| {
         let changed = !open.current(&request, serial()) || invalid();
         let label = open.request.action.label(&open.request.target.name);
-        let effects = open.request.effects(&open.plan);
-        let confirmation = open.request.action.steps(true);
-        let destructive = open.plan.impact.changes["retirements"].as_array().is_some_and(|ids| !ids.is_empty());
-        let apply = move |_| {
-            if !open.current(&request, serial()) {
+        let scope = open.request.scope(
+            crate::networks::label(Some(cms.network), &cms.session.networks.read()),
+            &open.plan,
+        );
+        let mut effects = open.request.effects(&open.plan);
+        let plan = open.plan.clone();
+        let failure = if !allowed {
+            Some("Publishing access is no longer available.".to_owned())
+        } else if changed {
+            Some(if error.read().is_empty() {
+                "The changes are out of date. Close this window and refresh.".to_owned()
+            } else {
+                error()
+            })
+        } else {
+            // A transient failure must leave this exact plan retryable. The
+            // shared dialog treats its error prop as a permanent block.
+            if !error.read().is_empty() {
+                effects.insert(0, error());
+            }
+            None
+        };
+        let destructive = open.plan.impact.changes["retirements"]
+            .as_array()
+            .is_some_and(|ids| !ids.is_empty());
+        let apply = move |reviewed: Plan| {
+            if !open.current(&request, serial())
+                || reviewed.plan_id != open.plan.plan_id
+                || reviewed.digest != open.plan.digest
+            {
                 invalid.set(true);
                 return;
             }
@@ -448,14 +507,15 @@ pub(super) fn Confirm(
                 match result {
                     Ok(receipt) if approved.confirms(&receipt) => {
                         review.set(None);
+                        approved.feedback(cms, &receipt, notices);
                         on_done.call(receipt);
                     }
                     Ok(_) => {
                         invalid.set(true);
-                        error.set("Unexpected receipt. Refresh releases to check the outcome before retrying.".into());
+                        error.set("The result was unexpected. Refresh before trying again.".into());
                     }
                     Err(e) if e.retryable => error.set(format!(
-                        "{} Retry this plan to check its receipt.",
+                        "{} Choose the same action again to check whether it went through.",
                         e.message
                     )),
                     Err(e) => {
@@ -466,40 +526,20 @@ pub(super) fn Confirm(
             });
         };
         rsx! {
-            Modal {
-                id: "kraken-confirm", title: "{label}?", kind: ModalKind::Confirmation, pending: pending(),
-                on_dismiss: move |_| { review.set(None); error.set(String::new()); },
-                actions: rsx! {
-                    Button { label, variant: if destructive { ButtonVariant::Destructive } else { ButtonVariant::Primary },
-                        disabled: changed || !allowed || !connected, pending: pending().then(|| "Applying…".to_owned()),
-                        on_press: apply }
-                },
-                div { class: "ui-stack",
-                    {confirmation}
-                    StatusPill { status: if connected { Status::Healthy } else { Status::Offline },
-                        label: if connected { "Connected" } else { "Reconnect before confirming" } }
-                    {effects}
-                    if pending() { Progress { label: "Applying…" } }
-                    if !allowed {
-                        p { role: "alert", class: "ui-field-error", "Publishing access is no longer available." }
-                    }
-                    if !error.read().is_empty() {
-                        p { role: "alert", class: "ui-field-error", "{error}" }
-                    }
-                    if changed {
-                        p { role: "alert", "This review is no longer current. Close and refresh releases." }
-                    }
-                }
+            PlanDialog {
+                plan, action: label, scope, sentences: effects, destructive, connected,
+                disabled: changed || !allowed, error: failure,
+                pending: pending().then(|| "Applying…".to_owned()), on_confirm: apply,
+                on_cancel: move |_| { review.set(None); error.set(String::new()); }
             }
         }
     });
     // Keep the invoker mounted throughout review for native dialog focus return.
     rsx! {
         div { class: "ui-stack",
-            {steps}
             div { class: "ui-row",
-                Button { label: trigger, disabled: !allowed || !connected,
-                    variant: if primary { ButtonVariant::Primary } else { ButtonVariant::Neutral },
+                Button { id: "kraken-{name}", label: trigger, disabled: !allowed || !connected,
+                    variant: if primary { ButtonVariant::Game } else { ButtonVariant::Neutral },
                     pending: pending().then(|| "Checking…".to_owned()), on_press: begin }
             }
             if pending() && dialog.is_none() {

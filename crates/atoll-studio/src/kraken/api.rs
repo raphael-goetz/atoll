@@ -152,19 +152,4 @@ impl Cms {
         let plan = self.plan(name, input.clone()).await?;
         self.save(name, input, plan).await
     }
-
-    pub(super) async fn patch(
-        self,
-        input: Value,
-        expected_head: Option<u64>,
-    ) -> Result<Value, ApiError> {
-        let plan = self.plan("draft.patch", input.clone()).await?;
-        if plan.impact.changes["source"]["revision"].as_u64() != expected_head {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "The entry changed. Compare the latest values before saving.",
-            ));
-        }
-        self.save("draft.patch", input, plan).await
-    }
 }

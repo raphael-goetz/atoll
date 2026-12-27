@@ -76,10 +76,9 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     wait_for(
         &mut dom,
         &[
-            "Registered game.quest · Version 1",
-            "Content explorer",
-            "game.quest",
-            "Create entry",
+            "Added Game quest · Version 1",
+            "New Game quest",
+            "More kinds",
         ],
     )
     .await;
@@ -94,7 +93,7 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     open(
         &base,
         &new_entry.route(Some(n), "dev").to_string(),
-        &["New entry", "Title", "Save draft"],
+        &["New Game quest", "Title", "Save draft"],
     )
     .await;
     let draft = change(
@@ -159,15 +158,7 @@ async fn register_publish_promote_and_evolve_a_custom_schema_from_studio() {
     interact(&mut dom, "kr-schema-check", None);
     wait_for(&mut dom, &["No incompatible entries found."]).await;
     interact(&mut dom, "kr-schema-register", None);
-    wait_for(
-        &mut dom,
-        &[
-            "Registered game.quest · Version 2",
-            "Content explorer",
-            "Version 2",
-        ],
-    )
-    .await;
+    wait_for(&mut dom, &["Type saved", "Version 2"]).await;
     let second = read(
         &staff,
         "schema.get",
