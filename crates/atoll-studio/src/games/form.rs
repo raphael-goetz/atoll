@@ -20,7 +20,65 @@ pub(super) struct Template {
     pub(super) title: String,
     pub(super) summary: String,
     numbers: Vec<Number>,
-    values: Value,
+    pub(super) values: Value,
+}
+
+impl Template {
+    pub(super) fn description(&self) -> String {
+        let sentence = self.summary.split('.').next().unwrap_or_default();
+        let min = minimum(&self.values);
+        format!("{sentence}. {min} to 16 players")
+    }
+}
+
+pub(super) fn places(values: &Value) -> u64 {
+    values["players"].as_u64().unwrap_or_else(|| {
+        values["teams"]
+            .as_object()
+            .into_iter()
+            .flat_map(|teams| teams.values())
+            .filter_map(Value::as_u64)
+            .sum()
+    })
+}
+
+/// Team games need an opponent. Without the house, the ghost needs one too.
+pub(super) fn minimum(values: &Value) -> u32 {
+    if values["teams"]
+        .as_object()
+        .is_some_and(|teams| !teams.is_empty())
+        || matches!(&values["numbers"]["house"], Value::String(s) if s == "0")
+        || values["numbers"]["house"] == 0
+    {
+        2
+    } else {
+        1
+    }
+}
+
+/// Keep generated keys legible and leave room for a collision suffix. Never
+/// silently point a new game at a key that would edit an existing game.
+pub(super) fn key_for(name: &str, taken: &[String]) -> String {
+    let words = name
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let base = if words.is_empty() {
+        "game"
+    } else {
+        &words[..words.len().min(32)]
+    };
+    let mut key = base.trim_end_matches('-').to_string();
+    let mut number = 2;
+    while taken.contains(&key) {
+        let suffix = format!("-{number}");
+        let stem = &base[..base.len().min(32 - suffix.len())];
+        key = format!("{}{suffix}", stem.trim_end_matches('-'));
+        number += 1;
+    }
+    key
 }
 
 /// A value to repair, by its path in the input or in an entry.
@@ -30,6 +88,16 @@ pub(super) struct Problem {
     pub(super) message: String,
     #[serde(default)]
     pub(super) entry: Option<String>,
+}
+
+impl Problem {
+    pub(super) fn new(path: &str, message: &str) -> Self {
+        Self {
+            path: path.into(),
+            message: message.into(),
+            entry: None,
+        }
+    }
 }
 
 /// The problems of a refused plan.
@@ -72,6 +140,7 @@ pub(super) struct Field {
     pub(super) hint: Option<String>,
 }
 
+#[derive(Clone, PartialEq)]
 pub(super) struct Section {
     pub(super) title: String,
     pub(super) fields: Vec<Field>,
@@ -84,11 +153,11 @@ pub(super) struct Form {
     pub(super) template: String,
     pub(super) key: String,
     pub(super) name: String,
-    seed: u64,
-    values: Value,
+    pub(super) seed: String,
+    pub(super) values: Value,
 }
 
-fn title(name: &str) -> String {
+pub(super) fn title(name: &str) -> String {
     let name = name.replace('_', " ");
     let mut chars = name.chars();
     chars
@@ -103,7 +172,7 @@ impl Form {
             template: template.map(|t| t.template.clone()).unwrap_or_default(),
             key: String::new(),
             name: template.map(|t| t.title.clone()).unwrap_or_default(),
-            seed: 1,
+            seed: "1".into(),
             values: template.map(|t| t.values.clone()).unwrap_or_default(),
         }
     }
@@ -113,15 +182,49 @@ impl Form {
             template: template.into(),
             key: key.into(),
             name: name.into(),
-            seed,
+            seed: seed.to_string(),
             values,
         }
     }
 
-    /// Choose another template and keep the key.
-    pub(super) fn switch(&mut self, next: Self) {
-        let key = std::mem::take(&mut self.key);
-        *self = Self { key, ..next };
+    pub(super) fn identity_problems(&self) -> Vec<Problem> {
+        let mut problems = Vec::new();
+        if self.name.trim().is_empty()
+            || self.name.trim().len() > 64
+            || self.name.chars().any(char::is_control)
+        {
+            problems.push(Problem::new(
+                "/name",
+                "Enter a short name on one line (up to 64 bytes).",
+            ));
+        }
+        let key = self.key.trim();
+        if !(1..=32).contains(&key.len())
+            || !key
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'_' | b'-'))
+        {
+            problems.push(Problem::new(
+                "/key",
+                "Use 1 to 32 lowercase letters, digits, hyphens or underscores.",
+            ));
+        }
+        if self.seed.trim().parse::<u64>().is_err() {
+            problems.push(Problem::new(
+                "/seed",
+                "Use a whole number from 0 to 18446744073709551615.",
+            ));
+        }
+        problems
+    }
+
+    pub(super) fn set_places(&mut self, places: u32) {
+        if self.values["teams"].get("red").is_some() {
+            self.values["teams"]["red"] = json!(places.div_ceil(2));
+            self.values["teams"]["blue"] = json!(places / 2);
+        } else {
+            self.values["players"] = json!(places);
+        }
     }
 
     pub(super) fn dynamic_light(&self) -> bool {
@@ -132,20 +235,24 @@ impl Form {
         self.values["dynamic_light"] = Value::Bool(enabled);
     }
 
+    pub(super) fn text(&self, path: &str) -> String {
+        let value = path
+            .strip_prefix("/values")
+            .and_then(|path| self.values.pointer(path));
+        match value {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Null) | None => String::new(),
+            Some(value) => value.to_string(),
+        }
+    }
+
     fn field(&self, path: String, label: String, hint: Option<String>) -> Field {
         let kind = if path.ends_with("/item") {
             Kind::Text
         } else {
             Kind::Number
         };
-        let value = path
-            .strip_prefix("/values")
-            .and_then(|path| self.values.pointer(path));
-        let value = match value {
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Null) | None => String::new(),
-            Some(value) => value.to_string(),
-        };
+        let value = self.text(&path);
         Field {
             path,
             label,
@@ -173,20 +280,24 @@ impl Form {
             .map(|team| {
                 self.field(
                     format!("/values/teams/{team}"),
-                    format!("Seats of {team}"),
-                    None,
+                    format!("Places on the {team} team"),
+                    Some("1 to 8".into()),
                 )
             })
             .collect();
         let grouped_players = !self.values["players"].is_null()
             && template.is_some_and(|t| t.numbers.iter().any(|n| n.group == "count"));
         if !self.values["players"].is_null() && !grouped_players {
-            seats.push(self.field("/values/players".into(), "Most players".into(), None));
+            seats.push(self.field(
+                "/values/players".into(),
+                "Places per round".into(),
+                Some("1 to 16".into()),
+            ));
         }
-        sections.push(plain("Teams", seats));
+        sections.push(plain("Who plays", seats));
         for (group, title) in [
-            ("phase", "Phases, in ticks (20 are one second)"),
-            ("objective", "Objective"),
+            ("phase", "Timing"),
+            ("objective", "How to win"),
             ("duration", "How long"),
             ("count", "How many"),
             ("strength", "How strong"),
@@ -198,7 +309,11 @@ impl Form {
                 .map(|n| {
                     self.field(
                         format!("/values/numbers/{}", n.name),
-                        n.label.clone(),
+                        if n.group == "phase" {
+                            format!("{} (ticks)", n.label)
+                        } else {
+                            n.label.clone()
+                        },
                         Some(format!("{} to {}", n.min, n.max)),
                     )
                 })
@@ -206,7 +321,11 @@ impl Form {
             if group == "count" && grouped_players {
                 fields.insert(
                     0,
-                    self.field("/values/players".into(), "Most players".into(), None),
+                    self.field(
+                        "/values/players".into(),
+                        "Places per round".into(),
+                        Some("1 to 16".into()),
+                    ),
                 );
             }
             sections.push(plain(title, fields));
@@ -220,7 +339,7 @@ impl Form {
                             format!("/values/kits/{team}/{index}/{part}"),
                             format!("{} {}", title(part), index + 1),
                             match part {
-                                "item" => Some("Vanilla item or released item ID (cnt_…)".into()),
+                                "item" => Some("Item name or published item ID".into()),
                                 "slot" => {
                                     Some("0–35 inventory, 36–39 feet to head, 40 offhand".into())
                                 }
@@ -231,7 +350,7 @@ impl Form {
                 })
                 .collect();
             sections.push(Section {
-                title: format!("Kit of {team}"),
+                title: format!("What the {team} team starts with"),
                 fields,
                 list: Some(format!("kit-{team}")),
             });
@@ -265,7 +384,7 @@ impl Form {
                                 format!("/values/markers/{name}/{part}/{axis}"),
                                 format!("{} {end} {}", title(&name), ["X", "Y", "Z"][axis])
                                     .replace("  ", " "),
-                                None,
+                                Some("Blocks".into()),
                             )
                         })
                     })
@@ -355,14 +474,14 @@ impl Form {
     /// Build the input. Text that is no number is a problem of its field.
     pub(super) fn input(&self) -> Result<Value, Vec<Problem>> {
         let mut values = self.values.clone();
-        let mut problems = Vec::new();
+        let mut problems = self.identity_problems();
         parse(&mut values, "/values", &mut problems);
         if problems.is_empty() {
             Ok(json!({
                 "template": self.template,
                 "key": self.key.trim(),
                 "name": self.name.trim(),
-                "seed": self.seed,
+                "seed": self.seed.trim().parse::<u64>().ok(),
                 "values": values,
             }))
         } else {
@@ -451,6 +570,7 @@ mod tests {
         let sections = form.sections(Some(&template));
         let names: Vec<_> = sections.iter().map(|s| s.title.as_str()).collect();
         assert_eq!(names, ["How long", "How many", "How strong"]);
+        form.key = "house".into();
         assert_eq!(sections[1].fields[0].path, "/values/players");
         let duration = &sections[0].fields[0];
         assert_eq!(duration.value, "45");
