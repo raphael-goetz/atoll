@@ -33,14 +33,28 @@ pub(crate) fn rollback_blocker(
     }
 }
 
-pub(crate) fn unavailable(
+pub(super) fn unavailable(
     tx: &impl ReadTransaction,
     desired: &crate::Desired,
     id: GroupId,
     revision: u64,
 ) -> Result<Option<String>, ApiError> {
     let group = desired.group(id)?;
-    if group.kind != GroupKind::Arena || group.content.is_some() {
+    // Channel followers have their own recovery controller. Their serving
+    // release still needs the same withdrawal check at the lobby gate.
+    if group.content.is_some() {
+        return Ok(None);
+    }
+    unavailable_arena(tx, desired, group, revision)
+}
+
+pub(crate) fn unavailable_arena(
+    tx: &impl ReadTransaction,
+    desired: &crate::Desired,
+    group: &Group,
+    revision: u64,
+) -> Result<Option<String>, ApiError> {
+    if group.kind != GroupKind::Arena {
         return Ok(None);
     }
     let Some(release) = desired

@@ -28,7 +28,7 @@ use crate::{
 
 mod arena;
 mod recovery;
-pub(crate) use arena::{ArenaLaunch, rollback_blocker, unavailable as unavailable_arena};
+pub(crate) use arena::{ArenaLaunch, rollback_blocker, unavailable_arena};
 pub(crate) mod reload;
 mod worlds;
 

@@ -706,11 +706,18 @@ async fn ghost_lobby_stops_menu_visits_when_the_game_is_withdrawn_during_the_wai
     assert!(!seats.queue_position(ticket, true).unwrap().game_refused);
     f.end_untried_publication();
     assert_eq!(gate(), None);
+    // Following a channel changes who will recover the arena. It cannot
+    // make the withdrawn revision safe while that change is pending.
+    let policy =
+        |follow: Option<&str>| json!({"network_id":network,"group_id":group,"follow":follow});
+    f.change("group.content.set", policy(Some("dev"))).await;
+    assert_eq!(gate(), None);
     // The proxy may already have picked up the move when the gate closed.
     assert!(matches!(enter("Late"), Err(SeatError::Ineligible)));
     seats.refresh().unwrap();
     assert!(seats.queue_position(ticket, true).unwrap().game_refused);
     seats.leave_queue(ticket, false).unwrap();
+    f.change("group.content.set", policy(None)).await;
     let restored = f
         .change(
             LAUNCH,

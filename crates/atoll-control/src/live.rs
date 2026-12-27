@@ -433,7 +433,8 @@ pub(crate) fn menu_game_open(
     group: GroupId,
     revision: Option<u64>,
 ) -> Result<bool, ApiError> {
-    let revision = revision.unwrap_or(desired.group(group)?.revision);
+    let group = desired.group(group)?;
+    let revision = revision.unwrap_or(group.revision);
     match crate::rollout::unavailable_arena(tx, desired, group, revision) {
         Ok(reason) => Ok(reason.is_none()),
         Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Conflict) => Ok(false),
