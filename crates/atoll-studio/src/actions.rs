@@ -6,6 +6,10 @@ use std::collections::BTreeMap;
 use atoll_ui::{Command, CommandIntent, Glyph};
 use dioxus::prelude::*;
 
+mod feedback;
+pub use feedback::Feedback;
+pub(crate) use feedback::{Receipts, provide_feedback};
+
 /// A workflow the current session may start.
 #[derive(Clone, PartialEq)]
 pub struct Action {

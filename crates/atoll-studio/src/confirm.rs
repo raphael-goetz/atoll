@@ -42,6 +42,27 @@ fn blocked(plan: &Plan) -> bool {
         .is_some_and(|items| !items.is_empty())
 }
 
+fn unavailable(plan: &Plan, connected: bool, changed: bool, expired: bool) -> Option<&'static str> {
+    if changed {
+        Some("The target changed. Close this review and check the new action.")
+    } else if expired {
+        Some("This review expired. Close it and check the action again.")
+    } else if !connected {
+        Some("Reconnect before confirming.")
+    } else if blocked(plan) {
+        Some("This change is blocked. Resolve the problem and try again.")
+    } else if plan
+        .impact
+        .approvals
+        .iter()
+        .any(|approval| !matches!(approval.as_str(), "Human confirmation" | "ops.production"))
+    {
+        Some("Studio can’t confirm this approval. Ask an administrator to review the change.")
+    } else {
+        None
+    }
+}
+
 /// Pass one sentence per entry, based on the returned impact. The operation
 /// owner must also disable writes for unmet domain-specific prerequisites.
 #[component]
@@ -58,25 +79,35 @@ pub fn Confirm(
     on_confirm: EventHandler<Plan>,
     on_cancel: EventHandler<()>,
 ) -> Element {
-    let original = use_hook(|| (plan.clone(), scope.clone(), action.clone()));
+    let original = use_hook(|| {
+        (
+            plan.clone(),
+            scope.clone(),
+            action.clone(),
+            summary(sentences, &action),
+        )
+    });
     let changed = original.0 != plan || original.1 != scope || original.2 != action;
-    let (review, scope, action) = original;
+    let (review, scope, action, lines) = original;
     let plan = review.0;
     let busy = pending.is_some();
-    let unavailable = if changed {
-        Some("The target changed. Close this review and check the new action.")
-    } else if !connected {
-        Some("Reconnect before confirming.")
-    } else if blocked(&plan) {
-        Some("This change is blocked. Resolve the problem and try again.")
-    } else if plan.expires_at <= Timestamp::now() {
-        Some("This review expired. Close it and check the action again.")
-    } else {
-        None
-    };
+    let deadline = plan.expires_at;
+    let mut expired = use_signal(|| deadline <= Timestamp::now());
+    use_future(move || async move {
+        while let Some(left) = deadline.duration_since(Timestamp::now()) {
+            let millis = left.as_millis().clamp(1, 60_000) as u32;
+            crate::live::wait(millis).await;
+        }
+        expired.set(true);
+    });
+    let unavailable = unavailable(
+        &plan,
+        connected,
+        changed,
+        expired() || deadline <= Timestamp::now(),
+    );
     let ready = !disabled && !busy && unavailable.is_none() && error.is_none();
     let approved = plan.clone();
-    let lines = summary(sentences, &action);
     let impact = plan.impact;
     let raw = serde_json::to_string_pretty(&impact)
         .unwrap_or_else(|_| "The details couldn’t be displayed.".into());
@@ -92,7 +123,11 @@ pub fn Confirm(
             actions: rsx! {
                 Button { label: action, variant, pending, disabled: !ready,
                     on_press: move |_| {
-                        if ready && approved.expires_at > Timestamp::now() { on_confirm.call(approved.clone()); }
+                        if deadline <= Timestamp::now() {
+                            expired.set(true);
+                        } else if ready {
+                            on_confirm.call(approved.clone());
+                        }
                     } }
             },
             div { class: "ui-stack",
@@ -107,7 +142,10 @@ pub fn Confirm(
                         body: if count == 1 { "This affects 1 player.".to_owned() } else { format!("This affects {count} players.") } }
                 }
                 for warning in &impact.warnings { p { role: "alert", "{warning}" } }
-                for approval in &impact.approvals { p { "Approval required · {approval}" } }
+                if impact.approvals.iter().any(|a| a == "ops.production") {
+                    p { "Someone with permission to make live changes must confirm this." }
+                }
+                if let Some(cost) = &impact.cost { p { "{cost}" } }
                 if let Some(migration) = &impact.migration { p { "{migration}" } }
                 Details { label: "Technical details",
                     p { "Review expires " Ago { at: plan.expires_at.to_string() } }
@@ -141,12 +179,16 @@ mod tests {
 
     #[test]
     fn keeps_scope_and_warning_visible_and_raw_changes_closed() {
-        let html = dioxus::ssr::render_element(rsx! {
-            Confirm { plan: plan(), action: "Restart Harbor",
-                scope: Scope { network: "Island".into(), environment: "Live".into(), target: "Harbor".into() },
-                sentences: (1..=6).map(|i| format!("Consequence {i}.")).collect::<Vec<_>>(),
-                on_confirm: |_| {}, on_cancel: |_| {} }
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                Confirm { plan: plan(), action: "Restart Harbor",
+                    scope: Scope { network: "Island".into(), environment: "Live".into(), target: "Harbor".into() },
+                    sentences: (1..=6).map(|i| format!("Consequence {i}.")).collect::<Vec<_>>(),
+                    on_confirm: |_| {}, on_cancel: |_| {} }
+            }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         let (visible, technical) = html.split_once("<details").unwrap();
         for word in [
             "What will happen",
@@ -163,15 +205,32 @@ mod tests {
     }
 
     #[test]
-    fn blocked_projections_cannot_be_confirmed() {
+    fn a_review_requires_a_current_matching_plan_and_known_approval() {
         let mut plan = plan();
-        plan.impact.changes = serde_json::json!({"blocked":["Insufficient capacity"]});
-        assert!(blocked(&plan));
-        let html = dioxus::ssr::render_element(rsx! {
-            Confirm { plan, action: "Start Harbor", scope: Scope {
-                network: "Island".into(), environment: "Live".into(), target: "Harbor".into()
-            }, on_confirm: |_| {}, on_cancel: |_| {} }
+        assert!(unavailable(&plan, true, false, false).is_none());
+        assert!(unavailable(&plan, true, false, true).is_some());
+        assert!(unavailable(&plan, true, true, false).is_some());
+        assert!(unavailable(&plan, false, false, false).is_some());
+        plan.impact.approvals = vec!["Human confirmation".into(), "ops.production".into()];
+        assert!(unavailable(&plan, true, false, false).is_none());
+        plan.impact.approvals.push("unknown".into());
+        assert!(unavailable(&plan, true, false, false).is_some());
+    }
+
+    #[test]
+    fn blocked_projections_cannot_be_confirmed() {
+        let mut dom = VirtualDom::new(|| {
+            let mut plan = plan();
+            plan.impact.changes = serde_json::json!({"blocked":["Insufficient capacity"]});
+            assert!(blocked(&plan));
+            rsx! {
+                Confirm { plan, action: "Start Harbor", scope: Scope {
+                    network: "Island".into(), environment: "Live".into(), target: "Harbor".into()
+                }, on_confirm: |_| {}, on_cancel: |_| {} }
+            }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         assert!(html.contains("change is blocked") && html.contains("disabled"));
     }
 }

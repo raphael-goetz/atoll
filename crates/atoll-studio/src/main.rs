@@ -315,6 +315,35 @@ impl Route {
 #[component]
 fn App() -> Element {
     theme::use_preference();
+    use_context_provider(|| atoll_ui::preferences::Preferences {
+        tables: &[
+            "games",
+            "server-groups",
+            "group-instances",
+            "instance-files",
+            "queue-rooms",
+            "queue-matches",
+            "player-directory",
+            "kr-entries",
+            "integration-webhooks",
+            "integration-failures",
+            "insights-open",
+        ],
+        filters: &[
+            ("insights-range", &["24h", "7d", "30d", "90d"]),
+            (
+                "kr-status",
+                &[
+                    "",
+                    "Draft",
+                    "In review",
+                    "Changes requested",
+                    "Approved",
+                    "Published",
+                ],
+            ),
+        ],
+    });
     use_context_provider(|| Signal::new(auth::SignedIn::default()));
     rsx! { Router::<Route> {} }
 }
