@@ -9,6 +9,7 @@ use atoll_wire::{
     packs::Status,
     sounds::SoundPacket,
 };
+use tokio::sync::broadcast::error::RecvError;
 
 #[tokio::test]
 async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
@@ -446,6 +447,21 @@ async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result
             "{reply:?}"
         );
     }
+    // Lobby and arena serve the same pack, so the client keeps it both ways.
+    let mut events = bot.events().resubscribe();
+    let packs = tokio::spawn(async move {
+        let mut changes = Vec::new();
+        loop {
+            match events.recv().await {
+                Ok(event @ (BotEvent::PackPush { .. } | BotEvent::PackPop { .. })) => {
+                    changes.push(event);
+                }
+                Ok(_) => {}
+                Err(RecvError::Closed) => return Ok(changes),
+                Err(missed) => return Err(missed),
+            }
+        }
+    });
     ask(&mut bot, caretaker, "Open the gate").await?;
     bot.wait_for(
         |event| {
@@ -492,6 +508,8 @@ async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result
     .context("back at the gate")?;
     on_road(&bot)?;
     bot.disconnect().await?;
+    let changes = timeout(WAIT, packs).await???;
+    ensure!(changes.is_empty(), "the pack changed: {changes:?}");
     Ok(())
 }
 
@@ -579,10 +597,12 @@ async fn arrive(bot: &mut Bot) -> Result<i32> {
     let mut caretaker = None;
     let (mut night, mut wind, mut gate, mut flying, mut landed) =
         (false, false, false, false, false);
+    let mut pack = false;
     let sign = "GHOST HOUSE\nThe house is empty. It does not like that.";
     bot.wait_for(
         |event| {
             match event {
+                BotEvent::PackPush { .. } => pack = true,
                 BotEvent::Effect(Effect::Daylight { ticks: 18000, frozen: true }) => night = true,
                 BotEvent::Heard(SoundPacket::Play { name, .. }) => {
                     wind |= name == "minecraft:ambient.soul_sand_valley.loop";
@@ -597,13 +617,13 @@ async fn arrive(bot: &mut Bot) -> Result<i32> {
                 }
                 _ => {}
             }
-            night && wind && gate && landed && caretaker.is_some()
+            pack && night && wind && gate && landed && caretaker.is_some()
         },
         WAIT,
     )
     .await
     .with_context(|| format!(
-        "entering the forecourt, night={night}, wind={wind}, gate={gate}, flight={flying}/{landed}, caretaker={caretaker:?}"
+        "entering the forecourt, pack={pack}, night={night}, wind={wind}, gate={gate}, flight={flying}/{landed}, caretaker={caretaker:?}"
     ))?;
     caretaker.context("missing caretaker")
 }
