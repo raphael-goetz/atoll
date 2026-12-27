@@ -65,6 +65,7 @@ impl Route {
         Self::Group {
             group: Ident(group.to_string()),
             network: network.map(|id| id.to_string()),
+            tab: None,
         }
     }
 

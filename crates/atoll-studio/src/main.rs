@@ -1,6 +1,7 @@
 //! Atoll Studio. The browser owns the staff cookie. Every workspace is bound
 //! to one exact API scope for the lifetime of its requests and subscriptions.
 
+pub mod actions;
 mod assistant;
 mod auth;
 mod console;
@@ -98,11 +99,21 @@ enum Route {
     },
     #[route("/queues?:network")]
     Queues { network: Option<String> },
+    #[route("/machines?:network")]
+    Machines { network: Option<String> },
     #[route("/games?:network&:game")]
     Games {
         network: Option<String>,
         game: Option<String>,
     },
+    #[route("/games/:game_key?:network&:tab")]
+    Game {
+        game_key: String,
+        network: Option<String>,
+        tab: Option<String>,
+    },
+    #[route("/reports?:network")]
+    Reports { network: Option<String> },
     #[route("/support?:network&:case")]
     Support {
         network: Option<String>,
@@ -110,6 +121,14 @@ enum Route {
     },
     #[route("/players?:network")]
     PlayerStats { network: Option<String> },
+    #[route("/settings?:network")]
+    Settings { network: Option<String> },
+    #[route("/settings/appearance?:network")]
+    AppearanceSettings { network: Option<String> },
+    #[route("/settings/team?:network")]
+    TeamSettings { network: Option<String> },
+    #[route("/settings/networks?:network")]
+    NetworkSettings { network: Option<String> },
     #[route("/settings/tern?:network")]
     TernSettings { network: Option<String> },
     #[route("/settings/integrations?:network")]
@@ -118,10 +137,11 @@ enum Route {
     RetentionSettings { network: Option<String> },
     #[route("/groups?:network")]
     Groups { network: Option<String> },
-    #[route("/groups/:group?:network")]
+    #[route("/groups/:group?:network&:tab")]
     Group {
         group: instances::Ident,
         network: Option<String>,
+        tab: Option<String>,
     },
     #[route("/groups/:group/instances/:instance?:network&:view&:path&:file")]
     Instance {
@@ -166,7 +186,14 @@ impl Route {
             | Self::Operations { network }
             | Self::Groups { network }
             | Self::Queues { network }
+            | Self::Machines { network }
             | Self::Games { network, .. }
+            | Self::Game { network, .. }
+            | Self::Reports { network }
+            | Self::Settings { network }
+            | Self::AppearanceSettings { network }
+            | Self::TeamSettings { network }
+            | Self::NetworkSettings { network }
             | Self::Players { network }
             | Self::Chat { network }
             | Self::Support { network, .. }
@@ -210,7 +237,25 @@ impl Route {
             Self::Overview { .. } => Self::overview(id),
             Self::Insights { .. } => Self::insights(id),
             Self::Queues { .. } => Self::queues(id),
-            Self::Games { .. } => Self::games(id, None),
+            Self::Machines { .. } => Self::Machines {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::Games { .. } | Self::Game { .. } => Self::games(id, None),
+            Self::Reports { .. } => Self::Reports {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::Settings { .. } => Self::Settings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::AppearanceSettings { .. } => Self::AppearanceSettings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::TeamSettings { .. } => Self::TeamSettings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::NetworkSettings { .. } => Self::NetworkSettings {
+                network: id.map(|id| id.to_string()),
+            },
             Self::Players { .. } => Self::players(id),
             Self::Chat { .. } => Self::chat(id),
             Self::Support { .. } => Self::Support {
@@ -326,6 +371,92 @@ fn Games(network: Option<String>, game: Option<String>) -> Element {
 }
 
 #[component]
+fn Game(game_key: String, network: Option<String>, tab: Option<String>) -> Element {
+    rsx! { games::GamesScreen { game: Some(game_key) } }
+}
+
+#[component]
+fn Reports(network: Option<String>) -> Element {
+    rsx! { Support { network, case: None } }
+}
+
+#[component]
+fn Machines(network: Option<String>) -> Element {
+    let href = Route::Operation {
+        network,
+        name: OperationName("node.list".into()),
+    }
+    .to_string();
+    rsx! { Button { label: "View machines in the developer console", href, shell_link: true } }
+}
+
+#[component]
+fn Settings(network: Option<String>) -> Element {
+    let pages = [
+        (
+            "Appearance",
+            Route::AppearanceSettings {
+                network: network.clone(),
+            },
+        ),
+        (
+            "Team and rights",
+            Route::TeamSettings {
+                network: network.clone(),
+            },
+        ),
+        (
+            atoll_ui::ASSISTANT_NAME,
+            Route::TernSettings {
+                network: network.clone(),
+            },
+        ),
+        (
+            "Discord and webhooks",
+            Route::IntegrationSettings {
+                network: network.clone(),
+            },
+        ),
+        ("Data retention", retention::route()),
+        (
+            "Networks",
+            Route::NetworkSettings {
+                network: network.clone(),
+            },
+        ),
+        ("Developer console", Route::Operations { network }),
+    ];
+    rsx! {
+        nav { aria_label: "Settings",
+            for (name, route) in pages {
+                atoll_ui::page::Row { title: name, href: route.to_string() }
+            }
+        }
+    }
+}
+
+#[component]
+fn AppearanceSettings(network: Option<String>) -> Element {
+    rsx! { Palette {} }
+}
+
+#[component]
+fn TeamSettings(network: Option<String>) -> Element {
+    let href = Route::Operation {
+        network,
+        name: OperationName("role.list".into()),
+    }
+    .to_string();
+    rsx! { Button { label: "View roles in the developer console", href, shell_link: true } }
+}
+
+#[component]
+fn NetworkSettings(network: Option<String>) -> Element {
+    let session = use_context::<workspace::Session>();
+    rsx! { Button { label: "Choose a network", on_press: session.switch_network } }
+}
+
+#[component]
 fn Players(network: Option<String>) -> Element {
     rsx! { staff::PlayersScreen {} }
 }
@@ -341,7 +472,7 @@ fn Groups(network: Option<String>) -> Element {
 }
 
 #[component]
-fn Group(group: instances::Ident, network: Option<String>) -> Element {
+fn Group(group: instances::Ident, network: Option<String>, tab: Option<String>) -> Element {
     rsx! { instances::GroupScreen { group: group.to_string() } }
 }
 
@@ -374,6 +505,36 @@ fn Operation(name: OperationName, network: Option<String>) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn new_addresses_round_trip_and_switching_networks_drops_detail_targets() {
+        let network = NetworkId::generate();
+        for path in [
+            "/games/island",
+            "/groups/harbor",
+            "/machines",
+            "/reports",
+            "/settings",
+            "/settings/appearance",
+            "/settings/team",
+            "/settings/networks",
+            "/settings/tern",
+            "/settings/integrations",
+            "/settings/retention",
+        ] {
+            let detail = path.starts_with("/groups/") || path.starts_with("/games/");
+            let query = if detail { "&tab=history" } else { "" };
+            let route = format!("{path}?network={network}{query}")
+                .parse::<Route>()
+                .unwrap();
+            assert_eq!(route.network(), Ok(Some(network)));
+            assert_eq!(route.to_string().parse::<Route>().unwrap(), route);
+            if detail {
+                assert!(route.to_string().contains("tab=history"));
+                assert!(!route.with_network(None).to_string().contains("history"));
+            }
+        }
+    }
 
     #[test]
     fn routes_preserve_the_exact_scope_and_fail_closed_on_invalid_ids() {

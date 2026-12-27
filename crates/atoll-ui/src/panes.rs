@@ -150,14 +150,9 @@ fn use_text_actions(
     (actions, feedback)
 }
 
-fn use_copy_action(
-    text: String,
-    label: &str,
-    priority: crate::ToolbarPriority,
-) -> (ToolbarAction, Element) {
+pub(crate) fn use_copy(text: String) -> (EventHandler<()>, Signal<&'static str>) {
     let mut feedback = use_signal(|| "");
     let mut attempt = use_signal(|| 0u64);
-    let disabled = text.is_empty();
     let copy_text = use_callback(move |()| {
         let text = text.clone();
         let ticket = attempt().wrapping_add(1);
@@ -182,6 +177,16 @@ fn use_copy_action(
             }
         });
     });
+    (copy_text, feedback)
+}
+
+fn use_copy_action(
+    text: String,
+    label: &str,
+    priority: crate::ToolbarPriority,
+) -> (ToolbarAction, Element) {
+    let disabled = text.is_empty();
+    let (copy_text, feedback) = use_copy(text);
     let action = ToolbarAction::new(label, priority, move || copy_text.call(()))
         .disabled(disabled)
         .icon(if feedback() == "Copied" {
