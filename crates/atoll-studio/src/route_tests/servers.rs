@@ -295,21 +295,23 @@ async fn ready_lobby(
         .await
         .unwrap()
         .output;
+    let metrics = json!({
+        "tick_count":5,"tps_milli":20000,"tick_ns":100000,"command_ns":0,"content_ns":0,
+        "simulation_ns":0,"end_event_ns":0,"scheduling_delay_ns":0,"missed_deadlines":0,
+        "command_queue_depth":0,"players":0,"participants":0,"entities":0,"loaded_chunks":0,
+        "outbound_queue_bytes":0,"rss_bytes":512,"cpu_time_ms":0
+    });
+    let instance = json!({
+        "instance_id":copy["id"],"generation":copy["generation"],"live":true,
+        "ready":true,"cpu_millis":100,"rss_bytes":512,"attempts":1,"limits_enforced":false,
+        "runtime":{"phase":"ready","capabilities":["java","velocity"],"connection_limit":20,
+            "participant_limit":20,"connections":0,"participants":0,"metrics":metrics}
+    });
     let input = json!({
         "network_id":network,"node_id":machine["id"],"generation":work["generation"],
         "architecture":"test","labels":[],"logical_cpus":4,"total_memory_bytes":4_294_967_296_u64,
         "available_memory_bytes":3_221_225_472_u64,"cpu_millis":100,"cached_digests":[],
-        "instances":[{"instance_id":copy["id"],"generation":copy["generation"],"live":true,
-            "ready":true,"cpu_millis":100,"rss_bytes":512,"attempts":1,"limits_enforced":false,
-            "runtime":{"phase":"ready","capabilities":["java","velocity"],"connection_limit":20,
-                "participant_limit":20,"connections":0,"participants":0,"metrics":{
-                    "tick_count":5,"tps_milli":20000,"tick_ns":100000,"command_ns":0,"content_ns":0,
-                    "simulation_ns":0,"end_event_ns":0,"scheduling_delay_ns":0,"missed_deadlines":0,
-                    "command_queue_depth":0,"players":0,"participants":0,"entities":0,"loaded_chunks":0,
-                    "outbound_queue_bytes":0,"rss_bytes":512,"cpu_time_ms":0
-                }
-            }
-        }]
+        "instances":[instance]
     });
     let plan = node.plan("node.heartbeat", &input).await.unwrap();
     node.apply::<Value>("node.heartbeat", &input, plan.plan_id, None)
