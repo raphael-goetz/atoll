@@ -321,7 +321,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let tickets_allowed = crate::staff::use_allowed(LIST);
     let cases_allowed = crate::staff::use_allowed(timeline::LIST);
     let (mut filtered, filter_delay) = use_kept_by(
-        move || show(),
+        move || show.cloned(),
         move || async move {
             changes();
             let filter = show();
@@ -332,7 +332,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
         },
     );
     let (mut reports, reports_delay) = use_kept_by(
-        move || show(),
+        move || show.cloned(),
         move || async move {
             changes();
             let filter = show();

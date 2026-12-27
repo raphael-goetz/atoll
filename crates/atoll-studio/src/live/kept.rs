@@ -7,9 +7,9 @@ use dioxus::prelude::*;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Kept<T> {
-    pub value: Option<T>,
-    pub error: Option<ApiError>,
-    pub last_success: Option<Timestamp>,
+    pub(crate) value: Option<T>,
+    pub(crate) error: Option<ApiError>,
+    pub(crate) last_success: Option<Timestamp>,
 }
 
 impl<T> Default for Kept<T> {
@@ -25,7 +25,7 @@ impl<T> Default for Kept<T> {
 impl<T> Kept<T> {
     /// A retry changes nothing until it completes. On a local loss of access
     /// or change of record, drop this state instead of reusing it.
-    pub fn update(&mut self, result: Result<T, ApiError>) {
+    pub(crate) fn update(&mut self, result: Result<T, ApiError>) {
         match result {
             Ok(value) => {
                 self.value = Some(value);
@@ -44,7 +44,7 @@ impl<T> Kept<T> {
 
     /// Show the refresh notice only over an existing answer. On an initial
     /// failure the page supplies its ordinary error and retry instead.
-    pub fn stale_since(&self) -> Option<Timestamp> {
+    pub(crate) fn stale_since(&self) -> Option<Timestamp> {
         self.error.as_ref().and(self.last_success)
     }
 }

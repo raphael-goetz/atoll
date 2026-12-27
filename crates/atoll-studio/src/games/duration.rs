@@ -8,7 +8,7 @@ pub(super) enum Unit {
 }
 
 impl Unit {
-    pub fn at(path: &str) -> Option<Self> {
+    pub(super) fn at(path: &str) -> Option<Self> {
         let name = path.strip_prefix("/values/numbers/")?;
         match name {
             "time_limit" | "countdown" | "interval" | "progress" => Some(Self::Ticks),
@@ -27,7 +27,7 @@ impl Unit {
         }
     }
 
-    pub fn display(self, value: i64) -> String {
+    pub(super) fn display(self, value: i64) -> String {
         let ticks = i128::from(value) * i128::from(self.scale());
         let minutes = ticks / 1200;
         let seconds = ticks % 1200 / 20;
@@ -40,7 +40,7 @@ impl Unit {
         }
     }
 
-    pub fn parse(self, text: &str) -> Result<u64, &'static str> {
+    pub(super) fn parse(self, text: &str) -> Result<u64, &'static str> {
         let ticks = ticks(text).ok_or("Enter a time like 2 min 30 s or 2:30.")?;
         if !ticks.is_multiple_of(self.scale()) {
             return Err(if self == Self::Minutes {

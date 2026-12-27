@@ -145,9 +145,12 @@ fn network_line(
 /// How the calling page describes the people included in the signed count.
 #[derive(Clone, Copy, Default, PartialEq)]
 pub enum Players {
+    /// The sentences leave the people out, so the review counts them.
     #[default]
     Unspecified,
+    /// The sentences name the one player it concerns.
     NamedPlayer,
+    /// Everybody on one server.
     Server,
 }
 
