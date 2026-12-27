@@ -229,6 +229,7 @@ pub(super) fn destinations(
             intent: CommandIntent::Navigate(p.href),
         })
         .collect();
+    let console_open = matches!(route, Route::Operations { .. } | Route::Operation { .. });
     commands.extend(
         catalog
             .iter()
@@ -237,7 +238,12 @@ pub(super) fn destinations(
                 id: op.name.clone(),
                 label: op.name.clone(),
                 icon: Glyph::Terminal,
-                group: "Operations".into(),
+                group: if console_open {
+                    "Developer console"
+                } else {
+                    "Operations"
+                }
+                .into(),
                 context: op.summary.clone(),
                 shortcut: None,
                 intent: CommandIntent::Navigate(

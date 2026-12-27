@@ -102,6 +102,38 @@ pub(super) fn Workspace(
     catalog: Signal<Vec<OperationDescriptor>>,
     on_expired: EventHandler<()>,
 ) -> Element {
+    let (networks, reload) =
+        networks::use_directory(installation, catalog, network.map(|_| client), on_expired);
+    let route = use_route::<Route>();
+    let nav = use_navigator();
+    let directory = networks.read();
+    let sole = networks::sole(&directory);
+    // Retention deliberately runs on the installation client. Its header and
+    // outgoing links can still point to the sole network.
+    let select = network.is_none() && !matches!(route, Route::RetentionSettings { .. });
+    let target = sole.filter(|_| select).map(|id| route.in_network(id));
+    use_effect(use_reactive((&target,), move |(target,)| {
+        if let Some(target) = target {
+            nav.replace(target);
+        }
+    }));
+    if target.is_some() || (select && matches!(*directory, ReadState::Loading)) {
+        return rsx! {
+            main { class: "studio-entry", atoll_ui::page::Waiting { what: "your network" } }
+        };
+    }
+    rsx! { ScopedWorkspace { client, network, networks, reload_networks: reload, catalog, on_expired } }
+}
+
+#[component]
+fn ScopedWorkspace(
+    client: Signal<Client>,
+    network: Option<NetworkId>,
+    networks: Signal<ReadState<Vec<Network>>>,
+    mut reload_networks: UseFuture,
+    catalog: Signal<Vec<OperationDescriptor>>,
+    on_expired: EventHandler<()>,
+) -> Element {
     let address = use_context_provider(|| Signal::new(JoinAddress::default()));
     let mut switcher = use_signal(|| false);
     let mut assistant = use_signal(|| false);
@@ -113,8 +145,6 @@ pub(super) fn Workspace(
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
     let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
-    let (networks, mut reload_networks) =
-        networks::use_directory(installation, catalog, network.map(|_| client), on_expired);
     let groups = use_signal(control::Groups::default);
     crate::insights::use_filters();
     let switch_network = use_callback(move |()| switcher.set(true));
@@ -177,12 +207,13 @@ pub(super) fn Workspace(
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
     let waiting = status::use_waiting(session);
+    let selected = network.or_else(|| networks::sole(&networks.read()));
     let navigation::Navigation {
         links,
         settings,
         current,
         commands: pages,
-    } = navigation::destinations(network, &catalog.read(), &route, waiting);
+    } = navigation::destinations(selected, &catalog.read(), &route, waiting);
     let mut commands = registry.commands();
     commands.extend(pages);
     let items = notifications(live.read().visible(), &read.read());
@@ -236,8 +267,8 @@ pub(super) fn Workspace(
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor,
-            home: Route::overview(network).to_string(), address: address().0,
-            network: rsx! { networks::Menu { disabled: busy } },
+            home: Route::overview(selected).to_string(), address: address().0,
+            network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled } },
             on_command: move |intent| {
                 match intent {
@@ -283,7 +314,7 @@ pub(super) fn Workspace(
         if assistant() && network.is_some() {
             crate::assistant::AssistantDrawer { client, on_dismiss: move |_| assistant.set(false) }
         }
-        if switcher() {
+        if switcher() && !networks::multiple(&networks.read()) {
             networks::Picker { network, on_dismiss: move |_| switcher.set(false), on_select: move |id| {
                 switcher.set(false);
                 if id != network { guard.open(route.with_network(id)); }
