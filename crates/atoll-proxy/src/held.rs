@@ -56,14 +56,11 @@ impl Held {
 
     /// The step that this one continues. An action in between was meant for the
     /// place where the player stood then. A change between ground and air ends a
-    /// fall, which would otherwise go on for the whole way down. From half of the
-    /// room on, actions no longer keep the steps between them: whoever clicks while
-    /// walking would soon fill the queue, and emptying it would end in a kick.
+    /// fall, which would otherwise go on for the whole way down.
     fn previous_step(&self, step: Hold) -> Option<usize> {
         let Hold::Move(_, ground) = step else {
             return None;
         };
-        let crowded = self.packets.len() >= PACKETS / 2;
         for (at, (kind, _)) in self.packets.iter().enumerate().rev() {
             match kind {
                 Hold::Latest(_) => {}
@@ -72,7 +69,6 @@ impl Held {
                         return Some(at);
                     }
                 }
-                Hold::Keep if crowded => {}
                 _ => return None,
             }
         }
@@ -109,7 +105,7 @@ impl Held {
 
 #[cfg(test)]
 mod tests {
-    use atoll_wire::{serverbound, switch::registration};
+    use atoll_wire::{items, serverbound, switch::registration};
 
     use super::*;
 
@@ -173,32 +169,30 @@ mod tests {
     }
 
     #[test]
-    fn clicking_while_walking_does_not_fill_the_queue_with_steps() -> Result<(), WireError> {
-        let step = |x: u8, ground| serverbound::move_player([f64::from(x), 64.0, 0.0], ground);
+    fn every_action_keeps_the_last_step_before_it_even_in_a_full_queue() -> Result<(), WireError> {
+        let actions = [
+            items::click(1, 0, items::Click::Pickup)?,
+            serverbound::attack(7)?,
+            items::use_item(0, 1, 0.0, 0.0)?,
+            serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
+            serverbound::interact(7, [0.0; 3], false)?,
+            serverbound::input(serverbound::SNEAK)?,
+            serverbound::input(0)?,
+        ];
         let mut held = Held::default();
-        for tick in 0..250 {
+        let mut expected = Vec::new();
+        for (tick, action) in (0_u32..).zip(actions.iter().cycle()).take(PACKETS / 2) {
             assert!(held.has_room());
-            held.hold(step(tick, true)?);
-            held.hold(serverbound::attack(7)?);
+            let x = f64::from(tick);
+            held.hold(serverbound::move_player([x - 0.5, 64.0, 0.0], true)?);
+            let step = serverbound::move_player([x, 64.0, 0.0], true)?;
+            held.hold(step.clone());
+            held.hold(action.clone());
+            expected.extend([step, action.clone()]);
         }
-        // The way through the air and the landing stay.
-        held.hold(step(251, false)?);
-        held.hold(serverbound::attack(7)?);
-        held.hold(step(252, true)?);
+        assert!(!held.has_room());
         let sent: Vec<_> = std::iter::from_fn(|| held.next()).collect();
-        let attack = serverbound::attack(7)?;
-        assert_eq!(sent.iter().filter(|p| **p == attack).count(), 251);
-        assert_eq!(sent.len(), PACKETS / 4 + 251 + 2);
-        assert_eq!(
-            sent[sent.len() - 5..],
-            [
-                step(249, true)?,
-                attack.clone(),
-                step(251, false)?,
-                attack,
-                step(252, true)?,
-            ]
-        );
+        assert_eq!(sent, expected);
         assert_eq!(held.bytes, 0);
         Ok(())
     }
