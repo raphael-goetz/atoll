@@ -408,10 +408,11 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     assert!(error.contains("href=\"/atoll/index.html\""));
     assert!(error.contains("href=\"/atoll/site.css\""));
     let privacy = read("privacy.html")?;
+    assert!(privacy.contains("Harbour &#38; Bay") || privacy.contains("Harbour &amp; Bay"));
+    assert!(!privacy.contains("Harbour & Bay"));
     for text in [
         "Privacy",
         "Datenschutz",
-        "Harbour &amp; Bay",
         "Test Crew",
         "Test Islands",
         "Join the test",
