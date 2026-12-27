@@ -207,7 +207,13 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
             || current.base.draft_id != latest.draft_id
             || current.base.candidate != latest.candidate);
     let problems = (actions.problems)();
-    let show_more = !problems.is_empty();
+    let show_more = problems
+        .iter()
+        .any(|issue| matches!(issue.path.as_str(), "/seed" | "/values/dynamic_light"))
+        || parts(&current.form, &template, true)
+            .iter()
+            .flat_map(|group| &group.fields)
+            .any(|field| form::error_at(&problems, &field.path).is_some());
     let light = current.form.dynamic_light();
     let default_light = if template.values["dynamic_light"] == true {
         "As on the map"
@@ -255,8 +261,9 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                 }
             }
             Sections { edit, template:template.clone(), more:false, writable }
-            Details { key:"{show_more}", label:"More rules", open:show_more,
-                remember:(!show_more).then(||"games.rules".to_string()),
+            for show_more in [show_more] {
+              Details { key:"{show_more}", label:"More rules", open:show_more,
+                remember:(!show_more).then_some("games.rules"),
                 div { class:"games-sections",
                     div { class:"games-fields",
                         div { class:"games-rule",
@@ -273,8 +280,9 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                             if light!=saved.dynamic_light() { span { class:"games-changed","Changed" } }
                         }
                     }
-                    Sections { edit,template,more:true,writable }
+                    Sections { edit,template:template.clone(),more:true,writable }
                 }
+              }
             }
             if changed {
                 div { class:"games-save",role:"group", aria_label:"Unsaved rules",

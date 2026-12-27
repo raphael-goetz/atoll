@@ -179,7 +179,8 @@ pub(super) fn Wizard(
                     TextField { id:"game-name", label:"What is it called?", required:true, autofocus:true,
                         value:current.form.name.clone(),error:error("/name"),
                         on_edit:move |value| setup.write().name(value,&taken) }
-                    Details { key:"{reveal}", label:"More options", open:reveal,
+                    for reveal in [reveal] {
+                      Details { key:"{reveal}", label:if reveal { "Check these options" } else { "More options" }, open:reveal,
                         div { class:"games-fields",
                             TextField { id:"game-key", label:"Game key", required:true,
                                 hint:"This stays the same when you rename the game.", value:current.form.key.clone(),
@@ -195,6 +196,7 @@ pub(super) fn Wizard(
                                 value:if current.form.dynamic_light() { "map" } else { "bright" },
                                 hint:LIGHT_HINT, on_select:move |value:String| setup.write().form.set_dynamic_light(value=="map") }
                         }
+                      }
                     }
                 } else {
                     p { "Who plays {current.form.name}?" }
