@@ -25,8 +25,8 @@ r#"
 .players-table .players-name::after { content:""; position:absolute; inset:0 }
 .players-table .players-name:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px }
 .players-desk .players-name:hover { text-decoration:underline }
-.players-desk :is(.ui-stack,.players-advice,.players-profile,.players-action) > .ui-btn { justify-self:start }
-.players-desk .studio-support-notes > .ui-btn { justify-self:start }
+.players-desk :is(.ui-stack,.players-advice,.players-profile,.players-action) > .ui-btn { justify-self:start; align-self:flex-start; inline-size:auto }
+.players-desk .studio-support-notes > .ui-btn { justify-self:start; align-self:flex-start; inline-size:auto }
 .players-muted,.players-advice,.players-snippet { color:var(--muted) }
 .players-selected,.players-inbox-list li > [aria-pressed=true] { background:var(--selected) }
 .players-desk .ui-side-panel { overflow:auto; overflow-wrap:anywhere; max-block-size:none; max-inline-size:100% }
