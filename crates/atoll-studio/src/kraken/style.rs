@@ -12,6 +12,7 @@ concat!(
   display:grid; grid-template-columns:minmax(0,1fr); min-inline-size:0;
   align-content:start; align-items:start; gap:var(--space-4) }
 .kr-stack { gap:var(--space-3) }
+.kraken :is(.k-stack,.kr-stack,.k-grid,.ce-preview,.ce-models,.ce-upload,.ce-picker,.ce-stage) > .ui-btn { justify-self:start }
 .k-split { grid-template-columns:minmax(0,2fr) minmax(0,1fr) }
 .k-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)) }
 .k-form-root { border:0; margin:0; padding:0; min-inline-size:0 }
