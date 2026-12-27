@@ -4,7 +4,7 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 fn parse<T: DeserializeOwned>(value: Value) -> T {
-    serde_json::from_value(value).unwrap()
+    serde_json::from_value(value).unwrap_or_else(|error| panic!("Invalid Home fixture: {error}"))
 }
 
 fn home(data: &Facts, network: NetworkId) -> Home {

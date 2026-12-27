@@ -3,7 +3,13 @@ use super::*;
 async fn fresh_loads_use_the_requested_route_and_exact_scope() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
-    let (client, server) = serve(&store, Limits::default()).await;
+    // Each URL mounts a fresh session and runs discovery, subscriptions and
+    // the initial page reads. These independent visits share a test account.
+    let limits = Limits {
+        requests_per_minute: 1_000,
+        ..Limits::default()
+    };
+    let (client, server) = serve(&store, limits).await;
     let catalog = client.discover().await.unwrap();
     let topics = live::topics(&catalog);
     assert!(topics.iter().any(|name| name == "group.scale"));
@@ -50,7 +56,7 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
         }
         // The catalog can open without a preselected operation. A direct
         // operation link must still open its input and action in this scope.
-        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
             "/operations{query}"
         )));
         let mut catalog = VirtualDom::new(App)
@@ -136,7 +142,7 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
         json!({"network_id":network,"name":"standby"}),
     )
     .await;
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
         "/overview?network={network}"
     )));
     let mut dom = VirtualDom::new(App)
