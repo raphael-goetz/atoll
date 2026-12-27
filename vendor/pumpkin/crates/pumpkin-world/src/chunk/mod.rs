@@ -536,7 +536,8 @@ impl ChunkSections {
         self.packet_revision.load(Ordering::Acquire)
     }
 
-    pub(crate) fn invalidate_packet(&self) {
+    /// Call under the payload's write lock before announcing a changed snapshot.
+    pub fn invalidate_packet(&self) {
         self.packet_revision.fetch_add(1, Ordering::Release);
     }
 

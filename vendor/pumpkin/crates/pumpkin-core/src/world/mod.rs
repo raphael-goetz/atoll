@@ -1502,6 +1502,7 @@ impl World {
                 return;
             }
             pending.extend(serialized.into_iter().map(|(pos, _, nbt)| (pos, nbt)));
+            chunk.section.invalidate_packet();
             chunk
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
@@ -7736,6 +7737,9 @@ impl World {
                                 return false;
                             }
                             let saved = pending.remove(position);
+                            if saved.is_some() {
+                                chunk.section.invalidate_packet();
+                            }
                             let removed =
                                 live.as_mut().and_then(|entities| entities.remove(position));
                             drop(live);
@@ -9578,6 +9582,7 @@ impl World {
                     } else {
                         tag.child_tags.remove("creaking");
                     }
+                    chunk.section.invalidate_packet();
                     chunk
                         .block_entity_snapshot_revision
                         .fetch_add(1, Ordering::Release);
@@ -9791,49 +9796,17 @@ impl World {
         }
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-        let pending_nbt = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        );
-
-        if let Some(nbt) = block_entity.update_packet_nbt() {
-            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_terrain(
-                chunk_pos,
-                CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
-            );
-        }
-
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
-        {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
-        }
-
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         self.block_entities
             .entry(chunk_pos)
             .or_default()
-            .insert(block_pos, block_entity);
+            .insert(block_pos, block_entity.clone());
         if moving {
             self.moving_blocks.track(block_pos);
         }
 
-        if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
-            });
-        }
+        self.update_block_entity(&block_entity);
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
@@ -9845,9 +9818,9 @@ impl World {
         block_pos: BlockPos,
         nbt: &NbtCompound,
         expected: Option<&Arc<dyn BlockEntity>>,
-    ) {
+    ) -> bool {
         if self.level.static_world.is_some() {
-            return;
+            return false;
         }
         let chunk_pos = block_pos.chunk_position();
         self.level.read_chunk_sync(&chunk_pos, |chunk| {
@@ -9861,15 +9834,17 @@ impl World {
                     .get_live_block_entity(&block_pos)
                     .is_some_and(|live| Arc::ptr_eq(&live, expected))
             {
-                return;
+                return false;
             }
             pending.insert(block_pos, nbt.clone());
+            chunk.section.invalidate_packet();
             chunk
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
             chunk.mark_dirty(true);
             self.pending_block_entity_migrations.push(chunk_pos);
-        });
+            true
+        }).unwrap_or(false)
     }
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
@@ -9899,6 +9874,7 @@ impl World {
                 let removed_live = remove_live();
                 let removed_pending = pending.remove(block_pos).is_some();
                 if removed_live || removed_pending {
+                    chunk.section.invalidate_packet();
                     self.custom_block_entity_data.remove(block_pos);
                     chunk.mark_dirty(true);
                 }
@@ -9974,6 +9950,20 @@ impl World {
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
 
+        if let Some(full_nbt) = Self::pending_block_entity_nbt(
+            block_entity.as_ref(),
+            block_pos,
+            block_entity_nbt.as_ref(),
+        ) {
+            if !self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity)) {
+                return;
+            }
+        } else {
+            self.level.read_chunk_sync(&chunk_pos, |chunk| {
+                chunk.mark_dirty(true);
+            });
+        }
+
         if let Some(nbt) = block_entity.update_packet_nbt() {
             let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
             self.broadcast_terrain(
@@ -9984,18 +9974,6 @@ impl World {
                     bytes.as_ref().into(),
                 ),
             );
-        }
-
-        if let Some(full_nbt) = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        ) {
-            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
-            });
         }
 
         let state = self.get_block_state(&block_pos);
@@ -13563,6 +13541,32 @@ mod tests {
             loading.remove_ticket(chunk_pos, ChunkLoading::FULL_CHUNK_LEVEL);
         }
         loading.send_change();
+    }
+
+    #[tokio::test]
+    async fn sign_only_edits_invalidate_an_encoded_chunk() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::block::entities::sign::SignBlockEntity;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk.clone());
+        let pos = BlockPos::new(1, 64, 1);
+        chunk.set_block_absolute_y(1, 64, 1, Block::OAK_SIGN.default_state.id);
+        world.add_block_entity(Arc::new(SignBlockEntity::empty(pos)));
+        let before = chunk.section.packet_revision();
+        let old = chunk.pending_block_entities.lock().unwrap()[&pos].clone();
+        let lines = ["Open", "", "", ""].map(Box::<str>::from);
+        world.add_block_entity(Arc::new(SignBlockEntity::new(pos, true, lines)));
+        assert_ne!(old, chunk.pending_block_entities.lock().unwrap()[&pos]);
+        assert_ne!(chunk.section.packet_revision(), before);
+        let written = chunk.section.packet_revision();
+        world.remove_block_entity(&pos);
+        assert_ne!(chunk.section.packet_revision(), written);
+        assert!(!chunk.pending_block_entities.lock().unwrap().contains_key(&pos));
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
