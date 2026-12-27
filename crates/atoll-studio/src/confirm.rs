@@ -2,7 +2,7 @@
 //! Only the exact plan that was opened may reach the confirmation callback.
 use atoll_types::{NetworkId, Plan, Timestamp};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Modal, ModalKind, Scope,
+    Button, ButtonVariant, Glyph, Icon, Modal, ModalKind, Scope,
     page::{Ago, CopyField, Details},
 };
 use dioxus::prelude::*;
@@ -123,6 +123,25 @@ fn network_line(
         .then(|| format!("On {}", crate::networks::label(network, directory)))
 }
 
+/// How the calling page describes the people included in the signed count.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Players {
+    #[default]
+    Unspecified,
+    NamedPlayer,
+    Server,
+}
+
+fn player_warning(count: Option<u64>, context: Players) -> Option<String> {
+    match (count?, context) {
+        (0, _) | (1, Players::NamedPlayer) => None,
+        (1, Players::Server) => Some("1 player is on this server.".into()),
+        (n, Players::Server) => Some(format!("{n} players are on this server.")),
+        (1, _) => Some("This affects 1 player.".into()),
+        (n, _) => Some(format!("This affects {n} players.")),
+    }
+}
+
 /// Pass one sentence per entry, based on the returned impact. The operation
 /// owner must also disable writes for unmet domain-specific prerequisites.
 #[component]
@@ -130,6 +149,7 @@ pub fn Confirm(
     #[props(into)] plan: ReviewedPlan,
     action: String,
     scope: Scope,
+    #[props(default)] players: Players,
     #[props(default)] sentences: Vec<String>,
     #[props(default = true)] connected: bool,
     #[props(default)] disabled: bool,
@@ -216,9 +236,10 @@ pub fn Confirm(
                 if !changed {
                     for line in lines { p { "{line}" } }
                 }
-                if let Some(count) = impact.affected_players.filter(|count| *count > 0) {
-                    Alert { tone: AlertTone::Warning, title: "Players are affected",
-                        body: if count == 1 { "This affects 1 player.".to_owned() } else { format!("This affects {count} players.") } }
+                if let Some(warning) = player_warning(impact.affected_players, players) {
+                    p { class: "ui-notice", "data-tone": "warning", role: "status",
+                        Icon { glyph: Glyph::Warning } "{warning}"
+                    }
                 }
                 for warning in &impact.warnings { p { role: "alert", "{warning}" } }
                 if impact.approvals.iter().any(|a| a == "ops.production") {
@@ -273,11 +294,30 @@ mod tests {
     }
 
     #[test]
+    fn a_named_player_needs_no_count_but_other_players_still_do() {
+        assert!(player_warning(None, Players::Server).is_none());
+        assert!(player_warning(Some(0), Players::Server).is_none());
+        assert!(player_warning(Some(1), Players::NamedPlayer).is_none());
+        assert_eq!(
+            player_warning(Some(2), Players::NamedPlayer).as_deref(),
+            Some("This affects 2 players.")
+        );
+        assert_eq!(
+            player_warning(Some(1), Players::Server).as_deref(),
+            Some("1 player is on this server.")
+        );
+        assert_eq!(
+            player_warning(Some(7), Players::Server).as_deref(),
+            Some("7 players are on this server.")
+        );
+    }
+
+    #[test]
     fn keeps_target_and_warning_visible_and_full_plan_in_details() {
         let mut dom = VirtualDom::new(|| {
             use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
             rsx! {
-                Confirm { plan: plan(), action: "Restart Harbor",
+                Confirm { plan: plan(), action: "Restart Harbor", players: Players::Server,
                     scope: Scope { network: "Island".into(), environment: "Live".into(), target: "Harbor".into() },
                     sentences: (1..=6).map(|i| format!("Consequence {i}.")).collect::<Vec<_>>(),
                     on_confirm: |_| {}, on_cancel: |_| {} }
@@ -289,6 +329,8 @@ mod tests {
         for word in ["What will happen", "Harbor", "3 players", "Consequence 5"] {
             assert!(visible.contains(word), "{word}");
         }
+        assert!(visible.contains("3 players are on this server."));
+        assert!(!visible.contains("Players are affected"));
         assert!(!visible.contains("copies") && !visible.contains("Consequence 6"));
         assert!(!visible.contains("Island") && !visible.contains("Live"));
         assert!(technical.contains("Island · Live") && technical.contains("copies"));

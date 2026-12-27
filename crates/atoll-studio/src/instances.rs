@@ -348,8 +348,15 @@ pub(crate) fn ReviewPanel(
     // Confirm checks the immutable network ID against the active session
     // and resolves its display name separately.
     scope.environment = crate::words::environment(&scope.environment).to_owned();
+    let players = if proposal.operation.starts_with("group.")
+        || proposal.operation.starts_with("instance.")
+    {
+        crate::confirm::Players::Server
+    } else {
+        crate::confirm::Players::Unspecified
+    };
     rsx! {
-        crate::confirm::Confirm { plan,action:proposal.title,scope,connected,destructive:proposal.destructive,
+        crate::confirm::Confirm { plan,action:proposal.title,scope,players,connected,destructive:proposal.destructive,
             sentences:lines, pending:pending.then(||"Applying".to_owned()),error,on_confirm,on_cancel:on_dismiss }
     }
 }
