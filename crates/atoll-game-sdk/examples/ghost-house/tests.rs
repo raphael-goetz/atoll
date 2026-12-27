@@ -966,6 +966,8 @@ fn a_lost_soul_knocks_at_its_own_position_once_per_gesture_and_cooldown() {
     let mut g = hunt(3);
     down(&mut g, 1, 0);
     let id = state(&g).seats[1].id;
+    assert!(g.mock().take().iter().any(|a| matches!(a,
+        Action::Message(Some(player), text) if *player == id && text.contains("knock"))));
     let floor = Vec3 {
         x: 0.0,
         y: -1.0,
@@ -1372,6 +1374,8 @@ fn three_touches_use_the_same_catch_without_a_killer() {
         assert!(presence(&g).is_none());
         if damage == 3 {
             assert!(calls.contains(&Action::Watch(1, true)));
+            assert!(!calls.iter().any(|a| matches!(a,
+                Action::Message(Some(1), text) if text.contains("knock"))));
             assert!(
                 calls
                     .iter()

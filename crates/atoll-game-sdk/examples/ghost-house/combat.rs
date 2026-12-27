@@ -194,12 +194,20 @@ fn eliminate(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool 
         gear.equip(ctx, s, round.phase);
         check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
     }
-    let message = if ghost {
-        "Your hunt is over. You can watch."
-    } else {
-        "Lost soul · Look straight down for one second to knock."
-    };
-    check(ctx, ctx.send(s.id, message));
+    // A final catch goes straight to the results. Only teach spectator
+    // controls when there is still a hunt to watch.
+    if round
+        .seats
+        .iter()
+        .any(|other| other.ghost == ghost && other.life == Life::Alive)
+    {
+        let message = if ghost {
+            "Your hunt is over. You can watch."
+        } else {
+            "Lost soul · Look straight down for one second to knock."
+        };
+        check(ctx, ctx.send(down.player, message));
+    }
     !ghost
 }
 
