@@ -563,6 +563,10 @@ impl GameMatch {
                 return false;
             }
         }
+        // An abort cancels the rest of the batch, never half of this pair.
+        if self.data().finish == Some(RoundOutcome::Aborted) {
+            self.settle();
+        }
         true
     }
 
@@ -912,7 +916,8 @@ impl GameMatch {
 
     /// End the round the guest finished during the last callback.
     fn settle(&mut self) {
-        if self.data().play.deferred.is_empty()
+        if (self.data().play.deferred.is_empty()
+            || self.data().finish == Some(RoundOutcome::Aborted))
             && let Some(outcome) = self.data_mut().finish.take()
         {
             self.end_round(outcome);
@@ -1533,6 +1538,67 @@ mod tests {
             .collect();
         assert_eq!(messages, ["hit", "down"]);
         assert!(!game.round_active());
+        Ok(())
+    }
+
+    #[test]
+    fn an_abort_waits_only_for_its_own_pair() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("cancel", "1").with_setting("mode", "abort-pair");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.first)?)?;
+        let player = Uuid::from_u128(1);
+        let batch = [
+            MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 20.,
+            },
+            MatchInput::Down {
+                player,
+                attacker: None,
+            },
+            MatchInput::BlockUsed {
+                player,
+                pos: [0; 3],
+            },
+        ];
+        for deferred in [false, true] {
+            let mut game = host.create_match(1, 1, "cancel")?;
+            game.player_joined(player, "One");
+            assert!(game.start_round());
+            game.take_log();
+            if deferred {
+                game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+                assert_eq!(game.inputs(batch.clone()), batch);
+                game.end_round(RoundOutcome::Finished);
+                game.tick();
+                assert!(game.round_active());
+                game.tick();
+            } else {
+                assert_eq!(game.inputs(batch.clone()), batch[..2]);
+            }
+            assert!(!game.round_active());
+            assert!(game.data().play.deferred.is_empty());
+            let log = game.take_log();
+            assert_eq!(log[..3], ["hit", "down", "round 1 ended aborted"]);
+            assert!(!log.iter().any(|line| line == "later input"));
+            let rounds = game.take_unsettled();
+            assert_eq!(rounds.len(), 1);
+            assert_eq!(rounds[0].outcome, RoundOutcome::Aborted);
+        }
+
+        // Outside a pair there is nothing to wait for, even with a backlog.
+        let mut game = host.create_match(1, 1, "cancel")?;
+        game.player_joined(player, "One");
+        assert!(game.start_round());
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        assert_eq!(game.inputs(batch.clone()), batch);
+        game.tick();
+        assert!(game.try_signal("abort", ""));
+        assert!(!game.round_active());
+        assert!(game.data().play.deferred.is_empty());
+        assert_eq!(game.take_unsettled()[0].outcome, RoundOutcome::Aborted);
         Ok(())
     }
 

@@ -387,7 +387,10 @@ impl host::Host for MatchState {
         if !self.data.round_active {
             return Err(HostError::InvalidArgument);
         }
-        self.data.finish = Some(outcome.into());
+        // A later callback (including Down after Hit) cannot undo an abort.
+        if self.data.finish != Some(RoundOutcome::Aborted) {
+            self.data.finish = Some(outcome.into());
+        }
         Ok(())
     }
 

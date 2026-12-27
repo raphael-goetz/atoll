@@ -3,7 +3,8 @@
 // loops forever on its first tick, `bomb` allocates until memory runs out,
 // `leak` ends its round with a timer that still runs, `sleep` waits for a
 // minute, `flood` overfills a callback with slot locks, `unanswered` leaves
-// intercepted deaths to the host and `trap` panics.
+// intercepted deaths to the host, `abort-pair` aborts on a hit and tries to
+// finish on down, and `trap` panics.
 
 use std::{
     cell::{Cell, RefCell},
@@ -187,6 +188,7 @@ impl RawGame for Fixture {
                     ),
                     ("block", _) => blocks::set_block(BlockPos { x: 3, y: -61, z: 3 }, 1),
                     ("finish", _) => host::finish_round(RoundOutcome::Finished),
+                    ("abort", _) => host::finish_round(RoundOutcome::Aborted),
                     ("show", _) => figures::show(&signal.payload),
                     ("remove", _) => figures::remove(&signal.payload),
                     ("secret", _) => atoll_game_sdk::secret(&signal.payload).map(drop),
@@ -207,4 +209,25 @@ impl RawGame for Fixture {
     }
 }
 
-atoll_game_sdk::export_raw_game!(Fixture);
+impl atoll_game_sdk::RawEvents for Fixture {
+    fn on_input(input: atoll_game_sdk::InputEvent) {
+        use atoll_game_sdk::InputEvent;
+
+        if mode() != "abort-pair" {
+            return;
+        }
+        match input {
+            InputEvent::Hit(_) => {
+                host::log("hit");
+                let _ = host::finish_round(RoundOutcome::Aborted);
+            }
+            InputEvent::Down(_) => {
+                host::log("down");
+                let _ = host::finish_round(RoundOutcome::Finished);
+            }
+            _ => host::log("later input"),
+        }
+    }
+}
+
+atoll_game_sdk::export_raw_game!(Fixture, events);
