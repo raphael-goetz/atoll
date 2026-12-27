@@ -1072,6 +1072,9 @@ fn Editor(doc: Document, history: bool) -> Element {
             History { id:id.clone(), head:saved.head.unwrap_or_default(), enabled:can_restore, on_restore:move |revision| save.call(Some(revision)) }
         } else {
             div { class:"ce-editor",
+                if family == "atoll.sound" && !new {
+                    super::explorer::SoundSources { id:id.clone() }
+                }
                 if family == "atoll.kit" && !new {
                     {kit_contents(cms,&form,&saved.draft)}
                 }

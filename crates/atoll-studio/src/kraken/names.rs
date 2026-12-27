@@ -25,7 +25,7 @@ const KINDS: &[(&str, &str, &str)] = &[
     ("atoll.tab_list", "player list", "Player lists"),
     ("atoll.motd", "server greeting", "Server greetings"),
     ("atoll.server_list", "server listing", "Server listings"),
-    ("atoll.sound_emitter", "sound source", "Sound sources"),
+    ("atoll.sound_emitter", "sound placement", "Sound placements"),
     (
         "atoll.network_settings",
         "network setting",

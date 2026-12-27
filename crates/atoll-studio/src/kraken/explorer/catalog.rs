@@ -79,6 +79,14 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    fn shelf(&self, data: &Catalog) -> &str {
+        if self.pin.schema == "atoll.sound_emitter" && data.versions.contains_key("atoll.sound") {
+            "atoll.sound"
+        } else {
+            &self.pin.schema
+        }
+    }
+
     pub(super) fn label(&self, faces: &Faces) -> String {
         faces
             .get(&self.selection())
@@ -148,6 +156,9 @@ impl Entry {
                     .used_by
                     .get(&self.selection())
                     .is_some_and(|place| place.to_lowercase().contains(term))
+                || data.placements.get(&self.pin.id).is_some_and(|places| {
+                    places.iter().any(|name| name.to_lowercase().contains(term))
+                })
                 || self.pin.dependencies.iter().any(|edge| {
                     edge.id.to_lowercase().contains(term)
                         || data.keys.get(&edge.id).is_some_and(|key| {
@@ -202,6 +213,7 @@ pub(super) struct Catalog {
     pub(super) used_by: BTreeMap<String, String>,
     /// Still addressable in the editor, technical record and copy picker.
     pub(super) nested: BTreeSet<String>,
+    pub(super) placements: BTreeMap<String, Vec<String>>,
 }
 
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -243,15 +255,19 @@ impl Kind {
     }
 }
 
-impl Catalog {
-    pub(super) async fn load(cms: Cms) -> Result<Rc<Self>, ApiError> {
-        let mut catalog = Self {
-            versions: versions(cms).await?,
-            ..Self::default()
-        };
+/// Read the pins of this destination. A network-wide entry search would
+/// show placements from other destinations and miss unpublished sources.
+struct Inventory {
+    generation: u64,
+    live: BTreeMap<String, Pin>,
+    proposals: Vec<Proposal>,
+}
+
+impl Inventory {
+    async fn load(cms: Cms) -> Result<Self, ApiError> {
         let target = json!({"environment":cms.env});
         let env = cms.read("environment.get", target.clone()).await?;
-        catalog.generation = decode(env["generation"].clone())?;
+        let generation = decode(env["generation"].clone())?;
         let live: BTreeMap<String, Pin> = if let Some(release) = env["active"].as_str() {
             let snapshot = cms
                 .read("release.get", json!({"release_id":release}))
@@ -260,9 +276,84 @@ impl Catalog {
         } else {
             BTreeMap::new()
         };
+        let proposals = cms
+            .pages("draft.list", target)
+            .await?
+            .into_iter()
+            .map(decode)
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            generation,
+            live,
+            proposals,
+        })
+    }
+}
+
+fn placed_sound(pin: &Pin) -> Option<&str> {
+    if pin.schema != "atoll.sound_emitter" || pin.tombstone {
+        return None;
+    }
+    pin.dependencies
+        .iter()
+        .find(|edge| edge.schema == "atoll.sound")
+        .map(|edge| edge.id.as_str())
+}
+
+pub(super) async fn sound_sources(cms: Cms, id: &str) -> Result<Vec<(String, View)>, ApiError> {
+    let inventory = Inventory::load(cms).await?;
+    let mut links = Vec::new();
+    let mut add = |pin: &Pin, draft: &str, delegated: bool| {
+        if placed_sound(pin) == Some(id) {
+            let mut name = words(&pin.key);
+            if !draft.is_empty() {
+                name.push_str(" · Changed, not published");
+            }
+            let view = if delegated {
+                View::Review {
+                    draft: draft.into(),
+                }
+            } else {
+                View::Entry {
+                    schema: pin.schema.clone(),
+                    version: pin.schema_version,
+                    id: pin.id.clone(),
+                    draft: draft.into(),
+                }
+            };
+            links.push((name, view));
+        }
+    };
+    for pin in inventory.live.values() {
+        add(pin, "", false);
+    }
+    for draft in inventory
+        .proposals
+        .iter()
+        .filter(|d| d.status.is_string() && d.status != "discarded")
+    {
+        for pin in &draft.changes {
+            add(pin, &draft.draft_id, draft.agent.is_some());
+        }
+    }
+    links.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(links)
+}
+
+impl Catalog {
+    pub(super) async fn load(cms: Cms) -> Result<Rc<Self>, ApiError> {
+        let Inventory {
+            generation,
+            live,
+            proposals,
+        } = Inventory::load(cms).await?;
+        let mut catalog = Self {
+            generation,
+            versions: versions(cms).await?,
+            ..Self::default()
+        };
         let mut authors = BTreeMap::new();
-        for row in cms.pages("draft.list", target).await? {
-            let proposal: Proposal = decode(row)?;
+        for proposal in proposals {
             let status = match proposal.status.as_str() {
                 Some("editing") => "Changed, not published",
                 Some("in_review") => "In review",
@@ -389,7 +480,21 @@ impl Catalog {
         // reference, regardless of iteration order in the manifest.
         let mut parents = BTreeMap::new();
         let mut other_uses = BTreeSet::new();
+        let sounds = self
+            .entries
+            .iter()
+            .filter(|row| row.pin.schema == "atoll.sound" && !row.pin.tombstone)
+            .map(|row| row.pin.id.as_str())
+            .collect::<BTreeSet<_>>();
         for owner in self.entries.iter().filter(|e| !e.pin.tombstone) {
+            if let Some(sound) = placed_sound(&owner.pin).filter(|id| sounds.contains(id)) {
+                self.nested.insert(owner.selection());
+                self.placements
+                    .entry(sound.to_owned())
+                    .or_default()
+                    .push(words(&owner.pin.key));
+                continue;
+            }
             for edge in &owner.pin.dependencies {
                 let key = (owner.draft.as_str(), edge.id.as_str());
                 if owner.pin.schema == "atoll.kit" {
@@ -441,7 +546,7 @@ impl Catalog {
             .filter(|row| !self.nested.contains(&row.selection()))
         {
             counts
-                .entry(&row.pin.schema)
+                .entry(row.shelf(self))
                 .or_default()
                 .insert(&row.pin.id);
         }
@@ -520,7 +625,7 @@ impl Catalog {
         let mut rows = Vec::new();
         // draft.list returns newest proposals first. Filtering comes before
         // grouping, so Published can still open the deployed version.
-        for row in self.entries.iter().filter(|r| r.pin.schema == schema) {
+        for row in self.entries.iter().filter(|r| r.shelf(self) == schema) {
             let label = row.label(faces);
             if !self.nested.contains(&row.selection())
                 && row.matches(filters, &label, &term, self)

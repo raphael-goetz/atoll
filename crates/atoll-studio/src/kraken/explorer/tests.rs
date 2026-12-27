@@ -282,3 +282,54 @@ fn only_unmodified_scaffold_stacks_disappear_into_their_kit() {
     assert_eq!(found[0].1, "Ghost kit");
     assert!(matches!(found[0].0.edit(), View::Entry{ref id,..} if id=="kit"));
 }
+
+#[test]
+fn placements_lead_to_their_sound_and_builtin_events_share_the_sound_list() {
+    let mut data = Catalog::default();
+    for family in ["atoll.sound", "atoll.sound_emitter"] {
+        data.versions.insert(family.into(), BTreeSet::from([1]));
+    }
+    let mut sound = entry("creak", "manor:sound/creak", "");
+    sound.pin.schema = "atoll.sound".into();
+    let mut source = entry("hut", "lobby:old_hut", "");
+    source.pin.schema = "atoll.sound_emitter".into();
+    source.pin.dependencies.push(Edge {
+        id: "creak".into(),
+        schema: "atoll.sound".into(),
+    });
+    let mut builtin = entry("wind", "lobby:wind", "");
+    builtin.pin.schema = "atoll.sound_emitter".into();
+    data.entries = vec![source, sound, builtin];
+    data.locate(&[]);
+    let kinds = data.kinds();
+    assert_eq!(counts(&kinds)[2], 2);
+    assert_eq!(
+        kinds
+            .iter()
+            .find(|k| k.schema == "atoll.sound_emitter")
+            .unwrap()
+            .count,
+        0
+    );
+    let faces = Faces::new();
+    let sounds = data.visible("atoll.sound", &Filters::default(), &faces);
+    assert_eq!(
+        sounds
+            .iter()
+            .map(|(_, label)| label.as_str())
+            .collect::<Vec<_>>(),
+        ["Creak", "Wind"]
+    );
+    assert_eq!(sounds[0].0.detail(&data), "Published");
+    assert_eq!(sounds[1].0.pin.schema, "atoll.sound_emitter");
+    let found = data.visible(
+        "atoll.sound",
+        &Filters {
+            search: "old hut".into(),
+            ..Filters::default()
+        },
+        &faces,
+    );
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].0.pin.id, "creak");
+}

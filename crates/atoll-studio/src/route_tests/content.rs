@@ -475,3 +475,46 @@ async fn searching_for_a_generated_stack_opens_the_kit_and_its_item_links() {
     .await;
     server.abort();
 }
+
+#[tokio::test]
+async fn a_sound_links_to_its_unpublished_placement_in_the_same_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    change(&staff, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Pier"}),
+    )
+    .await;
+    let sound = change(&staff,"kraken.draft.add",json!({"draft_id":draft["draft_id"],"expected":0,
+        "key":"harbor:sound/waves","schema":"atoll.sound","version":1,
+        "payload":{"subtitle":"Waves","variants":[{"volume":0.5,"source":{"kind":"file",
+            "stream":true,"attenuation_distance":32,"asset":{"path":"harbor:sounds/waves.ogg","hash":"a".repeat(64)}}}]}
+    })).await;
+    let placed = change(&staff,"kraken.draft.add",json!({"draft_id":draft["draft_id"],"expected":1,
+        "key":"harbor:old_pier","schema":"atoll.sound_emitter","version":2,
+        "payload":{"sound":sound["entry_id"],"place":{"kind":"map","map":"harbor"},"channel":"ambient","chance":0.5,
+            "area":{"kind":"point","position":[8.5,64,8.5],"radius":24}}
+    })).await;
+    let sound = sound["entry_id"].as_str().unwrap();
+    let placed = placed["entry_id"].as_str().unwrap();
+    let draft = draft["draft_id"].as_str().unwrap();
+    let path =
+        format!("/operations/kraken?network={network}&screen=entry&entry={sound}&draft={draft}");
+    open(
+        &client,
+        &path,
+        &[
+            "Where it plays",
+            "Old pier",
+            &format!("entry={placed}"),
+            &format!("draft={draft}"),
+        ],
+    )
+    .await;
+    server.abort();
+}

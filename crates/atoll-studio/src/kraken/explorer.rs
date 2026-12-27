@@ -30,6 +30,30 @@ use catalog::{Catalog, Entry, Face, Faces, Kind};
 pub(super) use create::Start;
 pub(super) use options::Types;
 
+#[component]
+pub(super) fn SoundSources(id: String) -> Element {
+    let cms = use_context::<Cms>();
+    let mut sources = use_resource(move || {
+        let id = id.clone();
+        async move { catalog::sound_sources(cms, &id).await }
+    });
+    match sources.read().as_ref() {
+        Some(Ok(rows)) if !rows.is_empty() => rsx! {
+            section { class:"ce-section k-stack",
+                h3 { "Where it plays" }
+                for (name,view) in rows {
+                    Link { class:"k-type-line", to:view.route(Some(cms.network),cms.env), "{name}" }
+                }
+            }
+        },
+        Some(Err(error)) => rsx! {
+            p { role:"alert", "{error.message}" }
+            Button { label:"Try loading locations again", on_press:move |_|sources.restart() }
+        },
+        _ => rsx! {},
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Filters {
     search: String,
@@ -298,7 +322,13 @@ fn Library(
                 f.clear();
             }
             f.group = group(&kind.schema).unwrap_or_default();
-            f.schema.clone_from(&kind.schema);
+            f.schema = if kind.schema == "atoll.sound_emitter"
+                && data.versions.contains_key("atoll.sound")
+            {
+                "atoll.sound".into()
+            } else {
+                kind.schema.clone()
+            };
         } else if totals[f.group] == 0
             || !f.schema.is_empty() && !kinds.iter().any(|k| k.schema == f.schema && k.count > 0)
         {
@@ -478,7 +508,7 @@ fn needs_body(row: &Entry) -> bool {
     !row.pin.tombstone
         && (uses_cards(schema)
             || !names::built_in(schema)
-            || row.pin.schema_version > 1
+            || (row.pin.schema_version > 1 && schema != "atoll.sound_emitter")
             || matches!(
                 schema.as_str(),
                 "atoll.npc" | "atoll.menu" | "atoll.sidebar"
