@@ -3449,8 +3449,13 @@ impl Player {
     }
 
     pub fn reset_block_change(&self, location: BlockPos) {
-        let state_id = self.world().get_block_state_id(&location);
-        self.send_block_change(location, state_id.as_u16());
+        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+        let world = self.world();
+        let state_id = world.get_block_state_id(&location);
+        let _sender = self.lock_chunk_sender();
+        if self.owns_destination(&world, epoch) {
+            self.send_block_change(location, state_id.as_u16());
+        }
     }
 
     pub fn send_hurt_animation(&self, yaw: f32) {
@@ -3705,17 +3710,19 @@ impl Player {
         if resync.is_empty() {
             return;
         }
+        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let world = self.world();
         for pos in resync {
             if let Some(block_entity) = world.get_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
                 let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                client.try_send_packet(&CBlockEntityData::new(
-                    pos,
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ));
+                let id = VarInt(block_entity.get_id() as i32);
+                let _sender = self.lock_chunk_sender();
+                if !self.owns_destination(&world, epoch) {
+                    return;
+                }
+                client.try_send_packet(&CBlockEntityData::new(pos, id, bytes.as_ref().into()));
             }
         }
     }
@@ -4459,12 +4466,18 @@ impl Player {
 
     /// Resends the block at `position`, unless an event moved the player out of `world`.
     pub(crate) fn sync_block_state(&self, world: &Arc<World>, position: BlockPos) {
+        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         if !Arc::ptr_eq(&self.world(), world) {
             return;
         }
         let state_id = world.get_block_state_id(&position);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
+                let has_entity = world.get_block_entity(&position).is_some();
+                let _sender = self.lock_chunk_sender();
+                if !self.owns_destination(world, epoch) {
+                    return;
+                }
                 client.try_send_packet(&CBlockUpdate::new(
                     position,
                     VarInt(i32::from(state_id.as_u16())),
@@ -4473,7 +4486,7 @@ impl Player {
                 // recreates it empty (sign text, banner patterns, skull profile... vanish).
                 // Re-send its data after the block-change ACK so the client applies it to the
                 // restored block.
-                if world.get_block_entity(&position).is_some() {
+                if has_entity {
                     client
                         .pending_block_entity_resync
                         .lock()
