@@ -564,18 +564,54 @@ pub(super) fn server_manifest(
     let pin = |bytes: &[u8]| -> Result<BlobId, ApiError> {
         Ok(store.blobs().put(bytes).map_err(atoll_store::Error::from)?)
     };
+    Ok(manifest(
+        now,
+        distro,
+        pin(CONFIG.as_bytes())?,
+        pin(guest)?,
+        content_release,
+        secrets,
+    ))
+}
+
+/// Identical immutable inputs for placement, without storing plan artifacts.
+pub(super) fn planned_manifest(
+    now: &Definition,
+    distro: &str,
+    guest: &[u8],
+    content_release: Option<ReleaseId>,
+    secrets: &[String],
+) -> Manifest {
+    manifest(
+        now,
+        distro,
+        BlobId::digest(CONFIG.as_bytes()),
+        BlobId::digest(guest),
+        content_release,
+        secrets,
+    )
+}
+
+fn manifest(
+    now: &Definition,
+    distro: &str,
+    configuration: BlobId,
+    guest: BlobId,
+    content_release: Option<ReleaseId>,
+    secrets: &[String],
+) -> Manifest {
     let resources = |cpu_millis, memory_mib| Resources {
         cpu_millis,
         memory_mib,
     };
-    Ok(Manifest {
+    Manifest {
         runtime_digest: now.candidate.runtime,
         protocol: atoll_control::JAVA_PROTOCOL,
         distro: distro.into(),
-        configuration: pin(CONFIG.as_bytes())?,
+        configuration,
         content_release,
         game: Some(now.candidate.component),
-        game_manifest: Some(pin(guest)?),
+        game_manifest: Some(guest),
         secrets: secrets.to_vec(),
         pack: None,
         map: None,
@@ -594,7 +630,7 @@ pub(super) fn server_manifest(
             matches: 1,
             ..Capacity::default()
         },
-    })
+    }
 }
 
 // Map selection checks the roster before the server sees the manifest.

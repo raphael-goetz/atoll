@@ -147,6 +147,98 @@ async fn publish(f: &Fixture, target: u32) -> Value {
 }
 
 #[tokio::test]
+async fn a_sleeping_arena_reports_placement_and_wakes_only_when_it_fits() {
+    use atoll_control::scaling::{DemandStage, DemandTicket, replace_demand};
+    use atoll_routing::seats::ReservationId;
+    use atoll_types::Timestamp;
+
+    let f = Fixture::new().await;
+    f.change(
+        "environment.create",
+        json!({"network_id": f.network(), "name":"dev"}),
+    )
+    .await;
+    f.lobby("dev").await;
+    publish(&f, 4).await;
+    let cold = json!({"key":"hill", "replicas":0});
+    let preview = f.call(LAUNCH, Mode::DryRun, &cold).await.unwrap();
+    let placement = &preview["changes"]["placement"];
+    assert_eq!(placement["sleeping"], true);
+    assert_eq!(placement["startup_target"], 1);
+    assert_eq!(placement["blocked"], json!(["No registered nodes"]));
+    assert!(
+        preview["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("no node"))
+    );
+    let opened = f.change(LAUNCH, cold).await;
+    assert_eq!(opened["blocked"], placement["blocked"]);
+    let group = json!({"network_id":f.network(),"group_id":opened["group_id"]});
+    let before = f.read("group.get", group.clone()).await;
+    let warm = json!({"key":"hill", "replicas":1});
+    let plan: Plan =
+        serde_json::from_value(f.call(LAUNCH, Mode::Plan, &warm).await.unwrap()).unwrap();
+    assert_eq!(
+        plan.impact.changes["placement"]["blocked"],
+        opened["blocked"]
+    );
+    let refused = f.refused(LAUNCH, warm.clone()).await;
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.contains("No registered nodes"));
+    assert_eq!(f.read("group.get", group.clone()).await, before);
+    f.change(
+        "node.register",
+        json!({
+            "network_id":f.network(), "name":"local", "credential_id":TokenId::generate(),
+            "capacity":{"cpu_millis":4000,"memory_mib":4096},
+            "ports":[{"first":27000,"last":27000}]
+        }),
+    )
+    .await;
+    f.stale_launch(warm.clone(), plan).await;
+    let two = f.refused(LAUNCH, json!({"key":"hill","replicas":2})).await;
+    assert!(two.message.contains("ports"));
+    // Omit replicas on relaunch. Demand in the original ready buffer must
+    // still require a real placement even though its warm target is zero.
+    let ticket = DemandTicket {
+        unit: "players".into(),
+        units: 2,
+        stage: DemandStage::Queued,
+        expires_at: Timestamp::now()
+            .checked_add(std::time::Duration::from_secs(3600))
+            .unwrap(),
+    };
+    let network = serde_json::from_value(f.network()).unwrap();
+    let id = serde_json::from_value(opened["group_id"].clone()).unwrap();
+    let tickets = [(ReservationId::generate(), ticket)].into();
+    f.store
+        .write(|tx| Ok(replace_demand(tx, network, id, &tickets)?))
+        .unwrap();
+    let keep = json!({"key":"hill"});
+    let awake = f.call(LAUNCH, Mode::DryRun, &keep).await.unwrap();
+    assert_eq!(awake["changes"]["placement"]["demand"], 1);
+    assert_eq!(awake["changes"]["placement"]["sleeping"], false);
+    let live = f.change(LAUNCH, keep).await;
+    assert_eq!(live["revision"], 2);
+    assert!(live.get("blocked").is_none());
+    let instances = f.read("instance.list", group).await;
+    assert_eq!(instances.as_array().unwrap().len(), 1);
+    assert_eq!(instances[0]["revision"], 2);
+    assert_eq!(instances[0]["phase"], "assigned");
+    // The only port is reserved now. Replacing the build needs another.
+    let next = f.call(LAUNCH, Mode::DryRun, &warm).await.unwrap();
+    assert_eq!(next["changes"]["placement"]["startup_target"], 2);
+    assert!(
+        next["changes"]["placement"]["blocked"][0]
+            .as_str()
+            .unwrap()
+            .contains("ports")
+    );
+}
+
+#[tokio::test]
 async fn rollback_never_restarts_a_withdrawn_arena() {
     for fallback in [false, true] {
         let f = Fixture::new().await;

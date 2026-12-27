@@ -385,6 +385,13 @@ pub struct CreateTemplate {
     pub name: String,
 }
 
+impl CreateTemplate {
+    /// Stable identity used to plan a group before its first publication.
+    pub fn id_for(network: NetworkId, name: &str) -> TemplateId {
+        TemplateId::from_ulid(child_id(network.into_ulid().into(), "template", name).into())
+    }
+}
+
 impl Change for CreateTemplate {
     type Output = Template;
 
@@ -398,9 +405,7 @@ impl Change for CreateTemplate {
         scope.network(self.network_id)?;
         name(&self.name)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        let id = TemplateId::from_ulid(
-            child_id(self.network_id.into_ulid().into(), "template", &self.name).into(),
-        );
+        let id = Self::id_for(self.network_id, &self.name);
         let template = Template {
             id,
             name: self.name.clone(),
@@ -521,6 +526,115 @@ impl CreateGroup {
     pub fn id_for(network: NetworkId, name: &str) -> GroupId {
         GroupId::from_ulid(child_id(network.into_ulid().into(), "group", name).into())
     }
+
+    fn proposed(&self, manifest: &Manifest) -> Group {
+        Group {
+            id: Self::id_for(self.network_id, &self.name),
+            name: self.name.clone(),
+            environment: self.environment.clone(),
+            kind: self.kind,
+            template_id: self.template_id,
+            revision: self.revision,
+            capacity: self
+                .capacity
+                .clone()
+                .unwrap_or_else(|| manifest.capacity.clone()),
+            policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
+            dev_idle_seconds: self.dev_idle_seconds,
+            counter: None,
+            placement: self.placement.clone(),
+            canary: None,
+            content: None,
+            rollout: None,
+            manual: None,
+        }
+    }
+
+    /// Simulate a launch against the current inventory, including the first
+    /// cold start or the extra replica needed while the old build serves.
+    /// The proposed revision exists only in this private planning snapshot.
+    pub fn arena_placement(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+        now: Timestamp,
+        manifest: Manifest,
+    ) -> Result<ArenaPlacement, ApiError> {
+        scope.network(self.network_id)?;
+        name(&self.name)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        let proposed = self.proposed(&manifest);
+        let id = proposed.id;
+        let policy = proposed.policy;
+        let group = s.desired.groups.entry(id).or_insert(proposed);
+        if self.kind != GroupKind::Arena
+            || group.kind != GroupKind::Arena
+            || group.environment != self.environment
+            || group.template_id != self.template_id
+        {
+            return Err(conflict("Check the arena group and its environment"));
+        }
+        group.revision = self.revision;
+        group.policy = policy;
+        let template = s
+            .desired
+            .templates
+            .entry(self.template_id)
+            .or_insert_with(|| Template {
+                id: self.template_id,
+                name: self.name.clone(),
+                revisions: Default::default(),
+            });
+        if self.revision != template.revisions.len() as u64 + 1 {
+            return Err(conflict("Check the next arena template revision"));
+        }
+        template.revisions.insert(self.revision, manifest);
+        let target = crate::scaling::current_target(tx, &s, s.desired.group(id)?, now)?;
+        let active = s
+            .desired
+            .assignments
+            .values()
+            .filter(|a| a.group_id == id && !a.phase(&s.observed).terminal());
+        let constraints = crate::planner::Constraints {
+            target: target.max(active.clone().count() as u32 + 1),
+            ready: active
+                .filter(|a| a.intent == Intent::Run && a.phase(&s.observed) == Phase::Ready)
+                .map(|a| a.id)
+                .collect(),
+            ..Default::default()
+        };
+        let startup = simulate(
+            &s.desired,
+            &s.observed,
+            id,
+            now,
+            None,
+            Some(&constraints),
+            |node_id| {
+                crate::NodeHealth {
+                    network_id: self.network_id,
+                    node_id,
+                }
+                .latest_sample(tx)
+            },
+        )?;
+        Ok(ArenaPlacement { target, startup })
+    }
+}
+
+/// Effective demand and the placement needed to open one arena revision.
+pub struct ArenaPlacement {
+    /// Steady demand, including the group's ready buffer and waiting players.
+    pub target: u32,
+    /// Simulation including overlapping or first on-demand starts.
+    pub startup: Reconciliation,
+}
+
+impl ArenaPlacement {
+    /// A zero-demand group with no serving replicas can remain asleep.
+    pub fn sleeping(&self) -> bool {
+        self.target == 0 && self.startup.before.replicas == 0
+    }
 }
 
 impl Change for CreateGroup {
@@ -550,28 +664,9 @@ impl Change for CreateGroup {
         scope.network(self.network_id)?;
         name(&self.name)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        let id = Self::id_for(self.network_id, &self.name);
         let manifest = s.desired.manifest(self.template_id, self.revision)?;
-        let mut group = Group {
-            id,
-            name: self.name.clone(),
-            environment: self.environment.clone(),
-            kind: self.kind,
-            template_id: self.template_id,
-            revision: self.revision,
-            capacity: self
-                .capacity
-                .clone()
-                .unwrap_or_else(|| manifest.capacity.clone()),
-            policy: self.policy.unwrap_or_else(|| Policy::for_kind(self.kind)),
-            dev_idle_seconds: self.dev_idle_seconds,
-            counter: None,
-            placement: self.placement.clone(),
-            canary: None,
-            content: None,
-            rollout: None,
-            manual: None,
-        };
+        let mut group = self.proposed(manifest);
+        let id = group.id;
         s.desired.check_dev_environment(&group)?;
         group.configure_idle()?;
         if let Some(follow) = &self.follow {
