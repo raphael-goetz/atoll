@@ -31,12 +31,18 @@ async fn ghost_lobby_opens_the_gate_and_brings_a_solo_player_back_to_the_road() 
     run_manor(Visit::Forecourt).await
 }
 
+#[tokio::test]
+async fn ghost_lobby_two_visitors_choose_a_side_or_wait_for_the_draw() -> Result<()> {
+    run_manor(Visit::ForecourtPair).await
+}
+
 #[derive(PartialEq)]
 enum Visit {
     Solo,
     PublishedSolo,
     Pair,
     Forecourt,
+    ForecourtPair,
 }
 
 async fn run_manor(visit: Visit) -> Result<()> {
@@ -51,10 +57,10 @@ async fn run_manor(visit: Visit) -> Result<()> {
     )?;
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
-    let range = free_ports(if visit == Visit::Forecourt {
-        24_560..24_580
-    } else {
-        24_480..24_500
+    let range = free_ports(match visit {
+        Visit::Forecourt => 24_560..24_570,
+        Visit::ForecourtPair => 24_570..24_580,
+        _ => 24_480..24_500,
     })?;
     let (mut command, fixture) = up(dir.path(), true, true)?;
     if fixture.is_none() && !cfg!(feature = "embed-studio") {
@@ -77,7 +83,7 @@ async fn run_manor(visit: Visit) -> Result<()> {
             }});
         }
         Visit::PublishedSolo => {}
-        Visit::Pair => {
+        Visit::Pair | Visit::ForecourtPair => {
             input["values"] = json!({"players":2,"numbers":{
                 "house":0, "hide_seconds":20, "end_seconds":4, "turns":1
             }});
@@ -104,8 +110,8 @@ async fn run_manor(visit: Visit) -> Result<()> {
         play.contains("haunted won") && play.contains("ghost won"),
         "{report}"
     );
-    if visit == Visit::Forecourt {
-        visit_forecourt(&ready, &staff).await?;
+    if matches!(visit, Visit::Forecourt | Visit::ForecourtPair) {
+        open_forecourt(&ready, &staff, visit).await?;
         return network.shutdown().await;
     }
     if matches!(visit, Visit::Pair) {
@@ -212,27 +218,26 @@ async fn publish_manor(staff: &Client, ready: &Ready) -> Result<(String, Vec<Val
     ))
 }
 
-fn released_key(event: &BotEvent) -> bool {
+fn released_item(event: &BotEvent, hotbar: u8) -> bool {
     let custom = |stack: &SlotStack| {
         stack.material == "minecraft:paper"
             && stack.component("minecraft:custom_data").is_some()
             && stack.component("minecraft:item_model").is_some()
     };
     match event {
-        BotEvent::Item(
-            ItemPacket::Slot {
-                window: 0,
-                slot: 44,
-                stack: Some(stack),
-            }
-            | ItemPacket::Inventory {
-                slot: 8,
-                stack: Some(stack),
-            },
-        ) => custom(stack),
-        BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
-            slots.get(44).and_then(Option::as_ref).is_some_and(custom)
-        }
+        BotEvent::Item(ItemPacket::Slot {
+            window: 0,
+            slot,
+            stack: Some(stack),
+        }) => *slot == 36 + i16::from(hotbar) && custom(stack),
+        BotEvent::Item(ItemPacket::Inventory {
+            slot,
+            stack: Some(stack),
+        }) => *slot == i32::from(hotbar) && custom(stack),
+        BotEvent::Item(ItemPacket::Content { window: 0, slots }) => slots
+            .get(36 + usize::from(hotbar))
+            .and_then(Option::as_ref)
+            .is_some_and(custom),
         _ => false,
     }
 }
@@ -256,7 +261,7 @@ async fn play_alone(ready: &Ready, staff: &Client, layers: &[Value]) -> Result<(
     let mut key = layers.is_empty();
     solo.wait_for(
         |event| {
-            key |= released_key(event);
+            key |= released_item(event, 8);
             match event {
                 BotEvent::PackPush { pack, .. } => {
                     for (i, layer) in layers.iter().enumerate() {
@@ -348,19 +353,15 @@ async fn finish_visit(solo: &mut Bot, ready: &Ready, staff: &Client) -> Result<(
     Ok(())
 }
 
-// Keep this player on one public connection. Only the caretaker sends them
-// to the waiting room. The proxy must return them to the replacement lobby.
-async fn visit_forecourt(ready: &Ready, staff: &Client) -> Result<()> {
+async fn open_forecourt(ready: &Ready, staff: &Client, visit: Visit) -> Result<()> {
     let (release, _) = publish_manor(staff, ready).await?;
     ready.serving_release(staff, &release).await?;
-    let launched = placed(
-        staff,
-        "game.launch",
-        json!({
-            "key":"manor","room":{"countdown_seconds":10}
-        }),
-    )
-    .await?;
+    let room = if visit == Visit::ForecourtPair {
+        json!({"minimum":2, "capacity":2})
+    } else {
+        json!({"countdown_seconds":10})
+    };
+    let launched = placed(staff, "game.launch", json!({"key":"manor","room":room})).await?;
     let game: GroupId = serde_json::from_value(launched["group_id"].clone())?;
     let arena = Ready {
         group_id: game,
@@ -393,6 +394,13 @@ async fn visit_forecourt(ready: &Ready, staff: &Client) -> Result<()> {
     let published = release_submission(staff, draft, &submitted).await?;
     let current = ready.serving_release(staff, &published).await?;
     ensure!(current["runtime"]["map"].is_string(), "{current}");
+    if visit == Visit::ForecourtPair {
+        return visit_together(ready).await;
+    }
+    visit_forecourt(ready, staff, game).await
+}
+
+async fn visitor(ready: &Ready, name: &str) -> Result<(Bot, i32)> {
     let mut bot = Bot::connect(
         ready.public,
         BotOptions {
@@ -400,13 +408,20 @@ async fn visit_forecourt(ready: &Ready, staff: &Client) -> Result<()> {
             observe_effects: true,
             observe_sounds: true,
             pack_responses: vec![vec![Status::Accepted, Status::Downloaded, Status::Loaded]; 12],
-            ..BotOptions::named("Walker")
+            ..BotOptions::named(name)
         },
     )
     .await?;
     let caretaker = arrive(&mut bot).await?;
     on_road(&bot)?;
     bot.move_to(0.5, 64., 45.5).await?;
+    Ok((bot, caretaker))
+}
+
+// Keep this player on one public connection. Only the caretaker sends them
+// to the waiting room. The proxy must return them to the replacement lobby.
+async fn visit_forecourt(ready: &Ready, staff: &Client, game: GroupId) -> Result<()> {
+    let (mut bot, caretaker) = visitor(ready, "Walker").await?;
     bot.move_to(-7.5, 64., 45.5).await?;
     let epitaph = "HE HID SO WELL THAT NOBODY FOUND HIM.\nNeither did the door.";
     bot.wait_for(
@@ -455,7 +470,7 @@ async fn visit_forecourt(ready: &Ready, staff: &Client) -> Result<()> {
             if queue["tickets"].as_array().is_some_and(|tickets| {
                 tickets
                     .iter()
-                    .any(|ticket| ticket["room"] == launched["group_id"] && ticket["ready"] == true)
+                    .any(|ticket| ticket["room"] == json!(game) && ticket["ready"] == true)
             }) {
                 return anyhow::Ok(());
             }
@@ -482,6 +497,76 @@ async fn visit_forecourt(ready: &Ready, staff: &Client) -> Result<()> {
     .context("back at the gate")?;
     on_road(&bot)?;
     bot.disconnect().await?;
+    Ok(())
+}
+
+async fn visit_together(ready: &Ready) -> Result<()> {
+    async fn through_gate(ready: &Ready, name: &str, x: f64) -> Result<Bot> {
+        let (mut bot, caretaker) = visitor(ready, name).await?;
+        bot.move_to(x, 64., 44.5).await?;
+        // Face the caretaker from either side of the road.
+        bot.look((x - 2.5).atan2(-2.).to_degrees() as f32, 0.)
+            .await?;
+        ask(&mut bot, caretaker, "Open the gate").await?;
+        Ok(bot)
+    }
+
+    async fn draw(bot: &mut Bot, volunteer: bool) -> Result<()> {
+        let mut prompt = false;
+        let (mut haunt, mut be_haunted) = (false, false);
+        bot.wait_for(
+            |event| {
+                prompt |= matches!(event, BotEvent::Hud(HudPacket::Title(text))
+                    if text == "Haunt or be haunted?");
+                haunt |= released_item(event, 0);
+                be_haunted |= released_item(event, 1);
+                prompt && haunt && be_haunted
+            },
+            WAIT * 3,
+        )
+        .await
+        .context("waiting for the two-player wish kit and prompt")?;
+        if volunteer {
+            bot.select_hotbar(0).await?;
+            bot.use_item(0, 1).await?;
+            bot.wait_for(
+                |event| {
+                    matches!(event, BotEvent::SystemMessage(text)
+                    if text.contains("Your wish · Haunt."))
+                },
+                WAIT,
+            )
+            .await
+            .context("choosing to haunt")?;
+        }
+        // The second player makes no wish. Wait through the full choice
+        // window and the gift phase using the game's own messages.
+        let role = if volunteer {
+            "You are a ghost."
+        } else {
+            "You are haunted."
+        };
+        bot.wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains(role)),
+            WAIT,
+        )
+        .await
+        .with_context(|| format!("waiting for the role message {role}"))?;
+        bot.wait_for(
+            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("The hunt begins")),
+            WAIT * 3,
+        )
+        .await
+        .context("waiting for the two-player hunt")?;
+        Ok(())
+    }
+    let (mut first, mut other) = tokio::try_join!(
+        through_gate(ready, "First", 2.5),
+        through_gate(ready, "Other", 1.5),
+    )?;
+    tokio::try_join!(draw(&mut first, true), draw(&mut other, false))?;
+    first.disconnect().await?;
+    other.disconnect().await?;
     Ok(())
 }
 
