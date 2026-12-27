@@ -388,5 +388,39 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
         latest["payload"]["display_name"][0]["text"],
         "Night compass"
     );
+    // Another tab requests review without advancing the edit number. The
+    // editor must not invalidate that submission with an unattended save.
+    let restored = saved_id(&*history);
+    let submitted = change(
+        &staff,
+        "kraken.review.request",
+        json!({"draft_id":restored, "expected":1}),
+    )
+    .await;
+    interact(&mut dom, name, Some("Day compass"));
+    settle(
+        &mut dom,
+        "a warning before reopening a concurrent review",
+        |html| {
+            html.contains("Review started while you were editing")
+                && html.contains("Day compass")
+                && html.contains("Saving reopens this review")
+        },
+    )
+    .await;
+    let still_reviewed = read(&staff, "draft.get", json!({"draft_id":restored})).await;
+    assert_eq!(still_reviewed["candidate"], submitted["candidate"]);
+    assert_eq!(still_reviewed["edit_version"], 1);
+    assert_eq!(read_name(&restored).await, "Compass");
+    interact(&mut dom, "kr-save", None);
+    settle(
+        &mut dom,
+        "a deliberate save after the review warning",
+        |html| html.contains("Edit version 2") && html.contains("Saved"),
+    )
+    .await;
+    assert_eq!(read_name(&restored).await, "Day compass");
+    let reopened = read(&staff, "draft.get", json!({"draft_id":restored})).await;
+    assert!(reopened["candidate"].is_null());
     server.abort();
 }

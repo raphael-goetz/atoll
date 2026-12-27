@@ -425,6 +425,20 @@ impl Editing {
     fn accept_merge(mut self, comparison: Comparison) {
         self.guard.dismiss();
         self.require_save.set(true);
+        // Requesting review can freeze the current edit without advancing its
+        // version. Keep the local buffer and its undo stack in that case.
+        if comparison.saved.candidate.is_some()
+            && comparison.saved.expected == self.record.peek().expected
+            && comparison.saved.draft == self.record.peek().draft
+            && comparison.current.as_ref() == Some(&comparison.base)
+        {
+            self.record.set(comparison.saved);
+            self.notice
+                .set("Review started while you were editing. Your changes are still here.".into());
+            self.comparison.set(None);
+            self.failure.set(None);
+            return;
+        }
         let result = comparison.merge();
         if !result.conflicts.is_empty() {
             self.comparison.set(Some(comparison));
