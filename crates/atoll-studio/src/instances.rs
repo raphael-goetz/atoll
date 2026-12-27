@@ -325,21 +325,9 @@ pub(crate) fn ReviewPanel(
         };
     };
     if proposal.operation == crate::retention::CHANGE {
-        let ready = connected && !pending && error.is_none() && plan.expires_at > Timestamp::now();
-        let approved = plan.clone();
+        let id = plan.plan_id;
         return rsx! {
-            Modal { id:"instance-review", title:proposal.title.clone(), kind:ModalKind::Confirmation, pending, on_dismiss,
-                actions:rsx! {
-                    Button { id:"retention-apply",label:proposal.title,disabled:!ready,
-                        variant:if proposal.destructive {ButtonVariant::Destructive} else {ButtonVariant::Primary},
-                        on_press:move |_| if ready {on_confirm.call(approved.clone());} }
-                },
-                p { "{proposal.scope.network} · {proposal.scope.environment} · {proposal.scope.target}" }
-                if !connected { p { role:"alert","Review paused. Reconnect before confirming." } }
-                {crate::retention::summary(&plan.impact.changes)}
-                for warning in &plan.impact.warnings { p { role:"alert","{warning}" } }
-                if let Some(message) = error { p { role:"alert","{message}" } }
-            }
+            RetentionReview { key:"{id}", plan:Same(plan), proposal, pending, connected, error, on_dismiss, on_confirm }
         };
     }
     let mut lines = sentences;
@@ -358,6 +346,37 @@ pub(crate) fn ReviewPanel(
     rsx! {
         crate::confirm::Confirm { plan,action:proposal.title,scope,players,connected,destructive:proposal.destructive,
             sentences:lines, pending:pending.then(||"Applying".to_owned()),error,on_confirm,on_cancel:on_dismiss }
+    }
+}
+
+#[component]
+fn RetentionReview(
+    plan: Same<Plan>,
+    proposal: Proposal,
+    pending: bool,
+    connected: bool,
+    error: Option<String>,
+    on_dismiss: EventHandler<()>,
+    on_confirm: EventHandler<Plan>,
+) -> Element {
+    let plan = plan.0;
+    let (clock, expired) = crate::confirm::use_review_clock(&plan);
+    let ready = connected && !pending && error.is_none() && !expired();
+    let approved = plan.clone();
+    rsx! {
+        Modal { id:"instance-review", title:proposal.title.clone(), kind:ModalKind::Confirmation, pending, on_dismiss,
+            actions:rsx! {
+                Button { id:"retention-apply",label:proposal.title,disabled:!ready,
+                    variant:if proposal.destructive {ButtonVariant::Destructive} else {ButtonVariant::Primary},
+                    on_press:move |_| if ready && !clock.remaining().is_zero() {on_confirm.call(approved.clone());} }
+            },
+            p { "{proposal.scope.network} · {proposal.scope.environment} · {proposal.scope.target}" }
+            if !connected { p { role:"alert","Review paused. Reconnect before confirming." } }
+            if expired() { p { role:"alert","This review expired. Close it and check the action again." } }
+            {crate::retention::summary(&plan.impact.changes)}
+            for warning in &plan.impact.warnings { p { role:"alert","{warning}" } }
+            if let Some(message) = error { p { role:"alert","{message}" } }
+        }
     }
 }
 
@@ -464,8 +483,9 @@ fn BoundChange(
     let applying = proposal.clone();
     let feedback = try_consume_context::<crate::actions::Feedback>();
     let confirm = move |plan: Plan| {
+        // Both review dialogs check elapsed time on click. The server
+        // validates the signed deadline again when applying this exact plan.
         if !connected
-            || plan.expires_at <= Timestamp::now()
             || !matches!(&*review.peek(), Review::Ready(p) if p.0.plan_id == plan.plan_id && p.0.digest == plan.digest)
             || scaling::blocked(&plan.impact)
         {

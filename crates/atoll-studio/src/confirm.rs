@@ -11,14 +11,14 @@ use std::time::Duration;
 // Both instants come from the server. The plan ID is generated when the
 // expiry is set, even on installations with a custom plan lifetime. The
 // server still checks the exact expiry at apply, including time in transit.
-fn lifetime(plan: &Plan) -> Duration {
+pub(crate) fn lifetime(plan: &Plan) -> Duration {
     let issued = plan.plan_id.into_ulid().timestamp_ms();
     let expires = u64::try_from(plan.expires_at.into_jiff().as_millisecond()).unwrap_or_default();
     Duration::from_millis(expires.saturating_sub(issued))
 }
 
 #[derive(Clone, Copy)]
-struct ReviewClock {
+pub(crate) struct ReviewClock {
     lifetime: Duration,
     #[cfg(target_arch = "wasm32")]
     received: f64,
@@ -50,13 +50,32 @@ impl ReviewClock {
         }
     }
 
-    fn remaining(self) -> Duration {
+    pub(crate) fn remaining(self) -> Duration {
         #[cfg(target_arch = "wasm32")]
         let elapsed = Duration::from_millis((millis() - self.received) as u64);
         #[cfg(not(target_arch = "wasm32"))]
         let elapsed = self.received.elapsed();
         self.lifetime.saturating_sub(elapsed)
     }
+}
+
+/// Mount once per immutable review. Check remaining time again on click
+/// because a hidden browser tab may suspend the timer.
+pub(crate) fn use_review_clock(plan: &Plan) -> (ReviewClock, Signal<bool>) {
+    let clock = use_hook(|| ReviewClock::start(plan));
+    let mut expired = use_signal(|| clock.remaining().is_zero());
+    use_future(move || async move {
+        loop {
+            let left = clock.remaining();
+            if left.is_zero() {
+                expired.set(true);
+                break;
+            }
+            let millis = left.as_millis().clamp(1, 60_000) as u32;
+            crate::live::wait(millis).await;
+        }
+    });
+    (clock, expired)
 }
 
 /// Dioxus compares the server's immutable plan identity, not a reconstruction
@@ -184,19 +203,7 @@ pub fn Confirm(
     };
     let plan = review.0;
     let busy = pending.is_some();
-    let clock = use_hook(|| ReviewClock::start(&plan));
-    let mut expired = use_signal(|| clock.remaining().is_zero());
-    use_future(move || async move {
-        loop {
-            let left = clock.remaining();
-            if left.is_zero() {
-                expired.set(true);
-                break;
-            }
-            let millis = left.as_millis().clamp(1, 60_000) as u32;
-            crate::live::wait(millis).await;
-        }
-    });
+    let (clock, mut expired) = use_review_clock(&plan);
     let unavailable = unavailable(
         &plan,
         connected && session.is_none_or(|s| s.connected()),
