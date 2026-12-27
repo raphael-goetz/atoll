@@ -42,6 +42,7 @@ pub(crate) enum Action {
     Face([i32; 3]),
     Walk(f64, f64),
     Go([i32; 3], Pace),
+    Wander(Pace),
     Jump,
     Click(i16, i8, ClickMode),
     Close,
@@ -171,6 +172,7 @@ pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
                 "use-on" => Action::UseOn(block(&mut words)?),
                 "face" => Action::Face(block(&mut words)?),
                 "go" => Action::Go(block(&mut words)?, pace(words.next())?),
+                "wander" => Action::Wander(pace(words.next())?),
                 "sneak" => Action::Sneak(match words.next() {
                     Some("on") => true,
                     Some("off") => false,
@@ -280,6 +282,11 @@ mod tests {
             parse("all go 1 2 3 run"),
             Ok(Some(Line::Bot(None, Action::Go([1, 2, 3], Pace::Run))))
         );
+        assert_eq!(parse("A wander"), bot("A", Action::Wander(Pace::Walk)));
+        assert_eq!(
+            parse("all wander sneak"),
+            Ok(Some(Line::Bot(None, Action::Wander(Pace::Sneak))))
+        );
         assert_eq!(
             parse("A click 4 shift"),
             bot("A", Action::Click(4, 0, ClickMode::QuickMove))
@@ -312,6 +319,8 @@ mod tests {
             "A go 0 64",
             "A go 0 64 1 fast",
             "A go 0 64 1 run twice",
+            "A wander on",
+            "A wander walk run",
             "A walk NaN 1",
             "A walk 300 0",
             "A click x",

@@ -3,6 +3,7 @@
 
 #[cfg(test)]
 mod tests;
+mod wander;
 
 use std::{collections::VecDeque, time::Duration};
 

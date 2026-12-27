@@ -73,6 +73,9 @@ pub(crate) struct View {
     seat: Option<i32>,
     /// On the death screen.
     pub(crate) dead: bool,
+    health: Option<f32>,
+    /// Likely threat at the last loss of health, consumed by a wandering bot.
+    pub(crate) danger: Option<[f64; 3]>,
     pub(crate) terrain: Terrain,
     /// Last printed state under the feet. Empty while a line is due.
     ground: Option<u16>,
@@ -145,7 +148,7 @@ pub(crate) fn round(position: [f64; 3]) -> [f64; 3] {
     position.map(|value| (value * 1000.0).round() / 1000.0)
 }
 
-fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+pub(crate) fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
     (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
@@ -562,6 +565,21 @@ impl View {
             }
             PlayerPacket::Health { health, food } => {
                 lines.push(("health", json!({"health": health, "food": food})));
+                if self
+                    .health
+                    .replace(health)
+                    .is_some_and(|last| health < last)
+                {
+                    let nearest = self
+                        .players
+                        .iter()
+                        .filter(|(id, _)| **id != self.entity)
+                        .map(|(_, (_, at))| *at)
+                        .min_by(|a, b| {
+                            distance(self.position, *a).total_cmp(&distance(self.position, *b))
+                        });
+                    self.danger = Some(nearest.unwrap_or(self.position));
+                }
                 if health <= 0.0 {
                     self.died(None, lines);
                 }
@@ -572,6 +590,8 @@ impl View {
     }
 
     fn leave_world(&mut self) {
+        self.health = None;
+        self.danger = None;
         self.placed = None;
         self.players.clear();
         self.ground = None;

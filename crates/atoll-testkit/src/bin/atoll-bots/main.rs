@@ -51,7 +51,7 @@ Options (defaults in brackets):
 
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
-  <name|all> go X Y Z [sneak|walk|run]
+  <name|all> go X Y Z [sneak|walk|run] | wander [sneak|walk|run]
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
   <name|all> face X Y Z | use-on X Y Z | sneak on|off
   <name|all> attack ENTITY | interact ENTITY | answer NUMBER | respawn | leave | join
@@ -592,13 +592,22 @@ impl House {
 
 impl Live {
     async fn drive(mut self, mut orders: mpsc::UnboundedReceiver<Order>) -> Result<(), BotError> {
-        while let Some(Order { action, mut done }) = orders.recv().await {
+        let mut next = orders.recv().await;
+        while let Some(Order { action, mut done }) = next {
+            if let Action::Wander(pace) = action {
+                // Release the file immediately. Only another order addressed
+                // to this connection ends its wandering.
+                let _ = done.send(Ok(()));
+                next = self.wander(pace, &mut orders).await;
+                continue;
+            }
             // A signal or --stay can end the file even during a long walk.
             let result = tokio::select! {
                 () = done.closed() => break,
                 result = self.perform(&action) => result,
             };
             let _ = done.send(result);
+            next = orders.recv().await;
         }
         self.bot.disconnect().await
     }
@@ -688,7 +697,7 @@ impl Live {
                 ensure!(lock(&self.view).dead, "the bot is not dead");
                 self.bot.respawn().await?;
             }
-            Action::Join | Action::Leave => bail!("not an action of a connected bot"),
+            Action::Join | Action::Leave | Action::Wander(_) => bail!("not a single bot action"),
         }
         Ok(())
     }
