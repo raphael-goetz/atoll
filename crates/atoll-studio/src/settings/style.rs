@@ -38,5 +38,7 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .retention-table tr { border-block-end:1px solid var(--border) }
 .retention-table td { padding-block:.5rem }
 .retention-table td .ui-field { max-inline-size:14rem }
+.retention-help { display:none }
+.retention-table tr:focus-within .retention-help { display:block; margin-block-start:var(--space-1) }
 .retention-table td .ui-field label { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
 "#
