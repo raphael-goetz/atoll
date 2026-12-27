@@ -39,7 +39,7 @@ impl Edit {
 }
 
 fn rare(field: &Field) -> bool {
-    if field.path.starts_with("/values/markers/") {
+    if field.path.starts_with("/values/markers/") || field.path.starts_with("/values/rewards/") {
         return true;
     }
     let Some(name) = field.path.strip_prefix("/values/numbers/") else {
@@ -201,7 +201,9 @@ fn Sections(edit: Signal<Edit>, template: Template, more: bool, writable: bool) 
     rsx! {
         for section in sections {
             section { key:"{section.title}", class:"games-section",
-                h2 { "{section.title}" }
+                if section.title != "Rewards" {
+                    h2 { "{section.title}" }
+                }
                 if section.title == "Map markers" {
                     p { class:"games-note", "Positions are in blocks. X and Z move along the ground. Y is the height." }
                 } else if section.title == "Rewards" {
@@ -361,6 +363,24 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
 mod tests {
     use super::*;
     use crate::games::model::tests::game;
+
+    #[test]
+    fn rewards_only_appear_under_more_rules() {
+        let template: Template = serde_json::from_value(serde_json::json!({
+            "template":"parkour","title":"Parkour","summary":"","numbers":[],
+            "values":{"players":8,"rewards":{"win":10}}
+        }))
+        .unwrap();
+        let form = Form::new(Some(&template));
+        let has_reward = |more| {
+            parts(&form, &template, more)
+                .into_iter()
+                .flat_map(|s| s.fields)
+                .any(|f| f.path == "/values/rewards/win")
+        };
+        assert!(!has_reward(false));
+        assert!(has_reward(true));
+    }
 
     #[test]
     fn retyping_the_saved_number_hides_the_save_bar() {
