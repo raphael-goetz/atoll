@@ -821,7 +821,9 @@ impl WriteServices {
                     });
                 }
                 committing.committing = Some((plan_id, pending.digest.clone()));
-                let output = op.apply(&committing, input, tx)?;
+                // Game operations can also commit a placement.
+                let output = op.apply(&committing, input, tx)
+                    .map_err(|error| crate::control::placement_access(ctx, tx, error))?;
                 let event = AuditEvent {
                     actor: &ctx.principal.id,
                     kind: ctx.principal.kind(),

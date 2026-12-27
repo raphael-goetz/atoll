@@ -193,6 +193,20 @@ pub(crate) fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     }
 }
 
+/// A write or scale grant alone does not grant node.list. Only the local
+/// content follower needs the full error to record for network readers.
+pub(crate) fn placement_access(ctx: &Context, tx: &WriteTx, mut error: ApiError) -> ApiError {
+    if error.message.starts_with("Placement blocked:") {
+        let follower = ctx.principal.kind() == PrincipalKind::Local
+            && ctx.agent_surface().is_none()
+            && ctx.service::<domain::FollowStep>().is_ok();
+        if !follower && ctx.principal.authorize("network.read", Some(tx)).is_err() {
+            domain::hide_placement_details(&mut error.message);
+        }
+    }
+    error
+}
+
 /// A template revision with a component lets it run on every server of its
 /// groups, so a person decides about it. The installation's own process, which
 /// has no credential, only repeats what a person decided: it publishes the

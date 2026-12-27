@@ -119,10 +119,15 @@ impl Query for GroupRef {
 
     fn query(&self, tx: &impl ReadTransaction, scope: Boundary) -> Result<Group, ApiError> {
         scope.group(self.network_id, self.group_id)?;
-        Ok(Snapshot::load(tx, self.network_id)?
+        let group = Snapshot::load(tx, self.network_id)?
             .desired
             .group(self.group_id)?
-            .clone())
+            .clone();
+        Ok(if matches!(scope, Boundary::Group(_)) {
+            group.without_placement_details()
+        } else {
+            group
+        })
     }
 }
 

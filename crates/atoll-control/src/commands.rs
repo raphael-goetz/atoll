@@ -814,7 +814,15 @@ impl Change for CreateGroup {
             return Err(conflict("Group already exists"));
         }
         s.dirty = true;
-        plan_group(s, tx, store, id, now, crate::scaling::Mode::Reconcile)
+        plan_group(
+            s,
+            tx,
+            store,
+            scope,
+            id,
+            now,
+            crate::scaling::Mode::Reconcile,
+        )
     }
 }
 
@@ -880,7 +888,7 @@ impl Change for ScaleGroup {
         } else {
             crate::scaling::Mode::Reconcile
         };
-        let mut prepared = plan_group(s, tx, store, self.group_id, now, mode)?;
+        let mut prepared = plan_group(s, tx, store, scope, self.group_id, now, mode)?;
         prepared.impact.recovery.push(
             "Review group.get and instance.list. Plan group.scale with the previous fixed count or wait for the temporary override to expire.".into(),
         );
@@ -908,6 +916,7 @@ impl Change for GroupRef {
             s,
             tx,
             store,
+            scope,
             self.group_id,
             now,
             crate::scaling::Mode::Reconcile,
@@ -919,6 +928,7 @@ pub(crate) fn plan_group(
     mut s: Snapshot,
     tx: &impl ReadTransaction,
     store: &Store,
+    scope: Boundary,
     id: GroupId,
     now: Timestamp,
     mode: crate::scaling::Mode,
@@ -963,7 +973,8 @@ pub(crate) fn plan_group(
             manual.replicas = manual.replicas.min(plan.after.replicas);
         }
     }
-    let output = group.clone();
+    // Scale plans and saved receipts can be read with only a scale grant.
+    let output = group.clone().without_placement_details();
     let scaling = crate::scaling::PendingEvents::from_plan(&plan, expiry);
     let starts = plan.actions.iter().filter_map(|action| match action {
         Action::Start(a) => Some(a),
@@ -971,6 +982,9 @@ pub(crate) fn plan_group(
     });
     s.maps.reserve(tx, store, &s.desired, starts)?;
     let mut effects = stage(&mut s, plan, now)?;
+    if matches!(scope, Boundary::Group(_)) {
+        s.hide_placement_details();
+    }
     effects.changes["group"] = json!(output);
     effects.changes["forecast"] = json!(forecast);
     let mut result = s.prepare(output, effects);
@@ -1060,7 +1074,11 @@ pub(crate) fn stage(
         _ => "Unknown monthly cost (missing host price)".into(),
     });
     effects.warnings.clone_from(&plan.blocked);
-    s.blocked = !plan.blocked.is_empty();
+    // A rollout can stage several plans. Keep the first failed placement
+    // even if a later step can proceed.
+    if s.blocked.is_none() {
+        s.blocked = plan.placement_error();
+    }
     for action in plan.actions {
         let a = action.assignment();
         effects.resources.push(a.id.to_string());

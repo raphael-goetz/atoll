@@ -242,6 +242,23 @@ pub(crate) fn GroupsScreen() -> Element {
     }
 }
 
+fn release_warning(group: &GroupInfo) -> Element {
+    let Some(blocked) = group.content.as_ref().and_then(|c| c.blocked.as_ref()) else {
+        return rsx! {};
+    };
+    let title = if blocked.retrying {
+        format!(
+            "{} cannot load the release yet. The host will retry.",
+            group.name
+        )
+    } else {
+        format!("{} cannot load the release", group.name)
+    };
+    rsx! {
+        atoll_ui::Alert { tone: atoll_ui::AlertTone::Warning, title, body: blocked.message.clone() }
+    }
+}
+
 /// Presentational group list.
 #[component]
 pub(crate) fn GroupsPanel(
@@ -302,6 +319,9 @@ pub(crate) fn GroupsPanel(
                 StatTile { label: "Running servers", reading: reading(format!("{} / {}", format_number(running), format_number(desired)), "Running of desired replicas") }
                 StatTile { label: "Players online", reading: reading(optional(players), "A dash means no complete count") }
                 StatTile { label: "Idle seats", reading: reading(optional(idle), "Free seats on healthy replicas") }
+            }
+            for row in data {
+                {release_warning(&row.group)}
             }
             DataTable {
                 id: "server-groups", title: "Server groups", primary: "Group", shell_links: true,
@@ -620,6 +640,7 @@ pub(crate) fn GroupPanel(
                             None => atoll_ui::Reading::Unavailable { last_updated: "no estimate".into() },
                         } }
                 }
+                {release_warning(group)}
                 if let Some(policy) = &group.placement { {policy.render()} }
                 if let Some(view) = &data.scaling { {view.render()} }
                 {capacity(row)}

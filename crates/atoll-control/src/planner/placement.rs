@@ -115,6 +115,37 @@ impl Used {
             None
         }
     }
+
+    fn shortage(&self, ceiling: Resources, peak: Resources, resource: &str) -> String {
+        let (free, needed, unit, suffix) = if resource == "CPU" {
+            (
+                u64::from(ceiling.cpu_millis).saturating_sub(self.cpu),
+                peak.cpu_millis,
+                "thousandths of a CPU",
+                "thousandths",
+            )
+        } else {
+            (
+                u64::from(ceiling.memory_mib).saturating_sub(self.memory),
+                peak.memory_mib,
+                "MiB of memory",
+                "MiB",
+            )
+        };
+        format!(
+            "has {} {unit} left and the server needs {} {suffix} to start",
+            number(free),
+            number(u64::from(needed))
+        )
+    }
+}
+
+fn number(value: u64) -> String {
+    let mut digits = value.to_string();
+    for offset in (1..digits.len()).rev().skip(2).step_by(3) {
+        digits.insert(offset, ',');
+    }
+    digits
 }
 
 // A reservation survives a stop request until the node confirms exit. Always
@@ -239,6 +270,41 @@ impl Host<'_> {
             .find(|port| !self.ports.contains(port))
             .ok_or("ports")
     }
+
+    fn obstacle(&self, reason: &str, peak: Resources) -> String {
+        let problem = match reason {
+            "CPU" | "memory" => self.used.shortage(self.node.capacity, peak, reason),
+            "ports" => "has no free port".into(),
+            "cordoned" => "is cordoned".into(),
+            "missing inventory" | "expired inventory" => "has no current health report".into(),
+            "environment" => "cannot run this environment".into(),
+            _ => format!("cannot run this server ({reason})"),
+        };
+        format!("node \"{}\" {problem}", self.node.name)
+    }
+}
+
+// Name at most three hosts and prefer ones that could take this server
+// after a change to capacity or ports.
+fn node_failure(hosts: &[(&Host<'_>, &str)], peak: Resources) -> String {
+    let reasons = hosts
+        .iter()
+        .map(|(host, reason)| host.obstacle(reason, peak))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let ports = hosts.iter().any(|(_, reason)| *reason == "ports");
+    let capacity = hosts
+        .iter()
+        .any(|(_, reason)| matches!(*reason, "CPU" | "memory"));
+    let help = match (ports, capacity) {
+        (true, true) => {
+            "Stop a server, add ports with node.ports.set or raise capacity with node.resources.set."
+        }
+        (true, false) => "Add ports with node.ports.set or start with atoll up --game-ports.",
+        (false, true) => "Stop a server or raise capacity with node.resources.set.",
+        (false, false) => "Check node.list and node.health for an eligible host.",
+    };
+    format!("{reasons}. {help}")
 }
 
 #[derive(Eq, PartialEq, Ord, PartialOrd)]
@@ -285,6 +351,21 @@ pub(super) struct Reservations<'a> {
 }
 
 impl<'a> Reservations<'a> {
+    fn network_failure(
+        &self,
+        ceiling: Resources,
+        peak: Resources,
+    ) -> Option<(&'static str, String)> {
+        let limit = self.network.limit(ceiling, peak)?;
+        let shortage = self.network.shortage(ceiling, peak, limit);
+        Some((
+            limit,
+            format!(
+                "this network {shortage}. Stop a server or raise the budget with network.resources.set."
+            ),
+        ))
+    }
+
     pub(super) fn load(
         desired: &'a Desired,
         observed: &Observed,
@@ -447,17 +528,22 @@ impl<'a> Reservations<'a> {
         peak: Resources,
         owner: Option<NodeId>,
         explanation: &mut Vec<String>,
-    ) -> Result<(NodeId, u16), Vec<String>> {
-        if let Some(limit) = self.network.limit(ceiling, peak) {
-            return Err(vec![format!(
-                "Network {limit} budget exceeded during startup"
-            )]);
+    ) -> Result<(NodeId, u16), (Vec<String>, String)> {
+        if let Some((limit, detail)) = self.network_failure(ceiling, peak) {
+            return Err((
+                vec![format!("Network {limit} budget exceeded during startup")],
+                detail,
+            ));
         }
         if self.nodes.is_empty() {
-            return Err(vec!["No registered nodes".into()]);
+            return Err((
+                vec!["No registered nodes".into()],
+                "No registered nodes. Register a host with node.register.".into(),
+            ));
         }
         let explain = explanation.is_empty();
         let mut reasons = Vec::new();
+        let mut rejected: Vec<(&Host<'_>, &str)> = Vec::new();
         let mut alternatives = Vec::new();
         let mut best = None;
         for (&id, host) in &self.nodes {
@@ -479,11 +565,24 @@ impl<'a> Reservations<'a> {
                     if reasons.len() < 32 {
                         reasons.push(format!("{id} limited by {reason}"));
                     }
+                    if best.is_none() {
+                        let priority = |cause: &str| match cause {
+                            "ports" | "CPU" | "memory" => 0,
+                            "cordoned" | "missing inventory" | "expired inventory" => 1,
+                            _ => 2,
+                        };
+                        let at = rejected
+                            .partition_point(|&(_, cause)| priority(cause) <= priority(reason));
+                        if at < 3 {
+                            rejected.insert(at, (host, reason));
+                            rejected.truncate(3);
+                        }
+                    }
                 }
             }
         }
         let Some((rank, port)) = best else {
-            return Err(reasons);
+            return Err((reasons, node_failure(&rejected, peak)));
         };
         let id = rank.node;
         if explain {
@@ -502,7 +601,10 @@ impl<'a> Reservations<'a> {
             }
         }
         let Some(host) = self.nodes.get_mut(&id) else {
-            return Err(vec!["Selected node unavailable".into()]);
+            return Err((
+                vec!["Selected node unavailable".into()],
+                "The selected host is unavailable. Check node.health.".into(),
+            ));
         };
         if let Ok(Inventory {
             domain: Some(domain),
@@ -538,7 +640,7 @@ pub(crate) fn restart_blocker(
     desired: &Desired,
     observed: &Observed,
     a: &Assignment,
-) -> Result<Option<&'static str>, ApiError> {
+) -> Result<Option<(&'static str, String)>, ApiError> {
     // A replacement may target a revision other than the serving one.
     // Assess its own requirements, including its environment binding.
     let mut group = desired.group(a.group_id)?.clone();
@@ -558,6 +660,9 @@ pub(crate) fn restart_blocker(
         .manifest(a.template_id, a.revision)?
         .resources
         .startup;
+    if let Some(failure) = reservations.network_failure(desired.network.budget, peak) {
+        return Ok(Some(failure));
+    }
     if host.ports.contains(&a.port)
         || !host
             .node
@@ -565,12 +670,18 @@ pub(crate) fn restart_blocker(
             .iter()
             .any(|r| (r.first..=r.last).contains(&a.port))
     {
-        return Ok(Some("port unavailable"));
+        return Ok(Some((
+            "port unavailable",
+            format!(
+                "node \"{}\" cannot reuse the writer's port. Check node.ports.set and stop any server holding that port.",
+                host.node.name
+            ),
+        )));
     }
     Ok(reservations
         .eligible(host, peak, Some(a.node_id))
         .err()
-        .or_else(|| reservations.network.limit(desired.network.budget, peak)))
+        .map(|reason| (reason, node_failure(&[(host, reason)], peak))))
 }
 
 #[cfg(test)]

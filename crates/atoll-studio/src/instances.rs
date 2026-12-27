@@ -103,6 +103,18 @@ pub(crate) struct GroupInfo {
     pub placement: Option<scaling::PlacementPolicy>,
     pub target: Option<u32>,
     pub manual: Option<control::Override>,
+    content: Option<FollowedContent>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct FollowedContent {
+    blocked: Option<BlockedRelease>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct BlockedRelease {
+    message: String,
+    retrying: bool,
 }
 
 /// Published per-process limits. Only player seats are shown.

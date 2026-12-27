@@ -62,6 +62,19 @@ pub struct FollowBlock {
     pub retrying: bool,
 }
 
+impl Group {
+    pub(crate) fn without_placement_details(mut self) -> Self {
+        if let Some(blocked) = self
+            .content
+            .as_mut()
+            .and_then(|policy| policy.blocked.as_mut())
+        {
+            crate::hide_placement_details(&mut blocked.message);
+        }
+        self
+    }
+}
+
 /// When the controller tries a blocked release again. Apart from the desired
 /// state, because a new version of that makes every open plan of the network
 /// stale. Counts only while the group shows a passing problem.

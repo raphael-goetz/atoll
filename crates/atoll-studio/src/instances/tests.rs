@@ -124,6 +124,34 @@ fn GroupFixture(network: NetworkId, detail: ReadState<Detail>, allowed: bool) ->
 }
 
 #[test]
+fn server_groups_show_the_hosts_release_warning_in_the_list_and_detail() {
+    let network = NetworkId::generate();
+    let mut row = row();
+    let reason = "Placement blocked: this network has 768 MiB of memory left.";
+    row.group.content = Some(
+        serde_json::from_value(json!({
+            "follow": "dev", "blocked": {"message": reason, "retrying": true}
+        }))
+        .unwrap(),
+    );
+    let list = render(rsx! {
+        GroupsPanel { network, rows: ReadState::Ready(vec![row.clone()]), can_create: false }
+    });
+    let detail = Detail {
+        row,
+        template: None,
+        scaling: None,
+    };
+    let panel = render(rsx! {
+        GroupFixture { network, detail: ReadState::Ready(detail), allowed: false }
+    });
+    for html in [list, panel] {
+        assert!(html.contains(reason));
+        assert!(html.contains("Lobbies cannot load the release yet. The host will retry."));
+    }
+}
+
+#[test]
 fn group_detail_shows_template_capacity_cost_and_row_actions() {
     let network = NetworkId::generate();
     let detail = Detail {

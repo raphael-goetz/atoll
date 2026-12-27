@@ -258,10 +258,9 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
                     }
                     match super::evaluate(tx, &s, id, now, super::Mode::Automatic) {
                         Ok((_, plan)) if !plan.blocked.is_empty() => {
-                            errors.insert(
-                                id,
-                                crate::conflict("Placement blocked. Review scaling plan"),
-                            );
+                            if let Some(error) = plan.placement_error() {
+                                errors.insert(id, error);
+                            }
                         }
                         Ok((_, plan))
                             if !plan.actions.is_empty()
@@ -312,7 +311,15 @@ fn place_group(
             }
             let mut s = Snapshot::load(tx, network)?;
             s.maps = maps;
-            let prepared = plan_group(s, tx, store, id, now, super::Mode::Automatic)?;
+            let prepared = plan_group(
+                s,
+                tx,
+                store,
+                crate::Boundary::Installation,
+                id,
+                now,
+                super::Mode::Automatic,
+            )?;
             prepared.commit(tx)?;
             Ok(true)
         })

@@ -239,10 +239,8 @@ impl<T> Prepared<T> {
 
 impl<T: Clone> Prepared<T> {
     pub(crate) fn changes_desired_state(&self) -> Result<bool, ApiError> {
-        if self.snapshot.blocked {
-            return Err(conflict(
-                "Placement blocked. Review budget and node availability",
-            ));
+        if let Some(error) = &self.snapshot.blocked {
+            return Err(error.clone());
         }
         Ok(self.snapshot.dirty)
     }
@@ -326,7 +324,7 @@ pub(crate) struct Snapshot {
     pub desired: Desired,
     pub observed: Observed,
     pub dirty: bool,
-    pub blocked: bool,
+    pub blocked: Option<ApiError>,
     // A rollout step addresses one group and one target revision.
     pub writer_grant: Option<crate::SecretGrant>,
     desired_version: u64,
@@ -342,7 +340,7 @@ impl Snapshot {
             desired: Desired::new(network),
             observed: Observed::new(),
             dirty: true,
-            blocked: false,
+            blocked: None,
             writer_grant: None,
             desired_version: 0,
             observed_version: 0,
@@ -366,7 +364,7 @@ impl Snapshot {
             desired,
             observed,
             dirty: false,
-            blocked: false,
+            blocked: None,
             writer_grant: None,
             desired_version: row.version,
             observed_version,
@@ -415,6 +413,22 @@ impl Snapshot {
     pub(crate) fn record(&mut self, id: InstanceId, transition: Transition) {
         self.observed.insert(id, transition.clone());
         self.pending.entry(id).or_default().push(transition);
+    }
+
+    pub(crate) fn hide_placement_details(&mut self) {
+        if let Some(error) = &mut self.blocked {
+            crate::hide_placement_details(&mut error.message);
+        }
+    }
+
+    // A caller can retain a mutation receipt after losing network.read.
+    // Leave the full placement diagnosis to group.get and group.list.
+    pub(crate) fn prepare_group(
+        self,
+        output: crate::Group,
+        impact: Impact,
+    ) -> Prepared<crate::Group> {
+        self.prepare(output.without_placement_details(), impact)
     }
 
     pub(crate) fn prepare<T>(self, output: T, mut impact: Impact) -> Prepared<T> {

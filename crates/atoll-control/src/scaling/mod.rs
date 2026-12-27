@@ -262,7 +262,7 @@ impl Change for SetScalingPolicy {
         group.dev_idle_seconds = self.dev_idle_seconds.or(previous);
         group.configure_idle()?;
         s.dirty |= previous != group.dev_idle_seconds;
-        plan_group(s, tx, store, self.group_id, now, Mode::Reconcile)
+        plan_group(s, tx, store, scope, self.group_id, now, Mode::Reconcile)
     }
 }
 
@@ -307,7 +307,7 @@ impl Query for ScalingPlan {
             counter: group.counter.clone(),
             manual: group.manual.filter(|m| m.expires_at > now),
             forecast,
-            plan,
+            plan: plan.for_read(scope),
             events: controller::events(tx, self.network_id, self.group_id)?,
         })
     }

@@ -226,8 +226,15 @@ fn in_use(
     operation: &str,
 ) -> Result<Kraken, ApiError> {
     if operation == "kraken.consumer.list" {
-        let servers =
+        let mut servers =
             atoll_control::server_delivery(tx, network(ctx)?, atoll_types::Timestamp::now())?;
+        if !ctx.principal.allows("network.read") {
+            for server in &mut servers {
+                if let Some((_, message)) = &mut server.blocked {
+                    atoll_control::hide_placement_details(message);
+                }
+            }
+        }
         return Ok(cms.with_server_delivery(servers));
     }
     if !matches!(
