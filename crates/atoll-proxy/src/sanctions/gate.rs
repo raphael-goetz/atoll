@@ -386,7 +386,12 @@ impl Gate {
         let identity = registration.identity.as_mut().ok_or(ProxyError::Denied)?;
         let context = &mut route.context;
         let server = context.server.ok_or_else(unavailable)?;
-        if server != identity.holding || identity.context.server.is_some() {
+        // Only a fresh login is already in limbo. A pending first transfer
+        // can still run after the last checkpoint, so fence it with a new epoch.
+        if server != identity.holding
+            || identity.context.server.is_some()
+            || identity.unanswered.is_some()
+        {
             let (player, follow) = (identity.player, route.follow);
             let addresses = context.addresses.clone();
             let transfer = |epoch| Request::Transfer {

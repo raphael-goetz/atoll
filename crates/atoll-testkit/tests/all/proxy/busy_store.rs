@@ -25,7 +25,7 @@ use axum::{
     extract::Request,
     http::StatusCode,
     middleware::{self, Next},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
 use tokio::{
@@ -55,8 +55,9 @@ struct Fixture {
     prove: watch::Sender<bool>,
     /// While false, the control plane answers no request of the proxy.
     answer: watch::Sender<bool>,
-    /// The next transfer is carried out and answered after the proxy's limit.
+    /// Hand the next transfer to the test before the authority sees it.
     late: Arc<AtomicBool>,
+    deferred: mpsc::UnboundedReceiver<(Next, Request, oneshot::Sender<Response>)>,
     _root: tempfile::TempDir,
 }
 
@@ -125,8 +126,9 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
     let open = answer.subscribe();
     let late = Arc::new(AtomicBool::new(false));
     let delay = late.clone();
+    let (defer, deferred) = mpsc::unbounded_channel();
     let router = router.layer(middleware::from_fn(move |request: Request, next: Next| {
-        let (open, delay) = (*open.borrow(), delay.clone());
+        let (open, delay, defer) = (*open.borrow(), delay.clone(), defer.clone());
         async move {
             if !open {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -138,11 +140,16 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
             let transfer = serde_json::from_slice::<Value>(&bytes)
                 .is_ok_and(|request| request["transfer"].is_object());
             let request = Request::from_parts(parts, Body::from(bytes));
-            let response = next.run(request).await;
             if transfer && delay.swap(false, Ordering::SeqCst) {
-                sleep(Duration::from_secs(4)).await;
+                // The proxy can time out and close the connection without
+                // cancelling the request already queued for execution.
+                let (reply, result) = oneshot::channel();
+                let _ = defer.send((next, request, reply));
+                return result
+                    .await
+                    .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
             }
-            response
+            next.run(request).await
         }
     }));
     let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -191,6 +198,7 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
         prove,
         answer,
         late,
+        deferred,
         _root: root,
     })
 }
@@ -356,24 +364,30 @@ async fn a_player_without_a_server_waits_until_the_control_plane_answers() -> Re
     Ok(())
 }
 
-/// The control plane has moved the player and its answer was too late. The proxy
-/// asks again and does not take the player for somebody else's.
+/// The authority still sees the login epoch at every fallback checkpoint.
+/// A transfer executed after entry into limbo must not strand the player.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_transfer_whose_answer_comes_too_late_does_not_end_the_player() -> Result {
-    let network = network(Duration::from_secs(20)).await?;
+    let mut network = network(Duration::from_secs(20)).await?;
     network.late.store(true, Ordering::SeqCst);
     let options = BotOptions {
         connect_timeout: Duration::from_secs(20),
         ..BotOptions::named("Twice")
     };
     let mut bot = Bot::connect(network.edge.addr, options).await?;
-    assert!(!network.late.load(Ordering::SeqCst), "no transfer was late");
-    // The server gave up in the meantime, so the way leads over the queue.
     bot.wait_for(
         |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
         Duration::from_secs(15),
     )
     .await?;
+    let (next, request, reply) = timeout(WAIT, network.deferred.recv())
+        .await?
+        .ok_or("no transfer was delayed")?;
+    let response = next.run(request).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let _ = reply.send(response);
+    network.seated(&mut bot).await?;
+    chat_echo(&mut bot, "out of limbo").await?;
     bot.disconnect().await?;
     network.stop().await
 }
