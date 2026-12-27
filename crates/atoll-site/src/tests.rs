@@ -128,6 +128,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             assert!(art.contains("prefers-reduced-motion:no-preference"));
         }
     }
+    assert!(!Picture::Map.svg().contains("infinite"));
     let press = fs::read_to_string(path.join("press.html"))?;
     assert!(press.contains("href=\"index.html#load\""));
     let load = home
