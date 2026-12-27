@@ -1,14 +1,43 @@
 //! A first visit with the default clocks and no gift selection.
 use super::*;
 
+// The mock hall has a level floor and no pathfinding. Follow the visible
+// target at walking speed, then sneak away after the first scare.
+fn approach(g: &mut Game, target: Vec3, speed: f64) {
+    let pos = state(g).seats[0].pos;
+    let (dx, dz) = (target.x - pos.x, target.z - pos.z);
+    let step = speed / dx.hypot(dz).max(speed);
+    move_to(
+        g,
+        0,
+        Vec3 {
+            x: pos.x + dx * step,
+            z: pos.z + dz * step,
+            ..pos
+        },
+    );
+}
+
 #[test]
 fn the_first_visit_teaches_one_step_at_a_time_and_keeps_aim_clear() {
     let mut g = just_started(1, &[("turns", "0")]);
     let mut titles = Vec::new();
     let mut messages = Vec::new();
-    for now in 1..=1178 {
-        if now == 980 {
-            aim(&mut g, 0);
+    let mut touch = None;
+    let mut returned = false;
+    // Two seconds in the queue, then 178 seconds on the match clock.
+    for now in 1..=178 * 20 {
+        if (461..=960).contains(&now) || touch.is_some() {
+            let plate = state(&g).seats[0].lock_at;
+            let stand = Vec3 {
+                z: plate.z - 2.,
+                ..plate
+            };
+            approach(&mut g, stand, if touch.is_none() { 0.21 } else { 0.065 });
+        } else if now > 1160
+            && let Some(at) = presence(&g)
+        {
+            approach(&mut g, at, 0.21);
         }
         g.tick(now);
         let calls = g.mock().take();
@@ -78,22 +107,34 @@ fn the_first_visit_teaches_one_step_at_a_time_and_keeps_aim_clear() {
                 assert!(calls.iter().any(|a| matches!(a,
                     Action::BossBar(None, _, Some(bar)) if bar.text.contains("Turns 1/3"))));
             }
-            1160 => {
-                let at = presence(&g).unwrap();
-                move_to(&mut g, 0, at);
-            }
-            1178 => {
-                assert!(heard(assets::SCREAM));
-                assert_eq!(state(&g).seats[0].hp.current, 13.);
-                assert!(
-                    messages
-                        .iter()
-                        .any(|(_, text)| text.contains("gone for 12s"))
-                );
-            }
+            1160 => assert!(presence(&g).is_some()),
             _ => {}
         }
+        if calls.iter().any(|a| matches!(a, Action::Push(1, _))) {
+            assert_eq!(touch.replace(now), None);
+            assert!(heard(assets::SCREAM));
+            assert_eq!(state(&g).seats[0].hp.current, 13.);
+            assert!(
+                messages
+                    .iter()
+                    .any(|(t, text)| *t == now && text.contains("gone for 12s"))
+            );
+            // Break sight and stay quiet. No second hit can come through
+            // the wall, even if the hunter returns to the same corner.
+            g.mock().obstructed = true;
+            g.mock().motion.insert(1, (true, false, 0));
+        }
+        if let Some(hit) = touch {
+            if now < hit + 240 {
+                assert!(presence(&g).is_none());
+            } else {
+                returned |= presence(&g).is_some();
+            }
+        }
     }
+    assert!(touch.is_some() && returned);
+    assert_eq!(state(&g).phase, Phase::Hunt);
+    assert_eq!(state(&g).seats[0].hp.current, 13.);
     assert_eq!(titles, [(61, "You are alone".to_owned())]);
     assert_eq!(
         messages
