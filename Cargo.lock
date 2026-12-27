@@ -1046,6 +1046,7 @@ dependencies = [
  "dioxus-history",
  "dioxus-html",
  "futures-channel",
+ "futures-util",
  "gloo-timers 0.4.0",
  "js-sys",
  "png",
