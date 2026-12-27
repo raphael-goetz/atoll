@@ -12,12 +12,21 @@ use uuid::Uuid;
 use crate::{Huds, arena::lock, hud};
 
 const ACTION_TICKS: u64 = 60;
+// Java starts fading the line after forty ticks. Only a picture alternative
+// can ask to keep the action bar for longer than its ordinary lifetime.
+const REFRESH_TICKS: u64 = 40;
+
+struct ActionLine {
+    owner: Uuid,
+    until: u64,
+    refresh: Option<(u64, String)>,
+}
 
 #[derive(Default)]
 pub(super) struct Screen {
     title: Option<(Uuid, u64)>,
     next_picture: u64,
-    action: Option<(Uuid, u64)>,
+    action: Option<ActionLine>,
     bars: [Option<(Uuid, Bar, Option<u64>)>; 4],
 }
 
@@ -73,10 +82,7 @@ impl Screen {
         } else {
             // A viewer declining a flash should not get a screenful of text
             // in its place. Keep the same expiry and the usual HUD ownership.
-            self.action(player, huds, now, fallback);
-            if let Some((_, until)) = &mut self.action {
-                *until = now.saturating_add(u64::from(ticks));
-            }
+            self.notice(player, huds, now, fallback, u64::from(ticks));
         }
         // A guest cannot turn short title images into a strobe.
         self.next_picture = now.saturating_add(u64::from(ticks).max(100));
@@ -111,18 +117,30 @@ impl Screen {
     }
 
     pub(super) fn action(&mut self, player: &Player, huds: Option<&Huds>, now: u64, text: &str) {
+        self.notice(player, huds, now, text, ACTION_TICKS);
+    }
+
+    fn notice(&mut self, player: &Player, huds: Option<&Huds>, now: u64, text: &str, ticks: u64) {
         if text.is_empty() {
             self.clear_action(player, huds);
-        } else {
-            let owner = self.action.map_or_else(Uuid::new_v4, |(owner, _)| owner);
-            self.action = Some((owner, now.saturating_add(ACTION_TICKS)));
-            hud::game_action(huds, player, owner, Some(text));
+            return;
         }
+        let owner = self
+            .action
+            .as_ref()
+            .map_or_else(Uuid::new_v4, |line| line.owner);
+        self.action = Some(ActionLine {
+            owner,
+            until: now.saturating_add(ticks),
+            refresh: (ticks > ACTION_TICKS)
+                .then(|| (now.saturating_add(REFRESH_TICKS), text.to_owned())),
+        });
+        hud::game_action(huds, player, owner, Some(text));
     }
 
     fn clear_action(&mut self, player: &Player, huds: Option<&Huds>) {
-        if let Some((owner, _)) = self.action.take() {
-            hud::game_action(huds, player, owner, None);
+        if let Some(line) = self.action.take() {
+            hud::game_action(huds, player, line.owner, None);
         }
     }
 
@@ -172,6 +190,9 @@ impl Screen {
         if let Some((_, deadline)) = &mut self.title {
             *deadline = (*deadline).min(until);
         }
+        if let Some(line) = &mut self.action {
+            line.until = line.until.min(until);
+        }
         for (_, _, deadline) in self.bars.iter_mut().flatten() {
             deadline.get_or_insert(until);
         }
@@ -186,8 +207,15 @@ impl Screen {
         if self.title.is_some_and(|(_, until)| now >= until) {
             self.clear_title(player, huds);
         }
-        if self.action.is_some_and(|(_, until)| now >= until) {
-            self.clear_action(player, huds);
+        if let Some(line) = &mut self.action {
+            if now >= line.until {
+                self.clear_action(player, huds);
+            } else if let Some((next, text)) = &mut line.refresh
+                && now >= *next
+            {
+                hud::game_action(huds, player, line.owner, Some(text.as_str()));
+                *next = now.saturating_add(REFRESH_TICKS);
+            }
         }
     }
 

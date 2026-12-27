@@ -933,3 +933,40 @@ async fn title_pictures_are_private_timed_and_respect_the_viewer() -> Result {
     f.engine.shutdown().await?;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_picture_alternatives_expire_and_yield_to_newer_lines() -> Result {
+    use atoll_types::play::ROUND_END_CUE_TICKS;
+    let f = Fixture::new().await?;
+    let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
+    let (b, mut second) = viewer_in(&f.engine.server, &f.world)?;
+    assert!(f.send(Presentation::Picture {
+        viewer: None,
+        hud: "hall:panel".into(),
+        fallback: "A shadow".into(),
+        ticks: 200,
+    }));
+    assert!(f.send(Presentation::ActionBar {
+        viewer: Some(b.gameprofile.id),
+        text: "Run".into(),
+    }));
+    f.game.end_round(&f.world);
+    for _ in 1..ROUND_END_CUE_TICKS {
+        f.game.tick(&f.world);
+    }
+    let shadow = HudPacket::ActionBar("A shadow".into());
+    let cleared = HudPacket::ActionBar(String::new());
+    let seen = collect(&a, &mut first).await?;
+    assert!(seen.hud.len() > 1 && seen.hud.iter().all(|packet| packet == &shadow));
+    assert_eq!(
+        collect(&b, &mut second).await?.hud,
+        [shadow, HudPacket::ActionBar("Run".into()), cleared.clone()]
+    );
+    f.game.end_round(&f.world);
+    f.game.tick(&f.world);
+    assert_eq!(collect(&a, &mut first).await?.hud, [cleared]);
+    a.client.clear_player();
+    b.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
