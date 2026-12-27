@@ -1,9 +1,9 @@
 //! The same navigation, presence data and name lookup on each Players tab.
 use std::collections::BTreeMap;
 
-use atoll_types::{GroupId, NetworkId};
+use atoll_types::{GroupId, NetworkId, players::PlayerRef};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, EmptyKind, EmptyState, Glyph, TextField, TextKind,
+    Button, Choice, EmptyKind, EmptyState, Glyph, TextField, TextKind,
     page::{PageHead, PageTab, PageTabs, SidePanel},
 };
 use dioxus::prelude::*;
@@ -378,6 +378,25 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
     }
 }
 
+/// Suggestions come from the already authorized live roster. Keep a
+/// reference rather than a row index while joins and departures reorder it.
+fn online_matches(roster: Roster) -> Vec<Entry> {
+    let query = roster.query.read().trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let entries = roster.entries.read();
+    let Some(Ok(list)) = &*entries else {
+        return Vec::new();
+    };
+    list.players
+        .iter()
+        .filter(|row| row.name.to_ascii_lowercase().starts_with(&query))
+        .take(6)
+        .cloned()
+        .collect()
+}
+
 #[component]
 fn Search() -> Element {
     let workspace = use_context::<Workspace>();
@@ -387,10 +406,61 @@ fn Search() -> Element {
     let mut problem = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
     let mut attempt = use_signal(|| 0u64);
+    let mut expanded = use_signal(|| false);
+    let mut selected = use_signal(|| None::<PlayerRef>);
+    let matches = online_matches(roster);
+    let visible = expanded() && !matches.is_empty();
+    let choose = use_callback(move |(reference, name): (PlayerRef, String)| {
+        attempt += 1;
+        pending.set(false);
+        expanded.set(false);
+        selected.set(None);
+        problem.set(None);
+        roster.searched.set(Some((reference, name)));
+        if roster.selected().as_deref() != Some(&reference.to_string()) {
+            nav.push(roster.profile(reference));
+        }
+    });
+    let keyboard = move |event: KeyboardEvent| {
+        if event.is_composing() || !event.default_action_enabled() {
+            return;
+        }
+        match event.key() {
+            Key::Escape if visible => {
+                expanded.set(false);
+                selected.set(None);
+            }
+            Key::ArrowUp | Key::ArrowDown => {
+                let rows = online_matches(roster);
+                if rows.is_empty() {
+                    return;
+                }
+                let index = rows
+                    .iter()
+                    .position(|row| Some(row.reference) == selected());
+                let next = if event.key() == Key::ArrowDown {
+                    index.map_or(0, |i| (i + 1) % rows.len())
+                } else {
+                    index.filter(|i| *i != 0).unwrap_or(rows.len()) - 1
+                };
+                expanded.set(true);
+                selected.set(Some(rows[next].reference));
+            }
+            _ => return,
+        }
+        event.prevent_default();
+        event.stop_propagation();
+    };
     rsx! {
-        form { class: "players-search", role: "search", aria_label: "Find a player", autocomplete: "off",
+        form { id: "find-player", class: "players-search", role: "search",
+            aria_label: "Find a player", aria_busy: "{pending}", autocomplete: "off",
+            onkeydown: keyboard,
             onsubmit: move |event| {
                 event.prevent_default();
+                if let Some(row) = online_matches(roster).into_iter().find(|row| Some(row.reference) == selected()) {
+                    choose.call((row.reference,row.name));
+                    return;
+                }
                 let name = (roster.query)().trim().to_owned();
                 if name.is_empty() || pending() { return; }
                 let token = attempt();
@@ -401,13 +471,16 @@ fn Search() -> Element {
                     if *attempt.peek() != token { return; }
                     pending.set(false);
                     match result {
-                        Ok(found) => {
-                            roster.searched.set(Some((found.output, name)));
-                            nav.push(roster.profile(found.output));
-                        }
+                        Ok(found) => choose.call((found.output, name)),
                         Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => workspace.expired.call(()),
-                        Err(error) if error.code == atoll_types::ErrorCode::NotFound =>
-                            problem.set(Some("No player found. Enter the full current name.".into())),
+                        Err(error) if error.code == atoll_types::ErrorCode::NotFound => {
+                            if roster.tab == Tab::Everyone {
+                                // A prefix can have several matches in the table.
+                                expanded.set(false);
+                            } else {
+                                problem.set(Some("Choose an online match or enter a full name. Search Everyone for earlier visits.".into()));
+                            }
+                        },
                         Err(_) => problem.set(Some("Couldn’t look up this player. Try again.".into())),
                     }
                 });
@@ -418,10 +491,28 @@ fn Search() -> Element {
                     attempt += 1;
                     pending.set(false);
                     problem.set(None);
+                    expanded.set(!value.trim().is_empty());
+                    selected.set(None);
                     roster.query.set(value);
                 } }
-            Button { id: "find-player", label: "Find", variant: ButtonVariant::Secondary,
-                pending: pending().then(|| "Finding".to_owned()), disabled: roster.query.read().trim().is_empty(), submit: true }
+            if visible {
+                ul { class: "players-matches", aria_label: "Online matches",
+                    for row in matches {
+                        li { key: "{row.reference}",
+                            button { r#type: "button", id: "match-{row.reference}",
+                                class: if selected() == Some(row.reference) { "players-selected" },
+                                aria_current: (selected() == Some(row.reference)).then_some("true"),
+                                onclick: {
+                                    let candidate = (row.reference, row.name.clone());
+                                    move |_| choose.call(candidate.clone())
+                                },
+                                strong { "{row.name}" }
+                                span { class: "ui-caption", "{roster.location(&row)}" }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }

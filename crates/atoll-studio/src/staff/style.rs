@@ -4,7 +4,15 @@ r#"
 .players-main .ui-page-tabs { margin-block-end:var(--space-3) }
 .players-main .ui-page-head { margin-block-end:var(--space-6) }
 .players-main .ui-page-actions { max-inline-size:100% }
-.players-search { display:flex; align-items:start; gap:var(--space-2); max-inline-size:100% }
+.players-search { position:relative; display:flex; align-items:start; inline-size:18rem; max-inline-size:100% }
+.players-search:not(:focus-within) .players-matches { display:none }
+.players-matches { position:absolute; inset-inline:0; inset-block-start:100%; z-index:5; margin:0; padding:0;
+  list-style:none; background:var(--canvas-band); border:1px solid var(--border); max-block-size:45dvh; overflow:auto }
+.players-matches button { display:flex; align-items:baseline; gap:var(--space-2); justify-content:space-between;
+  inline-size:100%; text-align:start; font:inherit; border:0; padding:.625rem .75rem; cursor:pointer;
+  background:transparent; color:var(--text); outline-offset:-2px }
+.players-matches button:is(:hover,:focus-visible,.players-selected) { background:var(--selected) }
+.players-matches .ui-caption { text-align:end }
 .players-search .ui-field { flex:1 1 15rem; min-inline-size:0 }
 .players-search label,.players-desk .ui-side-panel > .ui-panel-title h2 {
   position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }

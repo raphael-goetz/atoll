@@ -156,3 +156,41 @@ async fn everyone_paginates_offline_visits_and_starts_a_prefix_on_the_first_page
     .await;
     server.abort();
 }
+
+#[tokio::test]
+async fn search_suggests_online_names_before_enter_on_another_tab() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, network, reference, server) = crate::staff::tests::player_pages(&store).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/chat?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history.clone())
+        .with_root_context(owner);
+    dom.rebuild_in_place();
+    let shown = settle(&mut dom, "the current chat", |html| {
+        html.contains("See you on the pier") && html.contains("Diver")
+    })
+    .await;
+    assert!(!shown.contains(">Find<"));
+    interact(&mut dom, "player-name", Some("DI"));
+    let button = format!("match-{reference}");
+    settle(&mut dom, "an online match without submitting", |html| {
+        html.contains("Online matches") && html.contains(&button)
+    })
+    .await;
+    interact(&mut dom, &button, None);
+    let shown = settle(&mut dom, "a profile over chat", |html| {
+        html.contains("Player link") && html.contains("Diver")
+    })
+    .await;
+    assert!(shown.contains("See you on the pier"));
+    assert!(!shown.contains("Online matches"));
+    assert!(
+        history
+            .current_route()
+            .ends_with(&format!("#player={reference}"))
+    );
+    server.abort();
+}
