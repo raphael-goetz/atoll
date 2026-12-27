@@ -35,14 +35,13 @@ fn back(network: Option<NetworkId>) -> BackLink {
 #[component]
 pub(super) fn Detail(game_key: String, tab: String) -> Element {
     let session = use_context::<Session>();
+    super::refresh::use_notices();
+    let mut keep = super::refresh::use_last("this game");
     let mut actions = use_changes(game_key.clone());
     let refresh = use_refresh();
     let mut templates = use_templates();
     let mut people = use_population(refresh);
     let servers = use_memo(move || allowed(session, "instance.list"));
-    // Keep an open editor mounted through a transient loss of connection.
-    // Never retain an old view after a refusal or a missing game.
-    let mut shown = use_signal(|| None::<(u64, Game)>);
     let input = json!({"key":game_key});
     let mut loaded = use_resource(move || {
         let input = input.clone();
@@ -50,42 +49,21 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
             (actions.changed)();
             let version = (actions.saved)();
             refresh();
-            servers();
-            match read::<Game>(&(session.client)(), "game.get", &input).await {
-                Ok(game) => {
-                    if shown
-                        .peek()
-                        .as_ref()
-                        .is_none_or(|(saved, previous)| *saved != version || *previous != game)
-                    {
-                        shown.set(Some((version, game)));
-                    }
-                    actions.stale.set(false);
-                    Ok(())
-                }
-                Err(error) => {
-                    actions.stale.set(true);
-                    if !matches!(
-                        error.code,
-                        ErrorCode::Unavailable | ErrorCode::RateLimited | ErrorCode::Internal
-                    ) {
-                        shown.set(None);
-                    }
-                    if error.code == ErrorCode::Unauthorized {
-                        session.expired.call(());
-                    }
-                    Err(error)
-                }
-            }
+            let scope = if servers() { "rooms" } else { "game" };
+            let result = read::<Game>(&(session.client)(), "game.get", &input).await;
+            actions.stale.set(result.is_err());
+            // Keep the editor's saved generation as well as the game. A
+            // failed read after Save cannot replace the form with old rules.
+            keep(scope, result.map(|game| (version, game)))
         }
     });
-    let view = shown.read();
     let status = loaded.read();
+    let view = status.as_ref().and_then(|r| r.as_ref().ok());
     let templates_read = templates.read();
     rsx! {
         div { class:"games",
+            super::refresh::RefreshNotice {}
             if let Some(Err(error))=&*status {
-                if view.is_none() {
                     PageHead { title:"Game unavailable",back:back(session.network) }
                     Trouble { title:if error.code==ErrorCode::NotFound { "This game is missing" } else { "Couldn’t open this game" },
                         body:if matches!(error.code,ErrorCode::Conflict|ErrorCode::Internal|ErrorCode::InvalidInput) {
@@ -93,11 +71,8 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
                         } else {read_message(error)},code:error.code.as_str(),
                         on_retry:move |_| loaded.restart() }
                     Link { to:Route::kraken(session.network), "Check Content" }
-                } else {
-                    Trouble { title:"Couldn’t refresh the game",body:"Your changes are still here. Reload the game to continue editing.",on_retry:move |_| loaded.restart() }
-                }
             }
-            match (&*view,&*templates_read) {
+            match (view,&*templates_read) {
                 (None,_) if matches!(&*status,Some(Err(_))) => rsx! {},
                 (_,Some(Err(error))) => rsx! {
                     PageHead { title:"Game",back:back(session.network) }

@@ -7,6 +7,7 @@ mod model;
 mod new;
 mod picture;
 mod population;
+mod refresh;
 mod rounds;
 mod rules;
 mod story;
@@ -198,6 +199,8 @@ fn template_name(template: &str) -> String {
 #[component]
 fn Gallery() -> Element {
     let session = use_context::<Session>();
+    refresh::use_notices();
+    let mut keep = refresh::use_last("the games list");
     let refresh = use_refresh();
     // The list and shared population stay live. Fetch an unchanged card's
     // heavier definition once a minute, or immediately if its row changes.
@@ -208,7 +211,8 @@ fn Gallery() -> Element {
     let mut limit = use_signal(|| 9usize);
     let mut rows = use_resource(move || async move {
         refresh();
-        read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await
+        let rows = read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await;
+        keep("", rows)
     });
     let mut people = use_population(refresh);
     let can_make = allowed(session, "game.scaffold");
@@ -240,6 +244,7 @@ fn Gallery() -> Element {
     rsx! {
         div { class:"games",
             PageHead { title:"Games",actions:button }
+            refresh::RefreshNotice {}
             if let Some(Err(error)) = &*choices {
                 Trouble { title:"Couldn’t load game templates",body:read_message(error),on_retry:move |_| templates.restart() }
             } else if matches!(&*choices,Some(Ok(list)) if list.is_empty()) {
@@ -295,16 +300,18 @@ fn GameCard(
     row: Row,
     title: String,
     minute: Memo<u64>,
-    people: Resource<Result<Population, ApiError>>,
+    people: Resource<Result<std::rc::Rc<Population>, ApiError>>,
     removed: bool,
     alternate: bool,
 ) -> Element {
     let session = use_context::<Session>();
     let servers = use_memo(move || allowed(session, "instance.list"));
+    let mut keep = refresh::use_last("a game");
     let loaded = use_resource(use_reactive((&row,), move |(row,)| async move {
         minute();
-        servers();
-        read::<Game>(&(session.client)(), "game.get", &json!({"key":row.key})).await
+        let scope = if servers() { "rooms" } else { "game" };
+        let game = read::<Game>(&(session.client)(), "game.get", &json!({"key":row.key})).await;
+        keep(scope, game)
     }));
     let detail = loaded.read();
     let game = detail.as_ref().and_then(|r| r.as_ref().ok());

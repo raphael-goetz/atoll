@@ -92,24 +92,32 @@ impl Population {
     }
 }
 
-pub(super) fn use_population(refresh: Signal<u64>) -> Resource<Result<Population, ApiError>> {
+pub(super) fn use_population(
+    refresh: Signal<u64>,
+) -> Resource<Result<std::rc::Rc<Population>, ApiError>> {
     let session = use_context::<Session>();
     let servers_allowed = use_memo(move || allowed(session, "instance.list"));
     let queue_allowed = use_memo(move || allowed(session, "queue.inspect"));
+    let mut keep = super::refresh::use_last("the player counts");
     use_resource(move || async move {
         refresh();
         if !servers_allowed() {
-            return Ok(Population::default());
+            return keep("none", Ok(std::rc::Rc::default()));
         }
         let client = (session.client)();
         let input = json!({"network_id":session.network});
-        let servers = control::list(&client, "instance.list", input.clone()).await?;
-        let line = if queue_allowed() {
-            Some(read(&client, "queue.inspect", &input).await?)
-        } else {
-            None
-        };
-        Ok(Population { servers, line })
+        let queue = queue_allowed();
+        let result = async {
+            let servers = control::list(&client, "instance.list", input.clone()).await?;
+            let line = if queue {
+                Some(read(&client, "queue.inspect", &input).await?)
+            } else {
+                None
+            };
+            Ok(std::rc::Rc::new(Population { servers, line }))
+        }
+        .await;
+        keep(if queue { "queue" } else { "servers" }, result)
     })
 }
 

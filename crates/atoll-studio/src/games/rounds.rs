@@ -231,17 +231,21 @@ fn best_value(stat: &str, value: i64) -> String {
 fn PlayerName(player: String, rank: usize, minute: Memo<u64>) -> Element {
     let session = use_context::<Session>();
     let permitted = use_memo(move || allowed(session, "player.resolve"));
+    let mut keep = super::refresh::use_last("player names");
     let name = use_resource(move || {
         let input = json!({"player":player});
         async move {
             minute();
             if !permitted() {
-                return None;
+                return keep("", Ok(None)).ok().flatten();
             }
-            let identity: Value = read(&(session.client)(), "player.resolve", &input)
-                .await
-                .ok()?;
-            identity["profile"]["name"].as_str().map(str::to_owned)
+            let identity = read::<Value>(&(session.client)(), "player.resolve", &input).await;
+            keep(
+                "",
+                identity.map(|data| data["profile"]["name"].as_str().map(str::to_owned)),
+            )
+            .ok()
+            .flatten()
         }
     });
     let label = name
@@ -255,6 +259,7 @@ fn PlayerName(player: String, rank: usize, minute: Memo<u64>) -> Element {
 #[component]
 fn Standings(game_key: String, stat: String, low: bool, refresh: Signal<u64>) -> Element {
     let session = use_context::<Session>();
+    let mut keep = super::refresh::use_last("personal bests");
     let mut result = use_resource(use_reactive(
         (&stat, &game_key, &low),
         move |(stat, game, low)| async move {
@@ -262,6 +267,7 @@ fn Standings(game_key: String, stat: String, low: bool, refresh: Signal<u64>) ->
             let input = json!({"network_id":session.network,"game":game,"stat":stat,
             "order":order(low)});
             let rows = control::list::<Best>(&(session.client)(), "game.results.best", input).await;
+            let rows = keep(&format!("{stat}/{low}"), rows);
             ((stat, low), rows)
         },
     ));
@@ -337,6 +343,7 @@ pub(super) fn Rounds(
     let session = use_context::<Session>();
     let mut expanded = use_signal(|| show_all);
     let mut dev = use_signal(|| false);
+    let mut keep = super::refresh::use_last("the rounds");
     use_effect(use_reactive((&show_all,), move |(show_all,)| {
         expanded.set(show_all);
         if show_all {
@@ -354,9 +361,11 @@ pub(super) fn Rounds(
             };
             async move {
                 let input = json!({"network_id":session.network,"game":game});
-                control::list::<ResultRow>(&(session.client)(), "game.results.list", input)
-                    .await
-                    .map(|rows| (game, rows))
+                let result =
+                    control::list::<ResultRow>(&(session.client)(), "game.results.list", input)
+                        .await
+                        .map(std::rc::Rc::new);
+                keep(&game, result).map(|rows| (game, rows))
             }
         }
     });

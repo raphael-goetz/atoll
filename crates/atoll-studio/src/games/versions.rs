@@ -148,12 +148,14 @@ pub(super) fn use_history(
     let permitted = use_memo(move || {
         allowed(session, "kraken.draft.list") && allowed(session, "kraken.release.history")
     });
+    let mut keep = super::refresh::use_last("the version history");
     use_resource(use_reactive((game,), move |(game,)| async move {
         changed();
         if permitted() {
-            load(&(session.client)(), &game).await
+            let result = load(&(session.client)(), &game).await;
+            keep("history", result)
         } else {
-            Ok(History::default())
+            keep("hidden", Ok(History::default()))
         }
     }))
 }
