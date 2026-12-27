@@ -103,10 +103,10 @@ implementation.
 | A click that tells the running game something | Works while the player is in a match whose build is the one the release names. |
 | Show the player's name, players on this server, the time | Works. An open page updates by itself, at most once a second. |
 | Show players in the whole network or in a group, the server's or group's name | Works. The numbers are about two to four seconds old. A dash means that the value is not known. |
-| Show the player's place in a queue | Shows a dash until players can queue from a server. Today they wait in the proxy, before they reach a server with a menu. |
+| Show the player's place in a queue | The proxy shows the position in limbo. The lobby menu closes when the player leaves the server. |
 | Show whether maintenance is planned for now | Works, from the network settings in the same release. |
 | Show the player's rank | Shows a dash until ranks have a source. Atoll has no ranks for players. |
-| Send a player to another group with a click | Works with `atoll up`; a proxy in its own process does not move players yet. |
+| Send a player to another group with a click | Works with `atoll up`, including groups with a waiting room. |
 | Run an Atoll operation with a click | Works after an operator approved the operation, see [Operations](#operations). |
 | Give a kit with a click | Works. The kit's items are in the same release. A waiting time starts again with the server and does not follow the player to another server. |
 | Give a reward with a click | Refused until a stored grant exists that can be written only once, see [Not done yet](#not-done-yet). |
@@ -239,16 +239,28 @@ the immutable release that the server's assignment names
 - If the control plane did not answer in the last 15 seconds, the server
   refuses the click at once.
 
-For `transfer` the proxy that holds the connection asks for its moves and uses
-the same path as every other move to a group. A full or missing destination
-leaves the player where they are. The control plane refuses a move to a group
-of another environment than the clicked server, and to the kinds `build`,
-`dev`, `proxy` and `limbo` and canaries. `survival` is allowed. A group with a
-waiting room is refused with its own text, because players enter that queue
-only when they join. Saving a network settings entry and planning its release
-name the kind and environment of the group behind each route. The clicks are shared inside one process, so
-this works where the proxy and the control plane run together, as in
-`atoll up`. A proxy that runs as its own process gets no moves from menus yet.
+For `transfer`, the control plane checks the source session and resolves the
+route to a group in the same environment. It refuses `build`, `dev`, `proxy`
+and `limbo` groups. Routing excludes canaries. The proxy that holds the
+connection requests each move once and checks the source epoch again before
+switching. A second click from a previous visit cannot move the player after
+they return. A full or missing direct destination leaves the player in place.
+
+For a waiting room, the proxy first moves the player to limbo with the usual
+session handoff. Only the new epoch can join the line. The queue writer
+resolves the group to its current room and applies the same sanctions, party
+checks, rating, latency, limits, priority and arrival order as an address
+join. A ticket creates demand even if the group has no running server. Its
+room host is used for placement. Reconnecting at the lobby address during
+grace reattaches to the same ticket.
+
+`/cancel`, a full or locked room, a lost ticket or a refused game sends a
+menu entrant back through normal lobby admission with a reason. The proxy
+keeps limbo alive until a lobby has space. A transient lack of game capacity
+keeps the ticket in line. Withdrawing a member invalidates the party's
+unconfirmed seats. A finished match uses the usual return to a lobby. See
+`crates/atoll-proxy/src/session/rooms.rs` and
+`crates/atoll-control/src/admission/queues.rs`.
 
 ### Operations
 
@@ -323,7 +335,7 @@ furniture of the network.
 | `group_online` | Players on all servers of this server's group |
 | `group` | Name of the group |
 | `server` | Name of the group and the server's number in it, such as `lobby-1` |
-| `queue_position` | A dash until players can queue from a server |
+| `queue_position` | Last known position, or a dash. A waiting player normally sees the proxy's status in limbo. |
 | `maintenance` | Whether the maintenance window of the release's network settings is open |
 | `rank` | A dash until ranks have a source |
 
@@ -449,8 +461,7 @@ button installs them. A menu with `emit_event`,
 - The `give_reward` action. Atoll stores match results and statistics per
   player, but no reward that a player owns. What is missing is a stored grant
   per player and claim that can be written only once, and its delivery.
-- Transfers from a menu when the proxy runs in another process than the
-  control plane.
+- Transfers from a menu on a standalone proxy without a control plane.
 - Custom items a player already holds keep their model without the pack. Only
   menus fall back to the plain material. Items are not handed out without the
   pack.
