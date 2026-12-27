@@ -196,8 +196,8 @@ fn emit(name: &str, kind: &str, data: &Value) {
     let _ = out.flush();
 }
 
-fn lock(view: &Mutex<View>) -> MutexGuard<'_, View> {
-    view.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(state: &Mutex<T>) -> MutexGuard<'_, T> {
+    state.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Profile ID of this name on an offline-mode server.
@@ -237,6 +237,7 @@ struct Live {
     name: String,
     bot: Bot,
     view: Arc<Mutex<View>>,
+    doors: Arc<Mutex<movement::DoorClicks>>,
     load_delay: Duration,
     /// Item uses so far, numbered as a client does.
     uses: i32,
@@ -262,6 +263,7 @@ struct House {
     seats: BTreeMap<String, Option<(u64, Connection)>>,
     /// Names of the bots by profile ID.
     names: HashMap<Uuid, String>,
+    doors: Arc<Mutex<movement::DoorClicks>>,
     connections: u64,
     notes: mpsc::UnboundedReceiver<Note>,
     note: mpsc::UnboundedSender<Note>,
@@ -340,6 +342,7 @@ impl House {
                 .iter()
                 .map(|name| (offline_uuid(name), name.clone()))
                 .collect(),
+            doors: Arc::default(),
             connections: 0,
             notes,
             note,
@@ -413,6 +416,7 @@ impl House {
             name: name.to_owned(),
             bot,
             view,
+            doors: Arc::clone(&self.doors),
             load_delay: self.load_delay,
             uses: 0,
         };

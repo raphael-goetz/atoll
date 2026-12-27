@@ -64,6 +64,21 @@ fn twenty_steps_cover_one_second_at_the_requested_pace() -> Result<()> {
 }
 
 #[test]
+fn a_group_shares_one_click_until_the_block_update_can_arrive() {
+    let mut clicks = DoorClicks::default();
+    let at = [1, 64, 0];
+    let now = Instant::now();
+    let here = Some("minecraft:overworld".to_owned());
+    let granted = (0..20)
+        .filter(|_| clicks.claim(here.clone(), at, now))
+        .count();
+    assert_eq!(granted, 1);
+    assert!(clicks.claim(here.clone(), [2, 64, 0], now));
+    assert!(clicks.claim(Some("minecraft:the_end".to_owned()), at, now));
+    assert!(clicks.claim(here, at, now + Duration::from_millis(500)));
+}
+
+#[test]
 fn a_door_needs_one_click_and_both_open_halves_before_moving() -> Result<()> {
     let mut view = corridor();
     let door = |view: &mut View, y, half, open| {
@@ -80,6 +95,11 @@ fn a_door_needs_one_click_and_both_open_halves_before_moving() -> Result<()> {
     let mut next = |view: &View| step(&mut trip, view, START, Pace::Walk);
     assert_eq!(next(&view)?, Tick::Open([1, 64, 0]));
     assert_eq!(next(&view)?, Tick::Wait);
+    // Waiting for a companion's click is bounded too.
+    let mut refused = Journey::new(Some([2, 64, 0]), START, view.syncs);
+    refused.door_since = Some(Instant::now() - Duration::from_secs(3));
+    let error = step(&mut refused, &view, START, Pace::Walk).unwrap_err();
+    assert!(error.to_string().contains("door did not open"));
     door(&mut view, 64, "lower", true);
     assert_eq!(next(&view)?, Tick::Wait);
     door(&mut view, 65, "upper", true);

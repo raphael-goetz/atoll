@@ -5,7 +5,10 @@
 mod tests;
 mod wander;
 
-use std::{collections::VecDeque, time::Duration};
+use std::{
+    collections::{HashMap, VecDeque},
+    time::Duration,
+};
 
 use anyhow::{Result, ensure};
 use atoll_testkit::{
@@ -19,6 +22,23 @@ use tokio::time::{Instant, MissedTickBehavior, interval};
 use super::{Live, TICK, View, WALK, emit, lock, script::Pace, top, view::round};
 
 type Point = [f64; 3];
+
+/// Two clicks toggle a door shut again. Give one bot time to open it
+/// before its companions try. Each still waits for its own block updates.
+#[derive(Default)]
+pub(super) struct DoorClicks(HashMap<(Option<String>, Block), Instant>);
+
+impl DoorClicks {
+    fn claim(&mut self, dimension: Option<String>, at: Block, now: Instant) -> bool {
+        self.0.retain(|_, until| now < *until);
+        if let std::collections::hash_map::Entry::Vacant(slot) = self.0.entry((dimension, at)) {
+            slot.insert(now + Duration::from_millis(500));
+            true
+        } else {
+            false
+        }
+    }
+}
 
 fn tile(at: Point) -> Block {
     at.map(|v| v.floor() as i32)
@@ -154,7 +174,8 @@ struct Journey {
     search: Option<Search>,
     steps: VecDeque<Step>,
     stride: Stride,
-    clicked: Option<Instant>,
+    door_since: Option<Instant>,
+    clicked: bool,
 }
 
 impl Journey {
@@ -168,7 +189,8 @@ impl Journey {
             search: Some(Search::new(tile(position), goal)),
             steps: VecDeque::new(),
             stride: Stride::default(),
-            clicked: None,
+            door_since: None,
+            clicked: false,
         }
     }
 
@@ -217,17 +239,19 @@ impl Journey {
             return self.replan(position, view.syncs);
         };
         if let Some(block) = step.door() {
-            if let Some(at) = self.clicked {
-                ensure!(
-                    at.elapsed() < Duration::from_secs(3),
-                    "the wooden door did not open"
-                );
+            let since = self.door_since.get_or_insert_with(Instant::now);
+            ensure!(
+                since.elapsed() < Duration::from_secs(3),
+                "the wooden door did not open"
+            );
+            if self.clicked {
                 return Ok(Tick::Wait);
             }
-            self.clicked = Some(Instant::now());
+            self.clicked = true;
             return Ok(Tick::Open(block));
         }
-        self.clicked = None;
+        self.door_since = None;
+        self.clicked = false;
         let speed = pace.speed();
         if self.stride.along == 0.0 && position != step.start() {
             // A teleport or a previous walk may have left us off-centre.
@@ -276,6 +300,12 @@ impl Live {
             Tick::Wait => {}
             Tick::Arrived => return Ok(true),
             Tick::Open(block) => {
+                let dimension = lock(&self.view).dimension.clone();
+                if !lock(&self.doors).claim(dimension, block, Instant::now()) {
+                    // Retry next tick only if the door is still closed.
+                    trip.clicked = false;
+                    return Ok(false);
+                }
                 // A held item and sneak together would bypass the door.
                 keys.set(&self.bot, Some(Pace::Walk)).await?;
                 self.face(top(block)).await?;

@@ -43,7 +43,7 @@ pub(crate) struct View {
     joined: bool,
     switching: bool,
     entity: i32,
-    dimension: Option<String>,
+    pub(crate) dimension: Option<String>,
     // Dimension changed since the last position.
     changed: bool,
     mode: Option<i32>,
