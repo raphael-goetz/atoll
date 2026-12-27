@@ -231,6 +231,22 @@ struct Entry {
     _lease: Option<File>,
 }
 
+/// A cancelled open leaves the current round playable. A later reset
+/// owns a different generation even if this caller is still retiring a world.
+struct ResetRollback<'a>(&'a Arena, MatchId, u32, MatchState);
+
+impl Drop for ResetRollback<'_> {
+    fn drop(&mut self) {
+        let Self(arena, id, generation, previous) = *self;
+        if let Some(entry) = lock(&arena.matches).get_mut(&id)
+            && entry.generation == generation
+            && entry.state == MatchState::Resetting
+        {
+            entry.state = previous;
+        }
+    }
+}
+
 /// Private recipients must be checked on the actual Arc used for delivery.
 /// Public cues deliberately include newly arrived players.
 pub(crate) struct Audience<'a> {
@@ -1105,7 +1121,7 @@ impl RunningEngine {
     pub async fn reset_match(&self, id: MatchId) -> Result<(MatchInfo, Duration), ArenaError> {
         let started = Instant::now();
         let arena = Arc::clone(self.arena()?);
-        let (template, root, previous_state) = {
+        let (template, root, previous_state, generation) = {
             let mut matches = lock(&arena.matches);
             let entry = matches.get_mut(&id).ok_or(ArenaError::UnknownMatch)?;
             if entry.state == MatchState::Resetting {
@@ -1118,8 +1134,13 @@ impl RunningEngine {
                 entry.template.clone(),
                 arena.root.join(format!("{id}.{}", entry.generation)),
                 previous_state,
+                entry.generation,
             )
         };
+        let _rollback = ResetRollback(&arena, id, generation, previous_state);
+        // Let the cancellation test stop exactly after the slot is reserved.
+        #[cfg(test)]
+        tokio::task::yield_now().await;
         let fresh = open(
             &self.server,
             root.clone(),
@@ -1387,6 +1408,43 @@ mod tests {
         engine.shutdown().await?;
         assert!(world.level.cancel_token.is_cancelled());
         assert!(world.level.world_portal.load_full().as_ref().is_none());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_replacement_restores_the_running_slot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let engine = Engine::start(config).await?;
+        let id = engine
+            .create_match(MatchTemplate {
+                map: "duel".to_owned(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        engine.start_match(id)?;
+        let original = engine.arena()?.world(id)?;
+        let mut reset = Box::pin(engine.reset_match(id));
+        tokio::select! {
+            biased;
+            result = &mut reset => panic!("reset finished before cancellation: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(engine.match_info(id)?.state, MatchState::Resetting);
+        drop(reset);
+        assert_eq!(engine.match_info(id)?.state, MatchState::Running);
+        assert!(Arc::ptr_eq(&original, &engine.arena()?.world(id)?));
+        let (fresh, _) = engine.reset_match(id).await?;
+        assert_eq!(fresh.resets, 1);
+        assert_eq!(fresh.state, MatchState::Ready);
+        engine.shutdown().await?;
         Ok(())
     }
 
