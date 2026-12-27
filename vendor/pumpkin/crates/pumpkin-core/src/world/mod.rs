@@ -5936,6 +5936,15 @@ impl World {
         let Some(mut epoch) = player.begin_destination(self) else {
             return;
         };
+        // A dead arena player is still in this world, so the host can try again.
+        // Anyone else would stay without terrain and has to leave.
+        let unreachable = |epoch| {
+            if arena {
+                player.owns_destination(self, epoch)
+            } else {
+                player.fail_destination(self, epoch)
+            }
+        };
         let last_death_location = player
             .last_death_location
             .lock()
@@ -6004,7 +6013,7 @@ impl World {
                 .arrival_chunk(&default_world, epoch, chunk_pos)
                 .await
                 .is_none()
-                && player.fail_destination(self, epoch)
+                && unreachable(epoch)
             {
                 return;
             }
@@ -6133,7 +6142,7 @@ impl World {
             let chunk = player
                 .arrival_chunk(self, epoch, BlockPos::floored_v(position).chunk_position())
                 .await;
-            if chunk.is_none() && player.fail_destination(self, epoch) {
+            if chunk.is_none() && unreachable(epoch) {
                 return;
             }
             chunk
