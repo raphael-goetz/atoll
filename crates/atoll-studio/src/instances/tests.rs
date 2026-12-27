@@ -801,12 +801,13 @@ fn blocked_placement_review_keeps_the_frozen_decision_and_lists_each_limit_once(
     assert!(ready.contains("2 other nodes") && !ready.contains("Scaling blocked"));
     assert!(!ready.contains("disabled=true"));
     let limits = vec![
-        "Network CPU budget exceeded during startup".to_owned(),
+        "Placement blocked: this network has no CPU left. Stop a server.".to_owned(),
         "Node limited by occupied failure domain".into(),
     ];
     reviewed.impact.changes["blocked"] = json!(limits);
     reviewed.impact.warnings.extend(limits.clone());
     let blocked = render_review(reviewed);
+    assert!(blocked.contains("Stop a server. No changes will apply."));
     for label in [
         &host.to_string(),
         "2 other nodes",
