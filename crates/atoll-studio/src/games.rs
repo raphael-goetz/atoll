@@ -489,7 +489,7 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                     Select { id: "game-light-kind", label: "Light",
                         value: if current.dynamic_light() { "map" } else { "bright" },
                         options: vec![Choice::new("bright", "Always bright"), Choice::new("map", "As on the map")],
-                        hint: "This sets the light on Arena. Dev always uses the map’s light.".to_string(),
+                        hint: "This sets the light on Arena. Dev uses the map’s light. Matches without stored terrain are always bright.".to_string(),
                         on_select: move |value: String| form.write().set_dynamic_light(value == "map"),
                     }
                     for section in current.sections(template.as_ref()) {

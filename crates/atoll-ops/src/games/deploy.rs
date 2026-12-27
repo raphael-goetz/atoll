@@ -349,7 +349,7 @@ impl Mutation for Deploy {
         if !now.resources.is_empty() && release.is_none() {
             warnings.push("This server will use vanilla items and sounds. Publish the game and its Java pack to use its artwork.".into());
         }
-        // Dev always lights matches. Older Arena deployments opt in per game.
+        // Dev lights stored maps. Older Arena deployments opt in per game.
         if now.dynamic_light || group.as_ref().is_none_or(|g| g.kind == GroupKind::Dev) {
             atoll_control::check_lit_match(
                 &ctx.service::<WriteServices>()?.store,
@@ -357,7 +357,7 @@ impl Mutation for Deploy {
             )?;
             let side = atoll_types::play::LIT_MAP_SIDE;
             warnings.push(format!(
-                "Map lighting loads the whole overworld before play. Stored terrain must fit within {side} by {side} chunks."
+                "Map lighting loads the whole overworld before play. Stored terrain must fit within {side} by {side} chunks. Matches without stored terrain are always bright."
             ));
         }
         if group.is_some() {
