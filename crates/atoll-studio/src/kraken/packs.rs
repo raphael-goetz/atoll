@@ -1,15 +1,16 @@
-//! Release-local pack reports in the current Kraken network and environment.
+//! A pack is built privately from a published version. Sending it makes the
+//! files public and lets servers on that version offer them when players join.
 mod delivery;
 mod report;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(super) use report::render_draft;
 
-use super::{Cms, View};
-use crate::control;
+use super::{Cms, View, back, environment_label};
+use crate::confirm::Confirm;
 use atoll_types::{ApiError, Plan};
 use atoll_ui::{
-    Button, ButtonVariant, Card, Choice, ControlSize, EmptyKind, EmptyState, Glyph, Progress,
-    ProgressVariant, Select, Spinner, Tag, TagTone,
+    Button, ButtonVariant, Choice, ControlSize, Glyph, Scope, Select,
+    page::{Ago, CopyField, Details, Mood, PageHead, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use report::{Check, Report};
@@ -28,7 +29,12 @@ fn failure(cms: Cms, error: ApiError) -> String {
     if error.code == atoll_types::ErrorCode::Unauthorized {
         cms.session.expired.call(());
     }
-    error.message
+    match error.code {
+        atoll_types::ErrorCode::Unauthorized | atoll_types::ErrorCode::Forbidden => {
+            crate::words::error(error.code).into()
+        }
+        _ => error.message,
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -37,6 +43,7 @@ struct Source {
     draft: bool,
     label: String,
 }
+
 impl Source {
     fn input(&self) -> Value {
         if self.draft {
@@ -45,47 +52,41 @@ impl Source {
             json!({"release":self.id})
         }
     }
+
+    fn draft(row: &Value, env: &str) -> Option<Self> {
+        if row["environment"] != env || !row["status"].is_string() || row["status"] == "discarded" {
+            return None;
+        }
+        let name = row["name"].as_str().unwrap_or_default().trim();
+        Some(Self {
+            id: row["draft_id"].as_str()?.to_owned(),
+            draft: true,
+            label: if name.is_empty() {
+                "Unpublished changes".into()
+            } else {
+                format!("{name} · Not published")
+            },
+        })
+    }
 }
 
-#[derive(Deserialize)]
-struct Published {
-    release: String,
-    target: String,
-}
-
-struct Board {
-    sources: Vec<Source>,
-    published: Vec<Published>,
-}
-
-async fn load(cms: Cms) -> Result<Board, ApiError> {
+async fn load(cms: Cms) -> Result<Vec<Source>, ApiError> {
     let scope = json!({"environment":cms.environment()});
+    // History starts at the active version. Leave it selected until someone
+    // explicitly asks to check an older version or an unpublished change.
     let mut sources = Vec::new();
     for row in cms.pages("release.history", scope.clone()).await? {
         if let Some(id) = row["release_id"].as_str() {
             sources.push(Source {
                 id: id.into(),
                 draft: false,
-                label: format!("Release {} · {id}", row["generation"]),
+                label: format!("Version {}", row["generation"]),
             });
         }
     }
-    for row in cms.pages("draft.list", scope).await? {
-        if row["environment"] == cms.env
-            && row["status"].is_string()
-            && row["status"] != "discarded"
-            && let Some(id) = row["draft_id"].as_str()
-        {
-            let name = row["name"].as_str().unwrap_or(id);
-            sources.push(Source {
-                id: id.into(),
-                draft: true,
-                label: format!("Draft · {name}"),
-            });
-        }
-    }
-    let published = control::list(&(cms.session.client)(), "pack.list", json!({})).await?;
-    Ok(Board { sources, published })
+    let changes = cms.pages("draft.list", scope).await?;
+    sources.extend(changes.iter().filter_map(|row| Source::draft(row, cms.env)));
+    Ok(sources)
 }
 
 #[component]
@@ -93,203 +94,262 @@ pub(super) fn Packs() -> Element {
     let cms = use_context::<Cms>();
     let mut choice = use_signal(String::new);
     let mut target = use_signal(|| JAVA.to_owned());
-    let mut generation = use_signal(|| 0u64);
     let busy = use_signal(|| false);
-    let mut board =
+    let mut sources =
         use_resource(move || async move { load(cms).await.map_err(|e| failure(cms, e)) });
+    let pending = sources.state().cloned() == UseResourceState::Pending;
     let refresh = use_callback(move |_| {
-        generation += 1;
-        board.restart();
-    });
-    let state = board.read();
-    let data = match state.as_ref() {
-        Some(Ok(board)) => board,
-        Some(Err(message)) => {
-            return rsx! {
-                EmptyState{kind:EmptyKind::Unavailable,title:"Cannot open resource packs",guidance:message.clone(),
-                    action:rsx!{Button{label:"Retry",on_press:refresh}}}
-            };
+        if !*busy.peek() {
+            sources.clear();
+            sources.restart();
         }
-        None => return rsx! {Spinner{label:"Loading release packs…"}},
-    };
-    let selected = data
-        .sources
-        .iter()
-        .find(|s| s.id == choice())
-        .or_else(|| data.sources.first());
+    });
+    let state = sources.read();
+    let rows = state.as_ref().and_then(|r| r.as_ref().ok());
+    let selected = rows.and_then(|rows| {
+        rows.iter()
+            .find(|s| s.id == choice())
+            .or_else(|| rows.first())
+    });
     rsx! {
-        section {class:"k-stack",aria_label:"Resource packs",
-            div {class:"ui-row",
-                h2 {"Resource packs"}
-                Button{label:"Refresh packs",icon:Glyph::Retry,disabled:busy(),on_press:refresh}
+        PageHead { title: "Resource pack", back: back(cms),
+            actions: rsx! {
+                Button { label: "Refresh", icon: Glyph::Retry, disabled: busy() || pending, on_press: refresh }
             }
-            if let Some(source)=selected {
-                div {class:"ui-row",
-                    Select{id:"pack-source",label:"Release or saved draft",value:source.id.clone(),disabled:busy(),
-                        options:data.sources.iter().map(|s|Choice::new(&s.id,&s.label)).collect::<Vec<_>>(),
-                        on_select:move |id|choice.set(id)}
-                    Select{id:"pack-target",label:"Java target",value:target(),disabled:busy(),
-                        options:vec![Choice::new(JAVA,"Java 26.4.1"),Choice::new(COMPATIBILITY,"Java 1.21.4 · compiler only")],
-                        on_select:move |id|target.set(id)}
+        }
+        section { class: "k-packs", aria_label: "Resource pack",
+            div { class: "k-pack-options",
+                if cms.envs.len() > 1 {
+                    Select { id: "pack-environment", label: "Where", value: cms.env, disabled: busy(),
+                        options: cms.envs.iter().map(|&e| Choice::new(e, environment_label(e))).collect(),
+                        on_select: move |name| cms.go_in(name, View::Packs) }
                 }
+                if let (Some(rows), Some(source)) = (rows, selected) {
+                    Select { id: "pack-source", label: "Content", value: source.id.clone(), disabled: busy(),
+                        options: rows.iter().map(|s| Choice::new(&s.id, &s.label)).collect(),
+                        on_select: move |id| choice.set(id) }
+                    Select { id: "pack-target", label: "Minecraft version", value: target(), disabled: busy(),
+                        options: vec![Choice::new(JAVA, "Java 26.4.1"), Choice::new(COMPATIBILITY, "Java 1.21.4 · Build only")],
+                        on_select: move |id| target.set(id) }
+                }
+            }
+            if let Some(source) = selected {
                 for selected in [source.clone()] {
-                    Build {key:"{selected.id}/{target}/{generation}",source:selected.clone(),target:target(),busy,
-                        published:data.published.iter().any(|p|p.release==selected.id && p.target==target()),on_refresh:refresh}
+                    Build { key: "{selected.id}/{target}", source: selected.clone(), target: target(), busy }
                 }
-            }else{
-                EmptyState{kind:EmptyKind::FirstUse,title:"No releases or drafts here",
-                    guidance:"Save a draft to check its pack, or choose another environment.",
-                    action:rsx!{Button{label:"Open explorer",on_press:move |_|cms.go(View::Explorer)}}}
+            } else if let Some(Err(message)) = state.as_ref() {
+                Trouble { title: "Couldn’t load the content", body: message.clone(), on_retry: refresh }
+            } else if rows.is_none() {
+                Waiting { what: "content" }
+            } else {
+                div { class: "k-stack",
+                    p { "Save something in Content to see how its resource pack will look." }
+                    div { class: "ui-row",
+                        Button { label: "Open Content", on_press: move |_| cms.go(View::Explorer) }
+                    }
+                }
             }
         }
     }
 }
 
-async fn check(cms: Cms, input: Value) -> Result<Rc<Check>, String> {
-    (cms.session.client)()
-        .read::<Check>("pack.check", &input)
-        .await
-        .map(|response| Rc::new(response.output))
-        .map_err(|e| failure(cms, e))
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Action {
+    Build,
+    Send,
+}
+
+impl Action {
+    fn operation(self) -> &'static str {
+        match self {
+            Self::Build => "pack.build",
+            Self::Send => "pack.publish",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Build => "Build pack",
+            Self::Send => "Send to players",
+        }
+    }
+
+    fn sentences(self, plan: &Plan) -> Vec<String> {
+        match self {
+            Self::Build => {
+                let mut lines = vec!["Atoll will build and check the pack.".into()];
+                if let Some(count) = plan.impact.changes["entries"].as_u64() {
+                    lines[0] = format!(
+                        "Atoll will build and check the pack from {}.",
+                        atoll_ui::format_quantity(count as usize, "definition", "definitions")
+                    );
+                }
+                lines.push("The files stay private until you send the pack.".into());
+                lines
+            }
+            Self::Send => vec![
+                "The files become public.".into(),
+                "Servers using this version will offer the pack when players join.".into(),
+                "This won’t switch any server to a different version.".into(),
+            ],
+        }
+    }
+
+    fn permission(self) -> &'static str {
+        match self {
+            Self::Build => "Ask someone with publishing rights to build the pack.",
+            Self::Send => "Ask someone with publishing rights to send the pack.",
+        }
+    }
 }
 
 #[component]
-fn Build(
-    source: Source,
-    target: String,
-    published: bool,
-    mut busy: Signal<bool>,
-    on_refresh: EventHandler<()>,
-) -> Element {
+fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
     let cms = use_context::<Cms>();
-    let mut report = use_signal(|| None::<Rc<Check>>);
-    let mut review = use_signal(|| None::<(String, Plan, Value)>);
+    let input = json!({"source":source.input(),"target":target});
+    let mut report = use_resource(move || {
+        let input = input.clone();
+        async move {
+            (cms.session.client)()
+                .read::<Check>("pack.check", &input)
+                .await
+                .map(|response| Rc::new(response.output))
+                .map_err(|e| failure(cms, e))
+        }
+    });
+    let mut review = use_signal(|| None::<(Action, Plan, Value)>);
     let mut activity = use_signal(|| "");
     let mut notice = use_signal(String::new);
-    let input = json!({"source":source.input(),"target":target});
-    let run = use_callback(move |_| {
-        if *busy.peek() {
-            return;
-        }
-        let input = input.clone();
-        busy.set(true);
-        activity.set("Checking target and compiling frozen content…");
-        notice.set(String::new());
-        report.set(None);
-        review.set(None);
-        spawn(async move {
-            match check(cms, input).await {
-                Ok(data) => report.set(Some(data)),
-                Err(message) => notice.set(message),
-            }
-            busy.set(false);
-            activity.set("");
-        });
-    });
     let args = json!({"release":source.id,"target":target});
-    let plan = use_callback(move |name: &'static str| {
-        if *busy.peek() {
+    let plan = use_callback(move |action: Action| {
+        if *busy.peek()
+            || review.peek().is_some()
+            || !cms.connected()
+            || !can(cms, action.operation())
+        {
             return;
         }
         let args = args.clone();
         busy.set(true);
-        activity.set("Preparing the review…");
+        activity.set("Preparing your changes…");
         notice.set(String::new());
         spawn(async move {
-            match (cms.session.client)().plan(name, &args).await {
-                Ok(plan) => review.set(Some((name.into(), plan, args))),
+            match (cms.session.client)().plan(action.operation(), &args).await {
+                Ok(plan) => review.set(Some((action, plan, args))),
                 Err(e) => notice.set(failure(cms, e)),
             }
             busy.set(false);
             activity.set("");
         });
     });
-    let apply = move |_| {
-        let Some((name, plan, args)) = review() else {
+    let apply = move |approved: Plan| {
+        let Some((action, plan, args)) = review() else {
             return;
         };
-        if *busy.peek() {
+        if *busy.peek()
+            || !cms.connected()
+            || !can(cms, action.operation())
+            || approved.plan_id != plan.plan_id
+            || approved.digest != plan.digest
+        {
             return;
         }
         busy.set(true);
-        activity.set(if name == "pack.publish" {
-            "Verifying and publishing ZIPs…"
-        } else {
-            "Building and verifying private archives…"
+        activity.set(match action {
+            Action::Send => "Making the pack available…",
+            Action::Build => "Building the pack…",
         });
         notice.set(String::new());
         spawn(async move {
-            let client = (cms.session.client)().confirm(&plan.digest);
-            match client
-                .apply::<Value>(&name, &args, plan.plan_id, None)
+            let client = (cms.session.client)().confirm(&approved.digest);
+            if let Err(e) = client
+                .apply::<Value>(action.operation(), &args, approved.plan_id, None)
                 .await
             {
-                Ok(_) => {
-                    review.set(None);
-                    busy.set(false);
-                    activity.set("");
-                    if name == "pack.publish" {
-                        on_refresh.call(());
-                    } else {
-                        run.call(());
-                    }
-                }
-                Err(e) => {
-                    if !e.retryable {
-                        review.set(None);
-                    }
-                    notice.set(failure(cms, e));
-                    busy.set(false);
-                    activity.set("");
-                }
+                notice.set(failure(cms, e));
             }
+            // Even a lost response may have committed. Inspect the selected
+            // source again before offering another build or send.
+            review.set(None);
+            report.clear();
+            report.restart();
+            busy.set(false);
+            activity.set("");
         });
     };
     let blocked = busy() || !cms.connected();
+    let state = report.read();
+    let next = state
+        .as_ref()
+        .and_then(|result| result.as_ref().ok())
+        .and_then(|data| data.action(&source))
+        .filter(|action| !blocked && review.read().is_none() && can(cms, action.operation()));
+    let start = use_callback(move |()| {
+        if let Some(action) = next {
+            plan.call(action);
+        }
+    });
+    crate::actions::use_actions(
+        next.into_iter()
+            .map(|action| {
+                crate::actions::Action::callback(
+                    action.label(),
+                    "Content · Resource pack",
+                    Glyph::Box,
+                    start,
+                )
+            })
+            .collect(),
+    );
     rsx! {
-        div {class:"k-stack",
-            div {class:"ui-row",
-                if published {Tag{label:"Published",tone:TagTone::Green}}
-                if source.draft {
-                    p {class:"ui-caption","A draft check uses the last saved edits. Only immutable releases can be staged."}
-                }
-                Button{label:if published {"Inspect published pack"}else{"Check pack"},icon:Glyph::Box,
-                    disabled:blocked || review.read().is_some() || !can(cms,"pack.check"),on_press:run}
+        if review.read().is_none() {
+            if !activity().is_empty() {
+                p { role: "status", "{activity}" }
             }
-            if !activity().is_empty(){
-                p {role:"status","{activity}"}
-                Progress {label:activity(),variant:ProgressVariant::Pixel}
+            if !notice.read().is_empty() {
+                p { role: "alert", class: "k-pack-problem", "{notice}" }
             }
-            if !notice.read().is_empty(){p {role:"alert","{notice}"}}
-            if let Some(data)=report() {
-                Report {data:data.clone(),source:source.clone(),on_open:move |view|cms.go(view)}
-                if !source.draft && data.summary.is_some() && review.read().is_none() {
-                    if !data.pinned && can(cms,"pack.build"){
-                        Button {label:"Review private build",disabled:blocked,on_press:move |_|plan.call("pack.build")}
-                    }else if data.pinned && !data.published && data.profile.playable && can(cms,"pack.publish"){
-                        Button {label:"Review publication",disabled:blocked,on_press:move |_|plan.call("pack.publish")}
-                    }
-                }
-            }
-            if let Some((name,plan,_))=review(){
-                Card {title:if name=="pack.publish"{"Make these ZIPs public?"}else{"Pin this private build?"},
-                    div {class:"k-stack",
-                        p {"{source.label} · {target}"}
-                        if name=="pack.publish" {
-                            p {"Publication exposes the verified ZIPs at immutable URLs. The active environment stays unchanged. Players see a new offer only on servers that already run this release."}
-                        }else{
-                            p {"The build is bound to this release and target. Its archives stay private until publication."}
-                        }
-                        for warning in plan.impact.warnings {p {"{warning}"}}
-                        div {class:"ui-row",
-                            Button{label:if name=="pack.publish"{"Publish ZIPs"}else{"Build privately"},variant:ButtonVariant::Primary,disabled:blocked,on_press:apply}
-                            Button{label:"Cancel",disabled:busy(),on_press:move |_|review.set(None)}
+        }
+        match state.as_ref() {
+            None => rsx! { Waiting { what: "the pack report" } },
+            Some(Err(message)) => rsx! {
+                Trouble { title: "Couldn’t check the pack", body: message.clone(),
+                    on_retry: move |_| { report.clear(); report.restart(); } }
+            },
+            Some(Ok(data)) => rsx! {
+                Report { data: data.clone(), source: source.clone(), on_open: move |view| cms.go(view),
+                    actions: rsx! {
+                        if let Some(action) = data.action(&source) {
+                            if can(cms,action.operation()) {
+                                Button { label: action.label(), variant: ButtonVariant::Game,
+                                    disabled: blocked || review.read().is_some(),
+                                    on_press: start }
+                            } else {
+                                p { class: "k-pack-note", "{action.permission()}" }
+                            }
                         }
                     }
                 }
+                if data.published {
+                    delivery::Delivery { release: source.id.clone(), target: target.clone() }
+                }
             }
-            if published {
-                delivery::Delivery {release:source.id.clone(),target:target.clone()}
+        }
+        if let Some((action, plan, _)) = review() {
+            Confirm { plan: plan.clone(), action: action.label(),
+                scope: {
+                    let network = crate::networks::label(Some(cms.network), &cms.session.networks.read());
+                    let target = if target == JAVA { "Java 26.4.1" } else { "Java 1.21.4" };
+                    Scope {
+                        network: if network == cms.network() { "This network".into() } else { network },
+                        environment: environment_label(cms.env),
+                        target: format!("{} · {target}",source.label),
+                    }
+                },
+                sentences: action.sentences(&plan),
+                pending: busy().then(|| activity().to_owned()),
+                connected: cms.connected(), disabled: !can(cms, action.operation()),
+                on_confirm: apply, on_cancel: move |_| review.set(None)
             }
         }
     }
