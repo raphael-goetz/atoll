@@ -1,9 +1,10 @@
-//! The owner supplies publication details here. Keep claims next to their sources.
+//! The figures on the site and their sources. Each build identifies one test.
 
-pub(crate) const CONTACT: Option<&str> = None;
-pub(crate) const REPOSITORY: Option<&str> = None;
-pub(crate) const LICENCE: Option<&str> = None;
-pub(crate) const SITE: Option<&str> = None;
+// docs/architecture/benchmarks.md — Results, hardware and system.
+// docs/architecture/performance.md — Atoll against Paper and Velocity, Machine.
+pub(crate) const COMPARISON_DATE: &str = "26 December 2026";
+pub(crate) const PROCESSOR: &str = "5900X";
+pub(crate) const AVAILABLE_MEMORY: &str = "24 GB";
 
 // docs/architecture/performance.md — Atoll against Paper and Velocity.
 // Rounded totals include each proxy and both of its servers.
@@ -11,11 +12,26 @@ pub(crate) const COMPARISON_BOTS: u16 = 100;
 pub(crate) const ATOLL_MS: f64 = 8.9;
 pub(crate) const PAPER_MS: f64 = 21.3;
 pub(crate) const VIEW_DISTANCE: u8 = 4;
-pub(crate) const ROUNDS: &str = "one round";
+pub(crate) const COMPARISON_BUILD: &str = "c7d5ec09";
+
+// docs/architecture/performance.md — Paper comparison, Versions and settings.
+pub(crate) const PAPER_BUILD: &str = "26.4.1 build 80";
+pub(crate) const VELOCITY_VERSION: &str = "4.4.1";
+pub(crate) const JAVA_RUNTIME: &str = "25.0.5.1+2";
+pub(crate) const WARMUP_SECONDS: u16 = 90;
+pub(crate) const WINDOW_SECONDS: u16 = 60;
+
+// docs/architecture/benchmarks.md — Every run, Comparison.
+pub(crate) const COMPARISON_THREADS: &str = "eight";
 
 // docs/architecture/benchmarks.md — Results. Excludes all game processes.
 pub(crate) const IDLE_MIB: u16 = 255;
 pub(crate) const IDLE_TIME: &str = "five minutes";
+pub(crate) const IDLE_BUILD: &str = "371c2d5e";
+
+// docs/architecture/benchmarks.md — Results, Build, and Thirty minutes,
+// which identifies the two-minute load test separately from the later run.
+pub(crate) const LOAD_BUILD: &str = "70c0289c";
 
 // docs/architecture/benchmarks.md — The network, rows for connected bots.
 // The memory row reports MiB, displayed in GiB to one decimal place.
@@ -43,9 +59,21 @@ pub(crate) const MINECRAFT: &str = "localhost:25565";
 mod tests {
     use super::*;
 
+    const PERFORMANCE: &str = include_str!("../../../docs/architecture/performance.md");
+    const BENCHMARKS: &str = include_str!("../../../docs/architecture/benchmarks.md");
+
+    #[test]
+    fn headline_requires_less_than_half_the_processor_time() {
+        let fraction = ATOLL_MS / PAPER_MS;
+        assert!(
+            fraction < 0.5,
+            "review the comparison headline, share is {fraction}"
+        );
+    }
+
     #[test]
     fn published_values_still_match_the_proxied_comparison() {
-        let comparison = include_str!("../../../docs/architecture/performance.md")
+        let comparison = PERFORMANCE
             .split_once("## Atoll against Paper and Velocity")
             .unwrap()
             .1
@@ -59,18 +87,70 @@ mod tests {
         assert!(comparison.contains(&format!(
             "View and simulation distance {VIEW_DISTANCE} on both sides"
         )));
-        assert!(comparison.contains(ROUNDS));
+        assert!(comparison.contains(&format!("**one round**, measured on {COMPARISON_DATE}")));
         assert!(comparison.contains("All worlds are flat"));
+        assert!(comparison.contains(&format!("for Atoll at `{COMPARISON_BUILD}`")));
+        assert!(comparison.contains("Its bots also moved"));
+        assert!(comparison.contains("its players died and came back"));
+        assert!(comparison.contains("a longer warm-up can lower its numbers further"));
+        assert!(comparison.contains("The least memory they could run with was not measured"));
+        assert!(comparison.contains("and Velocity did not decode"));
+    }
+
+    #[test]
+    fn comparison_names_the_measured_versions_and_different_settings() {
+        let settings = PERFORMANCE
+            .split_once("## Paper comparison")
+            .unwrap()
+            .1
+            .split_once("## Analysis from the laptop")
+            .unwrap()
+            .0;
+        for wording in [
+            format!("Paper {PAPER_BUILD} (ALPHA channel"),
+            format!("Velocity {VELOCITY_VERSION},"),
+            format!("{JAVA_RUNTIME} for Linux"),
+            format!("warms up for {WARMUP_SECONDS} seconds and is measured for {WINDOW_SECONDS}"),
+        ] {
+            assert!(settings.contains(&wording), "{wording}");
+        }
+        for wording in [
+            "The two servers behind Velocity mirror the `atoll-proxy` scenario",
+            "A higher level costs Velocity more CPU",
+            "Normal, because there is no setting",
+            "`peaceful`, so no hostile mobs",
+            "A fixed heap, touched at the start",
+        ] {
+            assert!(settings.contains(wording), "{wording}");
+        }
+    }
+
+    #[test]
+    fn all_tests_used_the_same_desktop_but_different_atoll_builds() {
+        let results = BENCHMARKS.split_once("### Server distros").unwrap().0;
+        assert!(results.contains(&format!("Measured on {COMPARISON_DATE}")));
+        assert!(results.contains(&format!(" {PROCESSOR}, 12 cores")));
+        assert!(results.contains(&format!("{AVAILABLE_MEMORY} available to the system")));
+        assert!(results.contains("This is a desktop processor, not a rented server"));
+        assert!(results.contains(&format!("The network on one host is `{LOAD_BUILD}`")));
+        assert!(BENCHMARKS.contains(&format!(
+            "comparison gives both sides {COMPARISON_THREADS} CPUs"
+        )));
+        assert!(BENCHMARKS.contains("on the same machine, on other CPUs"));
+        assert!(BENCHMARKS.contains("the sum is an upper bound"));
+        assert!(BENCHMARKS.contains("Studio has a placeholder bundle, and nobody opens it"));
     }
 
     #[test]
     fn idle_and_loaded_measurements_have_different_boundaries() {
-        let benchmarks = include_str!("../../../docs/architecture/benchmarks.md");
-        let (results, network) = benchmarks.split_once("### The network").unwrap();
+        let (results, network) = BENCHMARKS.split_once("### The network").unwrap();
         assert!(results.contains(&format!(
-            "{IDLE_MIB} MiB after {IDLE_TIME} without a game server"
+            "{IDLE_MIB} MiB after {IDLE_TIME} without a game server at `{IDLE_BUILD}`"
         )));
-        let network = network.split_once("#### Thirty minutes").unwrap().0;
+        let (network, later) = network.split_once("#### Thirty minutes").unwrap();
+        assert!(later.contains(&format!("| 2 minutes, `{LOAD_BUILD}` |")));
+        assert!(network.contains("other work ran on the machine"));
+        assert!(network.contains("in survival they stand"));
         assert!(network.contains(&format!(
             "on {THREAD_LIMIT} CPU threads ran a lobby, {ARENAS}"
         )));
