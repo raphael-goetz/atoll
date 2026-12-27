@@ -3,7 +3,7 @@
 
 use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc, time::Duration};
 
-use atoll_ops::{Context, Operation, ReadCheck, ReadOperation, Risk, WriteServices};
+use atoll_ops::{Context, Operation, ReadOperation, Risk, RowCheck, WriteServices};
 use atoll_store::ReadTransaction;
 use atoll_types::{
     ApiError, Cursor, ErrorCode, NetworkId, Page, Timestamp,
@@ -16,10 +16,10 @@ use serde::{Deserialize, Serialize};
 use super::{
     NAMES, PROFILES, PlayerRecord, RECENT, REFERENCES, Subject, VISITS,
     operations::{Open, PlayerSummary, network, scan},
-    privacy, resolve, sessions,
+    privacy, sessions,
     visits::Slot,
 };
-use crate::{forbidden, invalid, privacy::history_cutoff};
+use crate::{invalid, privacy::history_cutoff};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -99,7 +99,9 @@ impl ReadOperation for List {
         }
     }
 
-    fn read_check(output: &Self::Output) -> Option<ReadCheck> {
+    // One player who was hidden, renamed or erased a moment ago must not cost
+    // the reader the whole page.
+    fn read_rows(output: &Self::Output) -> Option<RowCheck> {
         let selected: Vec<_> = output
             .items
             .iter()
@@ -109,18 +111,29 @@ impl ReadOperation for List {
             let network = network(ctx)?;
             let now = Timestamp::now();
             let cutoff = history_cutoff(tx, now)?;
-            for (reference, name, oldest_end) in &selected {
-                let subject = resolve(tx, network, *reference)?;
-                let profile = tx.get(PROFILES, &subject)?.ok_or_else(forbidden)?.value;
-                if profile.reference != *reference
-                    || profile.profile.name != *name
-                    || !profile.visible(tx, network)?
-                    || oldest_end.is_some_and(|end| end <= cutoff)
-                {
-                    return Err(forbidden());
+            let mut stale = Vec::new();
+            for (index, (reference, name, oldest_end)) in selected.iter().enumerate() {
+                let profile = match tx.get(REFERENCES, &(network, *reference))? {
+                    Some(row) => {
+                        let player = row.value;
+                        tx.get(PROFILES, &Subject { network, player })?
+                    }
+                    None => None,
+                };
+                let current = match profile.map(|row| row.value) {
+                    Some(profile) => {
+                        profile.reference == *reference
+                            && profile.profile.name == *name
+                            && profile.visible(tx, network)?
+                            && oldest_end.is_none_or(|end| end > cutoff)
+                    }
+                    None => false,
+                };
+                if !current {
+                    stale.push(index);
                 }
             }
-            Ok(())
+            Ok(stale)
         }))
     }
 }

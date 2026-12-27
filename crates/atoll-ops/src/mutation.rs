@@ -323,13 +323,16 @@ fn release(
     capability: &str,
     access: &crate::ReadAccess,
     tx: &View<'_>,
-) -> Result<(), ApiError> {
+) -> Result<Vec<usize>, ApiError> {
     std::iter::once(capability)
         .chain(access.grants.iter().copied())
         .try_for_each(|grant| ctx.principal.authorize(grant, tx.writer()))?;
-    match &access.check {
-        Some(check) => check(ctx, tx),
-        None => Ok(()),
+    if let Some(check) = &access.check {
+        check(ctx, tx)?;
+    }
+    match &access.rows {
+        Some(rows) => rows(ctx, tx),
+        None => Ok(vec![]),
     }
 }
 
@@ -387,6 +390,7 @@ impl WriteServices {
         }
     }
 
+    /// Returns the rows of the output that must not be released any more.
     pub(crate) async fn audit_access(
         &self,
         ctx: &Context,
@@ -395,7 +399,7 @@ impl WriteServices {
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
         access: crate::ReadAccess,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Vec<usize>, ApiError> {
         // Agent surfaces promise a record of each call with its arguments.
         let repeatable = op.risk == Risk::Read
             && reason.is_none()
@@ -416,17 +420,16 @@ impl WriteServices {
             // they fail, the writer below checks again and records the refusal.
             if let Some((key, recent)) = &recent
                 && recent.contains(key, Instant::now())
-                && store
-                    .read(|tx| Ok(release(&ctx, capability, &access, &View::Snapshot(tx))))?
-                    .is_ok()
+                && let Ok(stale) =
+                    store.read(|tx| Ok(release(&ctx, capability, &access, &View::Snapshot(tx))))?
             {
-                return Ok(Ok(()));
+                return Ok(Ok(stale));
             }
             let decision = store.write(|tx| {
                 let decision = if reason.is_none() {
                     release(&ctx, capability, &access, &View::Writer(tx))
                 } else {
-                    Ok(())
+                    Ok(vec![])
                 };
                 if let Err(error) = &decision {
                     row.outcome = Outcome::Denied;

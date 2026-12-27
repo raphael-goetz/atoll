@@ -99,8 +99,8 @@ fn visits_ignore_expired_epochs_before_the_sweep_and_count_a_transfer_once() {
     assert_eq!(row.first_seen, Some(ago(120_000)));
     assert_eq!(row.last_seen, Some(ago(108_000)));
 
-    // The audit transaction must refuse a page selected before a policy
-    // change. Somebody without a retained visit leaves the list.
+    // The audit transaction must drop a row selected before a policy change.
+    // Somebody without a retained visit leaves the list.
     let password = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &password).unwrap();
     let token = auth.login("owner", &password, "fixture").unwrap().token;
@@ -108,15 +108,12 @@ fn visits_ignore_expired_epochs_before_the_sweep_and_count_a_transfer_once() {
         auth.authenticate(&token, PrincipalKind::Staff, Some(Scope::Network(network)))
             .unwrap(),
     );
-    let check = List::read_check(&retained).unwrap();
+    let check = List::read_rows(&retained).unwrap();
     store
         .write(|tx| {
-            check(&ctx, &View::Writer(tx))?;
+            assert!(check(&ctx, &View::Writer(tx))?.is_empty());
             tx.put(POLICY, &(), &policy(1), None)?;
-            assert_eq!(
-                check(&ctx, &View::Writer(tx)).unwrap_err().code,
-                ErrorCode::Forbidden
-            );
+            assert_eq!(check(&ctx, &View::Writer(tx))?, [0]);
             Ok(())
         })
         .unwrap();
