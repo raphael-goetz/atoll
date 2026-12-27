@@ -27,21 +27,23 @@ r#"
 .server-log-options p { color:var(--muted); font-size:.875rem; margin:0 }
 .server-log .server-log-lines {
     min-block-size:14rem; block-size:calc(100dvh - 26rem); max-block-size:none; padding:.5rem 0;
-    border-block:1px solid var(--border); overflow-anchor:none;
+    border-block:1px solid var(--border); overflow-anchor:none; min-inline-size:0;
 }
 .server-log .ui-pane:fullscreen { padding:1rem }
 .server-log-line {
-    display:flex; gap:1rem; text-align:start; align-items:baseline; font:inherit; user-select:text;
-    min-inline-size:100%; inline-size:max-content; cursor:pointer; white-space:pre; color:var(--text);
+    display:grid; grid-template-columns:max-content minmax(0,1fr); gap:1rem; align-items:baseline;
+    text-align:start; font:inherit; user-select:text; cursor:pointer; color:var(--text);
+    box-sizing:border-box; inline-size:100%; min-inline-size:0; white-space:pre-wrap; overflow-wrap:anywhere;
     border:0; background:transparent; min-block-size:1.75rem; padding:.25rem .5rem;
 }
-.server-log-line time { color:var(--muted) }
+.server-log-line time { white-space:nowrap; color:var(--muted); font-variant-numeric:tabular-nums }
+.server-log-line > span { min-inline-size:0 }
+.server-log-plain { grid-column:1 / -1 }
 .server-log-line strong[data-level=Warning] { color:var(--warning) }
 .server-log-line strong[data-level=Error] { color:var(--danger) }
 .server-log-line:hover,.server-log-line[data-match=true] { background:var(--canvas-band) }
 .server-log-line:focus-visible { outline:2px solid var(--focus); outline-offset:-2px }
-.server-log-lines[data-wrap=true] .server-log-line { inline-size:100%; white-space:pre-wrap; overflow-wrap:anywhere }
-.server-log-lines[data-wrap=true] .server-log-line :is(time,strong) { flex-shrink:0 }
+.server-log-lines[data-wrap=false] .server-log-line { min-inline-size:100%; inline-size:max-content; white-space:pre }
 .server-log-nav { padding-block:.5rem }
 @container ui-pane (width < 30rem) {
     .server-log-line { gap:.5rem; padding-inline:0 }
