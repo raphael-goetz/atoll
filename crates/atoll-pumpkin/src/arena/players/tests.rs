@@ -68,6 +68,10 @@ impl Fixture {
             vec![],
         )
         .await?;
+        Ok(Self::with_server(dir, server))
+    }
+
+    fn with_server(dir: tempfile::TempDir, server: Arc<Server>) -> Self {
         let world = Arc::clone(&server.worlds.load()[0]);
         world
             .level
@@ -83,12 +87,12 @@ impl Fixture {
             info
         });
         let game = Arc::new(GamePlayers::default());
-        Ok(Self {
+        Self {
             _dir: dir,
             server,
             world,
             game,
-        })
+        }
     }
 
     fn bot(&self, x: f64) -> Result<Bot> {
@@ -514,6 +518,82 @@ async fn client_respawn_outside_an_arena_keeps_the_original_mining_state() -> Re
     bot.player.mining.store(true, Relaxed);
     bot.click_respawn(&f.server).await?;
     assert!(bot.player.mining.load(Relaxed));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_spawn_chunk_retries_during_the_same_round() -> Result {
+    use pumpkin_config::PumpkinConfig;
+    use pumpkin_core::{
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            player::player_spawn_location::PlayerSpawnLocationEvent,
+        },
+        server::host::{PreparedServer, ServerPaths},
+    };
+    use pumpkin_world::level::MissingChunkPolicy;
+    use std::sync::atomic::AtomicBool;
+
+    // Keep the original centre loaded. Redirect just the first request
+    // after the normal spawn search to a chunk the map does not contain.
+    struct FirstSpawn(AtomicBool);
+    impl EventRwHandler<PlayerSpawnLocationEvent> for FirstSpawn {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerSpawnLocationEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.swap(false, Relaxed) {
+                    event.spawn_pos.x = 36.5;
+                }
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let paths = ServerPaths::under(dir.path());
+    let basic = BasicConfiguration {
+        allow_end: false,
+        allow_nether: false,
+        ..Default::default()
+    };
+    crate::world::prepare(&paths.world, &basic, crate::WorldKind::Void)?;
+    let mut advanced = AdvancedConfiguration::default();
+    advanced.networking.bedrock.online_mode = false;
+    let config = PumpkinConfig {
+        basic,
+        advanced,
+        telemetry: TelemetryConfig::default(),
+    };
+    let server = PreparedServer::new(config, paths, None, Default::default(), vec![])?
+        .with_storage(Default::default(), MissingChunkPolicy::Reject)
+        .load_worlds()
+        .await?;
+    let f = Fixture::with_server(dir, server);
+    f.game.install(&f.world, Arc::default());
+    let owner = Some((1, 0));
+    f.game.tick(&f.world, owner);
+    let mut bot = f.bot(4.)?;
+    f.server
+        .plugin_manager
+        .register_blocking::<PlayerSpawnLocationEvent, _>(
+            Arc::new(FirstSpawn(AtomicBool::new(true))),
+            EventPriority::Normal,
+            None,
+        );
+    bot.player.kill();
+    bot.player.request_respawn();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while bot.player.is_respawning() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(bot.player.needs_respawn_retry());
+    assert!(bot.player.living_entity.is_dead_or_dying());
+    f.game.tick(&f.world, owner);
+    bot.ack_respawn(&f.server).await?;
+    assert!(!bot.player.needs_respawn_retry());
     Ok(())
 }
 
