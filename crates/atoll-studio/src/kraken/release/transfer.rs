@@ -167,9 +167,9 @@ pub(super) fn Transfer(
                 }
             }
             if full || partial {
-                p { "You can check the changes before publishing. Later versions stay in your history." }
+                p { "Later versions stay in your history." }
                 if partial {
-                    p { "Choose what to bring back. Everything else keeps its current version." }
+                    p { "Everything else keeps its current version." }
                     if manifest.content.len() > 10 {
                         TextField { id: "kr-restore-find", label: "Find something to bring back", value: search(),
                             on_edit: move |v| { search.set(v); limit.set(30); } }
@@ -211,15 +211,14 @@ pub(super) fn Transfer(
                         target: build.target.clone(), required: build.required_capabilities.clone() }
                 }
             }
-            details { class: "ui-disclosure",
-                summary { "Files and revisions" }
+            Details { label: "Technical details",
                 div { class: "kr-stack",
                     if let Some(id) = publisher {
                         CopyField { label: "Published by", value: id, compact: true }
                     }
                     CopyField { label: "Version", value: manifest.release.clone(), compact: true }
                     CopyField { label: "Snapshot", value: manifest.digest.clone(), compact: true }
-                    p { "Built with {build.compiler} for {build.target} · {release.entries} entries · {release.artifacts} artifacts" }
+                    p { "Built with {build.compiler} for {build.target} · {release.entries} entries and {release.artifacts} artifacts" }
                     if let Some(allocation) = &build.allocation {
                         CopyField { label: "Allocation", value: allocation.clone(), compact: true }
                     }
@@ -227,7 +226,7 @@ pub(super) fn Transfer(
                         p { key: "{name}", "{name} · " code { "{hash}" } }
                     }
                     for (id, pin) in &manifest.content {
-                        p { key: "{id}", "{pin.key} · r{pin.revision} · {pin.schema} v{pin.schema_version}" }
+                        p { key: "{id}", "{pin.key} r{pin.revision} · {pin.schema} v{pin.schema_version}" }
                     }
                 }
             }
@@ -278,7 +277,6 @@ fn Destination(
         .collect::<Vec<_>>();
     rsx! {
         div { class: "k-stack",
-            p { "You can check the same content and files before publishing them here." }
             p { {destination.settings.review.text()} }
             details { class: "ui-disclosure",
                 summary { "Compare settings" }
