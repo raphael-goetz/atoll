@@ -465,8 +465,13 @@ impl Round {
         }
     }
 
+    fn closing(&self, now: u64) -> bool {
+        matches!(self.phase, Phase::Hunt | Phase::Escape) && now >= self.deadline
+    }
+
     pub(super) fn returning(&mut self, id: PlayerId, name: &str, now: u64) -> Option<usize> {
         if self.phase == Phase::End
+            || self.closing(now)
             || self
                 .seats
                 .iter()
@@ -488,8 +493,10 @@ impl Round {
     }
 
     pub(super) fn expire(&mut self, now: u64) {
+        // A reservation can span the hiding countdown, never a verdict.
+        let closing = self.closing(now);
         for s in &mut self.seats {
-            if s.life == Life::Alive && s.until.is_some_and(|end| now >= end) {
+            if s.life == Life::Alive && s.until.is_some_and(|end| closing || now >= end) {
                 s.life = Life::Left;
             }
         }

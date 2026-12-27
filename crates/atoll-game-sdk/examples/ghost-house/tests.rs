@@ -319,6 +319,8 @@ fn the_last_ghost_leaves_and_its_reservation_expires() {
 fn the_last_haunted_player_leaves() {
     let mut g = round(2);
     g.player_left(state(&g).seats[1].id);
+    g.tick(609);
+    assert_eq!(state(&g).phase, Phase::Hiding);
     g.tick(610);
     won(&mut g, Verdict::HauntedGone, "ghost");
 }
@@ -1843,4 +1845,42 @@ fn a_caught_player_learns_to_knock_only_after_the_watcher_switch() {
             .any(|a| matches!(a, Action::Message(Some(p), text)
         if *p == id && text.contains("knock")))
     );
+}
+
+#[test]
+fn the_clock_settles_absent_seats_even_during_the_reconnect_window() {
+    for escape_phase in [false, true] {
+        for ghost in [false, true] {
+            let mut g = if escape_phase { escape(2) } else { hunt(2) };
+            let end = state(&g).deadline;
+            g.tick(end - 200);
+            let i = usize::from(!ghost);
+            g.player_left(state(&g).seats[i].id);
+            g.tick(end - 1);
+            assert!(state(&g).verdict.is_none());
+            g.tick(end);
+            assert_eq!(state(&g).seats[i].life, Life::Left);
+            if ghost {
+                won(&mut g, Verdict::GhostsGone, "haunted");
+            } else {
+                won(&mut g, Verdict::HauntedGone, "ghost");
+            }
+        }
+    }
+}
+
+#[test]
+fn returning_before_the_hunt_deadline_still_counts() {
+    let mut g = hunt(2);
+    let ghost = state(&g).seats[0].clone();
+    let end = state(&g).deadline;
+    g.tick(end - 200);
+    g.player_left(ghost.id);
+    g.tick(end - 1);
+    g.player_joined(Player {
+        id: 99,
+        name: ghost.name,
+    });
+    g.tick(end);
+    won(&mut g, Verdict::HuntOver, "ghost");
 }
