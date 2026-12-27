@@ -1,1 +1,34 @@
 //! Full-router checks for maps. Shared fixtures live in the parent module.
+use super::*;
+
+#[tokio::test]
+async fn choosing_a_template_does_not_create_a_map_without_confirmation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path("/maps"));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the empty gallery", |html| {
+        html.contains("Use New map")
+    })
+    .await;
+    interact(&mut dom, "new-map", None);
+    let choices = dioxus::ssr::render(&dom);
+    assert!(choices.contains("Start from a template") && choices.contains("Upload a world"));
+    assert!(!choices.contains("Copy a map"));
+    interact(&mut dom, "new-map-template-start", None);
+    interact(&mut dom, "new-map-name", Some("Quiet terrain"));
+    interact(&mut dom, "new-map-review", None);
+    settle(&mut dom, "the template review", |html| {
+        html.contains("Create Quiet terrain") && html.contains("Cancel")
+    })
+    .await;
+    let maps = crate::control::list::<Value>(&owner, "map.list", json!({"include_archived":true}))
+        .await
+        .unwrap();
+    assert!(maps.is_empty());
+    server.abort();
+}
