@@ -12,7 +12,7 @@ fn game_links_keep_the_network_game_and_tab() {
         Route::games(Some(id), None)
     );
     assert_eq!(
-        Route::games(None, Some("hill".into())).to_string(),
-        "/games/hill"
+        "/games/hill".parse::<Route>().unwrap(),
+        Route::games(None, Some("hill".into()))
     );
 }

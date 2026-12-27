@@ -52,35 +52,55 @@ async fn with_templates(store: &Store) -> (Client, tokio::task::JoinHandle<()>) 
     (Client::new(&base).unwrap().cookie(session.token), server)
 }
 
-/// Shared step buttons have a visible title and no page-specific ID. Click
-/// that title and let the event bubble to its button as it does in a browser.
+/// Shared step buttons have a visible title and no page-specific ID. Match
+/// the title, then dispatch to the nearest mounted click listener.
 fn press(dom: &mut VirtualDom, title: &str) {
     use dioxus_html::{
         PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
     };
-    fn find(dom: &VirtualDom, node: &VNode, title: &str) -> Option<ElementId> {
-        for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
+    fn find(
+        dom: &VirtualDom,
+        node: &VNode,
+        title: &str,
+        parent: Option<ElementId>,
+    ) -> Option<ElementId> {
+        let button = node
+            .dynamic_attrs
+            .iter()
+            .enumerate()
+            .find_map(|(i, attrs)| {
+                if attrs.iter().any(|a| a.name == "onclick") {
+                    node.mounted_dynamic_attribute(i, dom)
+                } else {
+                    None
+                }
+            })
+            .or(parent);
+        for attrs in node.dynamic_attrs.iter() {
             if attrs.iter().any(|a| {
                 a.name == "title" && matches!(&a.value,AttributeValue::Text(v) if v==title)
             }) {
-                return node.mounted_dynamic_attribute(index, dom);
+                return button;
             }
         }
         node.dynamic_nodes
             .iter()
             .enumerate()
             .find_map(|(i, child)| match child {
-                DynamicNode::Component(c) => {
-                    find(dom, c.mounted_scope(i, node, dom)?.try_root_node()?, title)
-                }
-                DynamicNode::Fragment(children) => {
-                    children.iter().find_map(|child| find(dom, child, title))
-                }
+                DynamicNode::Component(c) => find(
+                    dom,
+                    c.mounted_scope(i, node, dom)?.try_root_node()?,
+                    title,
+                    button,
+                ),
+                DynamicNode::Fragment(children) => children
+                    .iter()
+                    .find_map(|child| find(dom, child, title, button)),
                 _ => None,
             })
     }
-    let id =
-        find(dom, dom.base_scope().root_node(), title).unwrap_or_else(|| panic!("missing {title}"));
+    let id = find(dom, dom.base_scope().root_node(), title, None)
+        .unwrap_or_else(|| panic!("missing {title}"));
     set_event_converter(Box::new(SerializedHtmlEventConverter));
     let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
     dom.runtime()
@@ -133,6 +153,10 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         assert!(html.contains(choice), "missing {choice}");
     }
     press(&mut dom, "Next: name it");
+    settle(&mut dom, "the name step", |html| {
+        html.contains("Step 2 of 3")
+    })
+    .await;
     interact(&mut dom, "game-name", Some("Night Watch"));
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("More options") && html.contains("night-watch"));
