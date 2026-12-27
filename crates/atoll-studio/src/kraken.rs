@@ -24,6 +24,18 @@ pub(super) use editor::use_guard;
 use names::{kind_name, title};
 use picture::Picture;
 
+/// Content names in sentences that count changes outside the editor.
+pub(super) fn counted_kind(schema: &str, count: usize) -> String {
+    if schema.is_empty() {
+        return if count == 1 { "entry" } else { "entries" }.into();
+    }
+    if count == 1 {
+        kind_name(schema)
+    } else {
+        names::plural(schema).to_lowercase()
+    }
+}
+
 /// Extra information belongs to the selected version, comparison or
 /// preview. Respect the same preference as the page's technical footer.
 #[component]

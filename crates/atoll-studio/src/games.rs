@@ -2,11 +2,13 @@
 //! game's linked tabs share no edit buffers or plans across network changes.
 mod actions;
 mod detail;
+mod duration;
 mod form;
 mod model;
 mod new;
 mod picture;
 mod population;
+mod publication;
 mod refresh;
 mod rounds;
 mod rules;
@@ -63,7 +65,9 @@ fn join_field(join: Option<&live::JoinAddress>, group: GroupId, private: bool) -
     // A listener can itself be local, and a private copy cannot accept lobby
     // transfers. Only describe a lobby when the proxy advertises one.
     let public = |route: &live::Host| {
-        !route.local_only && route.selection != "deny" && route.address.is_some()
+        !route.local_only
+            && route.selection != "deny"
+            && route.address.as_ref().is_some_and(|a| !a.is_empty())
     };
     let through_lobby = !private
         && host.room
@@ -76,14 +80,16 @@ fn join_field(join: Option<&live::JoinAddress>, group: GroupId, private: bool) -
             .hosts
             .iter()
             .any(|route| public(route) && route.group_id == Some(group));
+    let hint = host.local_only.then(|| {
+        if through_lobby {
+            "Only from this computer. Everybody else comes in through the lobby.".to_string()
+        } else {
+            "Only from this computer.".to_string()
+        }
+    });
     rsx! {
         atoll_ui::page::CopyField { label:if private { "Test address" } else { "Players join at" },
-            value:address.to_string(),compact:false }
-        if through_lobby {
-            p { class:"games-note", "Only from this computer. Everybody else comes in through the lobby." }
-        } else if host.local_only {
-            p { class:"games-note", "Only from this computer." }
-        }
+            value:address.to_string(),compact:false,hint }
     }
 }
 

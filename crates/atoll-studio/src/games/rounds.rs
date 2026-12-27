@@ -302,8 +302,42 @@ fn BestRows(stat: String, rows: Vec<Best>, refresh: Signal<u64>) -> Element {
     }
 }
 
+// A single recorded statistic has two ranking directions, but it is still
+// just one score. Keep the reverse ranking available under Show all.
 #[component]
-fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>) -> Element {
+fn ScoreChoice(
+    choices: Vec<Choice>,
+    index: usize,
+    full: bool,
+    on_select: EventHandler<String>,
+) -> Element {
+    let Some(current) = choices.get(index) else {
+        return rsx! {};
+    };
+    if choices.len() <= 2 {
+        let other = choices.iter().find(|c| c.id != current.id).cloned();
+        return rsx! {
+            div { class:"games-split",
+                p { class:"games-note", "{current.label}" }
+                if full {
+                    if let Some(other) = other {
+                        Button { label:format!("Show {}",other.label.to_lowercase()),variant:ButtonVariant::Link,
+                            on_press:move |_| on_select.call(other.id.clone()) }
+                    }
+                }
+            }
+        };
+    }
+    let value = current.id.clone();
+    rsx! {
+        div { class:"games-fields",
+            Select { id:"game-stat-kind", label:"Score", value, options:choices,on_select }
+        }
+    }
+}
+
+#[component]
+fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>, full: bool) -> Element {
     let mut selected = use_signal(String::new);
     let choices = scores.iter().map(Score::choice).collect::<Vec<_>>();
     let index = choices
@@ -313,14 +347,10 @@ fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>) -> Elem
     let Some(score) = scores.get(index) else {
         return rsx! {};
     };
-    let value = choices[index].id.clone();
     rsx! {
         section { class:"games-section",
             h2 { "Personal bests" }
-            div { class:"games-fields",
-                Select { id:"game-stat-kind", label:"Score", value, options:choices,
-                    on_select:move |value| selected.set(value) }
-            }
+            ScoreChoice { choices,index,full,on_select:move |value| selected.set(value) }
             match score {
                 Score::FastestEscape(rows) => rsx! {
                     p { class:"games-note", "Escape times come from the latest 256 rounds." }
@@ -430,7 +460,7 @@ pub(super) fn Rounds(
                                 }
                             }
                             if !dev() && allowed(session,"game.results.best") {
-                                BestLists { game_key:game_key.clone(), scores:scores(rows,ghost_house), refresh }
+                                BestLists { game_key:game_key.clone(), scores:scores(rows,ghost_house), refresh,full }
                             }
                         }
                     }
@@ -502,6 +532,29 @@ mod tests {
             scores(&rows, false).first(),
             Some(Score::FastestEscape(_))
         ));
+    }
+
+    #[test]
+    fn a_single_score_is_a_label_even_when_more_than_one_player_recorded_it() {
+        let mut rows = vec![result(json!([
+            {"player":"a","stat":"kills","delta":3},
+            {"player":"b","stat":"kills","delta":1}
+        ]))];
+        #[component]
+        fn ScoreFixture(choices: Vec<Choice>, full: bool) -> Element {
+            rsx! { ScoreChoice { choices,index:0,full,on_select:|_|{} } }
+        }
+        let render = |rows: &[ResultRow], full| {
+            let choices: Vec<Choice> = scores(rows, false).iter().map(Score::choice).collect();
+            dioxus::ssr::render_element(rsx! { ScoreFixture {choices,full} })
+        };
+        let ordinary = render(&rows, false);
+        assert!(ordinary.contains("Most kills"));
+        assert!(!ordinary.contains("<select") && !ordinary.contains("Fewest kills"));
+        let all = render(&rows, true);
+        assert!(!all.contains("<select") && all.contains("Show fewest kills"));
+        rows.push(result(json!([{"player":"a","stat":"deaths","delta":1}])));
+        assert!(render(&rows, false).contains("game-stat-kind"));
     }
 
     #[test]

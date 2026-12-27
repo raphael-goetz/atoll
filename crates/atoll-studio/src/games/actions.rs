@@ -11,6 +11,7 @@ use super::{
     allowed,
     form::{self, Problem},
     model::Game,
+    publication::{Publication, WHOLE_DRAFT},
     read_message,
 };
 use crate::{Route, instances::read, live, workspace::Session};
@@ -80,7 +81,7 @@ impl Change {
                 "Sent for review. A reviewer needs to approve this version in Content."
             }
             Self::Publish => "Version published.",
-            Self::Launch { .. } => "Opening the game to players.",
+            Self::Launch { .. } => "The waiting room is open.",
             Self::Close { .. } => "Closed for players. No one was disconnected.",
             Self::Deploy => "Starting the private copy.",
             Self::Rollback(_) => "Switching the private copy to the chosen build.",
@@ -95,6 +96,7 @@ struct Review {
     plan: Plan,
     auto_test: bool,
     name: String,
+    publication: Option<Publication>,
 }
 
 impl Review {
@@ -122,7 +124,7 @@ impl Review {
                 "Atoll has changed since the last test. Bots will check this game in a private copy.".into(),
                 "The game stays closed. When the test passes, choose Open to players to review the address and start the game.".into(),
             ],
-            Change::Publish => vec!["Publish the tested changes, or send them for review if approval is needed. Opening the game to players is a separate step.".into()],
+            Change::Publish => self.publication.as_ref().map(Publication::sentences).unwrap_or_default(),
             Change::Launch {release,..} => {
                 let room = &changes["room"];
                 let version = if release.is_some() { "the selected published version" } else { "the latest published version" };
@@ -158,6 +160,17 @@ impl Review {
             }
             Change::Rollback(n) => vec![format!("Use build {n} for the private copy. This won’t change the version open to players.")],
         }
+    }
+}
+
+fn opened(name: &str, output: &Value) -> String {
+    if output["blocked"]
+        .as_array()
+        .is_some_and(|reasons| !reasons.is_empty())
+    {
+        format!("The waiting room for {name} is open. Check the server before players can start.")
+    } else {
+        format!("{name} is open to players.")
     }
 }
 
@@ -250,6 +263,11 @@ async fn prepare(
         }
     }
     let auto_test = matches!(change, Change::Make { .. }) && allowed(session, TEST);
+    let publication = if matches!(change, Change::Publish) {
+        Some(Publication::load(&client, key, &plan.impact.changes).await?)
+    } else {
+        None
+    };
     let name = input["name"].as_str().map_or(name, str::to_owned);
     Ok(Review {
         change,
@@ -257,6 +275,7 @@ async fn prepare(
         plan,
         auto_test,
         name,
+        publication,
     })
 }
 
@@ -476,10 +495,12 @@ pub(super) fn TestProgress(game_key: String) -> Element {
     let session = use_context::<Session>();
     let mut actions = use_context::<Actions>();
     let feedback = use_context::<crate::actions::Feedback>();
+    let route = use_route::<Route>();
     let mut text = use_signal(|| "Waiting for the bots".to_owned());
     let mut paused = use_signal(|| false);
     let mut poll = use_future(move || {
         let destination = Route::games(session.network, Some(game_key.clone()));
+        let here = route == destination;
         async move {
             while let Some(receipt) = (actions.job)() {
                 live::wait_until_visible().await;
@@ -501,10 +522,14 @@ pub(super) fn TestProgress(game_key: String) -> Element {
                         actions.job.set(None);
                         actions.changed += 1;
                         if job.state == "committed" {
-                            feedback.saved(
-                                "The bots finished. Their report is in Overview.",
-                                destination,
-                            );
+                            if here {
+                                feedback.here("The bots finished. Their report is on this page.");
+                            } else {
+                                feedback.saved(
+                                    "The bots finished. Their report is in Overview.",
+                                    destination,
+                                );
+                            }
                         } else {
                             let error = job.diagnostic.unwrap_or_else(|| {
                                 conflict("The test stopped before it could finish. Start it again.")
@@ -549,6 +574,12 @@ pub(super) fn Confirmation() -> Element {
     let connected = session.connected();
     let pending = (actions.pending)();
     let sentences = review.sentences();
+    let action = if review.publication.as_ref().is_some_and(|p| p.review) {
+        "Send for review"
+    } else {
+        review.change.verb()
+    };
+    let explained_warning = review.publication.as_ref().map(|_| WHOLE_DRAFT.to_string());
     let scope = Scope {
         network: session.scope().network,
         environment: crate::words::environment(
@@ -605,7 +636,7 @@ pub(super) fn Confirmation() -> Element {
                             arrival,
                         }));
                         let destination = Route::games(session.network, Some(key.into()));
-                        feedback.saved("Game made.", &destination);
+                        feedback.here("Game made.");
                         nav.push(destination);
                     }
                     Change::Test | Change::TestBeforeOpening => {
@@ -626,9 +657,10 @@ pub(super) fn Confirmation() -> Element {
                             {
                                 nav.replace(route.clone());
                             }
-                            feedback.saved("Closed for players.", route);
+                        } else if matches!(change, Change::Launch { .. }) {
+                            feedback.here(opened(&review.name, &output));
                         } else {
-                            feedback.saved(change.message(&output), route);
+                            feedback.here(change.message(&output));
                         }
                         actions.changed += 1;
                     }
@@ -641,7 +673,7 @@ pub(super) fn Confirmation() -> Element {
     };
     rsx! {
         crate::confirm::Confirm {
-            plan:review.plan, action:review.change.verb(), scope,
+            plan:review.plan, action, scope,explained_warning,
             sentences, connected, disabled:!permitted || !current, pending:pending.map(str::to_string),
             destructive:matches!(review.change,Change::Close {..}),
             error:if !permitted { Some("You no longer have permission for this change.".to_string()) }
@@ -664,6 +696,7 @@ mod tests {
         use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(technical)));
         let review = Review {
             name: "Hill".into(),
+            publication: None,
             change: Change::Launch {
                 release: Some("published".into()),
                 minimum: None,
@@ -737,6 +770,16 @@ mod tests {
         let denied = render(true, false, false);
         assert!(denied.contains("no longer have permission") && denied.contains("disabled"));
         assert!(denied.contains("Technical details") && denied.contains("previous_release"));
+    }
+
+    #[test]
+    fn opening_names_the_game_and_distinguishes_a_blocked_start() {
+        assert_eq!(
+            opened("Sky Steps", &json!({})),
+            "Sky Steps is open to players."
+        );
+        let message = opened("Sky Steps", &json!({"blocked":["placement"]}));
+        assert!(message.contains("Check the server") && !message.contains("is open to players"));
     }
 
     #[test]

@@ -39,7 +39,7 @@ impl Edit {
 }
 
 fn rare(field: &Field) -> bool {
-    if field.path.starts_with("/values/markers/") {
+    if field.path.starts_with("/values/markers/") || field.path.starts_with("/values/rewards/") {
         return true;
     }
     let Some(name) = field.path.strip_prefix("/values/numbers/") else {
@@ -166,7 +166,16 @@ fn Rule(
     writable: bool,
 ) -> Element {
     let id = form::control(&field.path);
-    let changed = saved != field.value;
+    let differs = |other: &str| {
+        if let Some(unit) = super::duration::Unit::at(&field.path)
+            && let (Ok(value), Ok(other)) = (unit.parse(&field.value), unit.parse(other))
+        {
+            return value != other;
+        }
+        other != field.value
+    };
+    let changed = differs(&saved);
+    let custom = !default.is_empty() && differs(&default);
     let path = field.path.clone();
     let update = move |value: String| edit.write().form.set(&path, value);
     let reset = {
@@ -175,7 +184,7 @@ fn Rule(
         move |_| edit.write().form.set(&path, default.clone())
     };
     rsx! {
-        Setting { field_id:id.clone(),changed,custom:!default.is_empty() && field.value!=default,writable,on_reset:reset,
+        Setting { field_id:id.clone(),changed,custom,writable,on_reset:reset,
             if let Some((label,choices)) = options(&field.path) {
                 Select { id, label, value:field.value.clone(), error, disabled:!writable,
                     hint:choice_hint(&field,&default,choices),
@@ -201,7 +210,9 @@ fn Sections(edit: Signal<Edit>, template: Template, more: bool, writable: bool) 
     rsx! {
         for section in sections {
             section { key:"{section.title}", class:"games-section",
-                h2 { "{section.title}" }
+                if section.title != "Rewards" {
+                    h2 { "{section.title}" }
+                }
                 if section.title == "Map markers" {
                     p { class:"games-note", "Positions are in blocks. X and Z move along the ground. Y is the height." }
                 } else if section.title == "Rewards" {
@@ -253,6 +264,7 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
     let writable = allowed(session, "game.scaffold") && !actions.busy();
     let current = edit();
     let saved = current.base.form();
+    let fractional = template.fractional_times(&saved);
     let changed = current.dirty();
     let newer = changed
         && (latest.form() != saved
@@ -273,13 +285,14 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
     } else {
         "Always bright"
     };
+    let limits = template.clone();
     let save = move |_| {
         if actions.busy() {
             return;
         }
         actions.clear();
         let draft = edit.read();
-        match draft.form.input() {
+        match draft.form.rules_input(&limits) {
             Ok(input) => actions.start.call(Change::Save {
                 input,
                 base: Box::new(draft.base.clone()),
@@ -350,8 +363,13 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                         disabled:!writable || newer, pending:(actions.pending)().map(str::to_string), on_press:save }
                 }
             }
-            if template.uses_ticks() {
-                Details { label:"Technical details", p { "There are 20 ticks per second." } }
+            if !fractional.is_empty() {
+                Details { label:"Technical details",
+                    p { "Saved times use 20 ticks per second." }
+                    for time in fractional {
+                        p { "{time}" }
+                    }
+                }
             }
         }
     }
@@ -361,6 +379,24 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
 mod tests {
     use super::*;
     use crate::games::model::tests::game;
+
+    #[test]
+    fn rewards_only_appear_under_more_rules() {
+        let template: Template = serde_json::from_value(serde_json::json!({
+            "template":"parkour","title":"Parkour","summary":"","numbers":[],
+            "values":{"players":8,"rewards":{"win":10}}
+        }))
+        .unwrap();
+        let form = Form::new(Some(&template));
+        let has_reward = |more| {
+            parts(&form, &template, more)
+                .into_iter()
+                .flat_map(|s| s.fields)
+                .any(|f| f.path == "/values/rewards/win")
+        };
+        assert!(!has_reward(false));
+        assert!(has_reward(true));
+    }
 
     #[test]
     fn retyping_the_saved_number_hides_the_save_bar() {

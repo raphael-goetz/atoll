@@ -10,6 +10,7 @@ use crate::{Route, theme, workspace::Session};
 #[derive(Clone, PartialEq)]
 enum FollowUp {
     Open(String),
+    Here,
     UndoTheme(ThemePreference),
     Copy,
 }
@@ -26,7 +27,7 @@ impl Messages {
         let action = match target {
             FollowUp::Open(_) => Some("Open".into()),
             FollowUp::UndoTheme(_) => Some("Undo".into()),
-            FollowUp::Copy => None,
+            FollowUp::Copy | FollowUp::Here => None,
         };
         // One current result per subject. Undoing a theme must restore the
         // immediate predecessor, including after several rapid changes.
@@ -70,6 +71,13 @@ pub(crate) fn provide_feedback() {
 }
 
 impl Feedback {
+    /// The result is already visible at the current destination.
+    pub(crate) fn here(mut self, summary: impl Into<String>) {
+        self.0
+            .write()
+            .show(ToastKind::Success, summary.into(), None, FollowUp::Here);
+    }
+
     /// Call after the server acknowledges a change. Use a short description
     /// and the resource's Studio address in the current network.
     pub fn saved(mut self, summary: impl Into<String>, href: impl ToString) {

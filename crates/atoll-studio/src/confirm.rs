@@ -169,6 +169,7 @@ pub fn Confirm(
     action: String,
     scope: Scope,
     #[props(default)] players: Players,
+    explained_warning: Option<String>,
     #[props(default)] sentences: Vec<String>,
     #[props(default = true)] connected: bool,
     #[props(default)] disabled: bool,
@@ -248,7 +249,11 @@ pub fn Confirm(
                         Icon { glyph: Glyph::Warning } "{warning}"
                     }
                 }
-                for warning in &impact.warnings { p { role: "alert", "{warning}" } }
+                for warning in &impact.warnings {
+                    if Some(warning) != explained_warning.as_ref() {
+                        p { role: "alert", "{warning}" }
+                    }
+                }
                 if impact.approvals.iter().any(|a| a == "ops.production") {
                     p { "Someone with permission to make live changes must confirm this." }
                 }
