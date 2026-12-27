@@ -580,11 +580,6 @@ pub(super) fn Confirmation() -> Element {
         review.change.verb()
     };
     let explained_warning = review.publication.as_ref().map(|_| WHOLE_DRAFT.to_string());
-    // Keep the exact scope for the confirmation guard. Only tuck away the
-    // fixed development destination when there is no network choice.
-    let implicit_scope = matches!(review.change, Change::Make { .. } | Change::Publish)
-        && session.network.is_some()
-        && crate::networks::sole(&session.networks.read()) == session.network;
     let scope = Scope {
         network: session.scope().network,
         environment: crate::words::environment(
@@ -678,7 +673,7 @@ pub(super) fn Confirmation() -> Element {
     };
     rsx! {
         crate::confirm::Confirm {
-            plan:review.plan, action, scope,implicit_scope,explained_warning,
+            plan:review.plan, action, scope,explained_warning,
             sentences, connected, disabled:!permitted || !current, pending:pending.map(str::to_string),
             destructive:matches!(review.change,Change::Close {..}),
             error:if !permitted { Some("You no longer have permission for this change.".to_string()) }
@@ -748,8 +743,7 @@ mod tests {
         assert!(!visible.contains("Technical details") && !visible.contains("previous_release"));
         for word in [
             "What will happen",
-            "Reef",
-            "Live",
+            "Hill",
             "play-hill.localhost",
             "selected published version",
             "grants no service secrets",
@@ -759,9 +753,11 @@ mod tests {
             assert!(visible.contains(word), "{word}");
         }
         assert!(visible.contains("Open to players"));
+        assert!(!visible.contains("Reef · Live"));
         let html = render(true, true, true);
         let (_, technical) = html.split_once("<details").unwrap();
         for word in [
+            "Reef · Live",
             "published",
             "earlier",
             "scores",

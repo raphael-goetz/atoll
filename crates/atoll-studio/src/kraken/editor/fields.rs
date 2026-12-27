@@ -3,7 +3,7 @@
 
 use super::*;
 use atoll_content::rich_text::{Kind, Template, Value as Binding};
-use atoll_ui::{ComboBox, ReadState, Toolbar, ToolbarAction, ToolbarPriority};
+use atoll_ui::{ComboBox, DropdownMenu, ReadState, Toolbar, ToolbarAction, ToolbarPriority};
 use std::rc::Rc;
 
 #[derive(Clone, PartialEq)]

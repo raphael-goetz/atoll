@@ -11,6 +11,7 @@ mod queue;
 mod reply;
 mod transcript;
 
+use crate::staff::history::When;
 use std::collections::BTreeMap;
 
 use super::{
@@ -23,7 +24,7 @@ use atoll_types::{ApiError, ErrorCode, OperationId, TicketId, Timestamp, players
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, ControlSize, DropdownMenu, Icon, MenuItem,
     Modal, ModalKind, Select, Spinner, TextArea,
-    page::{Ago, CopyField, Details, Trouble},
+    page::{CopyField, Details, Trouble},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -33,7 +34,10 @@ use crate::{
     instances::{Proposal, read},
     live,
     player::PlayerName,
-    staff::{Roster, Tab, offers, problem as failure},
+    staff::{
+        Roster, Tab, offers, problem as failure,
+        refresh::{use_kept, use_kept_by, warning},
+    },
     workspace::Session,
 };
 
@@ -128,6 +132,29 @@ fn time(at: Timestamp) -> String {
     }
     #[cfg(not(target_arch = "wasm32"))]
     at.into_jiff().strftime("%H:%M").to_string()
+}
+
+/// List pages are tied to the same revision. A message between two
+/// pages invalidates the first page too, so restart the entire read once.
+async fn coherent_list<F: Future<Output = Result<Vec<Ticket>, ApiError>>>(
+    mut read_all: impl FnMut() -> F,
+) -> Result<Vec<Ticket>, ApiError> {
+    match read_all().await {
+        Err(error) if error.code == ErrorCode::Conflict => read_all().await,
+        result => result,
+    }
+}
+
+pub(crate) async fn tickets(client: &Client, filter: &str) -> Result<Vec<Ticket>, ApiError> {
+    coherent_list(|| crate::control::list(client, LIST, json!({"show":filter,"limit":200}))).await
+}
+
+fn list_problem(error: &ApiError) -> String {
+    if error.code == ErrorCode::Conflict {
+        "The inbox changed while loading. Try again for the latest conversations.".into()
+    } else {
+        failure(error)
+    }
 }
 
 fn refused(error: &ApiError) -> String {
@@ -291,24 +318,32 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let mut page = use_signal(|| 0usize);
     let mut dirty = use_signal(|| false);
     let mut revoked = use_signal(|| false);
-    let mut filtered = use_resource(move || async move {
-        changes();
-        let filter = show();
-        if filter == "open" || revoked() || !offers(&catalog.read(), LIST) {
-            return Ok(vec![]);
-        }
-        crate::control::list::<Ticket>(&client(), LIST, json!({"show":filter,"limit":200})).await
-    });
-    let mut reports = use_resource(move || async move {
-        changes();
-        let filter = show();
-        if !offers(&catalog.read(), timeline::LIST) {
-            return Ok(vec![]);
-        }
-        queue::reports(&client(), &filter).await
-    });
+    let tickets_allowed = crate::staff::use_allowed(LIST);
+    let cases_allowed = crate::staff::use_allowed(timeline::LIST);
+    let (mut filtered, filter_delay) = use_kept_by(
+        move || show(),
+        move || async move {
+            changes();
+            let filter = show();
+            if filter == "open" || revoked() || !tickets_allowed() {
+                return Ok(vec![]);
+            }
+            tickets(&client(), &filter).await
+        },
+    );
+    let (mut reports, reports_delay) = use_kept_by(
+        move || show(),
+        move || async move {
+            changes();
+            let filter = show();
+            if !cases_allowed() {
+                return Ok(vec![]);
+            }
+            queue::reports(&client(), &filter).await
+        },
+    );
     use_future(move || async move {
-        if !offers(&catalog.read(), LIST) {
+        if !offers(&catalog.peek(), LIST) {
             return;
         }
         let mut after = 0;
@@ -344,7 +379,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     });
     // The socket first replays older changes. Read once for many of them.
     use_future(move || async move {
-        if !offers(&catalog.read(), LIST) {
+        if !offers(&catalog.peek(), LIST) {
             return;
         }
         loop {
@@ -367,8 +402,8 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     };
     let tickets = list.read();
     let cases = reports.read();
-    let can_read_tickets = offers(&catalog.read(), LIST) && !revoked();
-    let can_read_reports = offers(&catalog.read(), timeline::LIST);
+    let can_read_tickets = tickets_allowed() && !revoked();
+    let can_read_reports = cases_allowed();
     let tickets = tickets.as_ref().filter(|_| can_read_tickets);
     let cases = cases.as_ref().filter(|_| can_read_reports);
     let loading = (can_read_tickets && tickets.is_none()) || (can_read_reports && cases.is_none());
@@ -412,8 +447,8 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     };
     let visible = rows.into_iter().skip(current * SIZE).take(SIZE);
     rsx! {
-        div { class: "players-inbox",
-            section { class: "ui-stack", aria_label: "Inbox",
+        div { class: "players-inbox", "data-detail": if initial.is_some() { "open" } else { "list" },
+            section { class: "ui-stack players-queue", aria_label: "Inbox",
                 Select { id: "inbox-show", label: "Show", value: show(), options: filters,
                     on_select: move |value| {
                         if show() == value { return; }
@@ -427,12 +462,14 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                         show.set(value);
                         nav.replace(Tab::Inbox.href(roster.network));
                     } }
+                if show() != "open" { {warning(filter_delay, "conversations")} }
+                {warning(reports_delay, "reports")}
                 if revoked() {
                     Alert { title: "Support access revoked", tone: AlertTone::Danger,
                         body: "Your permission to read support conversations was removed." }
                 }
                 if let Some(Err(error)) = tickets {
-                    Trouble { title: "Couldn’t load conversations", body: refused(error), on_retry: move |_| list.restart() }
+                    Trouble { title: "Couldn’t load conversations", body: list_problem(error), on_retry: move |_| list.restart() }
                 }
                 if let Some(Err(error)) = cases {
                     Trouble { title: "Couldn’t load reports", body: failure(error), on_retry: move |_| reports.restart() }
@@ -457,11 +494,20 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     }
                 }
             }
-            match selected {
+            div { class: if selected.is_none() && initial.is_none() { "players-inbox-figures" } else { "players-inbox-detail" },
+                if initial.is_some() {
+                    div { class: "players-inbox-back",
+                        Button { id: "inbox-back", label: "Back to inbox", icon: atoll_ui::Glyph::ArrowLeft,
+                            variant: ButtonVariant::Ghost, size: ControlSize::Small,
+                            on_press: move |_| { nav.push(Tab::Inbox.href(roster.network)); } }
+                    }
+                }
+                match selected {
                 Some(Target::Conversation(id)) => rsx! { Conversation { key: "{id}", id: id.to_string(), changes } },
                 Some(Target::Report(id)) => rsx! { timeline::Report { key: "{id}", id } },
                 None if initial.is_some() => rsx! { p { role: "alert", "This item is unavailable." } },
                 None => rsx! { super::InboxFigures {} },
+                }
             }
         }
     }
@@ -490,7 +536,7 @@ fn InboxRow(entry: queue::Entry, selected: bool) -> Element {
                 span { class: "players-inbox-kind ui-caption", title: entry.kind,
                     Icon { glyph: entry.icon, size: 16 }
                     if !entry.status.is_empty() { "{entry.status} · " }
-                    Ago { at: entry.waiting.unwrap_or(entry.updated).to_string() }
+                    When { at: entry.waiting.unwrap_or(entry.updated).to_string() }
                 }
                 if let queue::Target::Conversation(id) = target {
                     Snippet { id }
@@ -567,9 +613,9 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let mut sending = use_signal(|| false);
     let mut unsent = use_signal(|| None::<String>);
     // Kept until the server answered, so that a retry is the same message.
-    let mut key = use_signal(|| None::<(OperationId, String)>);
+    let mut key = use_signal(|| None::<OperationId>);
     let target = id.clone();
-    let mut thread = use_resource(move || {
+    let (mut thread, delay) = use_kept(move || {
         let id = target.clone();
         async move {
             changes();
@@ -665,19 +711,23 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             if body.is_empty() || body.encode_utf16().count() > reply::LIMIT {
                 return;
             }
-            let kept = key.peek().clone().filter(|(_, same)| *same == body);
-            let Some(chosen) = kept.map(|(id, _)| id).or_else(new_key) else {
+            let previous = *key.peek();
+            let Some(chosen) = previous.or_else(new_key) else {
                 unsent.set(Some("Couldn’t prepare this reply. Try again.".into()));
                 return;
             };
-            key.set(Some((chosen, body.clone())));
+            key.set(Some(chosen));
             sending.set(true);
             unsent.set(None);
             let ticket = ticket.clone();
             spawn(async move {
-                match reply::send(client(), &ticket, route, chosen, &body).await {
-                    Ok(()) => {
-                        feedback.saved("Reply queued.", ticket_link(roster.network, ticket.id));
+                match reply::send(client(), &ticket, route, chosen, &body, previous.is_some()).await
+                {
+                    Ok(reply::Outcome::EarlierVersion) => {
+                        key.set(None);
+                        unsent.set(Some("The earlier reply is already in this conversation. Your edit is still here. Send again to post it separately.".into()));
+                    }
+                    Ok(reply::Outcome::Queued) => {
                         draft.set(String::new());
                         key.set(None);
                     }
@@ -714,6 +764,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
         .unwrap_or_else(|| "Player".into());
     rsx! {
         section { class: "ui-stack studio-support-thread", aria_labelledby: TITLE,
+            {warning(delay, "this conversation")}
             Header { ticket: ticket.clone(), accounts: accounts.clone(), actions: current.actions.clone(), busy: busy() || sending() || review.read().is_some(),
                 on_action: press }
             if let Some(message) = problem() {
@@ -844,7 +895,7 @@ pub(crate) fn Notes(
     let mut problem = use_signal(|| None::<String>);
     let mut key = use_signal(|| None::<(OperationId, String)>);
     let target = id.clone();
-    let mut notes = use_resource(move || {
+    let (mut notes, delay) = use_kept(move || {
         let id = target.clone();
         async move {
             changes();
@@ -889,6 +940,7 @@ pub(crate) fn Notes(
         None => vec![],
     };
     rsx! {
+        {warning(delay, "staff notes")}
         NotesPanel { notes: found, accounts, profile, draft: draft(), busy: busy(), problem: problem(),
             on_edit: move |text| draft.set(text), on_add: add }
     }
@@ -920,7 +972,7 @@ pub(crate) fn NotesPanel(
                 ul { class: "ui-stack", role: "list", aria_label: "Notes",
                     for note in notes {
                         li { key: "{note.id}",
-                            p { class: "ui-caption", "{accounts::name(&accounts, &note.by)} · " Ago { at: note.at.to_string() } }
+                            p { class: "ui-caption", "{accounts::name(&accounts, &note.by)} · " When { at: note.at.to_string() } }
                             p { "{note.body}" }
                         }
                     }
@@ -943,6 +995,32 @@ pub(crate) fn NotesPanel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_changed_page_restarts_the_whole_conversation_list_once() {
+        let conflict = || Err(ApiError::new(ErrorCode::Conflict, "Changed list"));
+        let mut complete = vec![thread().ticket; 101];
+        let last = TicketId::generate();
+        complete[100].id = last;
+        let mut pages = [conflict(), Ok(complete)].into_iter();
+        let data = coherent_list(|| std::future::ready(pages.next().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(data.len(), 101);
+        assert_eq!(data[100].id, last);
+
+        let mut again = [conflict(), conflict(), Ok(vec![])].into_iter();
+        let error = coherent_list(|| std::future::ready(again.next().unwrap()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(!list_problem(&error).contains("owner"));
+        let mut denied = [Err(ApiError::new(ErrorCode::Forbidden, "Access removed"))].into_iter();
+        let error = coherent_list(|| std::future::ready(denied.next().unwrap()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
 
     pub(super) fn thread() -> Thread {
         let at = "2026-12-23T15:31:00Z";

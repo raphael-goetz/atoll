@@ -389,7 +389,6 @@ fn ScopedWorkspace(
                 }
                 Popover { id: "studio-account", label: "Account", compact_label: initial, title: "Account",
                     if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
-                    else { p { "Signed in to Studio" } }
                     div { class: "ui-row", "Theme" Palette {} }
                     atoll_ui::Switch { id: "studio-show-technical", label: "Show technical details",
                         checked: show_details, on_toggle: move |value| details.set(value) }

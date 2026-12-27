@@ -17,13 +17,13 @@ use serde_json::json;
 
 use crate::{
     player::PlayerName,
-    staff::{Desk, Entry, Listing, Roster, Tab, history::day, listing, offers},
+    staff::{Desk, Entry, Listing, Roster, Tab, history::When, listing},
     workspace::Session,
 };
 
 use activity::{Activity, Sort};
-pub(crate) use visits::VisitInfo;
-use visits::{CachedVisits, visit_date};
+use visits::CachedVisits;
+pub(crate) use visits::{VisitInfo, cached_visit, lookup_visit};
 
 #[component]
 pub(crate) fn PlayerStats(network: Option<String>) -> Element {
@@ -37,15 +37,15 @@ pub(crate) fn Players() -> Element {
     rsx! { Desk { tab: Tab::Players, Directory {} } }
 }
 
-#[derive(Clone, Deserialize)]
-struct KnownPlayer {
-    reference: PlayerRef,
-    name: String,
-    online: bool,
-    last_seen: Option<Timestamp>,
+#[derive(Clone, PartialEq, Deserialize)]
+pub(crate) struct KnownPlayer {
+    pub reference: PlayerRef,
+    pub name: String,
+    pub online: bool,
+    pub last_seen: Option<Timestamp>,
     first_seen: Option<Timestamp>,
-    visits: u64,
-    seconds: u64,
+    visits: Option<u64>,
+    seconds: Option<u64>,
 }
 
 #[component]
@@ -82,12 +82,37 @@ fn capped(live: &Listing) -> bool {
     live.total as usize > live.players.len()
 }
 
-#[derive(Default)]
+#[derive(Clone, PartialEq)]
+struct Continuation {
+    cursor: Cursor,
+    limit: u16,
+}
+
+fn page_request(known: usize, page: Option<Continuation>) -> (u16, Option<Cursor>) {
+    match page {
+        // The signed cursor is bound to the exact input. A join can change
+        // the size chosen on page one while we browse subsequent pages.
+        Some(page) => (page.limit, Some(page.cursor)),
+        None => (if known >= 25 { 100 } else { 25 }, None),
+    }
+}
+
+fn refused_cursor(pages: &[Continuation], error: ErrorCode) -> bool {
+    // A restart changes the signing key (Forbidden). Only retry without a
+    // cursor once. A real permission failure on page one stays visible.
+    !pages.is_empty()
+        && matches!(
+            error,
+            ErrorCode::Conflict | ErrorCode::InvalidInput | ErrorCode::Forbidden
+        )
+}
+
+#[derive(Clone, Default)]
 struct Retained {
     // When the live roster was capped, narrow at the source as well.
     narrowed: Option<Listing>,
     rows: Vec<KnownPlayer>,
-    next: Option<Cursor>,
+    next: Option<Continuation>,
 }
 
 // The HTTP adapter binds the continuation to the caller, scope and input.
@@ -124,7 +149,7 @@ async fn retained(
     live: &Listing,
     prefix: &str,
     server: &str,
-    mut cursor: Option<Cursor>,
+    continuation: Option<Continuation>,
     can_list: bool,
 ) -> Result<Retained, ApiError> {
     let mut result = Retained::default();
@@ -138,16 +163,16 @@ async fn retained(
     let known: BTreeSet<_> = live.players.iter().map(|entry| entry.reference).collect();
     // A long run of live players must not make the user page through empty
     // tables. Skip at most the directory's 500 already displayed references.
-    let limit = if known.len() >= 25 { 100 } else { 25 };
+    let (limit, mut cursor) = page_request(known.len(), continuation);
     loop {
         let page = visit_page(client, prefix, limit, cursor).await?;
         let visible = page.items.iter().any(|row| !known.contains(&row.reference));
         result.rows.extend(page.items);
-        result.next = page.next_cursor;
+        cursor = page.next_cursor;
+        result.next = cursor.clone().map(|cursor| Continuation { cursor, limit });
         if visible || result.next.is_none() || result.rows.len() > known.len() {
             return Ok(result);
         }
-        cursor = result.next.clone();
     }
 }
 
@@ -221,46 +246,93 @@ fn merge<'a>(
     rows
 }
 
+/// Subscribe to readiness, then snapshot current locations without tracking
+/// changes to the individuals. The table still follows every live event.
+fn use_snapshot(
+    entries: Resource<Result<Listing, ApiError>>,
+) -> impl Fn() -> Option<Listing> + 'static {
+    let ready = use_memo(move || matches!(&*entries.read(), Some(Ok(_))));
+    move || {
+        if !ready() {
+            return None;
+        }
+        entries.peek().as_ref()?.as_ref().ok().cloned()
+    }
+}
+
 #[component]
 fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let session = use_context::<Session>();
     let mut roster = use_context::<Roster>();
     let CachedVisits(mut cache) = use_context();
-    let mut cursors = use_signal(Vec::<Cursor>::new);
+    let mut cursors = use_signal(Vec::<Continuation>::new);
+    let mut reset = use_signal(|| false);
+    // Start once after the live list arrives. Joining, leaving and changing
+    // servers only change the merge below. A scan already running can finish.
+    let snapshot = use_snapshot(roster.entries);
+    let allowed = crate::staff::use_allowed("player.list");
     let search = (prefix.clone(), server.clone());
-    let mut page = use_resource(move || {
-        let (prefix, server) = search.clone();
-        async move {
-            let cursor = cursors.read().last().cloned();
-            let Some(Ok(live)) = (roster.entries)() else {
-                cache.write().clear();
-                return Ok(Retained::default());
-            };
-            #[cfg(target_arch = "wasm32")]
-            if cursor.is_none() && !prefix.is_empty() {
-                crate::live::wait(225).await;
-            }
-            let can_list = offers(&session.catalog.read(), "player.list");
-            let result = retained(
-                &(session.client)(),
-                &live,
-                &prefix,
-                &server,
-                cursor,
-                can_list,
-            )
-            .await;
-            cache.set(
-                result
+    let (mut page, delay) = crate::staff::refresh::use_kept_by(
+        move || cursors.read().last().cloned(),
+        move || {
+            let (prefix, server) = search.clone();
+            let live = snapshot();
+            async move {
+                let cursor = cursors.read().last().cloned();
+                let Some(live) = live else {
+                    cache.write().clear();
+                    return Ok(Retained::default());
+                };
+                #[cfg(target_arch = "wasm32")]
+                if cursor.is_none() && !prefix.is_empty() {
+                    crate::live::wait(225).await;
+                }
+                let can_list = allowed();
+                let result = retained(
+                    &(session.client)(),
+                    &live,
+                    &prefix,
+                    &server,
+                    cursor,
+                    can_list,
+                )
+                .await;
+                if result
                     .as_ref()
-                    .map(|data| data.rows.clone())
-                    .unwrap_or_default(),
-            );
-            result
+                    .is_err_and(|e| refused_cursor(&cursors.peek(), e.code))
+                {
+                    // Changing this dependency starts a fresh read without
+                    // ever resubmitting the refused continuation.
+                    cache.write().clear();
+                    reset.set(true);
+                    cursors.write().clear();
+                    return Ok(Retained::default());
+                }
+                match &result {
+                    Ok(data) => cache.set(data.rows.clone()),
+                    Err(error)
+                        if matches!(
+                            error.code,
+                            ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
+                        ) =>
+                    {
+                        cache.write().clear()
+                    }
+                    Err(_) => {}
+                }
+                result
+            }
+        },
+    );
+    use_future(move || async move {
+        loop {
+            crate::staff::minute().await;
+            if cursors.peek().is_empty() && !page.pending() {
+                page.restart();
+            }
         }
     });
     let selected = roster.selected();
-    let today = day(Timestamp::now());
     let pages = cursors.read().len();
     let entries = roster.entries.read();
     let live = match &*entries {
@@ -289,6 +361,10 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let busy = page.pending();
     rsx! {
         section { class: "players-directory", aria_label: "Players", aria_busy: "{busy}",
+            {crate::staff::refresh::warning(delay, "past players")}
+            if reset() && !busy && data.is_some() {
+                p { role: "status", "That page is no longer available. Showing the first page." }
+            }
             if !rows.is_empty() {
                 table { id: "player-directory", class: "players-table", aria_label: "Players",
                     thead { tr {
@@ -304,7 +380,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                                     Row::Visit(player) if player.online => rsx! { td { "Online" } },
                                     Row::Visit(player) => rsx! { td { class: "players-muted",
                                         if let Some(at) = player.last_seen {
-                                            "Last here " {visit_date(at, &today)}
+                                            "Last here " When { at: at.to_string() }
                                         } else { "No visits retained" }
                                     } },
                                 }
@@ -344,6 +420,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                     Button { id: "players-next", label: "Next", disabled: busy || next.is_none(),
                         on_press: move |_| {
                             if !page.pending() && let Some(cursor) = &next && !cursors.peek().contains(cursor) {
+                                reset.set(false);
                                 cursors.write().push(cursor.clone());
                             }
                         } }
@@ -357,6 +434,32 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
 mod tests {
     use super::*;
     use atoll_types::InstanceId;
+
+    #[test]
+    fn later_pages_keep_the_query_size_and_only_refused_cursors_return_to_page_one() {
+        let page = Continuation {
+            limit: 25,
+            cursor: Cursor::new("next"),
+        };
+        let pages = [page.clone()];
+        assert_eq!(page_request(26, Some(page)).0, 25);
+        assert_eq!(page_request(26, None).0, 100);
+        for code in [
+            ErrorCode::Conflict,
+            ErrorCode::InvalidInput,
+            ErrorCode::Forbidden,
+        ] {
+            assert!(refused_cursor(&pages, code));
+            assert!(!refused_cursor(&[], code));
+        }
+        for code in [
+            ErrorCode::Unauthorized,
+            ErrorCode::Unavailable,
+            ErrorCode::RateLimited,
+        ] {
+            assert!(!refused_cursor(&pages, code));
+        }
+    }
 
     fn here(name: &str) -> Entry {
         Entry {
@@ -376,8 +479,8 @@ mod tests {
             online,
             first_seen: Some(entry.online_since),
             last_seen: Some(entry.online_since),
-            visits: 1,
-            seconds: 60,
+            visits: Some(1),
+            seconds: Some(60),
         }
     }
 
@@ -441,5 +544,52 @@ mod tests {
         assert_eq!(rows.len(), 502);
         assert_eq!(rows[500].name(), "Whale");
         assert_eq!(rows[501].name(), "Eel");
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod polling_tests {
+    use super::*;
+    use crate::route_tests::{interact, settle};
+
+    fn directory() -> Element {
+        let mut count = use_signal(|| 1u32);
+        let entries = use_resource(move || async move {
+            Ok(Listing {
+                total: count(),
+                ..Listing::default()
+            })
+        });
+        let snapshot = use_snapshot(entries);
+        let scan = use_resource(move || {
+            let at_start = snapshot().map(|listing| listing.total);
+            async move { at_start }
+        });
+        let rendered = entries
+            .read()
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(0, |row| row.total);
+        let seen = scan().flatten().unwrap_or_default();
+        rsx! {
+            button { id: "join", onclick: move |_| count += 1, "Join" }
+            p { "Live {rendered}, scan started with {seen}" }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_join_updates_live_rows_without_restarting_the_retained_scan() {
+        let mut dom = VirtualDom::new(directory);
+        dom.rebuild_in_place();
+        settle(&mut dom, "the first retained scan", |s| {
+            s.contains("Live 1, scan started with 1")
+        })
+        .await;
+        interact(&mut dom, "join", None);
+        settle(&mut dom, "two players", |s| s.contains("Live 2,")).await;
+        interact(&mut dom, "join", None);
+        let html = settle(&mut dom, "three players", |s| s.contains("Live 3,")).await;
+        assert!(html.contains("scan started with 1"));
     }
 }

@@ -149,6 +149,9 @@ fn facts(row: &GroupRow, selected: Option<&Replica>) -> Element {
         KeyValue { items, compact_terms:true }
         CopyField { label:"Server ID", value:group.id.to_string(), compact:true }
         CopyField { label:"Template ID", value:group.template_id.to_string(), compact:true }
+        if selected.is_none() && super::groups::restartable(row) {
+            p { "Restart saves the current settings as a new version, then replaces one copy at a time. If a replacement fails, the saved version stays available." }
+        }
         if let Some(copy) = selected {
             CopyField { label:"Copy ID", value:copy.base.id.to_string(), compact:true }
             CopyField { label:"Machine ID", value:copy.node_id.to_string(), compact:true }

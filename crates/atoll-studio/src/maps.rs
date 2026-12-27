@@ -317,6 +317,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     let mut page = use_resource(move || {
         let target = target.clone();
         async move {
+            crate::live::wait_until_visible().await;
             read_page(&(session.client)(), &target)
                 .await
                 .map_err(|e| failure(session, e))

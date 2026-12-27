@@ -141,8 +141,7 @@ impl Home {
             let player = players
                 .get(ticket.player.as_str())
                 .copied()
-                .or_else(|| preview.and_then(|p| p.name.as_deref()))
-                .or_else(|| data.offline_names.get(&ticket.player).map(String::as_str));
+                .or_else(|| preview.and_then(|p| p.name.as_deref()));
             let name = player.unwrap_or("A player");
             let reply = access.actions.contains("support.reply");
             let mut item = Need::new(

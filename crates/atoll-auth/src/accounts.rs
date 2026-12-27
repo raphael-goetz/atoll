@@ -84,6 +84,22 @@ fn create(
 }
 
 impl Authenticator {
+    /// Return only the authenticated staff member's own sign-in name.
+    /// Delegated credentials do not inherit their issuer's identity.
+    pub fn session_handle(
+        &self,
+        principal: &atoll_ops::Principal,
+    ) -> Result<Option<String>, ApiError> {
+        if principal.kind() != PrincipalKind::Staff {
+            return Ok(None);
+        }
+        let id = principal.id.parse::<AccountId>().map_err(|_| forbidden())?;
+        let row = self.store.read(|tx| tx.get(ACCOUNTS, &id))?;
+        Ok(row
+            .filter(|account| account.value.state == AccountState::Active)
+            .map(|account| account.value.handle))
+    }
+
     /// Check the local bootstrap marker without disclosing any account details.
     pub fn owner_exists(&self) -> Result<bool, ApiError> {
         Ok(self.bootstrap_owner()?.is_some())

@@ -170,6 +170,49 @@ mod tests {
     use atoll_types::{TicketId, Timestamp};
 
     #[test]
+    fn palette_distinguishes_waiting_players_even_after_they_leave() {
+        use super::super::{model::Home, need_actions};
+        let network = atoll_types::NetworkId::generate();
+        let mut access = Access::default();
+        access.actions.insert("support.reply".into());
+        access.reads.insert("support.get".into());
+        let mut facts = Facts::default();
+        let mut tickets = Vec::new();
+        for (player, name) in [("first", "Guest42"), ("second", "Diver")] {
+            let id = TicketId::generate();
+            tickets.push(
+                serde_json::from_value(json!({"id":id, "player":player,
+                "waiting_since":Timestamp::now(), "unanswered":1, "last":3}))
+                .unwrap(),
+            );
+            facts.previews.insert(
+                id,
+                Preview {
+                    player: player.into(),
+                    last: 3,
+                    name: Some(name.into()),
+                    body: "Private words".into(),
+                },
+            );
+        }
+        facts.support = Some(tickets);
+        let actions = |facts: &Facts| {
+            need_actions(&Home::new(facts, &access, Some(network), None, Timestamp::now()).needs)
+        };
+        let commands = actions(&facts);
+        assert_eq!(commands[0].name, "Answer Guest42");
+        assert_eq!(commands[1].name, "Answer Diver");
+        assert!(commands[0].target != commands[1].target);
+        assert!(
+            commands
+                .iter()
+                .all(|command| !command.words.contains("Private words"))
+        );
+        facts.previews.clear();
+        assert_eq!(actions(&facts).len(), 1);
+    }
+
+    #[test]
     fn losing_message_access_never_leaves_a_quote_in_the_row_or_command() {
         use super::super::model::Home;
         let id = TicketId::generate();

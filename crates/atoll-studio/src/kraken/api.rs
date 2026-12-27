@@ -37,26 +37,14 @@ pub(crate) async fn collect(
     if input.get("limit").is_none() {
         input["limit"] = json!(32);
     }
-    let mut call = CallRequest {
-        input,
-        ..CallRequest::default()
-    };
-    let mut rows = Vec::new();
-    loop {
-        let response = client.invoke::<Page<Value>>(name, &call).await?;
-        rows.extend(response.output.items);
-        let Some(next) = response.next_cursor else {
-            return Ok(rows);
-        };
-        if call.cursor.as_ref() == Some(&next) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "The list changed. Refresh and try again.",
-            ));
-        }
-        // Sparse filters may yield an empty page with a valid continuation.
-        call.cursor = Some(next);
-    }
+    crate::control::collect_pages(input, async |call| {
+        let response = client.invoke::<Page<Value>>(name, call).await?;
+        Ok(Page {
+            items: response.output.items,
+            next_cursor: response.next_cursor,
+        })
+    })
+    .await
 }
 
 impl Cms {
