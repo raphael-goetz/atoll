@@ -6046,6 +6046,13 @@
                   "null"
                 ]
               },
+              "changes": {
+                "description": "Only committed changes, without the reads between them. Reports that\nnodes and servers send on their own are left out.",
+                "type": [
+                  "boolean",
+                  "null"
+                ]
+              },
               "cursor": {
                 "anyOf": [
                   {
@@ -6683,6 +6690,13 @@
             "description": "Opaque actor identifier.",
             "type": [
               "string",
+              "null"
+            ]
+          },
+          "changes": {
+            "description": "Only committed changes, without the reads between them. Reports that\nnodes and servers send on their own are left out.",
+            "type": [
+              "boolean",
               "null"
             ]
           },
@@ -63838,8 +63852,8 @@
             "pattern": "^apl_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
-          "AppealOutcome": {
-            "description": "What the reviewer decided for the sanction.",
+          "AppealRuling": {
+            "description": "What the reviewer decides for the sanction.",
             "oneOf": [
               {
                 "const": "uphold",
@@ -63848,19 +63862,32 @@
               },
               {
                 "additionalProperties": false,
-                "description": "The restriction ends earlier, at this exclusive instant.",
+                "description": "The restriction ends earlier. Supply one of the two fields.",
                 "properties": {
                   "reduce": {
                     "additionalProperties": false,
                     "properties": {
+                      "duration_seconds": {
+                        "description": "Remaining length in seconds, counted from the confirmation.",
+                        "format": "uint64",
+                        "minimum": 0,
+                        "type": [
+                          "integer",
+                          "null"
+                        ]
+                      },
                       "expires_at": {
-                        "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/Timestamp",
-                        "description": "New end, earlier than the current end."
+                        "anyOf": [
+                          {
+                            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/Timestamp"
+                          },
+                          {
+                            "type": "null"
+                          }
+                        ],
+                        "description": "New end at a fixed time, earlier than the current end."
                       }
                     },
-                    "required": [
-                      "expires_at"
-                    ],
                     "type": "object"
                   }
                 },
@@ -63896,7 +63923,7 @@
             "description": "Appeal to decide."
           },
           "outcome": {
-            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/AppealOutcome",
+            "$ref": "#/components/schemas/moderation.appeal.decide.Input/$defs/AppealRuling",
             "description": "Outcome for the sanction."
           },
           "reason": {
@@ -63915,7 +63942,7 @@
           "reason",
           "response"
         ],
-        "title": "Decide",
+        "title": "DecideAppeal",
         "type": "object"
       },
       "moderation.appeal.decide.Output": {
@@ -68893,6 +68920,10 @@
       },
       "moderation.case.list.Input": {
         "$defs": {
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
           "Status": {
             "description": "Lifecycle state.",
             "oneOf": [
@@ -68942,6 +68973,18 @@
               }
             ],
             "default": null
+          },
+          "subject": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/moderation.case.list.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Only cases about this player."
           }
         },
         "required": [
@@ -81551,6 +81594,10 @@
           "Cursor": {
             "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
             "type": "string"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
           }
         },
         "additionalProperties": false,
@@ -81576,6 +81623,17 @@
               "string",
               "null"
             ]
+          },
+          "reference": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.list.Input/$defs/PlayerRef"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Exactly this person, or an empty page. Not together with a prefix."
           }
         },
         "title": "PlayerListQuery",
@@ -81598,7 +81656,7 @@
                     "type": "null"
                   }
                 ],
-                "description": "Start of the earliest retained visit."
+                "description": "Start of the earliest retained visit. Needs `players.sessions`."
               },
               "last_seen": {
                 "anyOf": [
@@ -81621,26 +81679,29 @@
                 "$ref": "#/components/schemas/player.list.Output/$defs/PlayerRef"
               },
               "seconds": {
-                "description": "Time connected across retained sessions, including the current one.",
+                "description": "Time connected across retained sessions, including the current one.\nNeeds `players.sessions`.",
                 "format": "uint64",
                 "minimum": 0,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               },
               "visits": {
-                "description": "Continuous visits, including the current one. Transfers do not add visits.",
+                "description": "Continuous visits, including the current one. Transfers do not add\nvisits. Needs `players.sessions`.",
                 "format": "uint64",
                 "minimum": 0,
-                "type": "integer"
+                "type": [
+                  "integer",
+                  "null"
+                ]
               }
             },
             "required": [
               "reference",
               "name",
               "online",
-              "last_seen",
-              "first_seen",
-              "visits",
-              "seconds"
+              "last_seen"
             ],
             "type": "object"
           },
@@ -82012,7 +82073,7 @@
             "type": "array"
           },
           "known": {
-            "description": "Players with a profile in this network.",
+            "description": "Players who are online or have a visit within the retention period.",
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
@@ -87539,7 +87600,7 @@
           }
         },
         "additionalProperties": false,
-        "description": "Propose a sanction in the authenticated network. Times are absolute so a\ndelayed confirmation cannot silently extend the reviewed terms.",
+        "description": "Propose a sanction in the authenticated network. Say how long it lasts with\n`duration_seconds`. It then starts at the moment of the confirmation.",
         "properties": {
           "address": {
             "anyOf": [
@@ -87556,6 +87617,15 @@
             "$ref": "#/components/schemas/sanction.issue.Input/$defs/CaseId",
             "description": "Owning moderation case."
           },
+          "duration_seconds": {
+            "description": "Length in seconds, counted from the confirmation. Null means without an\nend. A warning or a kick needs none.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "expected_revision": {
             "description": "Last observed subject revision, initially zero.",
             "format": "uint64",
@@ -87571,7 +87641,8 @@
                 "type": "null"
               }
             ],
-            "description": "Exclusive end. Omit for a one-shot or permanent action."
+            "default": null,
+            "description": "Exclusive end at a fixed time, only together with `starts_at`."
           },
           "explanation": {
             "$ref": "#/components/schemas/sanction.issue.Input/$defs/Explanation",
@@ -87590,8 +87661,15 @@
             "description": "Where this action applies."
           },
           "starts_at": {
-            "$ref": "#/components/schemas/sanction.issue.Input/$defs/Timestamp",
-            "description": "Inclusive start."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.issue.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Inclusive start at a fixed time. Leave it out with `duration_seconds`."
           },
           "subject": {
             "$ref": "#/components/schemas/sanction.issue.Input/$defs/PlayerRef",
@@ -87605,10 +87683,9 @@
           "reason",
           "kind",
           "scope",
-          "explanation",
-          "starts_at"
+          "explanation"
         ],
-        "title": "Issue",
+        "title": "IssueSanction",
         "type": "object"
       },
       "sanction.issue.Output": {
@@ -88360,17 +88437,26 @@
                 "type": "null"
               }
             ],
-            "description": "Evaluation instant. Defaults to now."
+            "description": "Evaluate at a fixed time. Defaults to now."
           },
           "context": {
             "$ref": "#/components/schemas/sanction.preview.Input/$defs/CheckContext",
             "description": "Final resolved action, session and destination."
+          },
+          "duration_seconds": {
+            "description": "Evaluate this many seconds from now, for example to see whether a\nrestriction still applies then. Leave out `at`.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
           }
         },
         "required": [
           "context"
         ],
-        "title": "PreviewPolicy",
+        "title": "PreviewSanctionPolicy",
         "type": "object"
       },
       "sanction.preview.Output": {
@@ -88547,8 +88633,17 @@
           }
         },
         "additionalProperties": false,
-        "description": "Shorten one restriction without changing its original terms.",
+        "description": "Shorten one restriction without changing its original terms. Supply either\n`duration_seconds` or `expires_at`.",
         "properties": {
+          "duration_seconds": {
+            "description": "Remaining length in seconds, counted from the confirmation. It must end\nbefore the current end, if one exists.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
           "expected_revision": {
             "description": "Last observed subject revision.",
             "format": "uint64",
@@ -88556,8 +88651,15 @@
             "type": "integer"
           },
           "expires_at": {
-            "$ref": "#/components/schemas/sanction.reduce.Input/$defs/Timestamp",
-            "description": "New exclusive end, earlier than the current end if one exists."
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/sanction.reduce.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "New exclusive end at a fixed time, before the current end."
           },
           "id": {
             "$ref": "#/components/schemas/sanction.reduce.Input/$defs/SanctionId",
@@ -88576,10 +88678,9 @@
           "subject",
           "id",
           "expected_revision",
-          "expires_at",
           "reason"
         ],
-        "title": "Reduce",
+        "title": "ReduceSanction",
         "type": "object"
       },
       "sanction.reduce.Output": {
@@ -122441,7 +122542,7 @@
     },
     "/v1/operations/moderation.case.list": {
       "post": {
-        "description": "Filter by status or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.",
+        "description": "Filter by status, by player or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.",
         "operationId": "moderation.case.list",
         "parameters": [
           {
@@ -123624,7 +123725,7 @@
     },
     "/v1/operations/network.join": {
       "post": {
-        "description": "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. DNS and free places are not checked.",
+        "description": "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. A listener on a private address of this machine shows it only with network.write, everybody else gets the port. DNS and free places are not checked.",
         "operationId": "network.join",
         "parameters": [
           {
@@ -127756,7 +127857,7 @@
     },
     "/v1/operations/player.list": {
       "post": {
-        "description": "Find players by current name prefix in this network. Returns retained visit counts and connected seconds. A known profile with no retained visits has no dates. Continue with the same prefix and the returned cursor.",
+        "description": "Find players by current name prefix or by reference in this network. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.",
         "operationId": "player.list",
         "parameters": [
           {
@@ -127839,7 +127940,7 @@
     },
     "/v1/operations/player.lookup": {
       "post": {
-        "description": "Find an opaque network reference by current name",
+        "description": "Find an opaque network reference by the exact current name. A concealed person is found only with moderation.sanction, players.identity, players.links or social.moderate.",
         "operationId": "player.lookup",
         "parameters": [
           {
@@ -130391,7 +130492,7 @@
     },
     "/v1/operations/sanction.issue": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
         "operationId": "sanction.issue",
         "parameters": [
           {
@@ -130696,7 +130797,7 @@
     },
     "/v1/operations/sanction.reduce": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
         "operationId": "sanction.reduce",
         "parameters": [
           {
@@ -130829,7 +130930,7 @@
     },
     "/v1/operations/sanction.revoke": {
       "post": {
-        "description": "Supply the current subject revision and exact effects in network scope. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
+        "description": "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.",
         "operationId": "sanction.revoke",
         "parameters": [
           {
