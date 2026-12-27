@@ -101,9 +101,10 @@ that release first.
 
 Check the release ID in the plan. The plan warns you when it skips a
 withdrawn publication. You can open a release that is **still on trial**.
-The plan shows `on_trial: true` and explains the risk. The arena keeps
-that release even if Kraken later withdraws it. Launch another release to
-replace it. If the trial ends before you apply the plan, make a new plan.
+The plan shows `on_trial: true` and explains the risk. If Kraken withdraws
+the release, the lobby stops sending players to it, but the game's own
+address still leads to servers running that release. Launch another release
+to replace it. If the trial ends before you apply the plan, make a new plan.
 
 For `hill`, the first launch creates the arena group `play-hill` in the
 lobby's environment. With several lobbies, choose one in `queue.settings.set`.
@@ -125,13 +126,28 @@ atoll ops call game.launch --review --scope '{"network":"<id>"}' \
   --input '{"key":"hill","room":{"minimum":2,"capacity":4,"countdown_seconds":10},"replicas":2}'
 ```
 
-Managed rooms take up to 16 players per round. Each arena server runs one
-round at a time. The first launch starts one server by default. Set
-`replicas` to 0 to start one on demand. Later launches keep the room host
-and, if you omit `replicas`, the group's scaling policy. Supply custom room
+Managed rooms take up to 16 players per round. The plan shows the separate
+line limit as `queue_depth`. A launch leaves room for four rounds or 32
+players, whichever is larger. Each party member joins the line separately.
+The bundled proxy supplies neither ratings nor latency measurements, so
+remove filters that require them before saving a room.
+
+Each arena server runs one round at a time. The first launch starts one
+server by default. Set `replicas` to 0 to start one on demand. Check
+`placement.blocked` in the plan and `blocked` in the answer. A sleeping
+group can keep its address even when no node can start a server for the
+first players.
+
+Later launches keep the room host and, if you omit `replicas`, the group's
+scaling policy. Supply custom room
 sizes and countdowns again on each launch. To change the room rules, wait
 for that room's tickets to clear.
-Matches already running can finish on the previous build.
+
+Matches already running can finish on the previous build. Its room and
+scaling policy stay in effect until the replacement passes its checks.
+If replacement fails, automatic recovery skips withdrawn releases. If no
+eligible earlier arena can start, recovery stops and tells you to use
+`game.launch`.
 
 Launch needs the same grants as deployment. Include `secrets` on each launch
 that needs them. In Studio, use **Operations** to supply these names. Production
