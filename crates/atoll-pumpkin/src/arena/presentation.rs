@@ -73,13 +73,32 @@ impl Services {
 
 #[derive(Default)]
 pub(super) struct GamePresentation {
-    services: Services,
+    pub(super) services: Services,
     pub(super) rules: MatchRules,
     state: Mutex<State>,
 }
 
+// Guest writes and automatic display catch-up share the same boundary.
+// Cleanup is unconditional: exhausting a budget must never strand a viewer.
+#[derive(Default)]
+struct Delivery {
+    used: usize,
+    figures: usize,
+}
+
+impl Delivery {
+    fn reserve(&mut self, cost: usize) -> bool {
+        if cost > 1024 - self.used {
+            return false;
+        }
+        self.used += cost;
+        true
+    }
+}
+
 #[derive(Default)]
 struct State {
+    delivery: Delivery,
     retired: bool,
     tick: u64,
     viewers: HashMap<Uuid, Viewer>,
@@ -116,11 +135,24 @@ impl State {
 
     fn send(
         &mut self,
-        world: &World,
+        world: &super::Audience<'_>,
         viewer: Option<Uuid>,
         active: &Active,
+        cost: impl Fn(Option<&Viewer>) -> usize,
         mut deliver: impl FnMut(&mut Viewer, &Player, u64) -> bool,
     ) -> bool {
+        let recipients: Vec<_> = if let Some(id) = viewer {
+            world.member(id).into_iter().collect()
+        } else {
+            world.public()
+        };
+        let work = recipients
+            .iter()
+            .map(|player| cost(self.viewers.get(&player.gameprofile.id)))
+            .sum();
+        if !self.delivery.reserve(work) {
+            return false;
+        }
         let mut send = |player: &Arc<Player>| {
             if player.is_observing() || player.world().uuid != world.uuid || !connected(player) {
                 return false;
@@ -136,11 +168,8 @@ impl State {
             }
             deliver(state, player, self.tick)
         };
-        if let Some(id) = viewer {
-            return world.get_player_by_uuid(id).as_ref().is_some_and(send);
-        }
         let mut sent = false;
-        for player in world.players.load().iter() {
+        for player in &recipients {
             sent |= send(player);
         }
         sent
@@ -159,7 +188,30 @@ impl GamePresentation {
         }
     }
 
-    pub(super) fn apply(&self, world: &Arc<World>, action: Presentation) -> bool {
+    pub(super) fn props(&self) -> std::collections::BTreeMap<u8, Option<Uuid>> {
+        lock(&self.state).props.audiences()
+    }
+
+    pub(super) fn reserve(&self, cost: usize) -> bool {
+        let mut state = lock(&self.state);
+        !state.retired && state.delivery.reserve(cost)
+    }
+
+    pub(super) fn figure(&self, viewers: usize) -> bool {
+        let mut state = lock(&self.state);
+        if state.retired || state.delivery.figures >= 64 || !state.delivery.reserve(viewers) {
+            return false;
+        }
+        state.delivery.figures += 1;
+        true
+    }
+
+    pub(super) fn apply<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        action: Presentation,
+    ) -> bool {
+        let world: &super::Audience<'_> = &world.into();
         let mut state = lock(&self.state);
         if state.retired {
             return false;
@@ -172,9 +224,12 @@ impl GamePresentation {
                 slot,
                 viewer,
                 change,
-            } => state
-                .props
-                .apply(world, &self.services, slot, viewer, change),
+            } => {
+                let State {
+                    props, delivery, ..
+                } = &mut *state;
+                props.apply(world, &self.services, slot, viewer, change, delivery)
+            }
             Presentation::Play {
                 viewer,
                 name,
@@ -193,9 +248,13 @@ impl GamePresentation {
                     volume,
                     pitch,
                 };
-                state.send(world, viewer, &active, |v, p, _| {
-                    v.audio.play(p, sounds, &clip)
-                })
+                state.send(
+                    world,
+                    viewer,
+                    &active,
+                    |_| 1,
+                    |v, p, _| v.audio.play(p, sounds, &clip),
+                )
             }
             Presentation::Stop {
                 viewer,
@@ -206,42 +265,64 @@ impl GamePresentation {
                 if name.is_some() && key.is_none() {
                     return false;
                 }
-                state.send(world, viewer, &active, |v, p, _| {
-                    v.audio.stop(p, sounds, key.as_ref(), channel);
-                    true
-                })
+                state.send(
+                    world,
+                    viewer,
+                    &active,
+                    |v| v.map_or(0, |v| v.audio.stop_count(key.as_ref(), channel)),
+                    |v, p, _| {
+                        v.audio.stop(p, sounds, key.as_ref(), channel);
+                        true
+                    },
+                )
             }
-            Presentation::Title { viewer, card } => {
-                state.send(world, viewer, &active, |v, p, now| {
-                    v.screen.title(p, huds, now, card.as_ref())
-                })
-            }
+            Presentation::Title { viewer, card } => state.send(
+                world,
+                viewer,
+                &active,
+                |_| if card.is_some() { 3 } else { 1 },
+                |v, p, now| v.screen.title(p, huds, now, card.as_ref()),
+            ),
             Presentation::Picture {
                 viewer,
                 hud,
                 fallback,
                 ticks,
-            } => state.send(world, viewer, &active, |v, p, now| {
-                v.screen.picture(p, huds, now, ticks, &fallback, || {
-                    if !self.services.pictures_enabled(p) {
-                        return None;
-                    }
-                    huds?.picture(p, &hud)
-                })
-            }),
-            Presentation::ActionBar { viewer, text } => {
-                state.send(world, viewer, &active, |v, p, now| {
+            } => state.send(
+                world,
+                viewer,
+                &active,
+                |_| 3,
+                |v, p, now| {
+                    v.screen.picture(p, huds, now, ticks, &fallback, || {
+                        if !self.services.pictures_enabled(p) {
+                            return None;
+                        }
+                        huds?.picture(p, &hud)
+                    })
+                },
+            ),
+            Presentation::ActionBar { viewer, text } => state.send(
+                world,
+                viewer,
+                &active,
+                |_| 1,
+                |v, p, now| {
                     v.screen.action(p, huds, now, &text);
                     true
-                })
-            }
+                },
+            ),
             Presentation::BossBar {
                 viewer,
                 slot,
                 value,
-            } => state.send(world, viewer, &active, |v, p, _| {
-                v.screen.bar(p, slot, value.as_ref())
-            }),
+            } => state.send(
+                world,
+                viewer,
+                &active,
+                |_| if value.is_some() { 3 } else { 1 },
+                |v, p, _| v.screen.bar(p, slot, value.as_ref()),
+            ),
             Presentation::Dust {
                 viewer,
                 start,
@@ -257,25 +338,43 @@ impl GamePresentation {
                     spread,
                     color,
                 };
-                state.send(world, viewer, &active, |_, p, _| {
-                    dust.show(p);
-                    true
-                })
+                state.send(
+                    world,
+                    viewer,
+                    &active,
+                    |_| if end.is_some() { usize::from(count) } else { 1 },
+                    |_, p, _| {
+                        dust.show(p);
+                        true
+                    },
+                )
             }
             Presentation::Restrict(limits) => {
                 state.environment.restrict(world, &self.rules, limits);
                 true
             }
             Presentation::Sky { time, climate } => {
+                if !state
+                    .delivery
+                    .reserve(world.public().len().saturating_mul(4))
+                {
+                    return false;
+                }
                 state.environment.sky(world, time, climate);
                 true
             }
-            Presentation::Lightning { at } => state.send(world, None, &active, |v, p, now| {
-                if self.services.pictures_enabled(p) {
-                    v.bolt.flash(p, now, at);
-                }
-                true
-            }),
+            Presentation::Lightning { at } => state.send(
+                world,
+                None,
+                &active,
+                |_| 2,
+                |v, p, now| {
+                    if self.services.pictures_enabled(p) {
+                        v.bolt.flash(p, now, at);
+                    }
+                    true
+                },
+            ),
         }
     }
 
@@ -296,7 +395,11 @@ impl GamePresentation {
         let mut state = lock(&self.state);
         state.tick = state.tick.saturating_add(1);
         let now = state.tick;
-        state.props.tick(world, &self.services);
+        let State {
+            props, delivery, ..
+        } = &mut *state;
+        props.tick(world, &self.services, delivery);
+        *delivery = Delivery::default();
         if state.viewers.is_empty() {
             return;
         }

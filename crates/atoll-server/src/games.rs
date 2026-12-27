@@ -56,20 +56,55 @@ static CURRENT: Mutex<Weak<MatchGames>> = Mutex::new(Weak::new());
 
 #[derive(Default)]
 struct Sample {
+    delivery: Option<Weak<()>>,
     generation: u64,
     owner: Option<(u32, u32)>,
     inputs: Vec<atoll_game_host::MatchInput>,
+    captured: BTreeMap<Uuid, i32>,
     downs: BTreeMap<Uuid, i32>,
+    props: BTreeMap<u8, Option<Uuid>>,
     world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
 }
 
+impl Sample {
+    fn input(
+        &self,
+        mut event: atoll_game_host::MatchInput,
+        sessions: &BTreeMap<Uuid, i32>,
+    ) -> Option<atoll_game_host::MatchInput> {
+        use atoll_game_host::MatchInput::*;
+        let same = |id: &Uuid| {
+            self.captured
+                .get(id)
+                .is_some_and(|entity| sessions.get(id) == Some(entity))
+        };
+        let target = match &mut event {
+            ItemUsed { player, .. } | BlockUsed { player, .. } => player,
+            Hit {
+                player, attacker, ..
+            }
+            | Down { player, attacker } => {
+                if attacker.as_ref().is_some_and(|id| !same(id)) {
+                    *attacker = None;
+                }
+                player
+            }
+        };
+        same(target).then_some(event)
+    }
+}
+
 struct Batch {
+    delivery: Option<Weak<()>>,
     generation: Option<u64>,
     id: MatchId,
     world: Option<Uuid>,
     sessions: BTreeMap<Uuid, i32>,
+    // A reconnect has two different recipients in the same batch. Only
+    // departure cleanup belongs to the connection from the previous sample.
+    departed: BTreeMap<Uuid, i32>,
     effects: Vec<Effect>,
 }
 
@@ -319,12 +354,7 @@ impl Members {
         self.generation = Some(generation);
         self.handles.clear();
         if let Some(game) = game {
-            game.end_round(RoundOutcome::Aborted);
-            for player in game.players() {
-                game.player_left(player);
-            }
-            // Signals and round/roster callbacks may still have queued work.
-            game.take_effects();
+            game.retire_world();
         }
     }
 }
@@ -338,6 +368,8 @@ pub struct MatchGames {
     secrets: Arc<ServerSecrets>,
     results: Arc<Results>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
+    // Lock after matches. Keep only the final bounded lines, never a guest store.
+    recent: Mutex<VecDeque<(MatchId, Vec<String>)>>,
     /// Effects of the last step, applied at the next tick boundary.
     pending: Mutex<Vec<Batch>>,
     // A caller may step manually even when the background driver is active.
@@ -381,6 +413,7 @@ impl MatchGames {
             secrets,
             results,
             matches: Mutex::default(),
+            recent: Mutex::default(),
             pending: Mutex::default(),
             stepping: tokio::sync::Mutex::new(()),
             members: Mutex::default(),
@@ -655,6 +688,12 @@ impl MatchGames {
         if let Some(mut game) = matches.remove(&id) {
             game.close();
             self.retire(id);
+            let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+            recent.retain(|(old, _)| *old != id);
+            if recent.len() >= 16 {
+                recent.pop_front();
+            }
+            recent.push_back((id, game.take_log()));
         }
         self.members().remove(&id);
     }
@@ -678,7 +717,8 @@ impl MatchGames {
             return Ok(engine.start_match(id)?.id);
         };
         let mut matches = games.lock();
-        engine.start_match_if(id, |generation, view| {
+        let mut provisional = false;
+        let result = engine.start_match_if(id, |generation, view| {
             let Some(game) = matches.get_mut(&id) else {
                 // Slots without an assigned guest can also host plain maps.
                 return true;
@@ -692,8 +732,16 @@ impl MatchGames {
                 return false;
             }
             game.set_world(view);
+            if !game.round_active() {
+                provisional = true;
+                game.begin_sample();
+            }
             games.start_game(game)
-        })?;
+        });
+        if provisional && let Some(game) = matches.get_mut(&id) {
+            game.finish_sample(result.is_ok());
+        }
+        result?;
         Ok(id)
     }
 
@@ -774,6 +822,20 @@ impl MatchGames {
         self.lock().get(&id).map(inspect)
     }
 
+    /// Bounded diagnostics of a live game or one of the last 16 detached games.
+    pub fn log(&self, id: MatchId) -> Option<Vec<String>> {
+        let matches = self.lock();
+        if let Some(game) = matches.get(&id) {
+            return Some(game.log());
+        }
+        self.recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(slot, _)| *slot == id)
+            .map(|(_, lines)| lines.clone())
+    }
+
     /// Status of a match's game.
     pub fn status(&self, id: MatchId) -> Option<MatchStatus> {
         self.with(id, |game| game.status().clone())
@@ -789,10 +851,12 @@ impl MatchGames {
         let mut pending = self.pending();
         pending.retain(|batch| batch.id != id);
         pending.push(Batch {
+            delivery: None,
             id,
             world: None,
             generation: None,
             sessions: BTreeMap::new(),
+            departed: BTreeMap::new(),
             effects: vec![Effect::Clear(None)],
         });
     }
@@ -811,7 +875,7 @@ impl MatchGames {
             .map(|(&id, game)| {
                 let owner = (game.round_active() && game.accepts_input())
                     .then(|| (game.round(), game.reloads()));
-                (id, owner, game.ready_for_input_batch())
+                (id, owner, game.ready_for_input_batch(), game.delivery())
             })
             .collect();
         if ids.is_empty() && self.pending().is_empty() {
@@ -827,22 +891,25 @@ impl MatchGames {
                 let applied = apply(ctx, effects, games.figures.get(), &mut dropped);
                 let rosters = ids
                     .into_iter()
-                    .filter_map(|(id, owner, ready)| {
+                    .filter_map(|(id, owner, ready, delivery)| {
                         let (generation, ctx) = ctx.pin_match(id)?;
                         let actions = ctx.game_actions(id)?;
-                        let inputs = if ready {
-                            actions.tick(owner)
+                        let (inputs, captured) = if ready {
+                            actions.capture(owner)
                         } else {
                             actions.tick_deferred(owner);
-                            Vec::new()
+                            Default::default()
                         };
                         Some((
                             id,
                             Sample {
+                                delivery: Some(delivery),
                                 generation,
                                 owner,
                                 inputs,
+                                captured,
                                 downs: actions.pending_downs(),
+                                props: actions.props(),
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
                                 view: ctx.game_world(id),
@@ -887,12 +954,20 @@ impl MatchGames {
             };
             let mut members = self.members();
             let members = members.entry(*id).or_default();
-            if !members.bind(sample.generation, game) {
+            if sample
+                .delivery
+                .as_ref()
+                .is_some_and(|lease| lease.strong_count() == 0)
+                || sample.view.as_ref().is_some_and(|view| !view.current())
+                || !members.bind(sample.generation, game)
+            {
                 continue;
             }
+            game.set_props(sample.props.clone());
             if let Some(view) = &sample.view {
                 game.set_world(Arc::clone(view));
             }
+            game.begin_sample();
             let present = &sample.players;
             let sessions: BTreeMap<_, _> = present.iter().map(|p| (p.uuid, p.entity)).collect();
             let gone: Vec<_> = game
@@ -905,10 +980,16 @@ impl MatchGames {
                         .is_none_or(|member| sessions.get(uuid) != Some(&member.entity))
                 })
                 .collect();
-            for gone in gone {
-                game.player_left(gone);
-                members.handles.remove(&PlayerId(gone));
-            }
+            game.players_left(&gone);
+            let departed = gone
+                .into_iter()
+                .filter_map(|id| {
+                    members
+                        .handles
+                        .remove(&PlayerId(id))
+                        .map(|m| (id, m.entity))
+                })
+                .collect();
             let known: BTreeSet<_> = game.players().into_iter().collect();
             for player in present.iter().filter(|player| known.contains(&player.uuid)) {
                 game.set_position(player.uuid, player.position);
@@ -942,27 +1023,34 @@ impl MatchGames {
                             sample.downs.get(&player.uuid) == Some(&player.entity),
                         );
                     }
-                }
-                for event in &sample.inputs {
-                    if sample.owner != Some((game.round(), game.reloads())) || !game.round_active()
-                    {
-                        break;
-                    }
-                    game.input(event.clone());
+                    game.inputs(
+                        sample
+                            .inputs
+                            .iter()
+                            .filter_map(|event| sample.input(event.clone(), &sessions)),
+                    );
                 }
             }
             game.tick();
+            if !game.finish_sample(true) {
+                continue;
+            }
             ticked += 1;
             if let MatchStatus::Ended(reason) = game.status() {
                 warn!(match_id = id.0, %reason, "match game stopped");
+                game.take_effects();
+                self.retire(*id);
+                continue;
             }
             let changes = game.take_effects();
             if !changes.is_empty() {
                 effects.push(Batch {
+                    delivery: Some(game.delivery()),
                     id: *id,
                     world: Some(sample.world),
                     generation: Some(sample.generation),
                     sessions,
+                    departed,
                     effects: changes,
                 });
             }
@@ -1140,10 +1228,12 @@ fn apply(
 ) -> usize {
     let mut applied = 0;
     for Batch {
+        delivery,
         id,
         world,
         generation,
         sessions,
+        departed,
         effects,
     } in effects
     {
@@ -1155,6 +1245,7 @@ fn apply(
             dropped.note(id, "batch because the world changed");
             continue;
         }
+        let ctx = ctx.for_sessions(sessions, delivery);
         let Some(actions) = ctx.game_actions(id) else {
             dropped.note(id, "batch because the match is unavailable");
             continue;
@@ -1163,12 +1254,13 @@ fn apply(
             dropped.note(id, "batch because the world changed");
             continue;
         }
-        let current = |player: Uuid| {
-            sessions
-                .get(&player)
-                .is_some_and(|entity| actions.current(player, *entity))
-        };
+        let current = |player: Uuid| actions.recipient(player);
         for effect in effects {
+            if !actions.live() {
+                actions.clear(None);
+                dropped.note(id, "batch because the game or round changed");
+                break;
+            }
             if !effect.targets_current(current) {
                 dropped.note(id, "effect because the connection changed");
                 continue;
@@ -1181,14 +1273,17 @@ fn apply(
                     actions.end_round();
                     true
                 }
-                Effect::Clear(player) => {
-                    actions.clear(player);
+                Effect::Clear(Some(player)) => {
+                    if let Some(&entity) = departed.get(&player) {
+                        actions.clear_departed(player, entity);
+                    }
                     true
                 }
-                Effect::Broadcast { text } => {
-                    ctx.broadcast_to_match(id, text);
+                Effect::Clear(None) => {
+                    actions.clear(None);
                     true
                 }
+                Effect::Broadcast { text } => actions.broadcast(text).is_some(),
                 Effect::Message { player, text } => ctx.message_match_player(id, player, &text),
                 Effect::Teleport { player, to } => actions.teleport(player, to),
                 Effect::SetBlock { pos, state } => ctx.set_block_in_match(id, pos, state).is_some(),
@@ -1200,7 +1295,9 @@ fn apply(
                     ctx.equip_in_match(id, player, &stacks)
                 }
                 Effect::Figure { entry, shown } => match (figures, ctx.match_world_id(id)) {
-                    (Some(switch), Some(world)) => switch(world, &entry, shown),
+                    (Some(switch), Some(world)) => {
+                        actions.reserve_figure() && switch(world, &entry, shown)
+                    }
                     _ => false,
                 },
                 // Scores stay in the game host until scoreboards are rendered.
@@ -1253,9 +1350,7 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
                 .unwrap_or_else(PoisonError::into_inner)
                 .upgrade()
                 .context("no game host")?;
-            let lines = games
-                .with(id, GameMatch::log)
-                .context("no game in that match")?;
+            let lines = games.log(id).context("no game in that match")?;
             // Only on explicit operator request. Quote guest text as a field.
             for line in lines {
                 tracing::info!(match_id = id.0, ?line, "game log");
@@ -1301,6 +1396,35 @@ mod tests {
         assert_eq!(log.len(), 8);
         assert_eq!(log[7], format!("prop 7 ({item})"));
         assert_eq!(drops.0[&MatchId(2)], ["another delivery"]);
+    }
+
+    #[test]
+    fn drained_input_never_moves_to_a_returning_player() {
+        use atoll_game_host::MatchInput;
+        let player = Uuid::from_u128(1);
+        let attacker = Uuid::from_u128(2);
+        let sample = Sample {
+            captured: [(player, 1), (attacker, 2)].into(),
+            ..Sample::default()
+        };
+        let click = MatchInput::BlockUsed {
+            player,
+            pos: [0; 3],
+        };
+        let down = MatchInput::Down {
+            player,
+            attacker: Some(attacker),
+        };
+        let changed = [(player, 3), (attacker, 2)].into();
+        assert_eq!(sample.input(click, &changed), None);
+        assert_eq!(sample.input(down.clone(), &changed), None);
+        assert_eq!(
+            sample.input(down, &[(player, 1), (attacker, 3)].into()),
+            Some(MatchInput::Down {
+                player,
+                attacker: None
+            })
+        );
     }
 
     #[tokio::test]
@@ -1477,6 +1601,12 @@ mod tests {
         assert_eq!(lines("joined "), Some(4));
         assert_eq!(lines("round 1 ended aborted"), Some(1));
         assert_eq!(games.pending_results(), 1);
+        games.signal(id, "last-line", "");
+        let last = games.log(id).context("live log")?;
+        assert!(last.iter().any(|line| line == "signal last-line"));
+        games.detach(id);
+        assert!(games.status(id).is_none());
+        assert_eq!(games.log(id), Some(last));
         Ok(())
     }
 

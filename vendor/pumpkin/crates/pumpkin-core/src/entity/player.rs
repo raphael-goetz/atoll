@@ -813,6 +813,9 @@ pub struct Player {
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
     respawning: Arc<tokio::sync::Mutex<()>>,
+    /// Only held for the synchronous arena respawn commit or list removal.
+    pub(crate) respawn_commit: Mutex<()>,
+    respawn_retry: AtomicBool,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
@@ -1168,6 +1171,8 @@ impl Player {
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
             respawning: Arc::default(),
+            respawn_commit: Mutex::new(()),
+            respawn_retry: AtomicBool::new(false),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -3893,14 +3898,14 @@ impl Player {
             if self.is_movement_locked() || self.private_camera.load().is_some() {
                 client.reset_flying_ticks();
             }
-            if client.client_is_floating.load(Ordering::Relaxed)
-                && !allow_flight
-                && !may_fly
-                && !self.is_spectator()
-                && !self.is_sleeping()
-                && !self.living_entity.entity.has_vehicle()
-                && !self.living_entity.is_dead_or_dying()
-            {
+            if client.finish_flight_tick(
+                !allow_flight
+                    && !may_fly
+                    && !self.is_spectator()
+                    && !self.is_sleeping()
+                    && !self.living_entity.entity.has_vehicle()
+                    && !self.living_entity.is_dead_or_dying(),
+            ) {
                 let ticks = client
                     .above_ground_tick_count
                     .fetch_add(1, Ordering::Relaxed)
@@ -3923,7 +3928,6 @@ impl Player {
                     }
                 }
             } else {
-                client.client_is_floating.store(false, Ordering::Relaxed);
                 client.above_ground_tick_count.store(0, Ordering::Relaxed);
             }
 
@@ -7307,7 +7311,26 @@ impl Player {
             if player.world().uuid != world.uuid || player.living_entity.health.load() > 0.0 {
                 return;
             }
-            player.respawn().await;
+            if world.player_policy.get().is_some() {
+                if !world.respawn_member(&player) {
+                    return;
+                }
+                player.respawn_retry.store(false, Ordering::Release);
+                world.respawn_player(&player, false).await;
+                if !world.respawn_member(&player) {
+                    return;
+                }
+                if player.living_entity.health.load() <= 0.0 {
+                    // A missing destination chunk must not strand a client
+                    // that has already requested its immediate respawn.
+                    player.respawn_retry.store(true, Ordering::Release);
+                    return;
+                }
+            } else {
+                // Match the Java client command outside arenas. The separate
+                // Player::respawn helper also resets mining and weapon stats.
+                world.respawn_player(&player, false).await;
+            }
             if hardcore {
                 player.set_gamemode(GameMode::Spectator);
             }
@@ -7332,6 +7355,10 @@ impl Player {
 
     pub fn is_respawning(&self) -> bool {
         self.respawning.try_lock().is_err()
+    }
+
+    pub fn needs_respawn_retry(&self) -> bool {
+        self.respawn_retry.load(Ordering::Acquire)
     }
 
     pub async fn respawn(self: &Arc<Self>) {
@@ -10052,6 +10079,14 @@ impl EntityBase for Player {
         if Arc::ptr_eq(&world, &self.world()) {
             // Same world
             let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            if cause == TeleportCause::EnderPearl
+                && world.player_policy.get().is_some()
+                && !world
+                    .get_player_by_uuid(self.gameprofile.id)
+                    .is_some_and(|p| std::ptr::eq(p.as_ref(), self) && world.respawn_member(&p))
+            {
+                return None;
+            }
             // Vanilla `ServerPlayer.teleportTo`.
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
@@ -10075,6 +10110,8 @@ impl EntityBase for Player {
                 ),
             );
             Some(entity.pos.load())
+        } else if cause == TeleportCause::EnderPearl && world.player_policy.get().is_some() {
+            None
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(async move {

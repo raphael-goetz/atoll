@@ -43,7 +43,7 @@ impl Session {
     fn online(self, world: &World) -> Option<Arc<Player>> {
         world
             .get_online_player_by_uuid(self.player)
-            .filter(|p| p.entity_id() == self.entity)
+            .filter(|p| p.entity_id() == self.entity && crate::scenes::connected(p))
     }
 }
 
@@ -51,12 +51,41 @@ impl Session {
 struct Actor {
     swings: u32,
     connection: Weak<Player>,
-    start: Option<Vector3<f64>>,
+    start: Option<Pending<Vector3<f64>>>,
+    kit: Option<Pending<Kit>>,
     team: u8,
     down: bool,
     condition: Condition,
     view: View,
     inventory: Inventory,
+}
+
+type Kit = Vec<(usize, ItemStack)>;
+
+// Keep the same revocable lease as the originating batch. The next
+// capture can precede the cleanup command for a just-ended round.
+struct Pending<T> {
+    value: T,
+    delivery: Option<Weak<()>>,
+}
+
+impl<T> Pending<T> {
+    fn current(&self) -> bool {
+        self.delivery
+            .as_ref()
+            .is_none_or(|lease| lease.strong_count() != 0)
+    }
+}
+
+fn equip_now(player: &Player, kit: Kit) {
+    use pumpkin_inventory::inventory::{Clearable, Inventory as _};
+    player.inventory.clear();
+    for (slot, stack) in kit {
+        player.inventory.set_stack(slot, stack);
+    }
+    if crate::scenes::connected(player) {
+        player.sync_inventory_to_client();
+    }
 }
 
 impl Actor {
@@ -88,6 +117,7 @@ const PLAYER_SHARE: usize = 8;
 struct Inputs {
     owner: Option<(u32, u32)>,
     sequence: u64,
+    sessions: BTreeMap<Uuid, i32>,
     ordinary: VecDeque<(u64, Uuid, MatchInput)>,
     shares: BTreeMap<Uuid, usize>,
     pending_lethal: BTreeMap<Uuid, (u64, f32)>,
@@ -103,6 +133,19 @@ struct Reserved {
 }
 
 impl Inputs {
+    fn remember(&mut self, player: &Player) -> Uuid {
+        let session = Session::of(player);
+        if self
+            .sessions
+            .get(&session.player)
+            .is_some_and(|&entity| entity != session.entity)
+        {
+            self.leave(session.player);
+        }
+        self.sessions.insert(session.player, session.entity);
+        session.player
+    }
+
     fn producer(event: &MatchInput) -> Uuid {
         match event {
             MatchInput::Hit {
@@ -201,6 +244,7 @@ impl Inputs {
     }
 
     fn leave(&mut self, id: Uuid) {
+        self.sessions.remove(&id);
         self.pending_lethal.remove(&id);
         self.ordinary.retain_mut(|(_, _, input)| match input {
             MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
@@ -339,7 +383,14 @@ impl State {
     }
 
     fn take(&mut self, session: Session) -> (Option<Actor>, Vec<Session>) {
-        self.inputs.leave(session.player);
+        if self
+            .inputs
+            .sessions
+            .get(&session.player)
+            .is_none_or(|&entity| entity == session.entity)
+        {
+            self.inputs.leave(session.player);
+        }
         let changed = self
             .actors
             .iter_mut()
@@ -433,36 +484,73 @@ impl GamePlayers {
         owner: Option<(u32, u32)>,
         ready: bool,
     ) -> Vec<MatchInput> {
+        self.capture(world, owner, ready).0
+    }
+
+    pub(super) fn capture(
+        &self,
+        world: &Arc<World>,
+        owner: Option<(u32, u32)>,
+        ready: bool,
+    ) -> (Vec<MatchInput>, BTreeMap<Uuid, i32>) {
         let retired = lock(&self.retired);
         if *retired {
-            return Vec::new();
+            return Default::default();
         }
         // A game with no persistent changes need not send a clear, and
         // another round can start without an intervening idle boundary.
         let between_rounds = owner.is_none() || self.state().inputs.owner != owner;
         for player in world.players.load().iter() {
+            if !crate::scenes::connected(player) {
+                continue;
+            }
             self.expire(player);
-            if between_rounds && !player.is_observing() && player.living_entity.is_dead_or_dying() {
+            if (between_rounds || player.needs_respawn_retry())
+                && !player.is_observing()
+                && player.living_entity.is_dead_or_dying()
+            {
                 player.request_respawn();
             }
             if player.has_client_loaded()
                 && !player.living_entity.is_dead_or_dying()
                 && !player.is_respawning()
             {
-                let start = self
+                let (kit, start) = self
                     .state()
                     .get_mut(player)
-                    .and_then(|actor| actor.start.take());
+                    .map(|actor| (actor.kit.take(), actor.start.take()))
+                    .unwrap_or_default();
+                let kit = kit.filter(Pending::current);
+                let start = start.filter(Pending::current);
+                let cost = usize::from(kit.is_some()) + usize::from(start.is_some());
+                if cost != 0 && !self.reserve_delivery(cost) {
+                    // The client is ready, but the boundary is full. Keep
+                    // both leases and try again before the next prop catch-up.
+                    if let Some(actor) = self.state().get_mut(player) {
+                        actor.kit = kit;
+                        actor.start = start;
+                    }
+                    continue;
+                }
+                if let Some(kit) = kit {
+                    equip_now(player, kit.value);
+                }
                 if let Some(at) = start {
-                    player.request_teleport(at, 0., 0.);
+                    player.request_teleport(at.value, 0., 0.);
                 }
             }
         }
         let mut state = self.state();
         if ready || owner.is_none() || state.inputs.owner != owner {
-            state.inputs.drain(owner)
+            let inputs = state.inputs.drain(owner);
+            let sessions = if inputs.is_empty() {
+                BTreeMap::new()
+            } else {
+                state.inputs.sessions.clone()
+            };
+            (inputs, sessions)
         } else {
-            Vec::new()
+            Default::default()
         }
     }
 
@@ -471,18 +559,71 @@ impl GamePlayers {
         self.release(world, player);
         if player.is_none() && !*retired {
             for p in world.players.load().iter() {
-                if !p.is_observing() && p.living_entity.is_dead_or_dying() {
+                if crate::scenes::connected(p)
+                    && !p.is_observing()
+                    && p.living_entity.is_dead_or_dying()
+                {
                     p.request_respawn();
                 }
             }
         }
     }
 
+    fn reserve_delivery(&self, cost: usize) -> bool {
+        self.presentation.get().is_some_and(|p| p.reserve(cost))
+    }
+
+    fn awaiting_spawn(&self, player: &Player) -> bool {
+        player.living_entity.is_dead_or_dying()
+            || player.is_respawning()
+            || (!player.has_client_loaded() && player.is_awaiting_teleport())
+            || self
+                .state()
+                .get(player)
+                .is_some_and(|a| a.kit.is_some() || a.start.is_some())
+    }
+
+    // The actor is owned by a single connection and round. Releasing it
+    // discards both commands even if no input subscription was installed.
+    pub(super) fn equip<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        id: Uuid,
+        kit: Kit,
+    ) -> bool {
+        let world = world.into();
+        let retired = lock(&self.retired);
+        let Some(player) = world.member(id) else {
+            return false;
+        };
+        if *retired {
+            return false;
+        }
+        if self.awaiting_spawn(&player) {
+            self.state().actor(&player).kit = Some(Pending {
+                value: kit,
+                delivery: world.delivery.cloned(),
+            });
+            player.request_respawn();
+        } else if self.reserve_delivery(1) {
+            equip_now(&player, kit);
+        } else {
+            return false;
+        }
+        true
+    }
+
     /// Retain the latest round start through an asynchronous real respawn.
     /// Departure or another release also discards the queued move.
-    pub(super) fn teleport(&self, world: &World, id: Uuid, at: [f64; 3]) -> bool {
+    pub(super) fn teleport<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        id: Uuid,
+        at: [f64; 3],
+    ) -> bool {
+        let world = world.into();
         let retired = lock(&self.retired);
-        let Some(player) = world.get_player_by_uuid(id).filter(|p| !p.is_observing()) else {
+        let Some(player) = world.member(id) else {
             return false;
         };
         if *retired {
@@ -490,17 +631,16 @@ impl GamePlayers {
         }
         let [x, y, z] = at;
         let at = Vector3::new(x, y, z);
-        if player.living_entity.is_dead_or_dying()
-            || player.is_respawning()
-            || (!player.has_client_loaded() && player.is_awaiting_teleport())
-        {
-            self.state().actor(&player).start = Some(at);
+        if self.awaiting_spawn(&player) {
+            self.state().actor(&player).start = Some(Pending {
+                value: at,
+                delivery: world.delivery.cloned(),
+            });
             player.request_respawn();
-        } else {
-            if let Some(actor) = self.state().get_mut(&player) {
-                actor.start = None;
-            }
+        } else if self.reserve_delivery(1) {
             player.request_teleport(at, 0., 0.);
+        } else {
+            return false;
         }
         true
     }
@@ -511,22 +651,31 @@ impl GamePlayers {
         self.release(world, None);
     }
 
+    pub(super) fn clear_connection(&self, world: &World, viewer: &Arc<Player>) {
+        let _guard = lock(&self.retired);
+        self.release_one(world, viewer);
+    }
+
+    fn release_one(&self, world: &World, viewer: &Arc<Player>) {
+        let (actor, affected) = self.state().take(Session::of(viewer));
+        if let Some(actor) = actor {
+            actor.restore(world, viewer);
+        }
+        for subject in affected {
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity) {
+                tracked.update_player(viewer, world);
+                tracked.refresh_player_flags(viewer);
+            }
+        }
+    }
+
     fn release(&self, world: &World, player: Option<Uuid>) {
         if let Some(player) = player {
             let Some(viewer) = world.get_player_by_uuid(player) else {
                 self.state().inputs.leave(player);
                 return;
             };
-            let (actor, affected) = self.state().take(Session::of(&viewer));
-            if let Some(actor) = actor {
-                actor.restore(world, &viewer);
-            }
-            for subject in affected {
-                if let Some(tracked) = world.entity_tracker.get_tracked_entity(subject.entity) {
-                    tracked.update_player(&viewer, world);
-                    tracked.refresh_player_flags(&viewer);
-                }
-            }
+            self.release_one(world, &viewer);
             return;
         }
         let released = {
@@ -544,12 +693,37 @@ impl GamePlayers {
         }
     }
 
-    pub(crate) fn apply(&self, world: &Arc<World>, action: PlayerAction) -> bool {
+    pub(crate) fn apply<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        action: PlayerAction,
+    ) -> bool {
+        use PlayerAction as A;
+        let world: &super::Audience<'_> = &world.into();
+        let work = match &action {
+            A::Hide { viewer: None, .. } | A::Watch { .. } | A::Revive { .. } => {
+                world.public().len().saturating_mul(8)
+            }
+            A::Hide { .. } | A::Glow { .. } => 8,
+            A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
+            _ => 1,
+        };
+        let charged = self.reserve_delivery(work);
         let retired = lock(&self.retired);
         if *retired {
             return false;
         }
-        let online = |id| world.get_player_by_uuid(id).filter(|p| !p.is_observing());
+        let online = |id| world.member(id);
+        if !charged {
+            // Giving control back to a held body is mandatory cleanup. In
+            // particular, a flood must not suppress the host's deadline.
+            let (A::Watch { player, .. } | A::Revive { player, .. }) = &action else {
+                return false;
+            };
+            if !online(*player).is_some_and(|p| self.state().get(&p).is_some_and(|a| a.down)) {
+                return false;
+            }
+        }
         // A caught hit leaves one health point. A real death requires the
         // client's respawn handshake, even if a command was queued earlier.
         let alive = |id| online(id).filter(|p| !p.living_entity.is_dead_or_dying());
@@ -716,8 +890,10 @@ impl PlayerPolicy for GamePlayers {
         let Some(connection) = self.attached(victim) else {
             return false;
         };
-        let player = victim.gameprofile.id;
-        let attacker = attacker.map(|p| p.gameprofile.id);
+        let player = state.inputs.remember(victim);
+        let attacker = attacker
+            .filter(|p| self.attached(p).is_some())
+            .map(|p| state.inputs.remember(p));
         if lethal && state.intercept {
             let actor = state.actor(&connection);
             if !actor.down {
@@ -742,9 +918,11 @@ impl PlayerPolicy for GamePlayers {
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {
             return;
         }
-        state
-            .inputs
-            .died(victim.gameprofile.id, attacker.map(|p| p.gameprofile.id));
+        let player = state.inputs.remember(victim);
+        let attacker = attacker
+            .filter(|p| self.attached(p).is_some())
+            .map(|p| state.inputs.remember(p));
+        state.inputs.died(player, attacker);
     }
 
     fn may_interact(&self, player: &Player) -> bool {

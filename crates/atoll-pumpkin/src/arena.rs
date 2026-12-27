@@ -218,6 +218,8 @@ impl From<CommandError> for ArenaError {
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Entry {
+    // The index owns the only strong reference. Samples never pin a generation.
+    lifetime: Arc<()>,
     players: Arc<players::GamePlayers>,
     presentation: Arc<presentation::GamePresentation>,
     template: MatchTemplate,
@@ -229,11 +231,66 @@ struct Entry {
     _lease: Option<File>,
 }
 
+/// Private recipients must be checked on the actual Arc used for delivery.
+/// Public cues deliberately include newly arrived players.
+pub(crate) struct Audience<'a> {
+    world: &'a World,
+    sessions: Option<&'a BTreeMap<Uuid, i32>>,
+    delivery: Option<&'a std::sync::Weak<()>>,
+}
+
+impl<'a> From<&'a Arc<World>> for Audience<'a> {
+    fn from(world: &'a Arc<World>) -> Self {
+        Self {
+            world,
+            sessions: None,
+            delivery: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Audience<'_> {
+    type Target = World;
+    fn deref(&self) -> &World {
+        self.world
+    }
+}
+
+impl Audience<'_> {
+    fn public(&self) -> Vec<Arc<Player>> {
+        self.world
+            .players
+            .load()
+            .iter()
+            .filter(|player| {
+                !player.is_observing()
+                    && player.world().uuid == self.world.uuid
+                    && crate::scenes::connected(player)
+            })
+            .cloned()
+            .collect()
+    }
+
+    fn member(&self, id: Uuid) -> Option<Arc<Player>> {
+        self.world.get_player_by_uuid(id).filter(|p| {
+            !p.is_observing()
+                && p.world().uuid == self.world.uuid
+                && crate::scenes::connected(p)
+                && self
+                    .sessions
+                    .is_none_or(|sessions| sessions.get(&id) == Some(&p.entity_id()))
+        })
+    }
+}
+
 /// One world incarnation, borrowed during a tick. The arena index is never
 /// locked while a cue is sent or a release service is consulted.
 #[derive(Clone)]
 pub struct MatchActions<'tick> {
     pub(crate) generation: u64,
+    pub(crate) lifetime: std::sync::Weak<()>,
+    pub(crate) sessions: Option<Arc<BTreeMap<Uuid, i32>>>,
+    pub(crate) delivery: Option<std::sync::Weak<()>>,
     players: Arc<players::GamePlayers>,
     pub(crate) world: Arc<World>,
     presentation: Arc<presentation::GamePresentation>,
@@ -257,23 +314,97 @@ impl MatchActions<'_> {
         })
     }
 
+    /// The slots and audiences that actually survived the previous delivery.
+    pub fn props(&self) -> BTreeMap<u8, Option<Uuid>> {
+        self.presentation.props()
+    }
+
+    fn audience(&self) -> Audience<'_> {
+        Audience {
+            world: &self.world,
+            sessions: self.sessions.as_deref(),
+            delivery: self.delivery.as_ref(),
+        }
+    }
+
+    /// Whether this world and the batch's guest round are both still live.
+    pub fn live(&self) -> bool {
+        self.lifetime.strong_count() != 0
+            && self
+                .delivery
+                .as_ref()
+                .is_none_or(|lease| lease.strong_count() != 0)
+    }
+
+    pub(crate) fn message(&self, id: Uuid, text: &str) -> bool {
+        let Some(player) = self.audience().member(id) else {
+            return false;
+        };
+        if !self.presentation.reserve(1) {
+            return false;
+        }
+        player.send_system_message(&TextComponent::text(text.to_owned()));
+        true
+    }
+
+    /// Send a single public message, returning None when it would exhaust
+    /// this boundary's delivery budget.
+    pub fn broadcast(&self, text: String) -> Option<usize> {
+        let text = TextComponent::text(text);
+        let recipients = self.audience().public();
+        if !self.presentation.reserve(recipients.len()) {
+            return None;
+        }
+        let mut sent = 0;
+        for player in recipients {
+            if crate::scenes::connected(&player) {
+                player.send_system_message(&text);
+                sent += 1;
+            }
+        }
+        Some(sent)
+    }
+
+    /// Reserve one change to an entry of the release for this audience.
+    pub fn reserve_figure(&self) -> bool {
+        self.presentation.figure(self.audience().public().len())
+    }
+
+    /// Is this recipient still on the sampled connection?
+    pub fn recipient(&self, player: Uuid) -> bool {
+        self.audience().member(player).is_some()
+    }
+
     /// Send a scoped cue or change the match environment.
     pub fn present(&self, cue: atoll_types::play::Presentation) -> bool {
-        self.presentation.apply(&self.world, cue)
+        self.presentation.apply(self.audience(), cue)
     }
 
     /// Advance once at the game boundary. Only deliver observations captured
     /// for the same (round, build generation). None disables capture.
     pub fn tick(&self, owner: Option<(u32, u32)>) -> Vec<atoll_types::play::MatchInput> {
+        let inputs = self.players.tick(&self.world, owner);
         self.presentation.tick(&self.world);
-        self.players.tick(&self.world, owner)
+        inputs
+    }
+
+    /// Drain inputs with the connection identities recorded by their hooks.
+    pub fn capture(
+        &self,
+        owner: Option<(u32, u32)>,
+    ) -> (Vec<atoll_types::play::MatchInput>, BTreeMap<Uuid, i32>) {
+        let captured = self.players.capture(&self.world, owner, true);
+        // Presentation pairs late viewers and closes this boundary's budget
+        // after any pending respawn equipment and teleports were delivered.
+        self.presentation.tick(&self.world);
+        captured
     }
 
     /// Advance the same clocks without draining another batch. Observations
     /// stay with the same round and build until the guest catches up.
     pub fn tick_deferred(&self, owner: Option<(u32, u32)>) {
-        self.presentation.tick(&self.world);
         self.players.poll(&self.world, owner, false);
+        self.presentation.tick(&self.world);
     }
 
     /// Connections still immobilised by an intercepted death. A real death
@@ -284,12 +415,20 @@ impl MatchActions<'_> {
 
     /// Position a participant, including one still completing a real respawn.
     pub fn teleport(&self, player: Uuid, at: [f64; 3]) -> bool {
-        self.players.teleport(&self.world, player, at)
+        self.players.teleport(self.audience(), player, at)
+    }
+
+    pub(crate) fn equip(
+        &self,
+        player: Uuid,
+        kit: Vec<(usize, pumpkin_data::item_stack::ItemStack)>,
+    ) -> bool {
+        self.players.equip(self.audience(), player, kit)
     }
 
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
-        self.players.apply(&self.world, action)
+        self.players.apply(self.audience(), action)
     }
 
     /// Return controls and the environment immediately. Timed displays finish
@@ -303,6 +442,17 @@ impl MatchActions<'_> {
     pub fn clear(&self, player: Option<Uuid>) {
         self.players.clear(&self.world, player);
         self.presentation.clear(&self.world, player);
+    }
+
+    /// A departing player can still be in the world during a configuration
+    /// switch. Removal from the world already releases the original socket.
+    pub fn clear_departed(&self, id: Uuid, entity: i32) {
+        if let Some(viewer) = self.world.get_player_by_uuid(id)
+            && viewer.entity_id() == entity
+        {
+            self.players.clear_connection(&self.world, &viewer);
+            self.presentation.departed(&viewer);
+        }
     }
 }
 
@@ -381,6 +531,9 @@ impl Arena {
     fn actions<'tick>(entry: &Entry) -> MatchActions<'tick> {
         MatchActions {
             generation: entry.resets,
+            lifetime: Arc::downgrade(&entry.lifetime),
+            sessions: None,
+            delivery: None,
             players: Arc::clone(&entry.players),
             world: Arc::clone(&entry.world),
             presentation: Arc::clone(&entry.presentation),
@@ -820,6 +973,7 @@ impl RunningEngine {
         };
         let (players, presentation) = arena.game_state(&world);
         let entry = Entry {
+            lifetime: Arc::new(()),
             players,
             presentation,
             template,
@@ -920,6 +1074,7 @@ impl RunningEngine {
                         std::mem::replace(&mut entry.players, players),
                         std::mem::replace(&mut entry.presentation, presentation),
                     ));
+                    entry.lifetime = Arc::new(());
                     let old = std::mem::replace(&mut entry.world, world);
                     let old_root = std::mem::replace(&mut entry.root, root);
                     entry.state = MatchState::Ready;
@@ -952,9 +1107,12 @@ impl RunningEngine {
     /// Discard a match and free its slot. Placed players are released.
     pub async fn close_match(&self, id: MatchId) -> Result<(), ArenaError> {
         let arena = Arc::clone(self.arena()?);
-        let entry = lock(&arena.matches)
-            .remove(&id)
-            .ok_or(ArenaError::UnknownMatch)?;
+        let entry = {
+            let mut matches = lock(&arena.matches);
+            let mut entry = matches.remove(&id).ok_or(ArenaError::UnknownMatch)?;
+            entry.lifetime = Arc::new(());
+            entry
+        };
         // Preserve the managed guard through teardown. A concurrent login
         // must never fall back to staging after losing the promised world.
         lock(&arena.placements).retain(|_, placed| placed.slot != id || placed.resets.is_some());
@@ -1207,8 +1365,10 @@ mod tests {
         let start = tokio::task::spawn_blocking(move || {
             worker.start_match_if(id, |generation, view| {
                 let state = view.block(at).map(|(state, _)| state);
-                entered.send((generation, state)).is_ok()
-                    && wait.recv_timeout(Duration::from_secs(30)).is_ok()
+                let resumed = entered.send((generation, state)).is_ok()
+                    && wait.recv_timeout(Duration::from_secs(30)).is_ok();
+                assert!(!view.current());
+                resumed
             })
         });
         assert_eq!(observed.await?, (0, Some(1)));

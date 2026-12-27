@@ -4,6 +4,78 @@ use pumpkin_core::entity::player::{ClientMove, ClientMoveOutcome};
 use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cleanup_during_configuration_restores_state_without_any_play_frame() -> Result {
+    use pumpkin_protocol::ConnectionState;
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    let player = bot.id();
+    f.apply(PlayerAction::Health {
+        player,
+        current: 4.,
+        maximum: 8.,
+    });
+    f.apply(PlayerAction::Watch {
+        player,
+        enabled: true,
+    });
+    bot.read().await?;
+    let java = bot.player.client.java().ok_or("missing client")?;
+    java.connection_state.store(ConnectionState::Config);
+    f.world.set_time_of_day(4000);
+    f.game.clear(&f.world, None);
+    assert_eq!(bot.player.living_entity.get_max_health(), 20.);
+    assert!(!bot.player.is_spectator());
+    assert!(!bot.player.is_awaiting_teleport());
+    java.connection_state.store(ConnectionState::Play);
+    bot.player
+        .try_send_client_packet(&CActionBar::new(&TextComponent::text("resumed")));
+    let first = tokio::time::timeout(
+        Duration::from_secs(10),
+        atoll_wire::read_frame(&mut bot.peer, None),
+    )
+    .await??;
+    assert_eq!(
+        atoll_wire::hud::decode(&first)?,
+        Some(HudPacket::ActionBar("resumed".into()))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exhausting_delivery_cannot_hold_an_unanswered_player_forever() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = bot.id();
+    f.apply(PlayerAction::Intercept { enabled: true });
+    assert!(f.game.hit(&bot.player, None, 25., true));
+    assert!(bot.player.is_movement_locked());
+    assert!(
+        f.game
+            .presentation
+            .get()
+            .ok_or("presentation")?
+            .reserve(1024)
+    );
+    f.apply(PlayerAction::Watch {
+        player,
+        enabled: true,
+    });
+    assert!(!bot.player.is_movement_locked());
+    assert!(bot.player.is_spectator());
+    // The exemption ends with the down. A voluntary change must still pay.
+    assert!(!f.game.apply(
+        &f.world,
+        PlayerAction::Watch {
+            player,
+            enabled: false
+        }
+    ));
+    f.game.clear(&f.world, None);
+    assert!(!bot.player.is_spectator());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_corrects_displacement_without_rewinding_a_turn() -> Result {
     let f = Fixture::new().await?;
     let mut bot = f.bot(4.)?;
@@ -71,13 +143,27 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
     };
     fall(66.);
     let flight = falling.player.client.java().ok_or("Java")?;
+    falling.player.tick(&f.server);
+    // The last packet descends quickly, but the body ends where it began.
+    fall(66.25);
+    fall(66.);
+    assert!(flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
+    assert_eq!(flight.above_ground_tick_count.load(Relaxed), 2);
     // Both a slow sink and exactly 1/32 block use the floating grace.
     fall(66. - 1. / 64.);
     assert!(flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
     fall(66. - 3. / 64.);
     assert!(flight.client_is_floating.load(Relaxed));
-    fall(66. - 6. / 64.);
+    // Two small packets can also add up to a legitimate descent.
+    fall(66. - 4. / 64.);
     assert!(!flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
+    assert_eq!(flight.above_ground_tick_count.load(Relaxed), 0);
+    fall(66. - 7. / 64.);
+    assert!(!flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
     fall(66.);
     assert!(
         falling
@@ -88,6 +174,7 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
             .client_is_floating
             .load(Relaxed)
     );
+    falling.player.tick(&f.server);
     for bot in [&held, &down] {
         let client = bot.player.client.java().ok_or("Java")?;
         client.client_is_floating.store(true, Relaxed);

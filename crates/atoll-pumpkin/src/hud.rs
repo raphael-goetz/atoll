@@ -190,7 +190,9 @@ fn row(handle: &HudHandle) -> String {
 }
 
 fn send(player: &Player, packet: &impl pumpkin_protocol::ClientPacket) {
-    if let Some(java) = player.client.java() {
+    if crate::scenes::connected(player)
+        && let Some(java) = player.client.java()
+    {
         // A full queue closes the connection. Its leave event drops the viewer.
         let _ = java.try_send_packet(packet);
     }

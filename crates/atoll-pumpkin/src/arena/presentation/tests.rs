@@ -201,6 +201,45 @@ fn lantern(viewer: Option<Uuid>, item: &str) -> Presentation {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_viewers_and_late_prop_pairing_share_one_boundary() -> Result {
+    let f = Fixture::new().await?;
+    let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
+    let (b, mut second) = viewer_in(&f.engine.server, &f.world)?;
+    let glide = Presentation::Prop {
+        slot: 31,
+        viewer: None,
+        change: PropChange::Glide {
+            to: [3., 65., 1.],
+            yaw: 0.,
+            pitch: 0.,
+            ticks: 5,
+        },
+    };
+    // Leave room for two spawns with metadata and one public glide.
+    assert!(f.game.reserve(1018));
+    assert!(f.send(lantern(None, "minecraft:lantern")));
+    assert!(f.send(glide.clone()));
+    assert!(!f.send(glide.clone()));
+    assert!(!f.send(Presentation::ActionBar {
+        viewer: Some(a.gameprofile.id),
+        text: "too late".into()
+    }));
+    let (c, mut late) = viewer_in(&f.engine.server, &f.world)?;
+    f.game.tick(&f.world);
+    assert!(collect(&c, &mut late).await?.displays.is_empty());
+    assert_eq!(collect(&a, &mut first).await?.metadata.len(), 2);
+    assert_eq!(collect(&b, &mut second).await?.metadata.len(), 2);
+    f.game.tick(&f.world);
+    assert_eq!(collect(&c, &mut late).await?.displays.len(), 1);
+    assert!(f.send(glide));
+    for player in [a, b, c] {
+        player.client.clear_player();
+    }
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
     let f = Fixture::new().await?;
     let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
@@ -226,6 +265,8 @@ async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
 
     // A refused show must not publish a half-constructed display.
     assert!(!f.send(lantern(None, "minecraft:air")));
+    assert!(!f.send(lantern(None, &ContentId::generate().to_string())));
+    assert_eq!(f.game.props().get(&31), Some(&private));
     assert!(collect(&a, &mut first).await?.removed.is_empty());
     assert!(collect(&b, &mut second).await?.displays.is_empty());
     assert!(f.send(lantern(None, "minecraft:torch")));
@@ -307,6 +348,17 @@ async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
 async fn props_follow_the_socket_pack_and_retire_with_the_item() -> Result {
     let f = Fixture::new().await?;
     let (player, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let sessions = [(player.gameprofile.id, player.entity_id().wrapping_add(1))].into();
+    let stale = crate::arena::Audience {
+        world: &f.world,
+        sessions: Some(&sessions),
+        delivery: None,
+    };
+    assert!(!f.game.apply(
+        stale,
+        lantern(Some(player.gameprofile.id), "minecraft:lantern")
+    ));
+    assert!(collect(&player, &mut peer).await?.displays.is_empty());
     let id = ContentId::generate();
     let release = Some(atoll_types::ReleaseId::generate());
     let set = serde_json::from_value(json!({
@@ -637,6 +689,70 @@ async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn delayed_departure_leaves_the_new_players_hold_and_private_prop_alone() -> Result {
+    use atoll_types::play::PlayerAction;
+    let f = Fixture::new().await?;
+    let id = f.engine.arena()?.match_of(f.world.uuid).ok_or("match")?;
+    let (a, _peer) = viewer_in(&f.engine.server, &f.world)?;
+    let player = a.gameprofile.id;
+    let entity = a.entity_id();
+    let socket = Arc::clone(&a);
+    let (_, states) = f
+        .engine
+        .commands()
+        .try_enqueue(move |ctx| {
+            let actions = ctx.game_actions(id)?;
+            let observed = || {
+                (
+                    socket.is_movement_locked(),
+                    actions.props().contains_key(&31),
+                )
+            };
+            actions.player(PlayerAction::Hold {
+                player,
+                still: true,
+            });
+            actions.present(lantern(Some(player), "minecraft:lantern"));
+            actions.clear_departed(player, entity.wrapping_add(1));
+            let after_stale = observed();
+            actions.clear_departed(player, entity);
+            Some((after_stale, observed()))
+        })?
+        .wait()
+        .await?;
+    assert_eq!(states, Some(((true, true), (false, false))));
+    a.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configuration_retires_a_competitor_before_world_removal() -> Result {
+    let f = Fixture::new().await?;
+    let id = f.engine.arena()?.match_of(f.world.uuid).ok_or("match")?;
+    let (a, _peer) = viewer_in(&f.engine.server, &f.world)?;
+    let player = Arc::clone(&a);
+    let (_, counts) = f
+        .engine
+        .commands()
+        .try_enqueue(move |ctx| {
+            let java = player.client.java()?;
+            let playing = ctx.match_players(id)?.len();
+            java.connection_state.store(ConnectionState::Config);
+            let switching = ctx.match_players(id)?.len();
+            java.connection_state.store(ConnectionState::Play);
+            Some((playing, switching))
+        })?
+        .wait()
+        .await?;
+    assert_eq!(counts, Some((1, 0)));
+    assert!(f.world.get_player_by_uuid(a.gameprofile.id).is_some());
+    a.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
     let f = Fixture::new().await?;
     let (a, mut peer) = viewer_in(&f.engine.server, &f.world)?;
@@ -684,7 +800,9 @@ async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
         }),
     }));
     assert!(f.send(Presentation::Lightning { at: [0., 64., 0.] }));
+    assert!(f.send(lantern(viewer, "minecraft:lantern")));
     let opening = collect(&a, &mut peer).await?;
+    assert_eq!(opening.displays.len(), 1);
     assert_eq!(opening.bolts.len(), 1);
     assert_eq!(sounds.active(PlayerId(id)), 1);
     assert_eq!(huds.viewer_count(), 1);
@@ -700,7 +818,7 @@ async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
         released.hud.is_empty() && released.audio.is_empty(),
         "{released:?}"
     );
-    assert!(!released.removed.contains(&opening.bolts[0]));
+    assert!(released.removed.is_empty(), "{released:?}");
     a.client.clear_player();
     f.engine.shutdown().await?;
     Ok(())

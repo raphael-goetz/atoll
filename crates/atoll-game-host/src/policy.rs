@@ -26,6 +26,14 @@ pub struct Budget {
     pub log_lines: usize,
 }
 
+impl Budget {
+    /// One shared step can afford a full hit and down, the tick and a
+    /// lifecycle callback. Cheap callbacks use only the fuel they spend.
+    pub(crate) fn step_fuel(self) -> u64 {
+        self.fuel_per_callback.saturating_mul(4)
+    }
+}
+
 impl Default for Budget {
     fn default() -> Self {
         Self {

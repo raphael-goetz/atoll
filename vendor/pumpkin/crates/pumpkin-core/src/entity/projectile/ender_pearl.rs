@@ -86,6 +86,9 @@ impl EntityBase for EnderPearlEntity {
         let world = entity.world.load();
 
         let attacker = self.get_owner_entity();
+        if self.thrown.owner.orphaned(&world) {
+            return;
+        }
 
         // Spawn portal particles at hit position
         let hit_pos = hit.hit_pos();
@@ -181,6 +184,31 @@ impl EntityBase for EnderPearlEntity {
 
 /// Teleports the pearl's owner and applies vanilla's effects if that succeeded.
 fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos: Vector3<f64>) {
+    if world.player_policy.get().is_some()
+        && let Some(player) = owner.get_player()
+    {
+        // Never schedule a cross-world teleport for an arena pearl.
+        let current = || {
+            world
+                .get_player_by_uuid(player.gameprofile.id)
+                .is_some_and(|p| std::ptr::eq(p.as_ref(), player) && world.respawn_member(&p))
+        };
+        if current()
+            && owner
+                .teleport_with_cause(
+                    teleport_pos,
+                    None,
+                    None,
+                    world.clone(),
+                    TeleportCause::EnderPearl,
+                )
+                .is_some()
+            && current()
+        {
+            after_owner_teleport(owner.as_ref());
+        }
+        return;
+    }
     // A player moves to another world in a task, so the effects wait for it.
     if let Some(player) = player_changing_world(owner.as_ref(), world) {
         let destination = world.clone();

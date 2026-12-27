@@ -194,9 +194,11 @@ Use `revive` to choose another destination. It clears falls, fire and frost.
 A real death also reports `Down`. Arenas disable the respawn screen and
 automatically respawn anyone still dead at cleanup. While health is zero
 the host refuses `set_health`, `heal`, `watch` and `revive` with
-`InvalidArgument`. A start teleport waits for the player to be ready.
-Locked slots survive a normal respawn while the lock is active. The server
-restores the selected hotbar slot when it hands control back.
+`InvalidArgument`. A kit and a start teleport wait for a player who is
+respawning. The server waits for room to deliver both, then equips the
+latest kit before the move. Both expire when their round ends. Locked slots
+survive a normal respawn while the lock is active. The server restores the
+selected hotbar slot when it hands control back.
 
 `hide` leaves the player's name in the tab list. A viewer who cannot see
 the player cannot hear their footsteps or hurt sounds, land a hit on them
@@ -216,7 +218,12 @@ A main-hand block click can report both `BlockUsed` and `ItemUsed`.
 The client's off-hand retry does not repeat the block event. Each player
 can have up to eight ordinary inputs queued. When a batch fills, a lethal
 hit and its `Down` can go first. The server discards older queued clicks
-and hits involving the victim.
+and hits involving the victim. The host defers a confirmed pair together
+when fuel runs low. An input from an old connection does not follow a
+returning player. When several players leave together, the host retires
+all their handles before the first `player-left`. If an unsealed result
+names a departing winner, the host withdraws it. The game can submit a
+new one while the round is still active.
 
 Item and outline feedback targets Java clients. A kit takes a vanilla name
 like `minecraft:stick` or the item's permanent `cnt_…` ID. Slots 0–35 are
@@ -299,7 +306,9 @@ viewers. `Some(player)` is private to that connection. Late arrivals and
 returning players see public props at their latest destination. The body
 has no collision, click action or saved entity. Use a vanilla item key
 or an item content ID from the release. A client waiting for the pack
-sees the same placeholder as in its inventory.
+sees the same placeholder as in its inventory. If the new item is missing
+from the release, the old display stays. A busy match can delay the
+initial display for a late arrival.
 
 Set `scale` from 0.1 to 8, `yaw` from −360 to 360 degrees and `pitch` from
 −90 to 90. The default `PropTransform::Fixed` uses the item frame model.
@@ -363,7 +372,9 @@ bots on the map, where reach, weapons, terrain and physics matter. Check
 the timeline for the recipients of messages, sounds, screen text and props.
 It also shows guest log lines, denied grants and effects the host could
 not deliver. On a running arena, an operator can use `game log <match>`
-in the server console to print the last 256 lines for that match.
+in the server console to print up to 256 lines. The server keeps the
+final logs of the last 16 detached games until they are displaced or
+the server stops.
 
 For a fast Rust unit test on your machine, use
 `atoll_game_sdk::play::MockGame::<MyGame>::create(info)` with a `MatchInfo`.

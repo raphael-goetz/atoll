@@ -46,6 +46,15 @@ impl Fixture {
     }
 
     async fn with_services(services: &crate::arena::presentation::Services) -> Result<Self> {
+        let fixture = Self::without_policy().await?;
+        fixture
+            .game
+            .install(&fixture.world, Arc::new(GamePresentation::new(services)));
+        assert!(fixture.game.tick(&fixture.world, Some((1, 0))).is_empty());
+        Ok(fixture)
+    }
+
+    async fn without_policy() -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: dir.path().join("arena").to_string_lossy().into_owned(),
@@ -65,6 +74,10 @@ impl Fixture {
             vec![],
         )
         .await?;
+        Ok(Self::with_server(dir, server))
+    }
+
+    fn with_server(dir: tempfile::TempDir, server: Arc<Server>) -> Self {
         let world = Arc::clone(&server.worlds.load()[0]);
         world
             .level
@@ -80,14 +93,12 @@ impl Fixture {
             info
         });
         let game = Arc::new(GamePlayers::default());
-        game.install(&world, Arc::new(GamePresentation::new(services)));
-        assert!(game.tick(&world, Some((1, 0))).is_empty());
-        Ok(Self {
+        Self {
             _dir: dir,
             server,
             world,
             game,
-        })
+        }
     }
 
     fn bot(&self, x: f64) -> Result<Bot> {
@@ -505,8 +516,218 @@ fn a_death_confirmed_after_delivery_does_not_repeat_the_hit_or_invent_a_totem_de
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_respawn_outside_an_arena_keeps_the_original_mining_state() -> Result {
+    use std::sync::atomic::Ordering::Relaxed;
+    let f = Fixture::without_policy().await?;
+    let mut bot = f.bot(4.)?;
+    bot.player.kill();
+    bot.player.mining.store(true, Relaxed);
+    bot.click_respawn(&f.server).await?;
+    assert!(bot.player.mining.load(Relaxed));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_spawn_chunk_retries_during_the_same_round() -> Result {
+    use pumpkin_config::PumpkinConfig;
+    use pumpkin_core::{
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            player::player_spawn_location::PlayerSpawnLocationEvent,
+        },
+        server::host::{PreparedServer, ServerPaths},
+    };
+    use pumpkin_world::level::MissingChunkPolicy;
+    use std::sync::atomic::AtomicBool;
+
+    // Keep the original centre loaded. Redirect just the first request
+    // after the normal spawn search to a chunk the map does not contain.
+    struct FirstSpawn(AtomicBool);
+    impl EventRwHandler<PlayerSpawnLocationEvent> for FirstSpawn {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerSpawnLocationEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.swap(false, Relaxed) {
+                    event.spawn_pos.x = 36.5;
+                }
+            })
+        }
+    }
+    let dir = tempfile::tempdir()?;
+    let paths = ServerPaths::under(dir.path());
+    let basic = BasicConfiguration {
+        allow_end: false,
+        allow_nether: false,
+        ..Default::default()
+    };
+    crate::world::prepare(&paths.world, &basic, crate::WorldKind::Void)?;
+    let mut advanced = AdvancedConfiguration::default();
+    advanced.networking.bedrock.online_mode = false;
+    let config = PumpkinConfig {
+        basic,
+        advanced,
+        telemetry: TelemetryConfig::default(),
+    };
+    let server = PreparedServer::new(config, paths, None, Default::default(), vec![])?
+        .with_storage(Default::default(), MissingChunkPolicy::Reject)
+        .load_worlds()
+        .await?;
+    let f = Fixture::with_server(dir, server);
+    f.game.install(&f.world, Arc::default());
+    let owner = Some((1, 0));
+    f.game.tick(&f.world, owner);
+    let mut bot = f.bot(4.)?;
+    f.server
+        .plugin_manager
+        .register_blocking::<PlayerSpawnLocationEvent, _>(
+            Arc::new(FirstSpawn(AtomicBool::new(true))),
+            EventPriority::Normal,
+            None,
+        );
+    bot.player.kill();
+    bot.player.request_respawn();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while bot.player.is_respawning() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(bot.player.needs_respawn_retry());
+    assert!(bot.player.living_entity.is_dead_or_dying());
+    f.game.tick(&f.world, owner);
+    bot.ack_respawn(&f.server).await?;
+    assert!(!bot.player.needs_respawn_retry());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_in_the_respawn_event_does_not_retrack_the_dead_body() -> Result {
+    use pumpkin_core::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, player::player_respawn::PlayerRespawnEvent,
+    };
+    struct Leave;
+    impl EventRwHandler<PlayerRespawnEvent> for Leave {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerRespawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert!(
+                    event
+                        .previous_world
+                        .remove_player(&event.player, false)
+                        .await
+                        .is_some()
+                );
+            })
+        }
+    }
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    f.server
+        .plugin_manager
+        .register_blocking::<PlayerRespawnEvent, _>(Arc::new(Leave), EventPriority::Normal, None);
+    bot.player.kill();
+    bot.player.request_respawn();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while bot.player.is_respawning() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(f.world.get_player_by_uuid(bot.id()).is_none());
+    assert!(
+        f.world
+            .entity_tracker
+            .get_tracked_entity(bot.player.entity_id())
+            .is_none()
+    );
+    assert!(!bot.player.needs_respawn_retry());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deferred_kit_and_move_pay_together_when_the_client_is_ready() -> Result {
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    let presentation = f.game.presentation.get().ok_or("presentation")?;
+    let owner = Some((1, 0));
+    bot.player.set_client_loaded(false);
+    bot.player
+        .request_teleport(Vector3::new(4.5, 65., 4.5), 0., 0.);
+    assert!(f.game.equip(
+        &f.world,
+        bot.id(),
+        vec![(2, ItemStack::new(1, &Item::STICK))]
+    ));
+    assert!(f.game.teleport(&f.world, bot.id(), [8., 65., 8.]));
+    assert!(presentation.reserve(1023));
+    bot.ack_respawn(&f.server).await?;
+    f.game.tick(&f.world, owner);
+    assert!(bot.player.inventory.get_stack(2).is_empty());
+    assert_eq!(bot.player.position(), Vector3::new(4.5, 65., 4.5));
+    presentation.tick(&f.world);
+    // A newer kit supersedes the queued one, even after the handshake.
+    assert!(f.game.equip(
+        &f.world,
+        bot.id(),
+        vec![(2, ItemStack::new(1, &Item::TORCH))]
+    ));
+    f.game.tick(&f.world, owner);
+    assert_eq!(bot.player.inventory.get_stack(2).item, &Item::TORCH);
+    assert_eq!(bot.player.position(), Vector3::new(8., 65., 8.));
+    assert!(presentation.reserve(1022));
+    assert!(!presentation.reserve(1));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_a_round_cancels_the_waiting_kit_and_move_before_cleanup() -> Result {
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::inventory::Inventory as _;
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    bot.player.set_client_loaded(false);
+    bot.player
+        .request_teleport(Vector3::new(4.5, 65., 4.5), 0., 0.);
+    let round = Arc::new(());
+    let lease = Arc::downgrade(&round);
+    let audience = || crate::arena::Audience {
+        world: &f.world,
+        sessions: None,
+        delivery: Some(&lease),
+    };
+    assert!(f.game.teleport(audience(), bot.id(), [8., 65., 8.]));
+    assert!(f.game.equip(
+        audience(),
+        bot.id(),
+        vec![(2, ItemStack::new(1, &Item::STICK))]
+    ));
+    assert!(
+        f.game
+            .state()
+            .get(&bot.player)
+            .is_some_and(|a| a.kit.is_some() && a.start.is_some())
+    );
+    drop(round);
+    bot.ack_respawn(&f.server).await?;
+    f.game.tick(&f.world, Some((2, 0)));
+    assert_eq!(bot.player.position(), Vector3::new(4.5, 65., 4.5));
+    assert!(bot.player.inventory.get_stack(2).is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> Result {
     let f = Fixture::new().await?;
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
     for (owner, clear) in [(Some((1, 0)), true), (Some((1, 0)), false), (None, false)] {
         let mut bot = f.bot(4.)?;
         let player = bot.id();
@@ -544,7 +765,18 @@ async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> R
             f.game.clear(&f.world, None);
             // An immediate next round may queue its start while the engine is
             // still finding a spawn. No respawn command is sent by this client.
+            assert!(f.game.teleport(&f.world, player, [9., 65., 9.]));
+            assert!(
+                f.game
+                    .equip(&f.world, player, vec![(2, ItemStack::new(1, &Item::STICK))])
+            );
+            f.game.clear(&f.world, None);
+            assert!(f.game.state().get(&bot.player).is_none());
             assert!(f.game.teleport(&f.world, player, [7., 65., 7.]));
+            assert!(
+                f.game
+                    .equip(&f.world, player, vec![(1, ItemStack::new(1, &Item::TORCH))])
+            );
         } else if owner.is_some() {
             // No owned changes, no clear, no start teleport and no idle tick.
             f.game.tick(&f.world, Some((2, 0)));
@@ -559,6 +791,8 @@ async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> R
         f.game.tick(&f.world, Some((2, 0)));
         if clear {
             assert_eq!(bot.player.position(), Vector3::new(7., 65., 7.));
+            assert_eq!(bot.player.inventory.get_stack(1).item, &Item::TORCH);
+            assert!(bot.player.inventory.get_stack(2).is_empty());
         }
         assert!(f.game.may_interact(&bot.player));
         assert_eq!(bot.player.living_entity.health.load(), 20.);

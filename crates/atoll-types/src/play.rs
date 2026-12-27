@@ -435,6 +435,14 @@ pub enum MatchInput {
 /// Bounded, read-only access to the loaded blocks of one arena generation.
 /// Implementations never generate chunks, fetch data from disk or wait for a tick.
 pub trait WorldView: Send + Sync {
+    /// False as soon as the arena replaces or removes this world.
+    fn current(&self) -> bool {
+        true
+    }
+    /// Whether a release item can be displayed on this map.
+    fn release_prop(&self, _id: crate::ContentId) -> bool {
+        false
+    }
     /// Is this vanilla item or released content ID available here?
     fn kit_item(&self, name: &str) -> bool;
     /// Resolve a release key to a permanent item ID. A bare simulation has no pack.

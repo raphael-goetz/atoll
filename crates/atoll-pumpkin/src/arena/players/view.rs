@@ -154,14 +154,14 @@ fn set(set: &mut BTreeSet<Session>, target: Session, value: bool) -> bool {
 impl GamePlayers {
     pub(super) fn hide(
         &self,
-        world: &World,
+        world: &super::super::Audience<'_>,
         player: &Arc<Player>,
         viewer: Option<Uuid>,
         hidden: bool,
     ) -> bool {
         let tracked = world.entity_tracker.get_tracked_entity(player.entity_id());
         if let Some(id) = viewer {
-            let Some(viewer) = world.get_player_by_uuid(id).filter(|v| !v.is_observing()) else {
+            let Some(viewer) = world.member(id) else {
                 return false;
             };
             let changed = set(

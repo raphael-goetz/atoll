@@ -184,23 +184,19 @@ impl FishingBobberEntity {
 
         let hooked_id = self.hooked_entity_id.load(Ordering::Relaxed);
         if hooked_id != 0 {
-            if let Some(hooked) = world.get_entity_by_id(hooked_id) {
-                if hooked.get_entity().removed.load(Ordering::Relaxed)
-                    || !self.owner.permitted(&world, hooked.get_entity())
-                {
-                    self.hooked_entity_id.store(0, Ordering::Relaxed);
-                    self.entity.set_synced_data(
-                        pumpkin_data::tracked_data::fishing_bobber::HOOKED_ENTITY,
-                        0,
-                    );
-                } else {
-                    let mut hooked_pos = hooked.get_entity().pos.load();
-                    hooked_pos.y += hooked.get_entity().get_eye_height() * 0.8;
-                    entity.set_pos(hooked_pos);
-                    return;
-                }
-            } else {
-                self.hooked_entity_id.store(0, Ordering::Relaxed);
+            if let Some(hooked) = world.get_entity_by_id(hooked_id)
+                && !hooked.get_entity().removed.load(Ordering::Relaxed)
+                && self.owner.permitted(&world, hooked.get_entity())
+            {
+                let mut hooked_pos = hooked.get_entity().pos.load();
+                hooked_pos.y += hooked.get_entity().get_eye_height() * 0.8;
+                entity.set_pos(hooked_pos);
+                return;
+            }
+            self.hooked_entity_id.store(0, Ordering::Relaxed);
+            if world.player_policy.get().is_some() {
+                self.entity
+                    .set_synced_data(pumpkin_data::tracked_data::fishing_bobber::HOOKED_ENTITY, 0);
             }
         }
 

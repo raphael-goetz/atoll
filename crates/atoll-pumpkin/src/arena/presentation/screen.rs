@@ -157,7 +157,11 @@ impl Screen {
             return true;
         };
         let id = current.as_ref().map_or_else(Uuid::new_v4, |(id, ..)| *id);
-        let send = |action| player.try_send_client_packet(&CBossEvent::new(&id, action));
+        let send = |action| {
+            if crate::scenes::connected(player) {
+                player.try_send_client_packet(&CBossEvent::new(&id, action));
+            }
+        };
         if let Some((_, old, _)) = current {
             if old.text != value.text {
                 send(BosseventAction::UpdateTile(TextComponent::text(

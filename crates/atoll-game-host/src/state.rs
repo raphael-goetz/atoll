@@ -73,6 +73,8 @@ pub(crate) struct MatchData {
     pub(crate) play: play::Play,
     pub(crate) roster: BTreeMap<u32, Member>,
     pub(crate) next_handle: u32,
+    /// Keep departed names from becoming team labels during the same sample.
+    pub(crate) departing: Vec<String>,
     pub(crate) tick: u64,
     pub(crate) round_active: bool,
     /// Due tick and insertion order, then timer ID and tag.
@@ -244,7 +246,10 @@ impl MatchState {
             .play
             .charge_effect(&effect, self.data.roster.len())?;
         self.effects += 1;
-        if matches!(effect, Effect::Player(_) | Effect::Present(_)) {
+        if matches!(
+            effect,
+            Effect::Player(_) | Effect::Present(_) | Effect::Teleport { .. } | Effect::Equip { .. }
+        ) {
             self.data.play.owned = true;
         }
         self.data.effects.push(effect);
@@ -286,26 +291,25 @@ impl MatchState {
     pub(crate) fn push_log(&mut self, line: String) {
         let limit = self.budget.text_bytes;
         // Check before truncating so a long credential cannot leak a prefix.
-        let mut line = if self.contains_secret(&line) {
-            "[redacted]".into()
-        } else {
-            line
-        };
-        if line.len() > limit {
-            let mut end = limit;
-            while !line.is_char_boundary(end) {
-                end -= 1;
-            }
-            line.truncate(end);
-        }
         if self.budget.log_lines == 0 {
             return;
         }
-        line.retain(|ch| !ch.is_control());
+        let text = if self.contains_secret(&line) {
+            "[redacted]"
+        } else {
+            line.as_str()
+        };
+        // Truncating a guest string would retain its original allocation.
+        let mut end = limit.min(text.len());
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let mut saved = text[..end].to_owned();
+        saved.retain(|ch| !ch.is_control());
         if self.data.log.len() >= self.budget.log_lines {
             self.data.log.pop_front();
         }
-        self.data.log.push_back(line);
+        self.data.log.push_back(saved);
     }
 }
 
@@ -486,6 +490,8 @@ impl timers::Host for MatchState {
     }
 }
 
+const MAX_SCORES: usize = 4096;
+
 impl scores::Host for MatchState {
     fn set_score(&mut self, objective: String, player: u32, value: i32) -> Result<(), HostError> {
         self.call(Some(Capability::Scores))?;
@@ -493,6 +499,11 @@ impl scores::Host for MatchState {
         self.name(&objective, 16)?;
         if self.data.play.watching.contains(&player) {
             return Err(HostError::Denied);
+        }
+        if self.data.scores.len() >= MAX_SCORES
+            && !self.data.scores.contains_key(&(objective.clone(), player))
+        {
+            return Err(HostError::LimitExceeded);
         }
         self.effect(Effect::Score {
             objective: objective.clone(),
@@ -680,6 +691,16 @@ impl results::Host for MatchState {
             let first = matching.next()?;
             matching.next().is_none().then_some(first.uuid)
         });
+        if winner_player.is_none()
+            && result.winner.as_ref().is_some_and(|winner| {
+                self.data
+                    .departing
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(winner))
+            })
+        {
+            return Err(HostError::InvalidHandle);
+        }
         self.data.result_at = Some(std::time::SystemTime::now());
         self.data.result = Some(RoundResult {
             winner: result.winner,
@@ -715,6 +736,36 @@ mod tests {
         fn expose(&self, name: &str) -> Option<&str> {
             (name == "signing").then_some("synthetic")
         }
+    }
+
+    #[test]
+    fn a_short_log_line_does_not_keep_guest_capacity() {
+        let mut game = state(1);
+        let mut line = String::with_capacity(4 << 20);
+        line.push_str("ok\n");
+        line.extend(std::iter::repeat_n('é', game.budget.text_bytes));
+        game.push_log(line);
+        let saved = game.data.log.front().unwrap();
+        assert!(saved.starts_with("oké"));
+        assert!(saved.capacity() <= game.budget.text_bytes);
+    }
+
+    #[test]
+    fn score_capacity_still_allows_updates_but_no_new_objectives() {
+        let mut game = state(1);
+        game.granted.insert(Capability::Scores);
+        for i in 0..MAX_SCORES {
+            game.begin_callback();
+            scores::Host::set_score(&mut game, format!("score{i}"), 1, 1).unwrap();
+        }
+        game.begin_callback();
+        assert!(matches!(
+            scores::Host::set_score(&mut game, "extra".into(), 1, 1),
+            Err(HostError::LimitExceeded)
+        ));
+        scores::Host::set_score(&mut game, "score0".into(), 1, 2).unwrap();
+        assert_eq!(game.data.scores.len(), MAX_SCORES);
+        assert_eq!(game.data.effects.len(), MAX_SCORES + 1);
     }
 
     #[test]

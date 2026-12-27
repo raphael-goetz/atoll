@@ -4904,6 +4904,11 @@ impl LivingEntity {
         {
             return false;
         }
+        if let Some(owner) = source.and_then(EntityBase::get_projectile_owner)
+            && owner.orphaned(&self.entity.world.load())
+        {
+            return false;
+        }
         if let Some(player) = caller.get_player()
             && let Some(policy) = self.entity.world.load().player_policy.get()
             && !policy.allow_damage(player, cause.or(source).and_then(EntityBase::get_player))

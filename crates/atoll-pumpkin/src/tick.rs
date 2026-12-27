@@ -87,17 +87,9 @@ impl TickContext<'_> {
     /// Send a plain system message to the players in one match only. Returns
     /// how many received it: zero for an unknown match or another profile.
     pub fn broadcast_to_match(&self, id: MatchId, message: impl Into<String>) -> usize {
-        let Some(world) = self.match_world(id) else {
-            return 0;
-        };
-        let text = TextComponent::text(message.into());
-        let players = world.players.load();
-        let mut sent = 0;
-        for player in players.iter().filter(|player| !player.is_observing()) {
-            player.send_system_message(&text);
-            sent += 1;
-        }
-        sent
+        self.game_actions(id)
+            .and_then(|actions| actions.broadcast(message.into()))
+            .unwrap_or_default()
     }
 
     /// Show a named bar to listed players in this match, including on rejoin.
