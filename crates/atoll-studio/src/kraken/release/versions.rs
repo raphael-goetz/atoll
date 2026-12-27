@@ -80,25 +80,42 @@ pub(in crate::kraken) async fn staff_names(
     installation: Option<atoll_client::Client>,
 ) -> Result<BTreeMap<String, String>, ApiError> {
     let mut names = People::new();
-    let Some(client) = installation.filter(|_| {
-        cms.session
-            .catalog
-            .read()
-            .iter()
-            .any(|op| op.name == "account.list")
-    }) else {
+    let Some(client) = installation else {
         return Ok(names);
     };
+    let expired = |error: &ApiError| {
+        if error.code == ErrorCode::Unauthorized {
+            cms.session.expired.call(());
+        }
+    };
+    // Network discovery deliberately omits installation grants. The
+    // installation lists operations in name order, so stop at account.list.
+    let mut cursor = None;
+    loop {
+        let page = client
+            .discover_page(cursor.as_ref())
+            .await
+            .inspect_err(expired)?;
+        if page.items.iter().any(|op| op.name == "account.list") {
+            break;
+        }
+        if page.next_cursor.is_none()
+            || page.next_cursor == cursor
+            || page
+                .items
+                .iter()
+                .any(|op| op.name.as_str() > "account.list")
+        {
+            return Ok(names);
+        }
+        cursor = page.next_cursor;
+    }
     let mut call = CallRequest::default();
     loop {
         let response = client
             .invoke::<Vec<Account>>("account.list", &call)
             .await
-            .inspect_err(|error| {
-                if error.code == ErrorCode::Unauthorized {
-                    cms.session.expired.call(());
-                }
-            })?;
+            .inspect_err(expired)?;
         for account in response.output {
             names.insert(account.id, account.display_name);
         }
