@@ -88,6 +88,7 @@ pub struct Api {
     pack_base: Option<PublicBaseUrl>,
     pack_observations: Option<PackObservations>,
     chat_history: Option<atoll_chat::evidence::History>,
+    java: Option<atoll_ops::control::JavaListener>,
     builds: Option<atoll_ops::build::Builds>,
     games: Option<atoll_ops::games::Lab>,
     pack_limits: packs::PackLimits,
@@ -112,6 +113,7 @@ impl Api {
             pack_base: None,
             pack_observations: None,
             chat_history: None,
+            java: None,
             builds: None,
             games: None,
             pack_limits: packs::PackLimits::default(),
@@ -155,6 +157,12 @@ impl Api {
         self
     }
 
+    /// Advertise the local Java proxy only in its own network.
+    pub fn with_java_listener(mut self, java: atoll_ops::control::JavaListener) -> Self {
+        self.java = Some(java);
+        self
+    }
+
     /// Let the build operations reach the build worlds that this process hosts.
     pub fn with_builds(mut self, builds: atoll_ops::build::Builds) -> Self {
         self.builds = Some(builds);
@@ -182,6 +190,9 @@ impl Api {
         ));
         if let Some(history) = &self.chat_history {
             ctx = ctx.with_service(history.clone());
+        }
+        if let Some(java) = self.java {
+            ctx = ctx.with_service(java);
         }
         if let Some(builds) = &self.builds {
             ctx = ctx.with_service(builds.clone());
