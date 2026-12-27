@@ -339,7 +339,9 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
                     }
                 }
                 if data.published {
-                    delivery::Delivery { release: source.id.clone(), target: target.clone() }
+                    delivery::Delivery { source: source.clone(), data: data.clone(), target: target.clone() }
+                } else {
+                    {report::technical(data, &source, rsx! {})}
                 }
             }
         }

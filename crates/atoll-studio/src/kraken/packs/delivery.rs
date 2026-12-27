@@ -85,7 +85,7 @@ impl Sessions {
 
     // Names are deliberately absent from the proxy report. Number the
     // connections within this window so different replies can be related.
-    fn numbered(&self) -> Vec<(usize, &Response)> {
+    fn numbered(&self, all: bool) -> Vec<(usize, &Response)> {
         let mut numbers = BTreeMap::new();
         let mut result = Vec::new();
         for row in self.rows.iter().rev() {
@@ -94,37 +94,49 @@ impl Sessions {
             result.push((number, row));
         }
         result.reverse();
+        if !all {
+            result.truncate(8);
+        }
         result
+    }
+
+    fn records(&self, all: bool) -> Element {
+        rsx! {
+            if self.attached && !self.rows.is_empty() {
+                ul { class: "k-pack-history", aria_label: "Connection records",
+                    for (number, item) in self.numbered(all) {
+                        li { key: "{item.session}/{item.push}",
+                            p { "Connection {number} · {item.phase} · {item.outcome}" }
+                            CopyField { label: "Connection", value: item.session.clone(), compact: true }
+                            CopyField { label: "Offer", value: item.push.clone(), compact: true }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 #[component]
-fn Applications(log: Rc<Sessions>) -> Element {
-    let mut show_all = use_signal(|| false);
-    let count = if show_all() { log.rows.len() } else { 8 };
+fn Applications(log: Rc<Sessions>, mut show_all: Signal<bool>) -> Element {
     rsx! {
         if !log.attached {
-            p { "No player reports are available. This network’s proxy isn’t reporting downloads." }
+            p { "No player reports are available from the proxy." }
         } else if log.rows.is_empty() {
             p { "No recent offers for this version." }
         } else {
             strong { "{log.summary()}" }
             p { class: "k-pack-note",
-                "One report per file offered. A player can receive several files. Reports identify connections and keep player names private."
+                "Each report covers one file offered to a player. Player names stay private."
             }
             ul { class: "k-pack-history",
-                for (number, item) in log.numbered().into_iter().take(count) {
+                for (number, item) in log.numbered(show_all()) {
                     li { key: "{item.session}/{item.push}",
                         div { class: "k-pack-info",
                             strong { "Connection {number}" }
                             StateText { mood: item.mood(), text: item.outcome() }
                             span { class: "k-pack-note", "{item.phase()}" }
                             Ago { at: item.updated.to_string() }
-                        }
-                        Details { label: "Technical details", open: false,
-                            p { "{item.phase} · {item.outcome}" }
-                            CopyField { label: "Connection", value: item.session.clone(), compact: true }
-                            CopyField { label: "Offer", value: item.push.clone(), compact: true }
                         }
                     }
                 }
@@ -135,15 +147,15 @@ fn Applications(log: Rc<Sessions>) -> Element {
                         size: ControlSize::Small, on_press: move |_| show_all.toggle() }
                 }
             }
-            p { class: "k-pack-note", "The proxy keeps the latest 512 offers across all versions until it restarts." }
         }
     }
 }
 
 #[component]
-pub(super) fn Delivery(release: String, target: String) -> Element {
+pub(super) fn Delivery(source: Source, data: Rc<Check>, target: String) -> Element {
     let cms = use_context::<Cms>();
-    let input = json!({"release":release,"target":target});
+    let input = json!({"release":source.id,"target":target});
+    let show_all = use_signal(|| false);
     let args = input.clone();
     let mut delivery = use_resource(move || {
         let input = input.clone();
@@ -171,6 +183,13 @@ pub(super) fn Delivery(release: String, target: String) -> Element {
             )
         }
     });
+    let responses = sessions.read();
+    let connections = rsx! {
+        if let Some(Some(Ok(log))) = responses.as_ref() && log.attached {
+            p { "The proxy keeps the latest 512 offers across all versions until it restarts." }
+            {log.records(show_all())}
+        }
+    };
     rsx! {
         if enabled {
             section { class: "k-stack k-pack-section",
@@ -180,8 +199,8 @@ pub(super) fn Delivery(release: String, target: String) -> Element {
                         loading: sessions.state().cloned() == UseResourceState::Pending,
                         on_press: move |_| sessions.restart() }
                 }
-                match sessions.read().as_ref() {
-                    Some(Some(Ok(log))) => rsx! { Applications { log: log.clone() } },
+                match responses.as_ref() {
+                    Some(Some(Ok(log))) => rsx! { Applications { log: log.clone(), show_all } },
                     Some(Some(Err(message))) => rsx! {
                         Trouble { title: "Couldn’t load player reports", body: message.clone(),
                             on_retry: move |_| sessions.restart() }
@@ -209,6 +228,7 @@ pub(super) fn Delivery(release: String, target: String) -> Element {
                 }
             },
         }
+        {report::technical(&data, &source, connections)}
     }
 }
 
@@ -228,7 +248,12 @@ mod tests {
 
     #[test]
     fn application_rows_show_real_outcomes_and_distinguish_disconnected_sources() {
-        let render = |log| dioxus::ssr::render_element(rsx! {Applications{log:Rc::new(log)}});
+        #[component]
+        fn Preview(log: Rc<Sessions>) -> Element {
+            let show_all = use_signal(|| false);
+            rsx! { Applications { log, show_all } }
+        }
+        let render = |log| dioxus::ssr::render_element(rsx! {Preview{log:Rc::new(log)}});
         let empty = render(Sessions {
             attached: false,
             rows: Vec::new(),
@@ -239,13 +264,17 @@ mod tests {
             rows: Vec::new(),
         });
         assert!(attached.contains("No recent offers"));
-        let html = render(Sessions {
+        let log = Sessions {
             attached: true,
             rows: vec![
                 response("one", "Loaded", "shared"),
                 response("two", "Declined", "shared"),
             ],
-        });
+        };
+        let records = dioxus::ssr::render_element(log.records(false));
+        assert!(records.contains("shared"));
+        let html = render(log);
+        assert!(!html.contains("shared"));
         for cue in [
             "Loaded",
             "Declined",
@@ -269,7 +298,7 @@ mod tests {
             ],
         };
         assert_eq!(log.summary(), "1 loaded · 2 waiting · 1 didn’t load");
-        let labels: Vec<_> = log.numbered().into_iter().map(|(n, _)| n).collect();
+        let labels: Vec<_> = log.numbered(false).into_iter().map(|(n, _)| n).collect();
         assert_eq!(labels, [3, 3, 2, 1]);
     }
 }
