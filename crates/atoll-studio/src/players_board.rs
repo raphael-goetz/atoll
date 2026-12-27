@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::{
     player::PlayerName,
-    staff::{Desk, Entry, Listing, Roster, Tab, history::day, listing, offers},
+    staff::{Desk, Entry, Listing, Roster, Tab, history::day, listing},
     workspace::Session,
 };
 
@@ -221,20 +221,39 @@ fn merge<'a>(
     rows
 }
 
+/// Subscribe to readiness, then snapshot current locations without tracking
+/// changes to the individuals. The table still follows every live event.
+fn use_snapshot(
+    entries: Resource<Result<Listing, ApiError>>,
+) -> impl Fn() -> Option<Listing> + 'static {
+    let ready = use_memo(move || matches!(&*entries.read(), Some(Ok(_))));
+    move || {
+        if !ready() {
+            return None;
+        }
+        entries.peek().as_ref()?.as_ref().ok().cloned()
+    }
+}
+
 #[component]
 fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let session = use_context::<Session>();
     let mut roster = use_context::<Roster>();
     let CachedVisits(mut cache) = use_context();
     let mut cursors = use_signal(Vec::<Cursor>::new);
+    // Start once after the live list arrives. Joining, leaving and changing
+    // servers only change the merge below. A scan already running can finish.
+    let snapshot = use_snapshot(roster.entries);
+    let allowed = crate::staff::use_allowed("player.list");
     let search = (prefix.clone(), server.clone());
     let (mut page, delay) = crate::staff::refresh::use_kept_by(
         move || cursors.read().last().cloned(),
         move || {
             let (prefix, server) = search.clone();
+            let live = snapshot();
             async move {
                 let cursor = cursors.read().last().cloned();
-                let Some(Ok(live)) = (roster.entries)() else {
+                let Some(live) = live else {
                     cache.write().clear();
                     return Ok(Retained::default());
                 };
@@ -242,7 +261,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                 if cursor.is_none() && !prefix.is_empty() {
                     crate::live::wait(225).await;
                 }
-                let can_list = offers(&session.catalog.read(), "player.list");
+                let can_list = allowed();
                 let result = retained(
                     &(session.client)(),
                     &live,
@@ -252,16 +271,30 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                     can_list,
                 )
                 .await;
-                cache.set(
-                    result
-                        .as_ref()
-                        .map(|data| data.rows.clone())
-                        .unwrap_or_default(),
-                );
+                match &result {
+                    Ok(data) => cache.set(data.rows.clone()),
+                    Err(error)
+                        if matches!(
+                            error.code,
+                            ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
+                        ) =>
+                    {
+                        cache.write().clear()
+                    }
+                    Err(_) => {}
+                }
                 result
             }
         },
     );
+    use_future(move || async move {
+        loop {
+            crate::staff::minute().await;
+            if !page.pending() {
+                page.restart();
+            }
+        }
+    });
     let selected = roster.selected();
     let today = day(Timestamp::now());
     let pages = cursors.read().len();
@@ -445,5 +478,52 @@ mod tests {
         assert_eq!(rows.len(), 502);
         assert_eq!(rows[500].name(), "Whale");
         assert_eq!(rows[501].name(), "Eel");
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod polling_tests {
+    use super::*;
+    use crate::route_tests::{interact, settle};
+
+    fn directory() -> Element {
+        let mut count = use_signal(|| 1u32);
+        let entries = use_resource(move || async move {
+            Ok(Listing {
+                total: count(),
+                ..Listing::default()
+            })
+        });
+        let snapshot = use_snapshot(entries);
+        let scan = use_resource(move || {
+            let at_start = snapshot().map(|listing| listing.total);
+            async move { at_start }
+        });
+        let rendered = entries
+            .read()
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(0, |row| row.total);
+        let seen = scan().flatten().unwrap_or_default();
+        rsx! {
+            button { id: "join", onclick: move |_| count += 1, "Join" }
+            p { "Live {rendered}, scan started with {seen}" }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_join_updates_live_rows_without_restarting_the_retained_scan() {
+        let mut dom = VirtualDom::new(directory);
+        dom.rebuild_in_place();
+        settle(&mut dom, "the first retained scan", |s| {
+            s.contains("Live 1, scan started with 1")
+        })
+        .await;
+        interact(&mut dom, "join", None);
+        settle(&mut dom, "two players", |s| s.contains("Live 2,")).await;
+        interact(&mut dom, "join", None);
+        let html = settle(&mut dom, "three players", |s| s.contains("Live 3,")).await;
+        assert!(html.contains("scan started with 1"));
     }
 }

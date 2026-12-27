@@ -81,10 +81,11 @@ pub(crate) fn use_names() -> Names {
     let mut loaded = use_signal(BTreeMap::new);
     let mut pending = use_signal(VecDeque::<PlayerRef>::new);
     let mut revoked = use_signal(|| false);
+    let can_resolve = crate::staff::use_allowed("player.resolve");
     let next = use_memo(move || pending.read().front().copied());
     use_resource(move || async move {
         let Some(reference) = next() else { return };
-        if *revoked.peek() || !offers(&workspace.catalog.read(), "player.resolve") {
+        if *revoked.peek() || !can_resolve() {
             pending.write().clear();
             return;
         }
@@ -180,9 +181,10 @@ fn use_sessions(
 ) {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
+    let allowed = crate::staff::use_allowed("player.sessions");
     use_kept(move || async move {
         changes();
-        if !offers(&workspace.catalog.read(), "player.sessions") {
+        if !allowed() {
             return Ok(Vec::new());
         }
         let result = control::list(
@@ -210,17 +212,26 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let client = workspace.client;
     let mut active = use_signal(|| "");
     let privacy_job = use_signal(|| None::<serde_json::Value>);
+    let can_resolve = crate::staff::use_allowed("player.resolve");
+    let can_list = crate::staff::use_allowed(timeline::LIST);
     let (mut identity, identity_delay) = use_kept(move || async move {
-        (workload.changes)();
-        if !offers(&workspace.catalog.read(), "player.resolve") {
+        if !can_resolve() {
             return Ok(None);
         }
         resolve(&client(), reference).await.map(Some)
     });
+    use_future(move || async move {
+        loop {
+            crate::staff::minute().await;
+            if !identity.pending() {
+                identity.restart();
+            }
+        }
+    });
     let (mut sessions, sessions_delay) = use_sessions(reference);
     let (mut reports, reports_delay) = use_kept(move || async move {
         (workload.changes)();
-        if !offers(&workspace.catalog.read(), timeline::LIST) {
+        if !can_list() {
             return Ok(vec![]);
         }
         let mut list = timeline::recent(&client(), None).await?;

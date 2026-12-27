@@ -1,5 +1,5 @@
 //! Less common display preferences and network-wide figures.
-use super::{Session, offers};
+use super::Session;
 use crate::instances::read;
 use atoll_ui::{
     Button, ButtonVariant, Chart, ChartKind, ChartSeries, Choice, Select, SeriesSlot, format_number,
@@ -49,8 +49,9 @@ pub(super) fn Sort(mut order: Signal<usize>) -> Element {
 pub(super) fn Activity() -> Element {
     let session = use_context::<Session>();
     let client = session.client;
+    let allowed = crate::staff::use_allowed(SUMMARY);
     let (mut summary, delay) = crate::staff::refresh::use_kept(move || async move {
-        if !offers(&session.catalog.read(), SUMMARY) {
+        if !allowed() {
             return Ok(Summary::default());
         }
         read::<Summary>(&client(), SUMMARY, &json!({})).await

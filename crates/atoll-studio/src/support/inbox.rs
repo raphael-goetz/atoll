@@ -294,12 +294,14 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let mut page = use_signal(|| 0usize);
     let mut dirty = use_signal(|| false);
     let mut revoked = use_signal(|| false);
+    let tickets_allowed = crate::staff::use_allowed(LIST);
+    let cases_allowed = crate::staff::use_allowed(timeline::LIST);
     let (mut filtered, filter_delay) = use_kept_by(
         move || show(),
         move || async move {
             changes();
             let filter = show();
-            if filter == "open" || revoked() || !offers(&catalog.read(), LIST) {
+            if filter == "open" || revoked() || !tickets_allowed() {
                 return Ok(vec![]);
             }
             crate::control::list::<Ticket>(&client(), LIST, json!({"show":filter,"limit":200}))
@@ -311,14 +313,14 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
         move || async move {
             changes();
             let filter = show();
-            if !offers(&catalog.read(), timeline::LIST) {
+            if !cases_allowed() {
                 return Ok(vec![]);
             }
             queue::reports(&client(), &filter).await
         },
     );
     use_future(move || async move {
-        if !offers(&catalog.read(), LIST) {
+        if !offers(&catalog.peek(), LIST) {
             return;
         }
         let mut after = 0;
@@ -354,7 +356,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     });
     // The socket first replays older changes. Read once for many of them.
     use_future(move || async move {
-        if !offers(&catalog.read(), LIST) {
+        if !offers(&catalog.peek(), LIST) {
             return;
         }
         loop {
@@ -377,8 +379,8 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     };
     let tickets = list.read();
     let cases = reports.read();
-    let can_read_tickets = offers(&catalog.read(), LIST) && !revoked();
-    let can_read_reports = offers(&catalog.read(), timeline::LIST);
+    let can_read_tickets = tickets_allowed() && !revoked();
+    let can_read_reports = cases_allowed();
     let tickets = tickets.as_ref().filter(|_| can_read_tickets);
     let cases = cases.as_ref().filter(|_| can_read_reports);
     let loading = (can_read_tickets && tickets.is_none()) || (can_read_reports && cases.is_none());

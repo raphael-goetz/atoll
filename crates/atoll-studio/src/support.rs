@@ -125,7 +125,10 @@ pub(crate) fn use_waiting(session: Session) -> u64 {
     });
     use_future(move || async move {
         loop {
-            crate::live::interval().await;
+            // The Inbox socket and successful writes wake the same reads
+            // immediately. Poll less often as a fallback for other changes.
+            crate::live::wait(30_000).await;
+            crate::live::wait_until_visible().await;
             changes += 1;
         }
     });

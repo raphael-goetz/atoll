@@ -199,7 +199,7 @@ async fn servers(
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
     let instances = control::list(&client, "instance.list", input).await?;
-    let games = offers(&workspace.catalog.read(), "game.get");
+    let games = offers(&workspace.catalog.peek(), "game.get");
     let names = crate::words::ServerNames::load(
         &client,
         groups
@@ -246,18 +246,23 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     let server_filter = use_signal(String::new);
     let moved = use_signal(|| 0u64);
     let searched = use_signal(|| None);
+    let directory = super::use_allowed(DIRECTORY);
+    let server_access = use_memo(move || {
+        let catalog = workspace.catalog.read();
+        (
+            offers(&catalog, "group.list") && offers(&catalog, "instance.list"),
+            offers(&catalog, "game.get"),
+        )
+    });
     let (mut entries, entries_delay) = super::refresh::use_kept(move || async move {
-        if !offers(&workspace.catalog.read(), DIRECTORY) {
+        if !directory() {
             return Ok(Listing::default());
         }
         live::wait_until_visible().await;
         listing(&client(), "", "").await
     });
     let (mut servers, servers_delay) = super::refresh::use_kept(move || async move {
-        if !["group.list", "instance.list"]
-            .iter()
-            .all(|op| offers(&workspace.catalog.read(), op))
-        {
+        if !server_access().0 {
             return Ok(Vec::new());
         }
         live::wait_until_visible().await;
@@ -316,8 +321,10 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     });
     use_future(move || async move {
         loop {
-            live::interval().await;
-            servers.restart();
+            super::minute().await;
+            if !servers.pending() {
+                servers.restart();
+            }
         }
     });
     let names = player::use_names();

@@ -1,5 +1,5 @@
 //! Shared profile summary. Reuse the current page before doing a lookup.
-use super::{KnownPlayer, Roster, Session, day, offers, visit_page};
+use super::{KnownPlayer, Roster, Session, day, visit_page};
 use atoll_types::{ApiError, Timestamp, players::PlayerRef};
 use atoll_ui::{Button, ButtonVariant, format_number, page::Ago};
 use dioxus::prelude::*;
@@ -35,12 +35,13 @@ pub(crate) fn VisitInfo(reference: PlayerRef, name: String) -> Element {
     let session = use_context::<Session>();
     let roster = use_context::<Roster>();
     let cached = try_consume_context::<CachedVisits>();
+    let allowed = crate::staff::use_allowed("player.list");
     let mut visit = use_resource(use_reactive!(|reference, name| async move {
-        if !offers(&session.catalog.read(), "player.list") {
+        if !allowed() {
             return Ok::<_, ApiError>(None);
         }
         if let Some(CachedVisits(cache)) = cached
-            && let Some(row) = cache.read().iter().find(|row| row.reference == reference)
+            && let Some(row) = cache.peek().iter().find(|row| row.reference == reference)
         {
             return Ok(Some(row.clone()));
         }
@@ -64,7 +65,7 @@ pub(crate) fn VisitInfo(reference: PlayerRef, name: String) -> Element {
     }));
     let today = day(Timestamp::now());
     let live = roster.entry(reference);
-    let has_sessions = offers(&session.catalog.read(), "player.sessions");
+    let has_sessions = crate::staff::offers(&session.catalog.read(), "player.sessions");
     let show_last = live.is_none() && !has_sessions;
     rsx! {
         if let Some(entry) = live.filter(|entry| entry.session.is_none()) {

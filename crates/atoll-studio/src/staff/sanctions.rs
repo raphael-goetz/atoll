@@ -126,9 +126,10 @@ pub(crate) fn use_record(
 ) {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
+    let allowed = super::use_allowed("sanction.list");
     super::refresh::use_kept(move || async move {
         changes();
-        if !offers(&workspace.catalog.read(), "sanction.list") {
+        if !allowed() {
             return Ok(None);
         }
         load(&(workspace.client)(), subject).await.map(Some)

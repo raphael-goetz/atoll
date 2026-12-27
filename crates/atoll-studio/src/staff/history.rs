@@ -8,7 +8,7 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Roster, Workspace, offers};
+use super::{Roster, Workspace};
 use crate::{control, support::age};
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -119,8 +119,9 @@ pub(crate) fn History(
     let workspace = use_context::<Workspace>();
     let client = workspace.client;
     let mut all = use_signal(|| false);
+    let allowed = super::use_allowed("game.results.list");
     let (mut results, delay) = super::refresh::use_kept(use_reactive!(|player| async move {
-        if player.is_none() || !offers(&workspace.catalog.read(), "game.results.list") {
+        if player.is_none() || !allowed() {
             return Ok(vec![]);
         }
         control::list::<ResultRow>(
