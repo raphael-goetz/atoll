@@ -5776,8 +5776,20 @@ impl World {
         }
     }
 
+    pub(crate) fn respawn_member(&self, player: &Arc<Player>) -> bool {
+        player.world().uuid == self.uuid
+            && self
+                .get_player_by_uuid(player.gameprofile.id)
+                .is_some_and(|p| Arc::ptr_eq(&p, player))
+            && player.client.java().is_none_or(|java| {
+                !java.is_closed()
+                    && java.connection_state.load() == pumpkin_protocol::ConnectionState::Play
+            })
+    }
+
     #[allow(clippy::too_many_lines)]
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+        let arena = self.player_policy.get().is_some() && !alive;
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5870,7 +5882,7 @@ impl World {
         let position = spawn_loc_event.spawn_pos;
 
         // Candidate destination world for a cross-dimension respawn.
-        let candidate_world = if respawn_dimension == self.dimension {
+        let candidate_world = if arena || respawn_dimension == self.dimension {
             None
         } else {
             server.as_ref().map_or_else(
@@ -5960,9 +5972,25 @@ impl World {
             |new_world| (new_world.clone(), position, yaw, pitch),
         );
 
-        if target_world.uuid == self.uuid && !target_world.can_enter_chunk(player, position).await {
-            return;
-        }
+        // Keep the checked chunk through the commit. A second lookup after
+        // resetting health could fail and leave the client without a teleport.
+        let pinned = if arena {
+            let Some(chunk) = self
+                .level
+                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), Arc::clone)
+                .await
+            else {
+                return;
+            };
+            Some(chunk)
+        } else {
+            if target_world.uuid == self.uuid
+                && !target_world.can_enter_chunk(player, position).await
+            {
+                return;
+            }
+            None
+        };
 
         // Notify plugins that the player has respawned (non-cancellable).
         if let Some(server) = self.server.upgrade() {
@@ -5983,6 +6011,9 @@ impl World {
                 .await;
         }
 
+        if arena && !self.respawn_member(player) {
+            return;
+        }
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
         player
             .send_client_packet(&CRespawn::new(
@@ -6028,65 +6059,77 @@ impl World {
             )
             .await;
 
-        // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
-        player.set_client_loaded(false);
-        if !keep_inventory {
-            player.set_experience(0, 0.0, 0);
-            // The death drop pass deliberately left locked slots in place.
-            // Never empty and reinsert them across a window or hand update.
-            let locks = target_world
-                .player_policy
-                .get()
-                .map_or(0, |policy| policy.locked_slots(player));
-            if locks == 0 {
-                player.inventory.clear();
-            } else {
-                for slot in 0..player.inventory.size() {
-                    if locks & (1 << slot) == 0 {
-                        player.inventory.remove_stack(slot);
+        {
+            let _commit = arena.then(|| {
+                player
+                    .respawn_commit
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            if arena && !self.respawn_member(player) {
+                return;
+            }
+            // Vanilla `restartClientLoadTimerAfterRespawn`: invulnerable and still until loaded
+            player.set_client_loaded(false);
+            if !keep_inventory {
+                player.set_experience(0, 0.0, 0);
+                // The death drop pass deliberately left locked slots in place.
+                // Never empty and reinsert them across a window or hand update.
+                let locks = target_world
+                    .player_policy
+                    .get()
+                    .map_or(0, |policy| policy.locked_slots(player));
+                if locks == 0 {
+                    player.inventory.clear();
+                } else {
+                    for slot in 0..player.inventory.size() {
+                        if locks & (1 << slot) == 0 {
+                            player.inventory.remove_stack(slot);
+                        }
                     }
                 }
             }
+
+            player.get_entity().set_pos(position);
+            player.get_entity().set_rotation(yaw, pitch);
+            player.get_entity().last_pos.store(position);
+            // Restore health last so pickups only resume at the respawn position.
+            player.living_entity.reset_state();
+
+            player.send_permission_lvl_update();
+
+            player.hunger_manager.restart();
+
+            // TODO: difficulty, exp bar, status effect
+
+            // Registered after positioning; a same-dimension respawn keeps its client entities.
+            if target_world.uuid == self.uuid {
+                // Clients never remove a dead entity themselves, so viewers would keep the corpse.
+                target_world
+                    .entity_tracker
+                    .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &target_world);
+            } else {
+                target_world.add_arriving_player(player);
+                target_world
+                    .entity_tracker
+                    .repair_respawned_player(player, &target_world);
+            }
+
+            player
+                .living_entity
+                .send_current_equipment_attribute_modifiers();
+            player
+                .living_entity
+                .apply_and_send_equipment_attribute_modifiers(&[(
+                    pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
+                    player.inventory.held_item(),
+                )]);
         }
-
-        player.get_entity().set_pos(position);
-        player.get_entity().set_rotation(yaw, pitch);
-        player.get_entity().last_pos.store(position);
-        // Restore health last so pickups only resume at the respawn position.
-        player.living_entity.reset_state();
-
-        player.send_permission_lvl_update();
-
-        player.hunger_manager.restart();
-
-        // TODO: difficulty, exp bar, status effect
-
-        // Registered after positioning; a same-dimension respawn keeps its client entities.
-        if target_world.uuid == self.uuid {
-            // Clients never remove a dead entity themselves, so viewers would keep the corpse.
-            target_world
-                .entity_tracker
-                .respawn_entity(&(player.clone() as Arc<dyn EntityBase>), &target_world);
-        } else {
-            target_world.add_arriving_player(player);
-            target_world
-                .entity_tracker
-                .repair_respawned_player(player, &target_world);
-        }
-
-        player
-            .living_entity
-            .send_current_equipment_attribute_modifiers();
-        player
-            .living_entity
-            .apply_and_send_equipment_attribute_modifiers(&[(
-                pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
-                player.inventory.held_item(),
-            )]);
-
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
-        if !target_world.send_center_chunk(player).await {
+        if !target_world.send_center_chunk_with(player, pinned).await
+            || (arena && !self.respawn_member(player))
+        {
             return;
         }
 
@@ -6858,16 +6901,28 @@ impl World {
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
     pub async fn send_center_chunk(&self, player: &Player) -> bool {
+        self.send_center_chunk_with(player, None).await
+    }
+
+    async fn send_center_chunk_with(
+        &self,
+        player: &Player,
+        pinned: Option<Arc<ChunkData>>,
+    ) -> bool {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
             return true;
         };
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        let Some(chunk) = self
+        let chunk = if let Some(chunk) = pinned {
+            chunk
+        } else if let Some(chunk) = self
             .level
             .try_get_or_fetch_chunk(center_chunk, Arc::clone)
             .await
-        else {
+        {
+            chunk
+        } else {
             player.kick(
                 crate::net::DisconnectReason::Kicked,
                 &TextComponent::text("Could not load the destination chunk."),
@@ -6908,7 +6963,15 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player = Self::take_from_list(&self.players, player);
+        let mut removed_player = {
+            let _commit = self.player_policy.get().map(|_| {
+                player
+                    .respawn_commit
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            Self::take_from_list(&self.players, player)
+        };
         // Out of the level already, so only the tab list entry goes.
         let left_credits = removed_player.is_none() && self.leave_credits(player);
         if left_credits {

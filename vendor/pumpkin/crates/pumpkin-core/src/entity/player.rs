@@ -813,6 +813,9 @@ pub struct Player {
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
     respawning: Arc<tokio::sync::Mutex<()>>,
+    /// Only held for the synchronous arena respawn commit or list removal.
+    pub(crate) respawn_commit: Mutex<()>,
+    respawn_retry: AtomicBool,
     pub bedrock_spawned: AtomicBool,
     /// Whether the player is frozen in place (movement locked for dialogues/cutscenes).
     pub is_movement_locked: AtomicBool,
@@ -1168,6 +1171,8 @@ impl Player {
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
             respawning: Arc::default(),
+            respawn_commit: Mutex::new(()),
+            respawn_retry: AtomicBool::new(false),
             bedrock_spawned: AtomicBool::new(false),
             client_loaded_timeout: AtomicU32::new(if initially_loaded { 0 } else { 60 }),
             chat_spam_tick_count: AtomicU32::new(0),
@@ -7307,7 +7312,24 @@ impl Player {
             if player.world().uuid != world.uuid || player.living_entity.health.load() > 0.0 {
                 return;
             }
-            player.respawn().await;
+            if world.player_policy.get().is_some() {
+                if !world.respawn_member(&player) {
+                    return;
+                }
+                player.respawn_retry.store(false, Ordering::Release);
+                world.respawn_player(&player, false).await;
+                if !world.respawn_member(&player) {
+                    return;
+                }
+                if player.living_entity.health.load() <= 0.0 {
+                    // A missing destination chunk must not strand a client
+                    // that has already requested its immediate respawn.
+                    player.respawn_retry.store(true, Ordering::Release);
+                    return;
+                }
+            } else {
+                player.respawn().await;
+            }
             if hardcore {
                 player.set_gamemode(GameMode::Spectator);
             }
@@ -7332,6 +7354,10 @@ impl Player {
 
     pub fn is_respawning(&self) -> bool {
         self.respawning.try_lock().is_err()
+    }
+
+    pub fn needs_respawn_retry(&self) -> bool {
+        self.respawn_retry.load(Ordering::Acquire)
     }
 
     pub async fn respawn(self: &Arc<Self>) {

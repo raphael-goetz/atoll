@@ -452,7 +452,10 @@ impl GamePlayers {
                 continue;
             }
             self.expire(player);
-            if between_rounds && !player.is_observing() && player.living_entity.is_dead_or_dying() {
+            if (between_rounds || player.needs_respawn_retry())
+                && !player.is_observing()
+                && player.living_entity.is_dead_or_dying()
+            {
                 player.request_respawn();
             }
             if player.has_client_loaded()

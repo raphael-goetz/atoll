@@ -501,6 +501,53 @@ fn a_death_confirmed_after_delivery_does_not_repeat_the_hit_or_invent_a_totem_de
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_in_the_respawn_event_does_not_retrack_the_dead_body() -> Result {
+    use pumpkin_core::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, player::player_respawn::PlayerRespawnEvent,
+    };
+    struct Leave;
+    impl EventRwHandler<PlayerRespawnEvent> for Leave {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerRespawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert!(
+                    event
+                        .previous_world
+                        .remove_player(&event.player, false)
+                        .await
+                        .is_some()
+                );
+            })
+        }
+    }
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    f.server
+        .plugin_manager
+        .register_blocking::<PlayerRespawnEvent, _>(Arc::new(Leave), EventPriority::Normal, None);
+    bot.player.kill();
+    bot.player.request_respawn();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while bot.player.is_respawning() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await?;
+    assert!(f.world.get_player_by_uuid(bot.id()).is_none());
+    assert!(
+        f.world
+            .entity_tracker
+            .get_tracked_entity(bot.player.entity_id())
+            .is_none()
+    );
+    assert!(!bot.player.needs_respawn_retry());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> Result {
     let f = Fixture::new().await?;
     use pumpkin_data::item::Item;
