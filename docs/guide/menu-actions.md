@@ -51,6 +51,11 @@ restarts, they wait for a free lobby seat. If the connection drops, reconnect
 at the lobby address within the queue's grace period to keep the place. After
 the round, players return to a lobby and can click again.
 
+For a published arena game, keep the managed room created by `game.launch`.
+Removing it or switching off matchmaking closes the menu route. If Kraken
+withdraws the game's release, players who joined through a menu and are
+still waiting return to a lobby. Launch an available release to reopen the route.
+
 Transfers stay within the same environment and cannot lead to a `build` or
 `dev` group. A proxy without a connection to the control plane cannot take
 menu moves.

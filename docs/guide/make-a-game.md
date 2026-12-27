@@ -102,8 +102,10 @@ that release first.
 Check the release ID in the plan. The plan warns you when it skips a
 withdrawn publication. You can open a release that is **still on trial**.
 The plan shows `on_trial: true` and explains the risk. The arena keeps
-that release even if Kraken later withdraws it. Launch another release to
-replace it. If the trial ends before you apply the plan, make a new plan.
+that release even if Kraken later withdraws it. A withdrawal stops new
+[menu transfers](menu-actions.md#join-a-waiting-room) to that release.
+Launch another release to replace it. If the trial ends before you apply
+the plan, make a new plan.
 
 For `hill`, the first launch creates the arena group `play-hill` in the
 lobby's environment. With several lobbies, choose one in `queue.settings.set`.
@@ -133,8 +135,9 @@ sizes and countdowns again on each launch. To change the room rules, wait
 for that room's tickets to clear.
 Matches already running can finish on the previous build.
 
-Launch needs the same grants as deployment. Include `secrets` on each launch
-that needs them. In Studio, use **Operations** to supply these names. Production
+Launch needs the same grants as deployment. Setting `replicas` also needs
+`network.scale`, even when you set it to zero. Include `secrets` on each
+launch that needs them. In Studio, use **Operations** to supply these names. Production
 requires confirmation with `ops.production`. Changing shared queue settings
 also requires it when any environment in the network is marked production.
 

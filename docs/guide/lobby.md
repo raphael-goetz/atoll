@@ -23,9 +23,10 @@ teach the rules to anyone who comes within four blocks.
    ```
 
    Check the destination, the live game's seed, the map and any entries to
-   replace. Applying approves the map with its baked light and opens a Kraken
-   draft. Save the returned `lobby` and `previous_revision`. Players still
-   see the current lobby.
+   replace. If the plan says `on_trial: true`, Kraken is still testing that
+   release. You cannot scaffold a lobby for a withdrawn release. Applying
+   approves the map with its baked light and opens a Kraken draft. Save the
+   returned `lobby` and `previous_revision`. Players still see the current lobby.
 
 4. In Kraken, open the returned `draft_id`. Translate the caretaker and signs
    in their `translations` fields. Keep the route in the settings, gate and
@@ -39,11 +40,20 @@ Join the proxy at its usual address and accept the pack. The first visit
 starts a seven-second flight to the lit window. Sneak to end it early.
 The window goes dark every minute or two, then a figure looks out.
 The shutter covers the glass while the surrounding light stays baked.
-Use `/pictures off` to skip automatic scenes on this server.
+Use `/pictures off` to skip [automatic scenes](publish-content.md#start-a-scene-automatically)
+on this server.
 
 Right-click the caretaker. Choose **Open the gate** to join the waiting
-room. The sign counts players in the game group. A dash means the count
-is unavailable. After the round, you return to the road.
+room. With two or more players, you have eight seconds to
+[choose a side](ghost-house.md#haunt-or-be-haunted) or leave it to the draw.
+Solo players and groups facing only the house skip this choice. The sign
+counts players in the game group. A dash means the count is unavailable.
+After the round, you return to the road.
+
+If Kraken withdraws the game release, the gate closes. Players who used
+the gate and are still in the waiting room return to a lobby. Rounds in
+progress can finish.
+Use `game.launch` with an available release to reopen the same gate.
 
 To undo a proposal, discard its draft. To bring back the former lobby
 after publication, [roll the group back](publish-content.md#roll-back)
