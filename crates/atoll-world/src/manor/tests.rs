@@ -208,6 +208,7 @@ fn the_same_seed_is_the_same_playable_revision() -> crate::Result<()> {
     let id = maps.stage_platform(&map)?.id();
     assert_eq!(id, maps.stage_platform(&generate(u64::MAX))?.id());
     assert_ne!(id, maps.stage_platform(&generate(0))?.id());
+    assert_eq!(maps.verify(id)?.id(), id);
     maps.validate_release(id, &profile)?;
     let chunk = maps.chunk(
         id,
@@ -219,12 +220,21 @@ fn the_same_seed_is_the_same_playable_revision() -> crate::Result<()> {
     let crate::chunk::Chunk::Present(data) = chunk else {
         panic!("missing porch")
     };
+    let lit = b"\x01\0\x09isLightOn\x01";
+    assert!(data.nbt.windows(lit.len()).any(|tag| tag == lit));
+    assert!(
+        data.sections
+            .values()
+            .any(|section| section.sky_light.is_some())
+    );
     let light = data.sections[&4].block_light.as_ref().unwrap();
     // Three flames on the east porch, then a step towards the garden.
     assert_eq!(light[(256 + 5 * 16 + 5) / 2] >> 4, 9);
     assert_eq!(light[(256 + 6 * 16 + 5) / 2] >> 4, 8);
     let objects = maps.arena_tree(id)?.into_values().collect();
-    let (starts, doc) = MapStore::restore_arena_metadata(id, objects, &dir.path().join("arena"))?;
+    let arena = dir.path().join("arena");
+    let (starts, doc) = MapStore::restore_arena_metadata(id, objects, &arena)?;
+    assert!(arena.join(crate::tree::GENERATOR_SETTINGS).is_file());
     assert_eq!(doc, map.metadata);
     assert_eq!(starts.len(), 18);
     Ok(())
