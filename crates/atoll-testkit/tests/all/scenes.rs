@@ -62,7 +62,11 @@ fn content(sounds: &Sounds, huds: &Huds) -> Result<SceneContent> {
     })
 }
 
-pub(super) async fn present(server: &RunningEngine, player: Uuid, instance: InstanceId) -> Result<Snapshot> {
+pub(super) async fn present(
+    server: &RunningEngine,
+    player: Uuid,
+    instance: InstanceId,
+) -> Result<Snapshot> {
     timeout(WAIT, async {
         loop {
             let check = server
