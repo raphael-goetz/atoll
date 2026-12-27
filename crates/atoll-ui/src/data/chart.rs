@@ -441,7 +441,10 @@ fn Plot(
         };
         regular || (visible() && i == index)
     };
-    let tick_width = (kind == ChartKind::Bar).then(|| format!("width:{}%", 100.0 / count as f64));
+    let tick_width = match kind {
+        ChartKind::Line => "auto".into(),
+        ChartKind::Bar => format!("{}%", 100.0 / count as f64),
+    };
     let keyboard_times = timestamps.clone();
     let focus_time = timestamp.clone();
 
@@ -507,10 +510,10 @@ fn Plot(
                         visible.set(true);
                     },
                     for y in [0, 25, 50, 75, 100] {
-                        span { class: "ui-plot-guide", style: "top:{y}%", aria_hidden: "true" }
+                        span { class: "ui-plot-guide", top: "{y}%", aria_hidden: "true" }
                     }
                     if kind == ChartKind::Bar {
-                        span { class: "ui-plot-zero", style: "top:{domain.y(0.)}%", aria_hidden: "true" }
+                        span { class: "ui-plot-zero", top: "{domain.y(0.)}%", aria_hidden: "true" }
                     }
                     for (n, line) in series.iter().enumerate() {
                         div { key: "{line.name}", class: "ui-plot-line", "data-slot": "{line.slot as u8}", aria_hidden: "true",
@@ -524,9 +527,11 @@ fn Plot(
                             for i in 0..count {
                                 if let Some(point) = sample(&line.values, i) {
                                     if show_marker(i) {
-                                        svg { class: "ui-plot-dot", "aria-hidden": "true", view_box: "0 0 10 10",
-                                            style: "left:{marker_x(i, n)}%;top:{domain.y(point)}%",
-                                            path { class: "ui-symbol", d: line.slot.marker() }
+                                        span { class: "ui-plot-dot", aria_hidden: "true",
+                                            left: "{marker_x(i, n)}%", top: "{domain.y(point)}%",
+                                            svg { view_box: "0 0 10 10", width: "10", height: "10",
+                                                path { class: "ui-symbol", d: line.slot.marker() }
+                                            }
                                         }
                                     }
                                 }
@@ -549,16 +554,16 @@ fn Plot(
                         }
                     }
                     if visible() {
-                        span { class: "ui-plot-cursor", style: "left:{position}%", aria_hidden: "true" }
+                        span { class: "ui-plot-cursor", left: "{position}%", aria_hidden: "true" }
                     }
                 }
                 div { class: "ui-sample-axis ui-x-axis", aria_hidden: "true",
-                    span { style: tick_width.clone(), "{timestamps[0]}" }
+                    span { width: tick_width.clone(), "{timestamps[0]}" }
                     if count > 2 && (kind == ChartKind::Line || count % 2 == 1) {
-                        span { style: tick_width.clone(), "{timestamps[last/2]}" }
+                        span { width: tick_width.clone(), "{timestamps[last/2]}" }
                     }
                     if count > 1 {
-                        span { style: tick_width.clone(), "{timestamps[last]}" }
+                        span { width: tick_width.clone(), "{timestamps[last]}" }
                     }
                 }
             }
@@ -673,6 +678,7 @@ pub(crate) const CSS: &str = r#"
 .ui-plot-bar {fill:var(--mark); shape-rendering:crispEdges}
 .ui-plot-zero {position:absolute; inline-size:100%; border-block-start:var(--stroke-hairline) solid var(--edge)}
 .ui-plot-dot {position:absolute; width:10px; height:10px; transform:translate(-50%,-50%)}
+.ui-plot-dot svg {display:block}
 .ui-chart[data-kind=bar] .ui-plot-dot {background:var(--surface)}
 .ui-plot-guide {position:absolute; inline-size:100%; border-block-start:var(--stroke-hairline) dashed var(--border)}
 .ui-sample-axis {display:flex; justify-content:space-between; gap:var(--space-2)}
@@ -784,6 +790,9 @@ mod tests {
         );
         assert!(html.contains("aria-label=\"No samples\""));
         assert!(html.contains("aria-valuetext=\"15:00 UTC · Lobby -2.5 players\""));
+        assert!(html.contains("left:12.5%;"));
+        assert!(html.contains("top:50%;"));
+        assert!(html.contains("width:25%;"));
         assert!(html.contains("<caption>Queue change · Last hour · players</caption>"));
         assert!(html.contains("<th scope=\"col\">Time (UTC)</th>"));
         for value in ["-2.5", "No sample", "0", "2.5"] {
