@@ -60,7 +60,7 @@ pub(crate) fn numbers() -> Element {
                 "Paper {PAPER_BUILD} came from the alpha channel. We used Velocity {VELOCITY_VERSION} and Java {JAVA_RUNTIME}. Paper ran on Peaceful and Atoll on Normal. Atoll bots moved more often and respawned. Velocity compressed traffic more heavily, which costs CPU time. Bots couldn’t read {unread_low} to {unread_high} % of the packets from Paper and Velocity. A longer warm-up could lower Java’s CPU use."
             }
             p {
-                "We started Java with a fixed heap, so memory is no comparison. Memory totals can count shared pages more than once. The test ran on Linux under WSL 2 on Windows. Studio used a test bundle and stayed closed."
+                "We started Java with a fixed heap, so memory is no comparison. Memory totals can count shared pages more than once. All tests ran on Linux under WSL 2 on Windows. Studio used a test bundle and stayed closed."
             }
         }
     }
