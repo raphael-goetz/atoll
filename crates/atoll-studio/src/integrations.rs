@@ -1,22 +1,28 @@
 //! Integration settings of one network: where moderation notifications go,
 //! which deliveries failed, and the Discord application that links players.
 //!
-//! Nothing here is secret. Reads show only scheme and host of a webhook, and
-//! the application's public key is public.
+//! The webhook address is write-only. Only the scheme and host may be read
+//! back. A signing secret is delivered once, separately from the directory.
 
+#[path = "settings/mod.rs"]
+pub(crate) mod settings;
 use atoll_types::{NetworkId, OperationDescriptor, Timestamp};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, CodeBlock, DataTable, Destination, EmptyKind,
-    EmptyState, Glyph, ReadState, Spinner, Status, TableCell, TableColumn, TableIntent, TableRow,
-    TextField,
+    Alert, AlertTone, Button, ButtonVariant, Checkbox, Choice, Destination, EmptyKind, EmptyState,
+    Glyph, Select, Spinner, TextField, TextKind,
+    page::{Ago, CopyField, Details, Mood, StateText, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
+use settings::{
+    Layout, Section,
+    change::{Change, Save},
+};
 
 use crate::{
     Route,
-    instances::{ChangeDialog, Proposal, failure, read},
+    instances::{failure, read},
     workspace::Session,
 };
 
@@ -47,7 +53,7 @@ pub(crate) fn navigation(
 ) {
     if network.is_some() && (offers(catalog, LIST) || offers(catalog, CONFIGURE)) {
         links.push(Destination {
-            name: "Integrations".into(),
+            name: "Discord and webhooks".into(),
             href: route(network).to_string(),
             icon: Glyph::Settings,
             count: None,
@@ -61,6 +67,8 @@ pub(crate) struct Webhook {
     id: String,
     url: String,
     description: String,
+    #[serde(default)]
+    events: Vec<String>,
     state: String,
     failed: u64,
     #[serde(default)]
@@ -85,6 +93,8 @@ pub(crate) struct Delivery {
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 struct Event {
+    #[serde(default)]
+    id: String,
     #[serde(rename = "type")]
     kind: String,
 }
@@ -103,63 +113,14 @@ pub(crate) struct Deliveries {
     pub(crate) failures: Vec<(String, Delivery)>,
 }
 
-fn clock(time: Timestamp) -> String {
-    time.into_jiff()
-        .strftime("%Y-%m-%d %H:%M:%S UTC")
-        .to_string()
-}
-
-fn column(label: &str, numeric: bool, secondary: bool) -> TableColumn {
-    TableColumn {
-        label: label.into(),
-        numeric,
-        secondary,
-    }
-}
-
-fn state(webhook: &Webhook) -> (Status, &'static str) {
+fn state(webhook: &Webhook) -> (Mood, &'static str) {
     match webhook.state.as_str() {
-        "paused" => (Status::Blocked, "Paused after failures"),
-        "disabled" => (Status::Offline, "Turned off"),
-        "active" => (Status::Degraded, "Last delivery failed"),
-        _ => (Status::Unknown, "Unknown"),
+        "paused" => (Mood::Attention, "Paused after failures"),
+        "disabled" => (Mood::Idle, "Turned off"),
+        "active" if webhook.consecutive_failures == 0 => (Mood::Good, "Active · accepts events"),
+        "active" => (Mood::Attention, "Last delivery failed"),
+        _ => (Mood::Idle, "Unknown"),
     }
-}
-
-fn operation(network: Option<NetworkId>, name: &str) -> String {
-    Route::operations(network, name.into()).to_string()
-}
-
-pub(crate) fn webhook_rows(webhooks: &[Webhook], network: Option<NetworkId>) -> Vec<TableRow> {
-    webhooks
-        .iter()
-        .map(|webhook| {
-            // The list does not say whether anything was ever delivered, so
-            // an active destination is not called healthy.
-            let (status, meaning) =
-                if webhook.state == "active" && webhook.consecutive_failures == 0 {
-                    (TableCell::Text("Active".into()), "Accepts events")
-                } else {
-                    let (status, meaning) = state(webhook);
-                    (TableCell::Status(status), meaning)
-                };
-            TableRow {
-                id: webhook.id.clone(),
-                label: webhook.description.clone(),
-                href: operation(network, "webhook.get"),
-                cells: vec![
-                    status,
-                    TableCell::Text(meaning.into()),
-                    TableCell::Number(webhook.failed as f64, webhook.failed.to_string()),
-                    TableCell::Text(webhook.last_failure_at.map_or("None".into(), clock)),
-                    TableCell::Text(webhook.format.clone()),
-                    TableCell::Text(webhook.url.clone()),
-                ],
-                selected: false,
-                actions: Vec::new(),
-            }
-        })
-        .collect()
 }
 
 /// Why the last attempt failed, from fixed words and the status only.
@@ -168,57 +129,29 @@ fn reason(delivery: &Delivery) -> String {
     let answer = match last {
         Some(Attempt {
             status: Some(429), ..
-        }) => "Rate limited (429)".into(),
+        }) => "The destination received too many requests.".into(),
         Some(Attempt {
             status: Some(status),
             ..
-        }) => format!("Answered {status}"),
-        // Atoll refused the address, could not find it or could not sign.
+        }) => format!("The destination returned HTTP {status}."),
         Some(Attempt {
             error: Some(error), ..
-        }) if ["egress_denied", "dns", "signing_key"].contains(&error.as_str()) => {
-            format!("Not sent ({error})")
+        }) => match error.as_str() {
+            "egress_denied" => "Network policy blocked this address.",
+            "dns" => "Atoll couldn’t find the host. Check the address.",
+            "signing_key" => "Atoll couldn’t sign the notification. Check the signing key.",
+            "timeout" => "The destination didn’t respond in time.",
+            "redirect" => "The destination redirected the request. Enter its final address.",
+            _ => "Atoll couldn’t reach the destination.",
         }
-        Some(Attempt {
-            error: Some(error), ..
-        }) => format!("No answer ({error})"),
-        _ => "Not attempted".to_owned(),
+        .into(),
+        _ => "Atoll hasn’t tried to send this notification.".to_owned(),
     };
     match delivery.failure.as_deref() {
-        Some("attempt_limit") => format!("{answer}, all attempts used"),
-        Some(failure) => format!("{answer}, {}", failure.replace('_', " ")),
-        None => answer,
+        Some("attempt_limit") => format!("{answer} No attempts remain."),
+        Some("age_limit") => format!("{answer} The delivery window closed."),
+        _ => answer,
     }
-}
-
-pub(crate) fn failure_rows(deliveries: &Deliveries, network: Option<NetworkId>) -> Vec<TableRow> {
-    deliveries
-        .failures
-        .iter()
-        .map(|(id, delivery)| {
-            let name = deliveries
-                .webhooks
-                .iter()
-                .find(|webhook| webhook.id == *id)
-                .map_or_else(|| id.clone(), |webhook| webhook.description.clone());
-            TableRow {
-                id: format!("{id}-{}", delivery.sequence),
-                label: name,
-                href: operation(network, HISTORY),
-                cells: vec![
-                    TableCell::Text(delivery.event.kind.clone()),
-                    TableCell::Text(reason(delivery)),
-                    TableCell::Number(
-                        delivery.attempts.len() as f64,
-                        delivery.attempts.len().to_string(),
-                    ),
-                    TableCell::Text(clock(delivery.updated_at)),
-                ],
-                selected: false,
-                actions: Vec::new(),
-            }
-        })
-        .collect()
 }
 
 async fn load(client: &atoll_client::Client) -> Result<Deliveries, atoll_types::ApiError> {
@@ -237,6 +170,11 @@ async fn load(client: &atoll_client::Client) -> Result<Deliveries, atoll_types::
 /// Studio route component.
 #[component]
 pub(crate) fn IntegrationSettings(network: Option<String>) -> Element {
+    rsx! { Layout {section:Section::Integrations, IntegrationContent {} } }
+}
+
+#[component]
+fn IntegrationContent() -> Element {
     let session = use_context::<Session>();
     if session.network.is_none() {
         return rsx! {
@@ -262,53 +200,286 @@ pub(crate) fn IntegrationSettings(network: Option<String>) -> Element {
     }
 }
 
+const EVENTS: &[(&str, &str)] = &[
+    ("case.opened", "New report"),
+    ("case.escalated", "Report escalated"),
+    ("sanction.decided", "Moderation decision"),
+    ("appeal.filed", "Appeal filed"),
+    ("appeal.decided", "Appeal decided"),
+    ("map.release.published", "Map published"),
+    ("kraken.release.published", "Content published"),
+    ("kraken.release.rolled_back", "Content rolled back"),
+];
+
+fn event_name(kind: &str) -> &str {
+    EVENTS
+        .iter()
+        .find(|(code, _)| *code == kind)
+        .map_or("Test delivery", |(_, label)| *label)
+}
+
+// A read deliberately returns only the receiver's host. Blank on edit
+// means keep the sealed address, never submit that partial address.
+fn destination_input(
+    current: Option<&Webhook>,
+    name: &str,
+    address: &str,
+    format: &str,
+    events: &[String],
+) -> Option<Value> {
+    let name = name.trim();
+    let address = address.trim();
+    if name.is_empty()
+        || name.len() > 512
+        || name.contains(char::is_control)
+        || events.is_empty()
+        || !matches!(format, "discord" | "atoll")
+    {
+        return None;
+    }
+    let mut input = json!({"description":name, "format":format, "events":events});
+    if let Some(hook) = current {
+        input["id"] = json!(hook.id);
+    }
+    if current.is_none() || !address.is_empty() {
+        let host = address.strip_prefix("https://")?.split('/').next()?;
+        if host.is_empty()
+            || host.contains('@')
+            || address.contains(['?', '#', '…'])
+            || address.to_ascii_lowercase().contains("%e2%80%a6")
+            || address.contains(char::is_whitespace)
+            || address.contains(char::is_control)
+        {
+            return None;
+        }
+        input["url"] = json!(address);
+    }
+    Some(input)
+}
+
+#[component]
+fn DestinationForm(
+    current: Option<Webhook>,
+    mut request: Signal<Option<Change>>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let session = use_context::<Session>();
+    let mut name = use_signal(|| {
+        current
+            .as_ref()
+            .map(|h| h.description.clone())
+            .unwrap_or_default()
+    });
+    let mut url = use_signal(String::new);
+    let mut format = use_signal(|| {
+        current
+            .as_ref()
+            .map_or_else(|| "discord".to_owned(), |h| h.format.clone())
+    });
+    let mut events = use_signal(|| {
+        current
+            .as_ref()
+            .map(|h| h.events.clone())
+            .unwrap_or_default()
+    });
+    let editing = current.is_some();
+    let dirty = current.as_ref().map_or_else(
+        || {
+            !name.read().is_empty()
+                || !url.read().is_empty()
+                || !events.read().is_empty()
+                || format() != "discord"
+        },
+        |h| {
+            h.description != name()
+                || !url.read().is_empty()
+                || h.format != format()
+                || h.events.len() != events.read().len()
+                || h.events.iter().any(|e| !events.read().contains(e))
+        },
+    );
+    let input = destination_input(
+        current.as_ref(),
+        &name.read(),
+        &url.read(),
+        &format.read(),
+        &events.read(),
+    );
+    rsx! {
+        div {class:"ui-stack", h4 {if editing {"Edit destination"} else {"New destination"}}
+            TextField {id:"hook-name",label:"Destination name",value:name(),required:true,
+                hint:"Use a channel or service name that staff can recognize.".to_owned(),on_edit:move |v|name.set(v)}
+            TextField {id:"hook-address",label:if editing {"Replace webhook address"} else {"Webhook address"},
+                kind:TextKind::Password,value:url(),required:!editing,
+                hint:if editing {"Leave blank to keep the saved address.".to_owned()} else {"Paste the full HTTPS address without query parameters. Only its host will be visible after saving.".to_owned()},
+                autocomplete:"off".to_owned(),on_edit:move |v|url.set(v)}
+            Select {id:"hook-format",label:"Message format",value:format(),
+                options:vec![Choice::new("discord","Discord message"),Choice::new("atoll","Signed Atoll notification")],
+                on_select:move |v|format.set(v)}
+            fieldset {class:"settings-fields ui-stack",legend {"Send a notification for"}
+                for (i,(code,title)) in EVENTS.iter().copied().enumerate() {
+                    Checkbox {id:"hook-event-{i}",label:title,checked:events.read().iter().any(|e|e==code),
+                        on_toggle:move |v| {
+                            let mut list=events.write();
+                            list.retain(|e|e!=code);
+                            if v {list.push(code.to_owned());}
+                        }}
+                }
+            }
+            if dirty {
+                p {role:"status","This destination hasn’t been saved."}
+                if input.is_none() {
+                    p { "Check the name, enter a full HTTPS address if needed and choose at least one event." }
+                }
+            }
+            div {class:"ui-row",
+                Button {id:"hook-save",label:"Save destination",disabled:!dirty || input.is_none() || !session.connected(),on_press:move |_|{
+                    let Some(input) = input.clone() else { return; };
+                    url.set(String::new());
+                    request.set(Some(Change { op:if editing {"webhook.update"} else {"webhook.create"},
+                        action:if editing {"Update destination"} else {"Add destination"}.into(),input,destructive:false,
+                        summary:format!("Send {} to {}.",events.read().iter().map(|e|event_name(e)).collect::<Vec<_>>().join(", "),name().trim()) }));
+                }}
+                Button {label:"Cancel",on_press:on_close}
+            }
+        }
+    }
+}
+
+fn network_scope(session: Session, target: &str) -> atoll_ui::Scope {
+    let mut scope = session.scope();
+    scope.target = target.into();
+    scope
+}
+
 #[component]
 fn Notifications() -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let mut data = use_resource(move || async move { load(&client()).await });
+    let mut adding = use_signal(|| false);
+    let mut editing = use_signal(|| None::<Webhook>);
+    let mut request = use_signal(|| None::<Change>);
+    let mut secret = use_signal(|| None::<String>);
+    let mut message = use_signal(String::new);
+    // The signing secret arrives once. A failed refresh of the directory
+    // must not prevent the operator from saving it.
+    if let Some(value) = secret.read().as_ref() {
+        return rsx! {
+            section { class:"ui-stack", h3 {"Destination saved"}
+                p {"Save the signing secret securely now if your receiver checks signatures. You can’t retrieve it later."}
+                code {class:"settings-credential","{value}"}
+                Button {label:"Done",on_press:move |_|secret.set(None)}
+            }
+        };
+    }
     let view = data.read();
-    let (webhooks, failures) = match &*view {
-        None => (ReadState::Loading, None),
-        Some(Err(error)) => (
-            ReadState::Failed {
-                message: failure(error),
-            },
-            None,
-        ),
-        Some(Ok(found)) => (
-            ReadState::Ready(webhook_rows(&found.webhooks, session.network)),
-            Some(failure_rows(found, session.network)),
-        ),
+    let found = match view.as_ref() {
+        None => return rsx! { Waiting {what:"Notification destinations"} },
+        Some(Err(error)) => {
+            return rsx! {
+                p {role:"alert",{failure(error)}}
+                Button {label:"Try again",on_press:move |_|data.restart()}
+            };
+        }
+        Some(Ok(found)) => found,
     };
+    let allowed = |name| offers(&session.catalog.read(), name);
+    let available = !adding() && editing.read().is_none();
     rsx! {
-        DataTable { id: "integration-webhooks", title: "Notification destinations",
-            primary: "Destination", rows: webhooks,
-            columns: vec![
-                column("State", false, false),
-                column("Meaning", false, false),
-                column("Open failures", true, false),
-                column("Last failure", false, false),
-                column("Format", false, true),
-                column("Host", false, true),
-            ],
-            empty: rsx! {
-                EmptyState { title: "No destinations", kind: EmptyKind::FirstUse, compact: true,
-                    guidance: "Cases work without notifications. Add a destination with webhook.create." }
-            },
-            on_intent: move |intent| if matches!(intent, TableIntent::Retry) { data.restart() } }
-        if let Some(rows) = failures.filter(|rows| !rows.is_empty()) {
-            DataTable { id: "integration-failures", title: "Last failed deliveries",
-                primary: "Destination", rows: ReadState::Ready(rows),
-                columns: vec![
-                    column("Event", false, false),
-                    column("Reason", false, false),
-                    column("Attempts", true, false),
-                    column("When", false, false),
-                ],
-                on_intent: move |_| {} }
-            p { class: "ui-caption",
-                "A failed notification changes nothing about its case. Send it again with webhook.replay."
+        section {class:"ui-stack",h3 {"Notification destinations"}
+            if !message.read().is_empty(){p {role:"status","{message}"}}
+            if adding() || editing.read().is_some() {
+                DestinationForm {current:editing(),request,on_close:move |_|{adding.set(false);editing.set(None);}}
+            } else {
+                if found.webhooks.is_empty(){p {"Add a webhook to send notifications to Discord or another service."}}
+                if allowed("webhook.create") {
+                    div {class:"ui-row", Button {id:"hook-new",label:"New destination",on_press:move |_|adding.set(true)}}
+                }
+            }
+            for hook in &found.webhooks {
+                {
+                    let (mood,text)=state(hook);
+                    let current=hook.clone();
+                    let active = hook.state == "active";
+                    let op = if active {"webhook.disable"} else {"webhook.resume"};
+                    let action = if active {"Turn off notifications"} else {"Resume notifications"};
+                    let input = json!({"id":hook.id});
+                    let summary = format!("{action} for {}.",hook.description);
+                    rsx!{
+                        article {key:"{hook.id}",class:"settings-person ui-stack",
+                            strong {"{hook.description}"}
+                            StateText {mood,text}
+                            p {class:"ui-caption", if hook.format=="discord" {"Discord"} else {"Atoll"} " · {hook.url}" }
+                            if !hook.events.is_empty() { p { {hook.events.iter().map(|event|event_name(event)).collect::<Vec<_>>().join(", ")} } }
+                            if available {
+                                div {class:"ui-row",
+                                    if allowed("webhook.update"){
+                                        Button {label:"Edit destination",on_press:move |_|editing.set(Some(current.clone()))}
+                                    }
+                                    if allowed(op) && matches!(hook.state.as_str(), "active" | "paused" | "disabled"){
+                                        Button {label:action,disabled:!session.connected(),on_press:move |_|request.set(Some(Change{
+                                            op,action:action.into(),summary:summary.clone(),input:input.clone(),destructive:active
+                                        }))}
+                                    }
+                                }
+                            }
+                            if hook.failed>0 {
+                                p {"Open failures · {hook.failed}" if let Some(at)=hook.last_failure_at {" · Last failure " Ago { at:at.to_string() }}}
+                            }
+                            Details {label:"Technical details",
+                                CopyField {label:"Destination reference",value:hook.id.clone(),compact:true}
+                                div {class:"ui-row",
+                                    if allowed("webhook.get"){ Button {label:"Inspect destination",href:Route::operations(session.network,"webhook.get".into()).to_string(),shell_link:true}}
+                                    if allowed(HISTORY){ Button {label:"Delivery history",href:Route::operations(session.network,HISTORY.into()).to_string(),shell_link:true}}
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if !found.failures.is_empty(){
+                h3 {"Last failed deliveries"}
+                p {class:"ui-caption","A failed notification leaves its case unchanged. Showing up to three failures per destination for the ten most recent affected destinations."}
+                for (id,delivery) in &found.failures {
+                    {
+                        let name=found.webhooks.iter().find(|h|h.id==*id).map_or("Destination",|h|&h.description);
+                        let event=event_name(&delivery.event.kind);
+                        let summary=format!("Send the {event} notification to {name} again.");
+                        let input=json!({"id":id,"event_id":delivery.event.id});
+                        rsx!{
+                            article {key:"{id}-{delivery.sequence}",class:"settings-person ui-stack",
+                                strong {"{name} · {event}"}
+                                p {{reason(delivery)}}
+                                p {class:"ui-caption",{atoll_ui::format_quantity(delivery.attempts.len(),"attempt","attempts")} " · " Ago {at:delivery.updated_at.to_string()}}
+                                Details {label:"Technical details",
+                                    if !delivery.event.id.is_empty() {
+                                        CopyField {label:"Event reference",value:delivery.event.id.clone(),compact:true}
+                                    }
+                                    if let Some(last) = delivery.attempts.last() {
+                                        if let Some(code)=last.status { p {"HTTP {code}"} }
+                                        if let Some(kind)=&last.error { p {code {"{kind}"}} }
+                                    }
+                                    if let Some(limit)=&delivery.failure { p {code {"{limit}"}} }
+                                }
+                                if available && allowed("webhook.replay") && !delivery.event.id.is_empty(){
+                                    Button { label:"Send again",disabled:!session.connected(),on_press:move |_|request.set(Some(Change{
+                                        op:"webhook.replay",action:"Send again".into(),summary:summary.clone(),input:input.clone(),destructive:false
+                                    })) }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if request.read().is_some(){
+                Save {client,request,scope:network_scope(session,"Notifications"),on_saved:move |output:Value|{
+                    secret.set(output["secret"].as_str().map(str::to_owned));
+                    message.set(if adding() || editing.read().is_some() {"Destination saved."} else {""}.into());
+                    adding.set(false);
+                    editing.set(None);
+                    data.restart();
+                }}
             }
         }
     }
@@ -350,17 +521,20 @@ fn Discord() -> Element {
     let client = session.client;
     let mut data =
         use_resource(move || async move { read::<Application>(&client(), GET, &json!({})).await });
-    let mut change = use_signal(|| None::<Proposal>);
+    let mut change = use_signal(|| None::<Change>);
     let connected = session.connected();
     let mut propose = move |title: &str, input: Value, destructive: bool| {
-        let mut scope = session.scope();
-        scope.target = "Discord linking".into();
-        change.set(Some(Proposal {
-            title: title.into(),
-            operation: CONFIGURE,
+        change.set(Some(Change {
+            action: title.into(),
+            op: CONFIGURE,
             input,
-            scope,
             destructive,
+            summary: if destructive {
+                "Players will no longer be able to link Discord accounts."
+            } else {
+                "Use this public key to verify requests from Discord."
+            }
+            .into(),
         }));
     };
     let view = data.read();
@@ -369,17 +543,17 @@ fn Discord() -> Element {
             None => rsx! { Spinner { label: "Loading Discord settings" } },
             Some(Err(error)) => rsx! {
                 Alert { title: "Discord settings unavailable", tone: AlertTone::Warning, body: failure(error) }
+                Button { label:"Try again", on_press:move |_|data.restart() }
             },
             Some(Ok(application)) => rsx! {
-                DiscordForm { application: application.clone(), busy: change().is_some(),
+                DiscordForm { application: application.clone(), busy: change.read().is_some() || !connected,
                     on_save: move |input| propose("Save Discord application", input, false),
                     on_remove: move |_| propose("Turn Discord linking off", json!({"public_key": null}), true) }
             },
         }
-        if let Some(proposal) = change() {
-            ChangeDialog { client, proposal, connected,
-                on_close: move |_| change.set(None),
-                on_applied: move |_| data.restart() }
+        if change.read().is_some() {
+            Save { client, request:change, scope:network_scope(session,"Discord linking"),
+                on_saved: move |_| data.restart() }
         }
     }
 }
@@ -407,7 +581,7 @@ pub(crate) fn DiscordForm(
     let address = endpoint(&application.interactions_path);
     let reachable = address.starts_with("https://");
     rsx! {
-        Card { title: "Discord account linking",
+        section { class:"settings-block ui-stack", h3 { "Discord account linking" }
             div { class: "ui-stack",
                 p { class: "ui-caption",
                     if configured {
@@ -420,8 +594,9 @@ pub(crate) fn DiscordForm(
                     autocomplete: "off".to_string(), disabled: busy, error: invalid().map(str::to_owned),
                     hint: "Discord Developer Portal, your application, General Information. Atoll needs no bot token.".to_string(),
                     on_edit: move |value| typed.set(value) }
+                if typed() != saved.clone().unwrap_or_default() { p {role:"status","You have an unsaved public key."} }
                 div { class: "ui-row",
-                    Button { id: "integrations-discord-save", label: "Review key", disabled: busy,
+                    Button { id: "integrations-discord-save", label: "Save key", disabled: busy || saved.as_deref() == Some(typed().as_str()),
                         on_press: move |_| match key_input(&typed.peek()) {
                             Ok(input) => {
                                 invalid.set(None);
@@ -434,7 +609,7 @@ pub(crate) fn DiscordForm(
                             variant: ButtonVariant::Secondary, on_press: move |_| on_remove.call(()) }
                     }
                 }
-                CodeBlock { code: address, filename: "Interactions Endpoint URL" }
+                CopyField { label:"Interactions Endpoint URL",value:address, compact:false }
                 p { class: "ui-caption",
                     if reachable {
                         "Save the key before you enter this address in Discord as the Interactions Endpoint URL, because Discord tests it at once, so it must be reachable from the internet."
@@ -474,27 +649,53 @@ mod tests {
     }
 
     #[test]
+    fn editing_filters_never_submits_the_masked_destination() {
+        let hook = &deliveries().webhooks[0];
+        let events = vec!["case.opened".to_owned()];
+        let input =
+            |address: &str| destination_input(Some(hook), "Reports", address, "discord", &events);
+        let edit = input("").unwrap();
+        assert_eq!(edit["id"], hook.id);
+        assert_eq!(edit["events"], json!(events));
+        assert!(edit.get("url").is_none());
+        assert!(edit.get("environments").is_none());
+        assert!(input(&hook.url).is_none());
+        assert!(input("https://chat.example.test/%E2%80%A6").is_none());
+        assert!(input("https://chat.example.test/?query").is_none());
+        assert!(input("https://chat.example.test/new").is_some());
+        assert!(destination_input(None, "Reports", "", "discord", &events).is_none());
+    }
+
+    #[test]
     fn rows_name_the_state_and_the_reason_of_a_failure() {
         let found = deliveries();
-        let rows = webhook_rows(&found.webhooks, None);
-        assert_eq!(rows[0].cells[0], TableCell::Status(Status::Blocked));
-        assert_eq!(rows[0].cells[2], TableCell::Number(2.0, "2".into()));
-        assert_eq!(rows[1].cells[0], TableCell::Text("Active".into()));
-        assert_eq!(rows[1].cells[3], TableCell::Text("None".into()));
-        let failures = failure_rows(&found, None);
-        assert_eq!(failures[0].label, "Moderation channel");
+        assert!(matches!(
+            state(&found.webhooks[0]),
+            (Mood::Attention, "Paused after failures")
+        ));
+        assert!(matches!(
+            state(&found.webhooks[1]),
+            (Mood::Good, "Active · accepts events")
+        ));
         assert_eq!(
-            failures[0].cells[1],
-            TableCell::Text("Rate limited (429), all attempts used".into())
+            reason(&found.failures[0].1),
+            "The destination received too many requests. No attempts remain."
         );
+        assert_eq!(event_name(&found.failures[0].1.event.kind), "New report");
         let mut delivery = found.failures[0].1.clone();
         for (error, text) in [
             (
                 "egress_denied",
-                "Not sent (egress_denied), all attempts used",
+                "Network policy blocked this address. No attempts remain.",
             ),
-            ("signing_key", "Not sent (signing_key), all attempts used"),
-            ("timeout", "No answer (timeout), all attempts used"),
+            (
+                "signing_key",
+                "Atoll couldn’t sign the notification. Check the signing key. No attempts remain.",
+            ),
+            (
+                "timeout",
+                "The destination didn’t respond in time. No attempts remain.",
+            ),
         ] {
             let attempt = json!({"status":null, "error":error});
             delivery.attempts = vec![serde_json::from_value(attempt).unwrap()];

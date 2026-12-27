@@ -35,6 +35,29 @@ fn selection() -> Selection {
 }
 
 #[test]
+fn selected_blocks_find_overlapping_annotations_only_in_the_current_dimension() {
+    let source = arena();
+    let mut layers = source.layers.clone();
+    let mut spawn = Draft::new(Kind::Spawn, WORLD.into(), Some([-2, 64, 1]));
+    spawn.id = "start".into();
+    spawn.stage(&source, &mut layers).unwrap();
+    assert!(layers.at_block(Kind::Spawn, "start", WORLD, [-2, 64, 1]));
+    assert!(!layers.at_block(Kind::Spawn, "start", WORLD, [-2, 65, 1]));
+    assert!(layers.at_block(Kind::Marker, "flag", WORLD, [0, 65, 0]));
+    assert!(layers.at_block(Kind::Region, "safe", WORLD, [0, 65, 0]));
+    assert!(!layers.at_block(Kind::Region, "safe", "elsewhere", [0, 65, 0]));
+    layers.regions.get_mut("safe").unwrap().shape = Shape::Polygon {
+        vertices: vec![[-2, -2], [2, -2], [-2, 2]],
+        min_y: 64,
+        max_y: 66,
+    };
+    assert!(layers.at_block(Kind::Region, "safe", WORLD, [-1, 64, 0]));
+    assert!(layers.at_block(Kind::Region, "safe", WORLD, [-2, 65, -2]));
+    assert!(!layers.at_block(Kind::Region, "safe", WORLD, [1, 64, 1]));
+    assert!(!layers.at_block(Kind::Region, "safe", WORLD, [-1, 67, 0]));
+}
+
+#[test]
 fn marker_edit_preserves_read_only_shapes_rules_and_pinned_placements() {
     let mut original = document();
     original["regions"]["north"] = json!({
@@ -164,7 +187,7 @@ fn ListFixture() -> Element {
     let layers = use_signal(|| source.layers.clone());
     let initial = Draft::new(Kind::Spawn, WORLD.into(), None);
     rsx! {
-        EntryList { layers, writable: true, on_edit: |_| {}, on_delete: |_| {}, on_locate: |_| {} }
+        EntryList { layers, selected:(WORLD.to_owned(),[0,65,0]), writable: true, on_edit: |_| {}, on_delete: |_| {}, on_locate: |_| {} }
         Editor { initial, source, dimension: WORLD, layers, on_stage: |_| {}, on_cancel: |_| {} }
         DraftExport { selection: selection(), metadata: Rc::new(document()), layers }
     }
@@ -173,6 +196,7 @@ fn ListFixture() -> Element {
 #[test]
 fn nonvisual_list_and_fields_are_available_without_a_canvas() {
     let html = dioxus::ssr::render_element(rsx! { ListFixture {} });
+    assert_eq!(html.matches("At this block").count(), 2);
     for expected in [
         "Map markers, spawns and regions",
         "ui-tag-blue",
@@ -191,7 +215,7 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         "Stage spawn",
         "A surface preview cannot set a position",
         "Export JSON",
-        "Staged map.metadata.update input (JSON)",
+        "Unsaved map changes (JSON)",
         "capacity",
     ] {
         assert!(html.contains(expected), "missing {expected}");

@@ -7,9 +7,9 @@
 //! the reviewed change, the request itself waits in memory and is never
 //! rendered. The page only knows whether a key is saved.
 
-use atoll_types::{NetworkId, OperationDescriptor, PlanId};
+use atoll_types::{NetworkId, OperationDescriptor, Plan};
 use atoll_ui::{
-    ASSISTANT_NAME, Alert, AlertTone, Button, ButtonVariant, Card, Checkbox, Choice, Destination,
+    ASSISTANT_NAME, Alert, AlertTone, Button, ButtonVariant, Checkbox, Choice, Destination,
     EmptyKind, EmptyState, Glyph, Select, Spinner, TextField, TextKind,
 };
 use dioxus::prelude::*;
@@ -40,7 +40,12 @@ pub(crate) fn navigation(
     catalog: &[OperationDescriptor],
     links: &mut Vec<Destination>,
 ) {
-    if network.is_some() && can_manage(catalog) {
+    if network.is_some()
+        && (can_manage(catalog)
+            || catalog
+                .iter()
+                .any(|op| op.name == "moderation.assist.configure"))
+    {
         links.push(Destination {
             name: format!("{ASSISTANT_NAME} settings"),
             href: route(network).to_string(),
@@ -83,7 +88,7 @@ pub(crate) enum KeyAction {
 }
 
 /// The editable fields. `key` is the only secret and is never prefilled.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Form {
     pub(crate) kind: String,
     pub(crate) endpoint: String,
@@ -251,6 +256,12 @@ const KINDS: [(&str, &str); 2] = [
 /// Studio route component.
 #[component]
 pub(crate) fn TernSettings(network: Option<String>) -> Element {
+    use crate::integrations::settings::{Layout, Section};
+    rsx! { Layout { section:Section::Tern, SettingsContent {} } }
+}
+
+#[component]
+fn SettingsContent() -> Element {
     let session = use_context::<Session>();
     if session.network.is_none() {
         return rsx! {
@@ -259,6 +270,14 @@ pub(crate) fn TernSettings(network: Option<String>) -> Element {
         };
     }
     if !can_manage(&session.catalog.read()) {
+        if session
+            .catalog
+            .read()
+            .iter()
+            .any(|op| op.name == "moderation.assist.configure")
+        {
+            return rsx! { super::moderation::Helper {provider:None} };
+        }
         return rsx! {
             EmptyState { title: "{ASSISTANT_NAME} settings", kind: EmptyKind::MissingAccess,
                 guidance: "Ask an admin of this network to set up {ASSISTANT_NAME}." }
@@ -278,12 +297,14 @@ pub(crate) fn TernSettings(network: Option<String>) -> Element {
         None => rsx! { Spinner { label: "Loading {ASSISTANT_NAME} settings" } },
         Some((_, Err(error))) => rsx! {
             Alert { title: "{ASSISTANT_NAME} settings unavailable", tone: AlertTone::Warning, body: error.message }
+            Button { label: "Try again", on_press: move |_| generation += 1 }
         },
         // The key belongs to the loaded status, not to the reload in flight:
         // a form keyed by the latter would start from the old status.
         Some((loaded, Ok(status))) => rsx! {
             for loaded in [loaded] {
                 ProviderForm { key: "{loaded}", status: status.clone(), notice, on_saved: move |_| generation += 1 }
+                super::moderation::Helper { provider: status.provider.as_ref().map(|p| p.kind.clone()) }
             }
         },
     }
@@ -298,13 +319,11 @@ enum Notice {
 }
 
 /// A planned change that waits for the person. `input` may hold a typed key,
-/// so this type has no debug output and only its warnings are rendered.
-#[derive(Clone, PartialEq)]
+/// so this type has no debug output. Only render the server's public impact.
+#[derive(Clone)]
 struct Review {
     input: Value,
-    digest: String,
-    plan_id: PlanId,
-    warnings: Vec<String>,
+    plan: Plan,
     done: &'static str,
 }
 
@@ -315,6 +334,7 @@ fn ProviderForm(
     on_saved: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     let client = session.client;
     let mut form = use_signal({
         let status = status.clone();
@@ -325,51 +345,54 @@ fn ProviderForm(
     let mut review = use_signal(|| None::<Review>);
     // Nothing is applied before its effects were shown.
     let mut configure = move |input: Value, done: &'static str| {
+        if !session.connected() || *busy.peek() || review.peek().is_some() {
+            return;
+        }
         busy.set(true);
         notice.set(None);
         spawn(async move {
             let result = client().plan(CONFIGURE, &input).await;
             busy.set(false);
             match result {
-                Ok(plan) => review.set(Some(Review {
-                    input,
-                    digest: plan.digest,
-                    plan_id: plan.plan_id,
-                    warnings: plan.impact.warnings,
-                    done,
-                })),
+                Ok(plan) => review.set(Some(Review { input, plan, done })),
                 Err(e) => notice.set(Some(Notice::Failed(e.message))),
             }
         });
     };
-    let confirm = move |_| {
-        if busy() {
+    let confirm = move |approved: Plan| {
+        if busy() || !session.connected() {
             return;
         }
-        let Some(Review {
-            input,
-            digest,
-            plan_id,
-            done,
-            ..
-        }) = review.take()
-        else {
+        let Some(Review { input, plan, done }) = review() else {
             return;
         };
+        if plan.plan_id != approved.plan_id || plan.digest != approved.digest {
+            return;
+        }
         busy.set(true);
+        notice.set(None);
         spawn(async move {
             let result = client()
-                .confirm(&digest)
-                .apply::<Value>(CONFIGURE, &input, plan_id, None)
+                .confirm(&approved.digest)
+                .apply::<Value>(CONFIGURE, &input, approved.plan_id, None)
                 .await;
             drop(input);
             busy.set(false);
             match result {
                 Ok(_) => {
+                    review.set(None);
+                    if let Some(feedback) = feedback {
+                        feedback.saved(done, route(session.network));
+                    }
                     notice.set(Some(Notice::Saved(done.into())));
                     on_saved.call(());
                 }
-                Err(e) => notice.set(Some(Notice::Failed(e.message))),
+                Err(e) => {
+                    if !e.retryable || e.code == atoll_types::ErrorCode::Conflict {
+                        review.set(None);
+                    }
+                    notice.set(Some(Notice::Failed(e.message)));
+                }
             }
         });
     };
@@ -416,12 +439,9 @@ fn ProviderForm(
         }
     };
     let reviewing = review.read().is_some();
-    let warnings = review
-        .read()
-        .as_ref()
-        .map(|review| review.warnings.clone())
-        .unwrap_or_default();
     let f = form();
+    let changed = f != Form::from_status(&status);
+    let locked = busy() || reviewing || !session.connected();
     let remote = f.kind == "remote";
     let configured = status.provider.is_some();
     let saved_key = status.key_configured;
@@ -435,7 +455,8 @@ fn ProviderForm(
     let kinds: Vec<Choice> = KINDS.iter().map(|(id, l)| Choice::new(*id, *l)).collect();
     rsx! {
         div { class: "ui-stack studio-tern-settings",
-            Card { title: "{ASSISTANT_NAME} provider",
+            fieldset { class: "ui-stack settings-fields", disabled: busy() || reviewing,
+                legend { "Provider and budget" }
                 p { class: "ui-caption",
                     if configured {
                         "{ASSISTANT_NAME} is on for this network. Changes apply to the next turn."
@@ -468,13 +489,13 @@ fn ProviderForm(
                                     on_press: move |_| { let mut f = form.write(); f.key_action = KeyAction::Remove; f.key.clear(); } }
                             }
                             if f.key_action == KeyAction::Remove {
-                                p { class: "ui-caption", role: "note", "The key is removed when you save. An OpenAI-compatible endpoint needs a new key; a local endpoint needs none." }
+                                p { class: "ui-caption", role: "note", "Saving removes the key. To continue, choose a local provider or enter a new key." }
                             }
                         }
                         if typing_key {
                             TextField { id: "tern-settings-key", label: "API key", kind: TextKind::Password,
                                 value: f.key.clone(), autocomplete: "off".to_string(),
-                                hint: "Stored sealed on this node. It is never shown again.".to_string(),
+                                hint: "Atoll encrypts the key and never shows it again.".to_string(),
                                 on_edit: move |v| form.write().key = v }
                         }
                     }
@@ -498,17 +519,21 @@ fn ProviderForm(
                 }
                 TextField { id: "tern-settings-tokens", label: "Token budget", kind: TextKind::Number,
                     value: f.token_budget.clone(), unit: "tokens".to_string(),
+                    hint: "This limits the total tokens for Tern and the moderation helper.".to_string(),
                     on_edit: move |v| form.write().token_budget = v }
+                if changed || reviewing { p { role: "status", "You have unsaved changes." } }
                 div { class: "ui-row",
-                    Button { id: "tern-settings-save", label: "Save", variant: ButtonVariant::Primary, on_press: save, disabled: reviewing,
-                        pending: busy().then(|| "Saving".to_string()) }
+                    Button { id: "tern-settings-save", label: "Save", variant: ButtonVariant::Game, on_press: save, disabled: locked || !changed }
                     if configured {
-                        Button { id: "tern-settings-test", label: "Test connection", variant: ButtonVariant::Secondary,
-                            on_press: test, disabled: busy() || reviewing }
+                        if session.catalog.read().iter().any(|op| op.name == TEST) {
+                            Button { id: "tern-settings-test", label: "Try it", variant: ButtonVariant::Secondary,
+                                on_press: test, disabled: locked || changed }
+                        }
                         Button { id: "tern-settings-off", label: "Turn off", variant: ButtonVariant::Destructive,
-                            on_press: turn_off, disabled: busy() || reviewing }
+                            on_press: turn_off, disabled: locked }
                     }
                 }
+                if busy() { p { role: "status", "Waiting for Atoll…" } }
                 p { class: "ui-caption",
                     if configured {
                         "The test uses the saved settings. Turning {ASSISTANT_NAME} off also removes a saved key."
@@ -517,18 +542,28 @@ fn ProviderForm(
                     }
                 }
             }
-            if reviewing {
-                Card { title: "Review the change",
-                    div { id: "tern-settings-review", class: "ui-stack", role: "note",
-                        for warning in warnings {
-                            p { "{warning}." }
+            if let Some(item) = review.read().as_ref() {
+                {
+                    let disabling = item.input["provider"].is_null();
+                    let mut scope = session.scope();
+                    scope.target = ASSISTANT_NAME.into();
+                    let lines = vec![if disabling {
+                        "Turn off Tern and remove any saved key.".to_owned()
+                    } else {
+                        format!("Use {} for new requests with a budget of {} tokens.", f.model, f.token_budget)
+                    }];
+                    rsx! {
+                        if let Some(Notice::Failed(message)) = notice() {
+                            crate::console::RetryReview {
+                                message, on_review: move |_| notice.set(None), on_cancel: move |_| review.set(None) }
+                        } else {
+                            crate::confirm::Confirm {
+                                plan: item.plan.clone(), scope, sentences: lines,
+                                action: if disabling { "Turn off Tern" } else { "Save Tern settings" },
+                                destructive: disabling, pending: busy().then(|| "Saving".to_string()),
+                                connected: session.connected(), on_confirm: confirm, on_cancel: move |_| review.set(None),
+                            }
                         }
-                        p { class: "ui-caption", "Nothing changes until you apply. Cancel to edit the settings; a typed key has to be entered again." }
-                    }
-                    div { class: "ui-row",
-                        Button { id: "tern-settings-apply", label: "Apply", variant: ButtonVariant::Primary, on_press: confirm }
-                        Button { id: "tern-settings-cancel", label: "Cancel", variant: ButtonVariant::Ghost,
-                            on_press: move |_| review.set(None) }
                     }
                 }
             }

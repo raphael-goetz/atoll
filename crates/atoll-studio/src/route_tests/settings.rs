@@ -1,4 +1,187 @@
 use super::*;
+
+#[tokio::test]
+async fn console_index_does_not_run_or_select_an_operation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path("/operations"));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the operation search", |html| {
+        html.contains("Find an operation") && html.contains("system.info")
+    })
+    .await;
+    assert!(!html.contains("Run query") && !html.contains("Review change"));
+    interact(&mut dom, "filter-operations", Some("system.info"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("system.info") && !html.contains("role.create"));
+    open(
+        &owner,
+        "/operations/system.info",
+        &["Run query", "atoll ops call system.info", "MCP"],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_scoped_builder_changes_display_choices_without_installation_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let builder = member(&owner, &store, &base, network, "builder").await;
+    let path = format!("/settings/appearance?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(builder);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "browser appearance controls", |html| {
+        html.contains("settings-size-option-large")
+            && html.contains("settings-motion-option-reduce")
+    })
+    .await;
+    for path in [
+        "/settings/team",
+        "/settings/retention",
+        "/settings/tern",
+        "/settings/integrations",
+        "/settings/networks",
+    ] {
+        assert!(!html.contains(path), "unexpected settings link {path}");
+    }
+    interact(&mut dom, "settings-motion-option-reduce", None);
+    assert!(dioxus::ssr::render(&dom).contains("Saved in this browser."));
+    server.abort();
+}
+
+#[tokio::test]
+async fn invitations_require_review_and_create_no_implicit_role() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let path = format!("/settings/team?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the installation team", |html| {
+        html.contains("team-invite") && html.contains("Tokens for programs")
+    })
+    .await;
+    interact(&mut dom, "team-invite", None);
+    interact(&mut dom, "invite-name", Some("Workshop builder"));
+    interact(&mut dom, "invite-handle", Some("workshop"));
+    let password = OperationId::generate().to_string();
+    interact(&mut dom, "invite-password", Some(&password));
+    interact(&mut dom, "invite-save", None);
+    let review = settle(&mut dom, "a private invitation review", |html| {
+        html.contains("What will happen") && html.contains("Create local sign-in")
+    })
+    .await;
+    assert!(!review.contains(&password));
+    let accounts = || async {
+        owner
+            .read::<Vec<Value>>("account.list", &json!({}))
+            .await
+            .unwrap()
+            .output
+    };
+    assert!(!accounts().await.iter().any(|a| a["handle"] == "workshop"));
+    press(&mut dom, "Create local sign-in");
+    let html = settle(&mut dom, "a new sign-in awaiting a role", |html| {
+        html.contains("Workshop builder") && html.contains("No rights yet.")
+    })
+    .await;
+    assert!(!html.contains(&password));
+    let created = accounts()
+        .await
+        .into_iter()
+        .find(|a| a["handle"] == "workshop")
+        .unwrap();
+    assert_eq!(created["assignments"], json!([]));
+    server.abort();
+}
+
+// Shared dialogs deliberately have no action-specific IDs. Click the mounted
+// button carrying this label, the same way a person identifies the action.
+pub(super) fn press(dom: &mut VirtualDom, label: &str) {
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+    fn find(
+        dom: &VirtualDom,
+        node: &VNode,
+        label: &str,
+        parent: Option<ElementId>,
+    ) -> Option<ElementId> {
+        let button = node
+            .dynamic_attrs
+            .iter()
+            .enumerate()
+            .find_map(|(i, attrs)| {
+                if attrs.iter().any(|a| a.name == "onclick")
+                    && attrs.iter().any(|a| a.name == "data-variant")
+                {
+                    node.mounted_dynamic_attribute(i, dom)
+                } else {
+                    None
+                }
+            })
+            .or(parent);
+        for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
+            if attrs.iter().any(|a| {
+                a.name == "title" && matches!(&a.value, AttributeValue::Text(v) if v == label)
+            }) {
+                return button.or_else(|| node.mounted_dynamic_attribute(index, dom));
+            }
+        }
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                DynamicNode::Component(c) => find(
+                    dom,
+                    c.mounted_scope(i, node, dom)?.try_root_node()?,
+                    label,
+                    button,
+                ),
+                DynamicNode::Fragment(children) => children
+                    .iter()
+                    .find_map(|row| find(dom, row, label, button)),
+                _ => None,
+            })
+    }
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let target = find(dom, dom.base_scope().root_node(), label, None)
+        .unwrap_or_else(|| panic!("missing button {label}"));
+    let event = Event::new(
+        Rc::new(PlatformEventData::new(Box::<SerializedMouseData>::default())) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime().handle_event("click", event, target);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+fn approve_tern(dom: &mut VirtualDom) {
+    interact(dom, "tern-review", None);
+    let html = dioxus::ssr::render(dom);
+    assert!(html.contains("What will happen"));
+    let label = if html.contains("title=\"Stage entry\"") {
+        "Stage entry"
+    } else if html.contains("title=\"Open draft\"") {
+        "Open draft"
+    } else {
+        "Confirm change"
+    };
+    press(dom, label);
+}
 /// Load `path`, press the header's Tern button and return the page once
 /// `drawer` shows.
 async fn open_tern(client: &Client, path: &str, drawer: &str) -> String {
@@ -92,6 +275,25 @@ async fn integrations_show_destinations_and_take_the_discord_key_after_a_review(
     .await;
     assert!(!html.contains("STUDIO-TOKEN-MARKER"));
     assert!(html.contains(&format!("/v1/discord/interactions/{id}")));
+
+    press(&mut dom, "Edit destination");
+    interact(&mut dom, "hook-name", Some("Reports channel"));
+    interact(&mut dom, "hook-save", None);
+    let review = settle(
+        &mut dom,
+        "changing a destination without replacing its address",
+        |html| html.contains("Update destination") && html.contains("What will happen"),
+    )
+    .await;
+    assert!(!review.contains("STUDIO-TOKEN-MARKER"));
+    press(&mut dom, "Update destination");
+    let refreshed = settle(&mut dom, "the renamed destination", |html| {
+        html.contains("Reports channel")
+            && !html.contains("hook-save")
+            && !html.contains("What will happen")
+    })
+    .await;
+    assert!(!refreshed.contains("STUDIO-TOKEN-MARKER"));
 
     interact(&mut dom, "integrations-discord-save", None);
     settle(&mut dom, "what is wrong with the key", |html| {
@@ -283,7 +485,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     // The key is gone from the page before the answer arrives.
     assert!(!dioxus::ssr::render(&dom).contains(MARKER));
     let html = settle(&mut dom, "the effects before anything is saved", |html| {
-        html.contains("tern-settings-apply")
+        html.contains("What will happen")
     })
     .await;
     assert!(!html.contains(MARKER));
@@ -301,7 +503,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
         .unwrap()
         .output;
     assert_eq!(status["provider"], Value::Null, "nothing is applied yet");
-    interact(&mut dom, "tern-settings-apply", None);
+    press(&mut dom, "Save Tern settings");
     let html = settle(&mut dom, "the saved provider", |html| {
         html.contains("A key is saved") && html.contains("tern-settings-off")
     })
@@ -331,18 +533,18 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
 
     interact(&mut dom, "tern-settings-off", None);
     settle(&mut dom, "the effects of turning it off", |html| {
-        html.contains("tern-settings-apply") && html.contains("it stops as well")
+        html.contains("What will happen") && html.contains("it stops as well")
     })
     .await;
     // Cancel keeps the provider.
-    interact(&mut dom, "tern-settings-cancel", None);
-    assert!(!dioxus::ssr::render(&dom).contains("tern-settings-apply"));
+    press(&mut dom, "Cancel");
+    assert!(!dioxus::ssr::render(&dom).contains("What will happen"));
     interact(&mut dom, "tern-settings-off", None);
     settle(&mut dom, "the effects again", |html| {
-        html.contains("tern-settings-apply")
+        html.contains("What will happen")
     })
     .await;
-    interact(&mut dom, "tern-settings-apply", None);
+    press(&mut dom, "Turn off Tern");
     let html = settle(&mut dom, "the off state", |html| {
         html.contains("Turned off.") && html.contains("Save first, then test the connection")
     })
@@ -394,46 +596,51 @@ async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
     interact(&mut dom, "studio-assistant-open", None);
     settle(&mut dom, "the provider", |html| html.contains("fake-local")).await;
 
+    // Choosing an idea only fills the editor. It never uses the provider.
+    interact(&mut dom, "tern-start-0", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("What should I check before inviting players?"));
+    assert!(!html.contains("Tern is working"));
     // Operate: one plan, applied, done. It does not continue as a Draft turn.
     interact(&mut dom, "tern-mode-option-operate", None);
     interact(&mut dom, "tern-prompt", Some("Open an empty draft"));
     interact(&mut dom, "tern-prompt-send", None);
     let html = settle(&mut dom, "the operate plan", |html| {
-        html.contains("Review plan · Change")
+        html.contains("Proposed change")
     })
     .await;
-    let (review, raw) = html.split_once("Show raw input").unwrap();
-    let review = review.split_once("Review plan").unwrap().1;
+    let proposal = html.split_once("Proposed change").unwrap().1;
+    let (review, raw) = proposal.split_once("Technical details").unwrap();
     assert!(review.contains("Operate check") && !review.contains("null"));
     assert!(raw.contains("null"), "the raw input stays complete");
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     let html = settle(&mut dom, "the applied operate plan", |html| {
         html.contains("Applied.") || html.contains("could not finish")
     })
     .await;
-    assert!(!html.contains("could not finish") && !html.contains("Review plan"));
+    assert!(!html.contains("could not finish") && !html.contains("Proposed change"));
 
     // Draft: the plan opens a draft, a second one stages the item.
     interact(&mut dom, "tern-mode-option-draft", None);
     interact(&mut dom, "tern-prompt", Some("draft an item"));
     interact(&mut dom, "tern-prompt-send", None);
     settle(&mut dom, "the plan for the draft", |html| {
-        html.contains("Review plan · Open draft")
+        html.contains("Proposed change · Open draft")
     })
     .await;
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     settle(&mut dom, "the staging plan", |html| {
-        html.contains("Review plan · Stage entry") || html.contains("could not finish")
+        html.contains("Proposed change · Stage entry") || html.contains("could not finish")
     })
     .await;
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     let html = settle(&mut dom, "the staged item", |html| {
         html.contains("Open the staged item in the item editor")
             || html.contains("could not finish")
     })
     .await;
     assert!(html.contains("Content stays in its draft until a reviewer releases it"));
-    assert!(!html.contains("could not finish") && !html.contains("Review plan"));
+    assert!(!html.contains("could not finish") && !html.contains("Proposed change"));
     server.abort();
 }
 
@@ -525,20 +732,20 @@ async fn the_drawer_says_what_a_menu_needs_and_then_finishes_it() {
     interact(&mut dom, "tern-prompt", Some("draft a shop"));
     interact(&mut dom, "tern-prompt-send", None);
     settle(&mut dom, "the plan for the draft", |html| {
-        html.contains("Review plan · Open draft")
+        html.contains("Proposed change · Open draft")
     })
     .await;
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     settle(&mut dom, "the staging plan", |html| {
-        html.contains("Review plan · Stage entry")
+        html.contains("Proposed change · Stage entry")
     })
     .await;
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     let html = settle(&mut dom, "the staged menu", |html| {
         html.contains("Open the staged menu in the entry editor")
     })
     .await;
-    assert!(!html.contains("Review plan"));
+    assert!(!html.contains("Proposed change"));
     assert_eq!(fake.requests().len(), 1);
     // The link leads to an editor that can open a menu.
     let link = html
@@ -622,16 +829,16 @@ async fn the_drawer_drafts_a_mob_on_the_model_the_person_picks() {
     interact(&mut dom, "tern-prompt", Some("draft an ash wolf"));
     interact(&mut dom, "tern-prompt-send", None);
     let html = settle(&mut dom, "the plan for the draft", |html| {
-        html.contains("Review plan · Open draft")
+        html.contains("Proposed change · Open draft")
     })
     .await;
     assert!(html.contains(&wolf), "the preview names the chosen model");
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     settle(&mut dom, "the staging plan", |html| {
-        html.contains("Review plan · Stage entry")
+        html.contains("Proposed change · Stage entry")
     })
     .await;
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     let html = settle(&mut dom, "the staged mob", |html| {
         html.contains("Open the staged mob in the entry editor")
     })
@@ -688,7 +895,7 @@ async fn a_turn_and_an_apply_never_overlap() {
     interact(&mut dom, "tern-prompt", Some("Open an empty draft"));
     interact(&mut dom, "tern-prompt-send", None);
     settle(&mut dom, "the first plan", |html| {
-        html.contains("Nothing changes until you apply")
+        html.contains("Nothing changes until you confirm")
     })
     .await;
 
@@ -696,8 +903,8 @@ async fn a_turn_and_an_apply_never_overlap() {
     interact(&mut dom, "tern-mode-option-ask", None);
     interact(&mut dom, "tern-prompt", Some("A question"));
     interact(&mut dom, "tern-prompt-send", None);
-    assert!(dioxus::ssr::render(&dom).contains("You can apply after Tern has answered"));
-    interact(&mut dom, "tern-apply", None);
+    assert!(dioxus::ssr::render(&dom).contains("You can review after Tern has answered"));
+    interact(&mut dom, "tern-review", None);
     assert!(!dioxus::ssr::render(&dom).contains("Applying"));
     let html = settle(&mut dom, "the answer", |html| html.contains("First answer")).await;
     assert!(!html.contains("Applied.") && !html.contains("could not finish"));
@@ -707,11 +914,11 @@ async fn a_turn_and_an_apply_never_overlap() {
     interact(&mut dom, "tern-prompt", Some("Open an empty draft"));
     interact(&mut dom, "tern-prompt-send", None);
     settle(&mut dom, "the second plan", |html| {
-        html.contains("Nothing changes until you apply")
+        html.contains("Nothing changes until you confirm")
     })
     .await;
     interact(&mut dom, "tern-prompt", Some("Too early"));
-    interact(&mut dom, "tern-apply", None);
+    approve_tern(&mut dom);
     assert!(dioxus::ssr::render(&dom).contains("Wait until the plan is applied."));
     interact(&mut dom, "tern-prompt-send", None);
     let html = settle(&mut dom, "the applied plan", |html| {
@@ -906,7 +1113,7 @@ async fn the_drawer_checks_a_draft_and_leaves_it_alone() {
     })
     .await;
     assert!(html.contains("demo:blade, field /model"), "{html}");
-    assert!(!html.contains("Review plan"));
+    assert!(!html.contains("Proposed change"));
     assert!(fake.requests().is_empty());
     assert_eq!(state().await, before);
     server.abort();
@@ -962,7 +1169,7 @@ async fn a_running_turn_shows_its_step_and_can_be_cancelled() {
         html.contains("You cancelled this request")
     })
     .await;
-    assert!(!html.contains("tern-cancel") && !html.contains("Review plan"));
+    assert!(!html.contains("tern-cancel") && !html.contains("Proposed change"));
     let drafts = scoped
         .read::<Value>("kraken.draft.list", &json!({"environment":"dev"}))
         .await
@@ -983,7 +1190,7 @@ async fn a_running_turn_shows_its_step_and_can_be_cancelled() {
         html.matches("You cancelled this request").count() == 2
     })
     .await;
-    assert!(!html.contains("tern-cancel") && !html.contains("Review plan"));
+    assert!(!html.contains("tern-cancel") && !html.contains("Proposed change"));
     server.abort();
 }
 
@@ -1043,11 +1250,11 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
             .output
     };
     assert_eq!(policy().await["policy"]["export_hours"], 24);
-    interact(&mut dom, "retention-apply", None);
+    press(&mut dom, "Save retention periods");
     settle(&mut dom, "the new policy", |html| {
         html.contains("Retention settings saved.")
             && html.contains("retention-review")
-            && !html.contains("retention-apply")
+            && !html.contains("What will happen")
     })
     .await;
     assert_eq!(policy().await["policy"]["export_hours"], 2);
@@ -1064,9 +1271,9 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
         html.contains("Renew hold") && html.contains(&format!("{next}T00:00:00Z"))
     })
     .await;
-    interact(&mut dom, "retention-apply", None);
+    press(&mut dom, "Renew hold");
     settle(&mut dom, "the reviewed hold", |html| {
-        !html.contains("retention-apply") && html.contains(&format!("{next}T00:00:00Z"))
+        !html.contains("What will happen") && html.contains(&format!("{next}T00:00:00Z"))
     })
     .await;
     assert_eq!(policy().await["protected"][0]["reason"], "legal_obligation");
@@ -1080,7 +1287,7 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
             && html.contains("When released")
     })
     .await;
-    interact(&mut dom, "retention-apply", None);
+    press(&mut dom, "Release hold");
     settle(&mut dom, "no remaining holds", |html| {
         html.contains("No records are on hold.")
     })

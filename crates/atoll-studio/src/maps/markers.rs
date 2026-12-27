@@ -9,8 +9,7 @@ use std::rc::Rc;
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Divider, Glyph, Modal, ModalKind, Tag, TagSize, TagTone,
-    TextField, TextKind,
+    Button, ButtonVariant, ControlSize, Glyph, Tag, TagSize, TagTone, TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -91,20 +90,31 @@ fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
 #[component]
 fn EntryList(
     layers: Signal<Layers>,
+    selected: Option<(String, [i32; 3])>,
     writable: bool,
     on_edit: EventHandler<Draft>,
     on_delete: EventHandler<(Kind, String)>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
 ) -> Element {
-    let items = entries(&layers.read());
+    let data = layers.read();
+    let mut items = entries(&data)
+        .into_iter()
+        .map(|(kind, id, summary, editable)| {
+            let hit = selected
+                .as_ref()
+                .is_some_and(|(dimension, block)| data.at_block(kind, &id, dimension, *block));
+            (kind, id, summary, editable, hit)
+        })
+        .collect::<Vec<_>>();
+    items.sort_by_key(|item| !item.4);
     rsx! {
         if items.is_empty() {
             p { class: "ui-pane-meta", "No markers, spawns or regions in this revision." }
         } else {
             ul { class: "ui-stack map-entries", aria_label: "Map markers, spawns and regions",
-                for (kind, id, summary, editable) in items {
-                    li { key: "{kind.label()}-{id}", class: "ui-stack",
-                        Divider { decorative: true }
+                for (kind, id, summary, editable, hit) in items {
+                    li { key: "{kind.label()}-{id}", class: "ui-stack", "data-picked": hit.then_some("true"),
+                        if hit { strong { "At this block" } }
                         div { class: "ui-row",
                             Tag { label: kind.label(), size: TagSize::Small, tone: tone(kind) }
                             code { "{id}" }
@@ -281,7 +291,7 @@ fn DraftExport(selection: Selection, metadata: Rc<Value>, layers: Signal<Layers>
             summary { "Export JSON" }
             if let Ok(value) = document {
                 TextField {
-                    id: "map-draft-export", label: "Staged map.metadata.update input (JSON)",
+                    id: "map-draft-export", label: "Unsaved map changes (JSON)",
                     value, kind: TextKind::Multiline, read_only: true, on_edit: |_| {},
                     hint: "Select all and copy the full draft, including the revision you started from.",
                 }
@@ -305,8 +315,11 @@ fn RevisionConflict(
         div { class: "ui-stack", id: "map-conflict",
             div { role: if kept() { "status" } else { "alert" },
                 strong { "Branch {selection.branch} changed" }
-                p { "Your draft started at " code { "{selection.revision}" } "." }
-                p { "Newer revision " code { {current} } "." }
+                p { "Someone saved a newer version while you were editing." }
+                atoll_ui::page::Details { label: "Technical details",
+                    atoll_ui::page::CopyField { label: "Your starting version", value: selection.revision.clone(), compact: true }
+                    atoll_ui::page::CopyField { label: "Newer version", value: current, compact: true }
+                }
                 if kept() {
                     p { "Draft kept on this page. Export it before leaving." }
                 } else {
@@ -375,7 +388,7 @@ pub(super) fn Inspector(
                 announcement.set(String::new());
                 newer.set(Some(head.to_owned()));
             } else {
-                if !err.retryable {
+                if !err.retryable || err.code == ErrorCode::Conflict {
                     review.set(None);
                 }
                 failure.set(Some(err));
@@ -428,6 +441,8 @@ pub(super) fn Inspector(
             });
         }
     };
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = selection.clone();
     let apply = move |_| {
         if !writable || newer.peek().is_some() || !session.connected() || *pending.peek() {
             return;
@@ -438,13 +453,21 @@ pub(super) fn Inspector(
         pending.set(true);
         failure.set(None);
         let client = (session.client)();
+        let mut destination = destination.clone();
         spawn(async move {
             let result = item.save(client).await;
             pending.set(false);
             match result {
                 Ok(revision) => {
+                    if let Some(feedback) = feedback {
+                        destination.revision.clone_from(&revision);
+                        feedback.saved(
+                            "Saved a new map version.",
+                            destination.route(session.network, None),
+                        );
+                    }
                     review.set(None);
-                    announcement.set("Map metadata saved.".into());
+                    announcement.set("Saved a new map version.".into());
                     on_open_revision.call(revision);
                 }
                 Err(err) => report.call(err),
@@ -464,7 +487,7 @@ pub(super) fn Inspector(
             }
             if let Some(initial) = editing().filter(|_| writable) {
                 Editor {
-                    initial, source: source.clone(), dimension, picked, layers,
+                    initial, source: source.clone(), dimension:dimension.clone(), picked, layers,
                     on_stage: move |_| preview.call("Edit staged."),
                     on_cancel: move |_| editing.set(None),
                 }
@@ -510,7 +533,8 @@ pub(super) fn Inspector(
                     }
                 }
             }
-            EntryList { layers, writable: writable && !locked && editing.read().is_none(), on_locate,
+            EntryList { layers, selected:picked.map(|block|(dimension.clone(),block)),
+                writable: writable && !locked && editing.read().is_none(), on_locate,
                 on_edit: move |item| editing.set(Some(item)),
                 on_delete: move |(kind, id): (Kind, String)| {
                     if let Some(target) = reference(&metadata, &layers.read(), kind, &id) {
@@ -523,24 +547,17 @@ pub(super) fn Inspector(
                 },
             }
             if let Some(item) = review().filter(|_| writable) {
-                Modal { id: "map-marker-review", title: "Review map changes", kind: ModalKind::Confirmation,
-                    pending: pending(), on_dismiss: move |_| review.set(None),
-                    actions: rsx! {
-                        Button { label: "Save revision", disabled: !connected, variant: ButtonVariant::Primary,
-                            pending: pending().then(|| "Saving revision".to_owned()), on_press: apply }
-                    },
-                    div { class: "ui-stack",
-                        p { "Map {selection.map} · Branch {selection.branch}" }
-                        p { "Create a new revision from " code { "{selection.revision}" } ". The previous revision stays intact." }
-                        ul {
-                            for change in changes(&source.layers, &layers.read()) { li { {change} } }
-                        }
-                        for warning in &item.plan.impact.warnings { p { {warning.clone()} } }
-                        if let Some(err) = failure() {
-                            p { role: "alert", "{diagnostic(&err)} Retry this save to recover the receipt." }
-                        }
-                        if !connected { p { role: "status", "Reconnect to save." } }
-                        p { class: "ui-caption", "Expires · {item.plan.expires_at}" }
+                if let Some(err) = failure() {
+                    crate::console::RetryReview { message: diagnostic(&err),
+                        on_review: move |_| failure.set(None), on_cancel: move |_| review.set(None) }
+                } else {
+                    crate::confirm::Confirm {
+                        plan: item.plan.clone(), action: "Save revision", connected,
+                        scope: super::map_scope(session, &selection.branch),
+                        sentences: vec!["Save a new version and keep the previous one.".to_owned(),
+                            changes(&source.layers, &layers.read()).join(". ")],
+                        pending: pending().then(|| "Saving revision".to_owned()),
+                        on_confirm: apply, on_cancel: move |_| review.set(None),
                     }
                 }
             }

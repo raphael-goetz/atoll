@@ -6,7 +6,7 @@ use atoll_mapview::{
     stream::fit,
 };
 use atoll_ui::{
-    Choice, ControlSize, Divider, PaneFrame, Progress, ProgressVariant, Select, Status, StatusPill,
+    ButtonVariant, Choice, ControlSize, Progress, ProgressVariant, Select, Status, StatusPill,
 };
 
 use super::*;
@@ -24,6 +24,28 @@ pub(super) struct View {
     pub progress: Signal<[usize; 4]>,
     pub retry: Signal<bool>,
     pub terrain: Signal<bool>,
+    pub graphics_error: Signal<Option<String>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Tool {
+    Move,
+    Markers,
+    Compare,
+    Cut,
+    Comments,
+}
+
+impl Tool {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Move => "Move",
+            Self::Markers => "Markers",
+            Self::Compare => "Compare",
+            Self::Cut => "Cut at a height",
+            Self::Comments => "Comments",
+        }
+    }
 }
 
 fn dimensions(page: &Page) -> BTreeSet<String> {
@@ -113,10 +135,20 @@ pub(super) fn Viewer(
         progress: use_signal(|| [0; 4]),
         retry: use_signal(|| false),
         terrain: use_signal(|| true),
+        graphics_error: use_signal(|| None),
     };
     let mut labels = use_signal(|| true);
     let changes = use_signal(|| Rc::new(Vec::<comparison::Mark>::new()));
-    let mut discuss = use_signal(|| false);
+    let mut tool = use_signal(|| None::<Tool>);
+    let can_inspect = page.metadata.is_some();
+    use_effect(move || {
+        // A terrain pick opens the inspector without stealing the user
+        // away from a comment, a comparison or an open editing tool.
+        if (view.block)().is_some() && can_inspect && tool.peek().is_none() {
+            tool.set(Some(Tool::Markers));
+        }
+    });
+    let mut opened_comments = use_signal(|| false);
     // Sharing the immutable document keeps camera updates independent of its size.
     let mut preview = use_signal(|| None::<Rc<Value>>);
     let dim = (view.dimension)();
@@ -154,6 +186,17 @@ pub(super) fn Viewer(
         .as_ref()
         .is_some_and(|report| report.tiles.iter().any(|tile| tile.id.dimension == dim));
     let current = (view.camera)();
+    let compare = allowed(session, "map.compare");
+    let comments = allowed(session, "map.comments");
+    let tools = [
+        Some(Tool::Move),
+        page.metadata.is_some().then_some(Tool::Markers),
+        compare.then_some(Tool::Compare),
+        has_terrain.then_some(Tool::Cut),
+        comments.then_some(Tool::Comments),
+    ];
+    let active = tool().filter(|choice| tools.contains(&Some(*choice)));
+    let failed_graphics = view.graphics_error.read().is_some();
     let save_target = selection.clone();
     let on_open_revision = move |revision| {
         let next = Selection {
@@ -164,85 +207,117 @@ pub(super) fn Viewer(
         nav.push(next.route(session.network, Some(bookmark)));
     };
     rsx! {
-        div { class:"map-workspace",
-            PaneFrame { title:"Terrain", label:"Terrain preview",
-                actions:rsx! {
-                    if has_terrain {
-                        if let Some((_, mode)) = camera::MODES.into_iter().find(|(mode, _)| *mode == current.mode) {
-                            Tag { label:mode, tone:TagTone::Blue }
-                        }
-                        span { class:"ui-pane-meta", "{format_number(loaded)} / {format_number(wanted)} tiles" }
-                    }
-                },
+        div { class: "map-tools ui-row", role:"group", aria_label:"Map tools",
+            for choice in tools.into_iter().flatten() {
+                Button { key:"{choice.label()}", label:choice.label(), size:ControlSize::Small,
+                    variant:ButtonVariant::Quiet, pressed:active==Some(choice),
+                    controls:"map-inspector",
+                    on_press:move |_| {
+                        if choice == Tool::Comments { opened_comments.set(true); }
+                        tool.set((active != Some(choice)).then_some(choice));
+                    } }
+            }
+            if has_terrain && !failed_graphics {
+                Button { id:"map-fit", label:"Fit map", icon:Glyph::Map, variant:ButtonVariant::Quiet,
+                    size:ControlSize::Small, on_press:move |_| on_fit.call(()) }
+            }
+            if let Some(y) = current.clip {
+                span { class:"ui-caption", "Clipped above Y {y}" }
+            }
+            if let Some([x,y,z]) = (view.block)() {
+                code { role:"status", "X {x} · Y {y} · Z {z}" }
+            }
+        }
+        if !view.notice.read().is_empty() { p { role:"status", "{(view.notice)()}" } }
+        div { class:"map-workspace", "data-panel":active.is_some().to_string(),
+            section { class:"map-scene", aria_label:"Terrain preview",
                 if let Some(report) = &page.report {
-                    if has_terrain {
-                        div { class:"ui-stack map-scene",
-                            for data in [report.clone()] {
-                                Canvas { key:"{data.report}/{dim}", selection:selection.clone(), report:data,
-                                    view, on_fit, on_restore:restore,
-                                    if labels() || view.block.read().is_some() || !changes.read().is_empty() {
-                                        markers::Overlay { changes:changes(),metadata:if labels() && page.metadata.is_some() { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
-                                            selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
-                                    }
+                    if failed_graphics {
+                        FlatPreview { selection:selection.clone(), error:(view.graphics_error)().unwrap_or_default(),
+                            on_retry:move |_| view.graphics_error.set(None) }
+                    } else if has_terrain {
+                        for data in [report.clone()] {
+                            Canvas { key:"{data.report}/{dim}", selection:selection.clone(), report:data,
+                                view, on_fit,
+                                if labels() || view.block.read().is_some() || !changes.read().is_empty() {
+                                    markers::Overlay { changes:changes(),metadata:if labels() && page.metadata.is_some() { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
+                                        selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
                                 }
                             }
                         }
-                        div { class:"ui-pane-foot",
-                            span { role:"status", "{(view.status)()}" }
-                            if wanted > 0 && loaded < wanted {
-                                Progress { label:"Tiles loaded", value:loaded as f64, max:wanted as f64,
-                                    variant:ProgressVariant::Pixel }
+                        if failed>0 || limited>0 || (wanted>0 && loaded<wanted) {
+                            div { class:"ui-row map-progress",
+                                if failed>0 {
+                                    StatusPill { status:Status::Failed, label:"{format_number(failed)} tiles unavailable" }
+                                    Button { label:"Retry failed tiles", icon:Glyph::Retry, size:ControlSize::Small, on_press:move |_| view.retry.set(true) }
+                                }
+                                if limited>0 { span { "{format_number(limited)} tiles are waiting for space." } }
+                                if wanted>0 && loaded<wanted {
+                                    Progress { label:"Tiles loaded", value:loaded as f64, max:wanted as f64,
+                                        variant:ProgressVariant::Pixel }
+                                }
                             }
-                            if failed>0 {
-                                StatusPill { status:Status::Failed, label:"{format_number(failed)} failed" }
-                                Button { label:"Retry failed tiles", icon:Glyph::Retry, size:ControlSize::Small, on_press:move |_| view.retry.set(true) }
-                            }
-                            if limited>0 { span { "{format_number(limited)} deferred at the geometry limit" } }
                         }
                     } else {
                         div { class:"map-placeholder", role:"status",
-                            EmptyState { title:"No saved terrain in this dimension.", kind:EmptyKind::NoMatches,
-                                guidance:"Generated worlds need saved chunks before they appear here." }
+                            p { "Build and save some terrain in this dimension to see it here." }
                         }
                     }
                 } else {
-                    div { class:"map-placeholder",
-                        EmptyState { title:"No terrain preview", kind:EmptyKind::FirstUse, illustration:true,
-                            guidance:"Render this revision to explore its terrain." }
-                    }
+                    div { class:"map-placeholder", p { "Render this version to explore its terrain." } }
                 }
             }
-            PaneFrame { title:"Layers", label:"Map layers and annotations",
-                aside { class:"ui-stack map-inspector", aria_label:"Map inspector",
-                    Select { id:"map-dimension", label:"Dimension", value:dim.clone(),
-                        options:names.iter().map(|name| Choice::new(name,name)).collect::<Vec<_>>(),
-                        on_select:move |name:String| restore.call((initial(&switch_page,&name),name)) }
-                    div { class:"ui-row",
-                        Button { label:"Terrain", size:ControlSize::Small, pressed:(view.terrain)(), on_press:move |_| {
-                            view.terrain.toggle(); view.block.set(None); view.pick.set(None);
-                        } }
-                        Button { label:"Annotations", size:ControlSize::Small, pressed:labels(), on_press:move |_|labels.toggle() }
+            // Keep the editors mounted while switching tools, including
+            // unsaved coordinates, comparison pages and comment drafts.
+            aside { id:"map-inspector", class:"map-inspector", hidden:active.is_none(), aria_label:"Map inspector",
+                if let Some(open) = active {
+                    div { class:"ui-row map-inspector-head",
+                        h2 { "{open.label()}" }
+                        Button { label:"Close panel", icon:Glyph::Close, icon_only:true, variant:ButtonVariant::Quiet,
+                            on_press:move |_| tool.set(None) }
                     }
-                    Divider { decorative:true }
-                    h4 { "Selected block" }
-                    div { role:"status", aria_atomic:"true",
-                        if let Some([x,y,z]) = (view.block)() { code { "X {x} · Y {y} · Z {z}" } }
-                        else { p { class:"ui-pane-meta", "No exact block selected" } }
-                        if !view.notice.read().is_empty() { p { "{(view.notice)()}" } }
+                }
+                div { hidden:active!=Some(Tool::Move), class:"ui-stack",
+                    if names.len()>1 {
+                        Select { id:"map-dimension", label:"Dimension", value:dim.clone(),
+                            options:names.iter().map(|name| Choice::new(name,name)).collect::<Vec<_>>(),
+                            on_select:move |name:String| restore.call((initial(&switch_page,&name),name)) }
                     }
-                    if allowed(session, "map.compare") {
-                        Divider {decorative:true}
-                        comparison::ComparePanel {selection:selection.clone(),branches:page.record.branches.clone(),marks:changes,on_locate:locate}
-                    }
-                    if allowed(session,"map.comments") {
-                        Divider {decorative:true}
-                        Toggle {label:"Review comments",pressed:discuss(),on_toggle:move |enabled|discuss.set(enabled)}
-                        if discuss() {
-                            discussion::Threads {selection:selection.clone(),dimension:dim.clone(),picked:(view.block)(),on_locate:locate}
+                    if !failed_graphics {
+                        div { class:"ui-row",
+                            Toggle { label:"Terrain", size:ControlSize::Small, pressed:(view.terrain)(), on_toggle:move |v| {
+                                view.terrain.set(v); view.block.set(None); view.pick.set(None);
+                            } }
+                            Toggle { label:"Annotations", size:ControlSize::Small, pressed:labels(), on_toggle:move |v|labels.set(v) }
                         }
                     }
-                    if let Some(metadata) = &page.metadata {
-                        Divider { decorative:true }
+                    camera::Movement { selection:selection.clone(), camera:view.camera,
+                        aspect:view.aspect, dimension:view.dimension,
+                        on_pick:move |point| view.pick.set(Some(point)), on_restore:restore }
+                    if has_terrain && !failed_graphics {
+                        details { class:"ui-disclosure",
+                            summary { "Technical details" }
+                            p { "{(view.status)()} · {format_number(loaded)} of {format_number(wanted)} tiles" }
+                        }
+                    }
+                }
+                if has_terrain {
+                    div { hidden:active!=Some(Tool::Cut),
+                        camera::Clip { key:"{current.clip:?}", camera:view.camera }
+                    }
+                }
+                if compare {
+                    div { hidden:active!=Some(Tool::Compare),
+                        comparison::ComparePanel {selection:selection.clone(),branches:page.record.branches.clone(),marks:changes,on_locate:locate}
+                    }
+                }
+                if comments && opened_comments() {
+                    div { hidden:active!=Some(Tool::Comments),
+                        discussion::Threads {selection:selection.clone(),dimension:dim.clone(),picked:(view.block)(),on_locate:locate}
+                    }
+                }
+                if let Some(metadata) = &page.metadata {
+                    div { hidden:active!=Some(Tool::Markers),
                         markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
                             selection, on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
                             on_locate:move |(dimension,target)| {
@@ -260,6 +335,41 @@ pub(super) fn Viewer(
     }
 }
 
+#[component]
+fn FlatPreview(selection: Selection, error: String, on_retry: EventHandler<()>) -> Element {
+    rsx! {
+        div { class:"map-flat ui-stack",
+            p { role:"status", "This browser couldn’t draw the 3D view, so here’s the map from above." }
+            Thumbnail { map:selection.map, revision:selection.revision, isometric:false }
+            div { class:"ui-row",
+                Button { label:"Try 3D again", on_press:on_retry }
+                details { class:"ui-disclosure", summary { "Technical details" } p { "{error}" } }
+            }
+        }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    #[test]
+    fn graphics_failure_offers_the_matching_overhead_preview_and_a_retry() {
+        let html = dioxus::ssr::render_element(rsx! {
+            FlatPreview { selection:Selection { map:"test-map".into(), branch:"main".into(), revision:"test".into() },
+                error:"No adapter", on_retry: |_| {} }
+        });
+        for text in [
+            "from above",
+            "map-thumb-test-map",
+            "Overhead preview",
+            "Try 3D again",
+        ] {
+            assert!(html.contains(text), "{text}");
+        }
+        assert!(!html.contains("map-canvas"));
+    }
+}
+
 // Key this component by report and dimension. Dioxus drops the frame task,
 // requests, signals and canvas together on navigation or a replacement render.
 #[component]
@@ -268,7 +378,6 @@ fn Canvas(
     report: Rc<Report>,
     view: View,
     on_fit: EventHandler<()>,
-    on_restore: EventHandler<(Camera, String)>,
     children: Element,
 ) -> Element {
     #[cfg(target_arch = "wasm32")]
@@ -282,7 +391,10 @@ fn Canvas(
                 view.status.set("Preparing graphics…".into());
                 view.progress.set([0; 4]);
                 if let Err(message) = browser::run(target, report, session, view).await {
-                    view.status.set(message);
+                    view.block.set(None);
+                    view.pick.set(None);
+                    view.zoom.set(None);
+                    view.graphics_error.set(Some(message));
                 }
             });
         }
@@ -290,8 +402,8 @@ fn Canvas(
         let _ = (&target, &report);
     };
     rsx! {
-        camera::Stage { selection, camera:view.camera, zoom:view.zoom, dimension:view.dimension, aspect:view.aspect,
-            on_pick:move |point| view.pick.set(Some(point)), on_ready:ready, on_fit, on_restore,
+        camera::Canvas { camera:view.camera, zoom:view.zoom, aspect:view.aspect,
+            on_pick:move |point| view.pick.set(Some(point)), on_ready:ready, on_fit,
             {children}
         }
     }

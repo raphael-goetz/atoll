@@ -18,6 +18,8 @@ pub(super) fn Status(
     on_refresh: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = selection.route(session.network, None);
     let mut review = use_signal(|| None::<Plan>);
     let mut job = use_signal(|| None::<Value>);
     let mut pending = use_signal(|| false);
@@ -86,6 +88,7 @@ pub(super) fn Status(
             return;
         }
         let input = input.clone();
+        let destination = destination.clone();
         pending.set(true);
         spawn(async move {
             let client = (session.client)().confirm(&plan.digest);
@@ -94,6 +97,9 @@ pub(super) fn Status(
                 .await
             {
                 Ok(response) => {
+                    if let Some(feedback) = feedback {
+                        feedback.saved("Queued the preview.", destination);
+                    }
                     review.set(None);
                     if allowed(session, "job.get") {
                         job.set(Some(response.output));
@@ -108,7 +114,7 @@ pub(super) fn Status(
                     }
                 }
                 Err(error) => {
-                    if !error.retryable {
+                    if !error.retryable || error.code == atoll_types::ErrorCode::Conflict {
                         review.set(None);
                     }
                     message.set(failure(session, error));
@@ -133,28 +139,29 @@ pub(super) fn Status(
                 }
                 if job.read().is_some() {
                     Progress { label:"Render progress", value:f64::from(progress()), variant:ProgressVariant::Pixel }
-                    Button { label:if paused() { "Resume updates" } else { "Pause updates" },
-                        icon:if paused() { Glyph::Play } else { Glyph::Pause },
-                        on_press:move |_| { paused.toggle(); if paused() { polling.cancel(); } else { polling.restart(); } } }
+                    if paused() {
+                        Button { label:"Try again", icon:Glyph::Retry,
+                            on_press:move |_| { paused.set(false); polling.restart(); } }
+                    }
                 } else if writable && review.read().is_none() {
                     Button { label:"Render now", size:ControlSize::Small, icon:Glyph::Play,
-                        variant:ButtonVariant::Game, pending:pending().then(||"Planning".to_string()),
+                        variant:if report.is_none() { ButtonVariant::Game } else { ButtonVariant::Secondary },
+                        pending:pending().then(||"Checking".to_string()),
                         disabled:!session.connected(), on_press:plan }
                 }
                 Button { label:"Refresh preview", size:ControlSize::Small, icon:Glyph::Retry,
                     on_press:move |_| on_refresh.call(()) }
             }
             if let Some(plan) = review() {
-                Card { title:"Render {selection.branch} at {short(&selection.revision)}?",
-                    tag:rsx! { Tag { label:"Review render", tone:TagTone::Amber } },
-                    div { class:"ui-stack",
-                        if let Some(cost) = plan.impact.cost { p { {cost} } }
-                        for warning in plan.impact.warnings { p { {warning} } }
-                        div { class:"ui-row",
-                            Button { label:"Start render", variant:ButtonVariant::Primary,
-                                pending:pending().then(||"Starting".to_string()), disabled:!session.connected(), on_press:apply }
-                            Button { label:"Cancel", disabled:pending(), on_press:move |_| review.set(None) }
-                        }
+                if !message.read().is_empty() {
+                    crate::console::RetryReview { message: message(),
+                        on_review: move |_| message.set(String::new()), on_cancel: move |_| review.set(None) }
+                } else {
+                    crate::confirm::Confirm {
+                        action: "Start render", scope: map_scope(session, &selection.branch),
+                        sentences: vec!["Build a preview of this version of the map.".to_owned()],
+                        plan, connected: session.connected(), pending: pending().then(|| "Starting".to_string()),
+                        on_confirm: apply, on_cancel: move |_| review.set(None),
                     }
                 }
             }

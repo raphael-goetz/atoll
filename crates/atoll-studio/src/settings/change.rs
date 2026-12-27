@@ -1,0 +1,136 @@
+//! Installation changes can return a credential exactly once. Keep the
+//! original request private and deliver the receipt only to its owner.
+use atoll_client::Client;
+use atoll_types::{ErrorCode, Plan};
+use atoll_ui::{Button, Modal, Scope};
+use dioxus::prelude::*;
+use serde_json::Value;
+
+use crate::{confirm::Confirm, instances::failure, workspace::Session};
+
+#[derive(Clone)]
+pub(crate) struct Change {
+    pub op: &'static str,
+    pub action: String,
+    pub summary: String,
+    pub input: Value,
+    pub destructive: bool,
+}
+
+#[component]
+pub(crate) fn Save(
+    client: Signal<Client>,
+    scope: Option<Scope>,
+    mut request: Signal<Option<Change>>,
+    on_saved: EventHandler<Value>,
+) -> Element {
+    let session = use_context::<Session>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = use_route::<crate::Route>();
+    let original = use_hook(|| request.peek().clone());
+    let Some(change) = original else {
+        return rsx! {};
+    };
+    let mut pending = use_signal(|| false);
+    let mut uncertain = use_signal(|| None::<String>);
+    let mut refused = use_signal(|| None::<String>);
+    let plan_input = change.input.clone();
+    let mut planning = use_resource(move || {
+        let input = plan_input.clone();
+        async move { client().plan(change.op, &input).await }
+    });
+    let result = planning.read();
+    let dismiss = move |_| {
+        if !*pending.peek() {
+            request.set(None);
+        }
+    };
+    if let Some(message) = refused() {
+        return rsx! {
+            Modal { id: "settings-refused", title: "Change not saved", on_dismiss: dismiss,
+                p { role: "alert", "{message}" }
+                p { "Close this message and check the settings again." }
+            }
+        };
+    }
+    let plan = match result.as_ref() {
+        Some(Ok(plan)) => plan,
+        other => {
+            return rsx! {
+                Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
+                    if let Some(Err(error)) = other {
+                        p { role: "alert", {failure(error)} }
+                        Button { label: "Try again", on_press: move |_| planning.restart() }
+                    } else {
+                        p { role: "status", "Waiting for Atoll…" }
+                    }
+                }
+            };
+        }
+    };
+    if let Some(message) = uncertain() {
+        return rsx! {
+            crate::console::RetryReview {
+                message: "{message} New credentials can only be shown once.",
+                on_review: move |_| uncertain.set(None), on_cancel: dismiss }
+        };
+    }
+    let mut sentences = vec![change.summary];
+    if change.op == crate::retention::CHANGE {
+        sentences.extend(crate::retention::sentences(&plan.impact.changes));
+    }
+    let scope = scope.unwrap_or_else(|| Scope {
+        network: "This installation".into(),
+        environment: "All networks".into(),
+        target: String::new(),
+    });
+    rsx! {
+        Confirm { plan: plan.clone(), scope, action: change.action, sentences,
+            destructive: change.destructive, connected: session.connected(), on_cancel: dismiss,
+            pending: pending().then(|| "Saving".to_owned()),
+            on_confirm: move |approved: Plan| {
+                if *pending.peek() || !session.connected() || request.peek().is_none() { return; }
+                let input = change.input.clone();
+                let destination = destination.clone();
+                pending.set(true);
+                spawn(async move {
+                    let result = client().confirm(&approved.digest).apply::<Value>(change.op, &input, approved.plan_id, None).await;
+                    pending.set(false);
+                    match result {
+                        Ok(receipt) => {
+                            if let Some(feedback) = feedback {
+                                feedback.saved(match change.op {
+                                    "account.create" => "Created a sign-in.",
+                                    "account.disable" => "Disabled the sign-in.",
+                                    "role.assign" => "Updated access.",
+                                    "network.create" => "Created a network.",
+                                    "token.create" => "Issued a program token.",
+                                    "token.revoke" => "Revoked the token.",
+                                    "token.rotate" => "Replaced the token.",
+                                    "backup.create" => "Requested a backup.",
+                                    "webhook.replay" => "Requested another delivery.",
+                                    "webhook.create" => "Added a destination.",
+                                    "webhook.update" => "Updated the destination.",
+                                    "webhook.disable" => "Turned off notifications.",
+                                    "webhook.resume" => "Resumed notifications.",
+                                    "discord.configure" => "Updated Discord settings.",
+                                    "moderation.assist.configure" => "Updated the moderation helper.",
+                                    "map.create" => "Created a map.",
+                                    "map.clone" => "Copied the map.",
+                                    "map.candidate.submit" => "Submitted the map for review.",
+                                    crate::retention::CHANGE => "Updated data retention.",
+                                    _ => "Saved settings.",
+                                }, destination);
+                            }
+                            request.set(None);
+                            on_saved.call(receipt.output);
+                        }
+                        Err(e) if e.code == ErrorCode::Unauthorized => session.expired.call(()),
+                        Err(e) if e.retryable && e.code != ErrorCode::Conflict => uncertain.set(Some(failure(&e))),
+                        Err(e) => refused.set(Some(failure(&e))),
+                    }
+                });
+            }
+        }
+    }
+}
