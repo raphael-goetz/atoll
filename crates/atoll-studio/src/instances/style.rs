@@ -19,7 +19,7 @@ r#"
 }
 "#,
 r#"
-.servers-scroll { max-width:100%; overflow:auto; min-width:0 }
+.servers-scroll { position:relative; max-width:100%; overflow:auto; min-width:0 }
 .server-files .ui-data-toolbar { min-block-size:0 }
 .server-files .ui-data-toolbar .ui-data-heading:not(:focus) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .server-files .ui-data-scroll .ui-sort { padding-inline:0; justify-content:start }
@@ -97,7 +97,7 @@ r#"
 @media (max-width:50rem) {
   .servers-table,.servers-table tbody { display:block }
   .servers-table thead { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden }
-  .servers-table thead:focus-within { position:static; width:auto; height:auto; clip-path:none; display:block; overflow:auto }
+  .servers-table thead:focus-within { position:relative; width:auto; height:auto; clip-path:none; display:block; overflow:auto }
   .servers-table tbody tr { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:.5rem; padding:1rem 0; border-bottom:1px solid var(--border) }
   .servers-table tbody :is(td,th),.servers-table tbody tr>:last-child { padding:0; border:0; height:auto; width:auto; display:block; text-align:left; min-width:0 }
   .servers-table tbody td:nth-child(2) { grid-column:1 / -1; grid-row:2 }
