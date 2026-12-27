@@ -458,6 +458,8 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
     let changes = &plan["changes"];
     assert_eq!(changes["seed"], 17);
     assert_eq!(changes["map_release"]["time"], 18000);
+    assert_eq!(changes["map_release"]["approve"], true);
+    assert!(changes["map_release"]["reuse"].is_null());
     assert_eq!(changes["destination"], live["group_id"]);
     assert!(
         !f.stored(
@@ -546,6 +548,12 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
         f.call("map.template.get", Mode::default(), &old_pin)
             .await
             .is_err()
+    );
+    let plan = f.call(SCAFFOLD, Mode::DryRun, &input).await.unwrap();
+    assert_eq!(plan["changes"]["map_release"]["approve"], false);
+    assert_eq!(
+        plan["changes"]["map_release"]["reuse"],
+        proposed["map_release"]
     );
     let repeated = f.change(SCAFFOLD, input).await;
     assert_eq!(repeated["map_release"], proposed["map_release"]);

@@ -20,7 +20,7 @@ use atoll_kraken::{
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId};
 use atoll_world::{
-    GameField, MapAction, MapId, MapReleaseId, MapSelector, MapStore, PortableWorld,
+    GameField, MapAction, MapId, MapRelease, MapReleaseId, MapSelector, MapStore, PortableWorld,
     ValidationProfile, manor,
 };
 use schemars::JsonSchema;
@@ -264,6 +264,41 @@ impl Staged {
         }
         Ok(rows)
     }
+
+    fn approved(
+        &self,
+        ctx: &Context,
+        tx: &impl ReadTransaction,
+        maps: &MapStore,
+        settings: &RevisionMetadata,
+    ) -> Result<Option<MapRelease>, ApiError> {
+        let t = &self.target;
+        let Some(source) = lobby_map(tx, t.network, t.template, settings)? else {
+            return Ok(None);
+        };
+        let principal = &ctx.principal;
+        source.authorize(
+            maps,
+            tx,
+            &principal.scope,
+            &principal.id,
+            MapAction::Release,
+        )?;
+        let MapSelector::Release(id) = source.selector else {
+            return Err(conflict("Select an immutable lobby map"));
+        };
+        let approved = maps.map_release(tx, &principal.scope, &principal.id, source.map, id)?;
+        if approved.candidate.revision != self.world.id() || approved.profile.profile != t.profile {
+            return Err(conflict("The approved map does not match this lobby"));
+        }
+        Ok(Some(approved))
+    }
+
+    fn settings<'a>(&self, rows: &'a Rows) -> Result<&'a RevisionMetadata, ApiError> {
+        rows.get(&self.settings)
+            .map(|(row, _)| row)
+            .ok_or_else(|| conflict("Missing lobby settings"))
+    }
 }
 
 struct Scaffold;
@@ -344,15 +379,20 @@ impl Mutation for Scaffold {
         let cms = kraken::service(ctx)?;
         let batch = DraftBatch::load(tx, &cms, None)?;
         let install = staged.install(tx, &batch)?;
-        if install {
+        let reuse = if install {
             ctx.principal.authorize("cms.review", None)?;
             let actor = kraken::actor(ctx)?;
             InstallInteractionSchemas {}.preview(tx, &cms, actor)?;
             InstallPackSchemas {}.preview(tx, &cms, actor)?;
             InstallGameplaySchemas {}.preview(tx, &cms, actor)?;
+            None
         } else {
-            staged.propose(tx, &batch)?;
-        }
+            let rows = staged.propose(tx, &batch)?;
+            let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+            staged
+                .approved(ctx, tx, &maps, staged.settings(&rows)?)?
+                .map(|release| release.id)
+        };
         let mut previous = BTreeMap::new();
         for entry in &staged.entries {
             if let Some(row) = batch.lookup(tx, &entry.key)? {
@@ -373,13 +413,13 @@ impl Mutation for Scaffold {
         }
         Ok(Preview {
             observed: json!({"target":hash(t)?, "world":staged.world.id(), "entries":hash(&staged.entries)?,
-                "previous":hash(&previous)?, "draft":batch.observed()?, "install":install}),
+                "previous":hash(&previous)?, "draft":batch.observed()?, "install":install, "reuse":reuse}),
             impact: Impact {
                 resources: vec![t.lobby.to_string(), t.destination.to_string()],
                 changes: json!({
                     "template":input.template, "key":input.key, "lobby":t.lobby, "destination":t.destination,
                     "game_release":t.release, "previous_revision":t.previous_revision, "seed":t.profile.seed,
-                    "map_release":{"world":staged.world.id(), "approve":true, "time":staged.time,
+                    "map_release":{"world":staged.world.id(), "approve":reuse.is_none(), "reuse":reuse, "time":staged.time,
                         "lighting":"Bake sky and block light once off the servers. The lobby reads the saved light."},
                     "entries":entries, "replace":previous, "install_schemas":install, "environment":"dev"
                 }),
@@ -420,28 +460,9 @@ impl Mutation for Scaffold {
         }
         let batch = DraftBatch::load(tx, &cms, None)?;
         let rows = staged.propose(tx, &batch)?;
-        let (settings, _) = rows
-            .get(&staged.settings)
-            .ok_or_else(|| conflict("Missing lobby settings"))?;
+        let settings = staged.settings(&rows)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
-        let release = if let Some(source) = lobby_map(tx, t.network, t.template, settings)? {
-            let principal = &ctx.principal;
-            source.authorize(
-                &maps,
-                tx,
-                &principal.scope,
-                &principal.id,
-                MapAction::Release,
-            )?;
-            let MapSelector::Release(id) = source.selector else {
-                return Err(conflict("Select an immutable lobby map"));
-            };
-            let approved = maps.map_release(tx, &principal.scope, &principal.id, source.map, id)?;
-            if approved.candidate.revision != staged.world.id()
-                || approved.profile.profile != t.profile
-            {
-                return Err(conflict("The approved map does not match this lobby"));
-            }
+        let release = if let Some(approved) = staged.approved(ctx, tx, &maps, settings)? {
             approved
         } else {
             let world = maps.keep(tx, &staged.world)?;
