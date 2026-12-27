@@ -11,10 +11,7 @@ pub(crate) const SHOTS: [(&str, &str); 3] = [
         "studio-home.webp",
         "Home with players online, three open games and a short list of things to do",
     ),
-    (
-        "studio-new-game.webp",
-        "Choosing a template for a new game",
-    ),
+    ("studio-new-game.webp", "Choosing a template for a new game"),
     ("studio-map.webp", "A map seen from above"),
 ];
 
@@ -112,9 +109,7 @@ fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
         b"VP8 " => {
             let (key, payload) = data.split_at_checked(10)?;
             let tag = u32::from_le_bytes([key[0], key[1], key[2], 0]);
-            if tag & 1 != 0
-                || &key[3..6] != b"\x9d\x01\x2a"
-                || (tag >> 5) as usize >= payload.len()
+            if tag & 1 != 0 || &key[3..6] != b"\x9d\x01\x2a" || (tag >> 5) as usize >= payload.len()
             {
                 return None;
             }

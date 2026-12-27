@@ -470,7 +470,8 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     let mut descriptions = Vec::new();
     for page in [Page::Home, Page::Press, Page::Numbers] {
         let html = read(page.file())?;
-        descriptions.extend(attributes(&html, "name=\"description\" content=\"").map(str::to_owned));
+        descriptions
+            .extend(attributes(&html, "name=\"description\" content=\"").map(str::to_owned));
     }
     descriptions.sort();
     descriptions.dedup();
@@ -480,7 +481,10 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     assert_eq!(error.matches("href=\"/atoll/index.html\"").count(), 2);
     for file in ["press.html", "numbers.html", "privacy.html", "imprint.html"] {
         let html = read(file)?;
-        assert!(html.contains("class=\"brand\" href=\"index.html\""), "{file}");
+        assert!(
+            html.contains("class=\"brand\" href=\"index.html\""),
+            "{file}"
+        );
     }
     assert!(error.contains("href=\"/atoll/site.css\""));
     let privacy = read("privacy.html")?;

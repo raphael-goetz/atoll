@@ -125,8 +125,14 @@ mod tests {
                 .parse()
                 .unwrap()
         };
-        assert_eq!(format!("{:.1}", total("atoll-proxy")), FEWER_ATOLL_MS.to_string());
-        assert_eq!(format!("{:.1}", total("velocity")), FEWER_PAPER_MS.to_string());
+        assert_eq!(
+            format!("{:.1}", total("atoll-proxy")),
+            FEWER_ATOLL_MS.to_string()
+        );
+        assert_eq!(
+            format!("{:.1}", total("velocity")),
+            FEWER_PAPER_MS.to_string()
+        );
         let prose = comparison.split_whitespace().collect::<Vec<_>>().join(" ");
         assert!(prose.contains(&format!(
             "With {FEWER_BOTS} bots Paper's ticks were shorter on every server"
