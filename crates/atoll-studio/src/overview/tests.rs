@@ -72,7 +72,10 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     );
     let html = dioxus::ssr::render_element(rsx! { Needs { items: page.needs } });
     assert!(html.contains("A player is waiting") && html.contains("2 unanswered messages"));
-    assert!(html.contains("/support?network=") && html.contains("/settings?network="));
+    let backups = Route::NetworkSettings {
+        network: Some(network.to_string()),
+    };
+    assert!(html.contains("/support?network=") && html.contains(&backups.to_string()));
     assert!(html.contains(&format!("case={ticket}")));
     assert!(!html.contains("unknown"));
     assert_eq!(html.matches("href=").count(), 4);
@@ -193,9 +196,12 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
     lobby.address = Some("localhost".into());
     lobby.local_only = true;
     let items = steps::checklist(&facts, &page, network).unwrap();
-    let html = dioxus::ssr::render_element(rsx! {
-        steps::FirstSteps { items, on_close: |_| {} }
-    });
+    // Event handlers must be allocated inside the rendering runtime.
+    #[component]
+    fn Setup(items: Vec<steps::Step>) -> Element {
+        rsx! { steps::FirstSteps { items, on_close: |_| {} } }
+    }
+    let html = dioxus::ssr::render_element(rsx! { Setup { items } });
     assert!(html.contains("Copy address") && html.contains("Only from this computer"));
     facts.games = Some(parse(
         json!([{"key":"race","name":"Race","published":true}]),
@@ -490,23 +496,26 @@ fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_li
     let network = NetworkId::generate();
     let mut facts = network_with_lobby(GroupId::generate());
     facts.activity = Some(quiet_activity("2026-03-01T05:59:59Z"));
-    facts.activity.as_mut().unwrap().players[1].peak = 2;
+    facts.activity.as_mut().unwrap().players[3].peak = 2;
     let readings = |facts: &Facts| {
         dioxus::ssr::render_element(figures(facts, &home(facts, network), Some(network)))
     };
-    let young = readings(&facts);
+    let young = readings(&facts).replace("&#38;", "&").replace("&amp;", "&");
     for route in [
         Route::players(Some(network)),
         Route::games(Some(network), None),
         Route::insights(Some(network)),
     ] {
-        assert!(young.contains(&format!("href=\"{route}\"")));
+        assert!(
+            young.contains(&format!("href=\"{route}\"")),
+            "missing {route} in {young}"
+        );
     }
     assert!(!young.contains("last 24 hours") && !young.contains("Trend, oldest first"));
     facts.activity = Some(quiet_activity("2026-03-01T06:00:00Z"));
     let flat = readings(&facts);
     assert!(!flat.contains("last 24 hours") && !flat.contains("Trend, oldest first"));
-    facts.activity.as_mut().unwrap().players[1].peak = 2;
+    facts.activity.as_mut().unwrap().players[3].peak = 2;
     let mature = readings(&facts);
     let (others, today) = mature.split_once("players today").unwrap();
     assert!(!others.contains("Trend, oldest first"));

@@ -52,7 +52,7 @@ pub(super) struct Facts {
 }
 
 impl Facts {
-    pub fn stale_since(&self) -> Option<Timestamp> {
+    pub(super) fn stale_since(&self) -> Option<Timestamp> {
         self.failures
             .iter()
             .filter_map(|label| self.updated.get(label))
