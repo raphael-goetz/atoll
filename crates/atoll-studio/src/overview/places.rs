@@ -37,47 +37,20 @@ pub(super) fn OpenPlaces(items: Vec<Place>) -> Element {
     }
 }
 
-async fn copy(_address: &str) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(window) = web_sys::window().filter(|w| w.is_secure_context()) {
-        let clipboard = window.navigator().clipboard();
-        if !web_sys::wasm_bindgen::JsValue::from(clipboard.clone()).is_undefined() {
-            return wasm_bindgen_futures::JsFuture::from(clipboard.write_text(_address))
-                .await
-                .is_ok();
-        }
-    }
-    false
-}
-
 #[component]
 pub(super) fn CopyAddress(address: String) -> Element {
-    let mut feedback = use_signal(|| None);
-    let mut pending = use_signal(|| false);
-    let value = address.clone();
+    let (copy, feedback) = atoll_ui::use_copy(address.clone());
     rsx! {
         span { role: "status", class: "home-copy",
-            if feedback() == Some(false) {
-                "Select to copy " code { "{address}" }
+            if feedback() == "Copied" {
+                span { class: "ui-sr-only", "Address copied" }
+            } else if !feedback().is_empty() {
+                "{feedback()} " code { "{address}" }
             }
         }
         Button {
-            label: if feedback() == Some(true) { "Copied" } else { "Copy address" },
-            variant: ButtonVariant::Quiet, disabled: pending(),
-            on_press: move |_| {
-                if pending() { return; }
-                let address = value.clone();
-                pending.set(true);
-                spawn(async move {
-                    let copied = copy(&address).await;
-                    feedback.set(Some(copied));
-                    pending.set(false);
-                    if copied {
-                        crate::live::wait(2_000).await;
-                        feedback.set(None);
-                    }
-                });
-            },
+            label: if feedback() == "Copied" { "Copied" } else { "Copy address" },
+            variant: ButtonVariant::Quiet, on_press: copy,
         }
     }
 }
