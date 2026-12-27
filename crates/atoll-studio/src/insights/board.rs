@@ -172,7 +172,7 @@ pub(super) fn bar(label: &str, value: u64, longest: u64, reading: String) -> Ele
     rsx! {
         div { class: "trends-bar",
             span { "{label}" }
-            svg { class: "trends-track", aria_hidden: "true", view_box: "0 0 100 1",
+            svg { class: "trends-track", "aria-hidden": "true", view_box: "0 0 100 1",
                 preserve_aspect_ratio: "none",
                 rect { width: "{width}", height: "1" }
             }
