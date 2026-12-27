@@ -265,13 +265,19 @@ pub(crate) mod fixture {
     }
 
     fn write_snapshot(root: &Path, chunk: &ChunkData) -> Result<(), Box<dyn std::error::Error>> {
+        write_row(root, &[chunk])
+    }
+
+    fn write_row(root: &Path, chunks: &[&ChunkData]) -> Result<(), Box<dyn std::error::Error>> {
         world::prepare(root, &Default::default(), WorldKind::Void)?;
         let regions = root.join("dimensions/minecraft/overworld/region");
         fs::create_dir_all(&regions)?;
         let pos = ChunkPos::new(0, 0);
         let mut file = PumpFile::open(&regions.join(PumpFile::file_name(pos)), pos)?;
-        let payload = chunk.internal_to_pump_bytes()?;
-        file.stage_chunk(0, PumpFile::encode_chunk(payload, &())?);
+        for (index, chunk) in chunks.iter().enumerate() {
+            let payload = chunk.internal_to_pump_bytes()?;
+            file.stage_chunk(index, PumpFile::encode_chunk(payload, &())?);
+        }
         file.flush(true)?;
         Ok(())
     }
@@ -290,8 +296,9 @@ pub(crate) mod fixture {
         for (case, expected) in [
             ("complete", 0),
             ("block-only", 1),
-            ("missing-block", 2),
-            ("gaps", 3),
+            ("missing-block", 1),
+            ("block-gap", 1),
+            ("sky-gap", 1),
         ] {
             let source = directory.path().join(case);
             let mut chunk = terrain();
@@ -310,12 +317,9 @@ pub(crate) mod fixture {
                     // An import retained the completion flag but lost the emitter's layer.
                     light.block_light.fill(LightContainer::Empty(0));
                 }
-                "gaps" => {
-                    // Both layers survived around the emitter, but the section
-                    // below it was dropped during export.
-                    light.block_light[8] = LightContainer::Empty(0);
-                    light.sky_light[8] = LightContainer::Empty(0);
-                }
+                // Drop just one layer below the emitter, keeping the other intact.
+                "block-gap" => light.block_light[8] = LightContainer::Empty(0),
+                "sky-gap" => light.sky_light[8] = LightContainer::Empty(0),
                 _ => {}
             }
             write_snapshot(&source, &chunk)?;
@@ -335,7 +339,80 @@ pub(crate) mod fixture {
             let below = pumpkin_util::math::position::BlockPos::new(9, 79, 8);
             assert_eq!(world.get_block_light_level(&below), Some(13), "{case}");
             assert_eq!(world.get_sky_light_level(&below), 15, "{case}");
+            // A missing chunk is initialized air, but the glowstone reaches it.
+            let east = pumpkin_util::math::position::BlockPos::new(16, 80, 8);
+            assert_eq!(world.get_block_light_level(&east), Some(7), "{case}");
             assert_eq!(server.subsystem_work().stored_relights, expected, "{case}");
+            server.close_match(id).await?;
+        }
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_marked_layer_can_be_lit_only_from_the_side()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+
+        let directory = tempfile::tempdir()?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        for case in ["side-block", "side-sky"] {
+            let source = directory.path().join(case);
+            let mut chunk = ChunkData::empty(0, 0);
+            chunk.light_populated.store(true, Ordering::Relaxed);
+            let light = chunk
+                .light_engine
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
+            light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
+            let (block, sky) = if case == "side-block" {
+                // Nothing above or below the gap carries block light. Even
+                // the source chunk lacks a bake, so only its blocks can help.
+                let east = ChunkData::empty(1, 0);
+                east.set_block_absolute_y(7, 72, 8, Block::GLOWSTONE.default_state.id);
+                write_row(&source, &[&chunk, &east])?;
+                (7, 15)
+            } else {
+                // Opaque planes seal the top and bottom of the missing sky
+                // layer. Open air in the next chunk supplies level 14.
+                light.sky_light[8] = LightContainer::Empty(0);
+                for x in 0_usize..16 {
+                    for z in 0_usize..16 {
+                        let distance = x.min(15 - x).min(z).min(15 - z);
+                        for y in 0..127 {
+                            light.sky_light[y / 16].set(x, y % 16, z, 14 - distance as u8);
+                        }
+                        light.sky_light[7].set(x, 15, z, 0);
+                        light.sky_light[9].set(x, 0, z, 0);
+                    }
+                }
+                chunk.set_blocks_batch([63, 80].into_iter().flat_map(|y| {
+                    (0..256).map(move |i| (i % 16, y, i / 16, Block::STONE.default_state.id))
+                }));
+                write_snapshot(&source, &chunk)?;
+                (0, 14)
+            };
+            let id = server
+                .create_match(crate::MatchTemplate {
+                    map: case.into(),
+                    map_id: None,
+                    revision: 1,
+                    snapshot: Some(source),
+                })
+                .await?
+                .id;
+            let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+            let edge = BlockPos::new(15, 72, 8);
+            assert_eq!(world.get_block_light_level(&edge), Some(block), "{case}");
+            assert_eq!(world.get_sky_light_level(&edge), sky, "{case}");
+            server.close_match(id).await?;
         }
         server.shutdown().await?;
         Ok(())
