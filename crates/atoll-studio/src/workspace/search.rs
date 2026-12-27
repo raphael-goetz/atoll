@@ -172,12 +172,13 @@ impl Index {
         pages: Vec<Command>,
     ) -> Vec<Command> {
         for item in &mut commands {
-            if matches!(
-                item.label.as_str(),
-                "Show technical details" | "Hide technical details"
-            ) {
-                item.group = "Account".into();
-            }
+            let id = match item.label.as_str() {
+                "Show technical details" | "Hide technical details" => "technical-details",
+                "Recent changes" => "recent-changes",
+                _ => continue,
+            };
+            item.id = id.into();
+            item.group = "Account".into();
         }
         if session.network.is_some()
             && allowed(session, "sanction.issue")

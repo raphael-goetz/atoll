@@ -19,7 +19,7 @@ fn with_recent(mut commands: Vec<Command>, recent: &[CommandIntent]) -> Vec<Comm
         }) {
             let mut item = item.clone();
             item.id = format!("recent-{}", item.id);
-            if item.group == "Do" {
+            if matches!(item.group.as_str(), "Do" | "Account") {
                 item.context.clear();
             }
             item.group = "You did this lately".into();
@@ -200,10 +200,6 @@ pub(crate) const CSS: &str = r#"
   min-block-size:var(--ui-target); inline-size:var(--ui-target); padding:0; justify-content:center }
 .ui-studio-tools #studio-account-panel { gap:var(--space-4) }
 .ui-studio-tools #studio-account-panel .ui-theme-picker { margin-inline-start:0 }
-.ui-studio-tools .ui-notification-center .ui-popover-root > button .ui-btn-text { display:none }
-.ui-studio-tools .ui-notification-center:has(> span:not(:empty)) .ui-popover-root > button:not([aria-label^="0 "])::after {
-  content:""; position:absolute; inline-size:.5rem; block-size:.5rem; inset-inline-end:3px; inset-block-start:5px;
-  background:var(--tag-yellow); color:var(--on-tag-yellow) }
 .ui-find { width:100%; min-block-size:max(36px,var(--ui-target)); gap:.625rem; padding-inline:.75rem;
   font:inherit; text-transform:none; color:var(--muted); background:var(--canvas-band); border:1px solid var(--border) }
 .ui-find:is(:hover,:focus-visible) { color:var(--text); border-color:var(--edge) }
