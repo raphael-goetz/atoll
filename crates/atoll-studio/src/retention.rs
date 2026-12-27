@@ -15,7 +15,10 @@ use serde_json::{Value, json};
 use crate::{
     Route,
     instances::{failure, read},
-    integrations::settings::change::{Change, Save},
+    integrations::settings::{
+        change::{Change, Save},
+        kept::{RefreshNotice, use_kept},
+    },
 };
 
 const PREVIEW: &str = "privacy.retention.preview";
@@ -83,7 +86,7 @@ struct Hold {
     until: Option<Timestamp>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Report {
     policy: BTreeMap<String, u32>,
     eligible: BTreeMap<String, usize>,
@@ -191,11 +194,11 @@ pub(crate) fn RetentionSettings(network: Option<String>) -> Element {
 
 #[component]
 pub(crate) fn Settings(client: Signal<atoll_client::Client>, can_change: bool) -> Element {
-    let mut data =
-        use_resource(move || async move { read::<Report>(&client(), PREVIEW, &json!({})).await });
+    let (mut data, since) =
+        use_kept(move || async move { read::<Report>(&client(), PREVIEW, &json!({})).await });
     let mut change = use_signal(|| None::<Change>);
     let mut saved = use_signal(|| false);
-    let busy = change.read().is_some() || !can_change;
+    let busy = change.read().is_some() || !can_change || since().is_some();
     let propose = use_callback(
         move |(title, target, input, destructive): (String, String, Value, bool)| {
             saved.set(false);
@@ -211,6 +214,8 @@ pub(crate) fn Settings(client: Signal<atoll_client::Client>, can_change: bool) -
     let view = data.read();
     rsx! {
         div { class: "ui-stack",
+            RefreshNotice { since }
+            if since().is_some() { Button { label:"Try again", on_press:move |_|data.restart() } }
             if saved() {
                 p { role: "status", "Retention settings saved." }
             }
@@ -262,6 +267,17 @@ pub(crate) fn Settings(client: Signal<atoll_client::Client>, can_change: bool) -
     }
 }
 
+fn keep_edits(draft: &mut Draft, previous: &Draft, mut saved: Draft) {
+    for (key, value) in &mut saved {
+        if let Some(edit) = draft.get(key)
+            && Some(edit) != previous.get(key)
+        {
+            value.clone_from(edit);
+        }
+    }
+    *draft = saved;
+}
+
 #[component]
 fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Value>) -> Element {
     let initial: Draft = policy
@@ -269,8 +285,10 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
         .map(|(k, n)| (k.clone(), n.to_string()))
         .collect();
     let mut draft = use_signal(|| initial.clone());
+    let mut previous = use_signal(|| initial.clone());
     use_effect(use_reactive((&initial,), move |(values,)| {
-        draft.set(values)
+        keep_edits(&mut draft.write(), &previous.peek(), values.clone());
+        previous.set(values);
     }));
     if policy.len() != PERIODS.len() || PERIODS.iter().any(|(key, _)| !policy.contains_key(*key)) {
         return rsx! { Alert { title: "Policy format changed", tone: AlertTone::Warning,
@@ -281,11 +299,7 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
     rsx! {
         section { aria_label: "Retention periods",
             div { class: "ui-stack",
-                p { "These limits apply to all networks." }
-                Details { label:"Limits and private messages",
-                    p { "Enter 1 to 3,650 days or 1 to 168 hours for exports. Live chat buffers keep at most 24 hours." }
-                    p { "Set private messages to 0 to turn off capture on every network. Raising the limit leaves capture off until staff enable it for a channel." }
-                }
+                p { "These limits apply to all networks, with 1 to 3,650 days for records, 1 to 168 hours for exports and at most 24 hours for live chat." }
                 table { class:"retention-table",
                     thead { tr { th { scope:"col", "Records" } th { scope:"col", "Keep for" } } }
                     tbody {
@@ -298,7 +312,11 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
                                 .then(|| format!("Enter a whole number from {min} to {max}."));
                             rsx! {
                                 tr { key: "{key}",
-                                    th {scope:"row", "{label}"}
+                                    th {scope:"row", "{label}"
+                                        if key=="private_messages" {
+                                            span {class:"ui-caption retention-help", "Set 0 to stop capture. Raising the limit leaves it off until staff enable it for a channel." }
+                                        }
+                                    }
                                     td { NumberField { id: "retention-{key}", label: label.to_owned(),
                                 value, min, max, required: true, disabled: busy, error,
                                 unit: unit(key).to_string(),
@@ -313,8 +331,10 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
                 div { class: "ui-row",
                     Button { id: "retention-review", label: "Save periods", variant:if unchanged {ButtonVariant::Secondary} else {ButtonVariant::Game}, disabled: busy || unchanged || input.is_none(),
                         on_press: move |_| if let Some(value) = input.clone() { on_review.call(value) } }
-                    Button { label: "Reset", variant: ButtonVariant::Secondary, disabled: busy || unchanged,
-                        on_press: move |_| draft.set(initial.clone()) }
+                    if !unchanged {
+                        Button { label: "Reset", variant: ButtonVariant::Secondary, disabled: busy,
+                            on_press: move |_| draft.set(initial.clone()) }
+                    }
                 }
             }
         }
@@ -343,7 +363,7 @@ fn HoldReview(
         section { class: "ui-stack settings-person",
             h4 { "{target}" }
             p {
-                if hold.review_at <= now { "Review overdue · " } else { "Review due " }
+                if hold.review_at <= now { "Review overdue since " } else { "Review due " }
                 Ago { at:hold.review_at.to_string() }
                 if let Some(at)=hold.until { " · Expires " Ago { at:at.to_string() } }
                 else { " · Protected until released" }
@@ -381,6 +401,21 @@ fn HoldReview(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn refreshing_counts_preserves_edits_and_follows_unchanged_periods() {
+        let previous = Draft::from([
+            ("messages".into(), "30".into()),
+            ("export_hours".into(), "12".into()),
+        ]);
+        let mut draft = previous.clone();
+        draft.insert("messages".into(), String::new());
+        let mut newer = previous.clone();
+        newer.insert("export_hours".into(), "24".into());
+        keep_edits(&mut draft, &previous, newer);
+        assert_eq!(draft["messages"], "");
+        assert_eq!(draft["export_hours"], "24");
+    }
 
     #[test]
     fn only_private_capture_accepts_zero() {

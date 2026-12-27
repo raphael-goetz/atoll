@@ -71,6 +71,7 @@ impl Follow {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Position {
     pub cursor: Option<LogCursor>,
+    pub last_success: Option<Timestamp>,
     pub received: u64,
     pub gap: bool,
     pub redacted: bool,
@@ -255,6 +256,7 @@ pub(super) fn absorb(position: &mut Position, window: &mut Lines, page: &LogPage
         );
     }
     position.cursor = Some(page.next);
+    position.last_success = Some(Timestamp::now());
 }
 
 /// Percent-encode text for a `data:` download link.
@@ -458,7 +460,11 @@ fn LogStream(
                 } }
         }
         if let Follow::Reconnecting(message) = &position.read().follow {
-            Trouble { title: "Can’t load the log", body: message.clone(), on_retry: move |_| retry += 1 }
+            if let Some(at)=position.read().last_success {
+                live::RefreshNotice {last_success:at,on_retry:move |_|retry+=1}
+            } else {
+                Trouble { title: "Can’t load the log", body: message.clone(), on_retry: move |_| retry += 1 }
+            }
         }
         if position.read().gap {
             p { role: "status", "Some earlier lines are no longer available." }

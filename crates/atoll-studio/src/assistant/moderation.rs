@@ -16,7 +16,7 @@ use serde_json::json;
 const STATUS: &str = "moderation.assist.status";
 const CHANGE: &str = "moderation.assist.configure";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Status {
     enabled: bool,
     active: bool,
@@ -27,12 +27,12 @@ struct Status {
     decisions: Decisions,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Provider {
     kind: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Decisions {
     days: u32,
     accepted: usize,
@@ -56,27 +56,30 @@ fn reason(code: Option<&str>) -> &'static str {
 #[component]
 pub(super) fn Helper(provider: Option<String>) -> Element {
     let session = use_context::<Session>();
-    let allowed = |name| session.catalog.read().iter().any(|op| op.name == name);
-    let can_read = allowed(STATUS);
-    let can_write = allowed(CHANGE);
+    let can_read = use_memo(move || session.catalog.read().iter().any(|op| op.name == STATUS));
+    let can_write = session.catalog.read().iter().any(|op| op.name == CHANGE);
     let mut consent = use_signal(|| false);
     let mut message = use_signal(String::new);
     let mut proposal = use_signal(|| None::<Change>);
-    let mut status = use_resource(move || async move {
-        if can_read {
-            Some(read::<Status>(&(session.client)(), STATUS, &json!({})).await)
+    let (mut status, since) = crate::integrations::settings::kept::use_kept(move || async move {
+        if can_read() {
+            read::<Status>(&(session.client)(), STATUS, &json!({}))
+                .await
+                .map(Some)
         } else {
-            None
+            Ok(None)
         }
     });
+    let can_read = can_read();
     if !can_write && !can_read {
         return rsx! {};
     }
     let current = status.read();
     let saved = current
         .as_ref()
+        .and_then(|r| r.as_ref().ok())
         .and_then(Option::as_ref)
-        .and_then(|r| r.as_ref().ok());
+        .filter(|_| can_read);
     // A moderation manager may see the shared provider through the
     // moderation status without permission to change Tern's provider.
     let kind = saved.map_or(provider.as_deref(), |state| {
@@ -109,6 +112,8 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
     rsx! {
         Details { label:"Moderation helper",
           section { class: "ui-stack",
+            crate::integrations::settings::kept::RefreshNotice { since }
+            if since().is_some() { Button {label:"Try again",on_press:move |_|status.restart()} }
             p { "Tern uses the same provider and budget to suggest responses to reports. Staff decide what to do." }
             if let Some(state) = saved {
                 if state.active { p { "The helper is on." } } else { p { {reason(state.off_reason.as_deref())} } }
@@ -117,7 +122,7 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
                     p { "In the last {state.decisions.days} days, staff accepted {state.decisions.accepted} and overrode {state.decisions.overridden}." }
                     p { "{state.remaining_tokens} tokens left." }
                 }
-            } else if let Some(Some(Err(error))) = current.as_ref() {
+            } else if let Some(Err(error)) = current.as_ref() {
                 p { role: "alert", {failure(error)} }
                 Button { label: "Try again", on_press: move |_| status.restart() }
             } else if can_read { Waiting { what: "Moderation helper" } }

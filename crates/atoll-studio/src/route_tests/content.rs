@@ -410,3 +410,162 @@ async fn copy_and_publish(environment: &str, destination: &str) {
     assert!(!live.contains("Publish 1 change") && !live.contains("Changed, not published"));
     server.abort();
 }
+
+#[tokio::test]
+async fn searching_for_a_generated_stack_opens_the_kit_and_its_item_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    change(&staff, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Equipment"}),
+    )
+    .await;
+    let item = change(&staff,"kraken.draft.add",json!({"draft_id":draft["draft_id"],"expected":0,
+        "key":"games:manor/item/amethyst_shard","schema":"atoll.item","version":1,
+        "payload":{"display_name":[{"text":"Amethyst shard"}],"material":"minecraft:amethyst_shard"}
+    })).await;
+    let kit = change(
+        &staff,
+        "kraken.draft.add",
+        json!({"draft_id":draft["draft_id"],"expected":1,
+            "key":"games:manor/kit/ghost","schema":"atoll.kit","version":1,
+            "payload":{"inventory_slots":9,"entries":[{"id":"kitentry_01J00000000000000000000001",
+                "item":item["entry_id"],"slot":0,"quantity":3}]}
+        }),
+    )
+    .await;
+    let path = Route::kraken(Some(network)).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the kit instead of an item card", |html| {
+        html.contains("Ghost kit") && html.contains("1 thing")
+    })
+    .await;
+    assert!(!html.contains("k-initial"));
+    interact(&mut dom, "kr-find", Some("amethyst shard"));
+    let html = settle(&mut dom, "the kit as a search result", |html| {
+        html.contains("Ghost kit") && html.contains("amethyst shard")
+    })
+    .await;
+    let kit_id = kit["entry_id"].as_str().unwrap();
+    let item_id = item["entry_id"].as_str().unwrap();
+    assert!(html.contains(&format!("entry={kit_id}")));
+    let draft = draft["draft_id"].as_str().unwrap();
+    let path =
+        format!("/operations/kraken?network={network}&screen=entry&entry={kit_id}&draft={draft}");
+    open(
+        &client,
+        &path,
+        &[
+            "Items in this kit",
+            "Amethyst shard",
+            "× 3",
+            "Slot 1",
+            &format!("entry={item_id}"),
+        ],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_sound_links_to_its_unpublished_placement_in_the_same_environment() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    change(&staff, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Pier"}),
+    )
+    .await;
+    let sound = change(&staff,"kraken.draft.add",json!({"draft_id":draft["draft_id"],"expected":0,
+        "key":"harbor:sound/waves","schema":"atoll.sound","version":1,
+        "payload":{"subtitle":"Waves","variants":[{"volume":0.5,"source":{"kind":"file",
+            "stream":true,"attenuation_distance":32,"asset":{"path":"harbor:sounds/waves.ogg","hash":"a".repeat(64)}}}]}
+    })).await;
+    let placed = change(&staff,"kraken.draft.add",json!({"draft_id":draft["draft_id"],"expected":1,
+        "key":"harbor:old_pier","schema":"atoll.sound_emitter","version":2,
+        "payload":{"sound":sound["entry_id"],"place":{"kind":"map","map":"harbor"},"channel":"ambient","chance":0.5,
+            "area":{"kind":"point","position":[8.5,64,8.5],"radius":24}}
+    })).await;
+    let sound = sound["entry_id"].as_str().unwrap();
+    let placed = placed["entry_id"].as_str().unwrap();
+    let draft = draft["draft_id"].as_str().unwrap();
+    let path =
+        format!("/operations/kraken?network={network}&screen=entry&entry={sound}&draft={draft}");
+    open(
+        &client,
+        &path,
+        &[
+            "Where it plays",
+            "Old pier",
+            &format!("entry={placed}"),
+            &format!("draft={draft}"),
+        ],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn choosing_a_game_next_to_search_hides_other_items_and_repeated_place_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    change(&staff, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Tools"}),
+    )
+    .await;
+    for (expected, game, name) in [(0, "harbor", "Brass compass"), (1, "manor", "Silver key")] {
+        change(
+            &staff,
+            "kraken.draft.add",
+            json!({"draft_id":draft["draft_id"],"expected":expected,
+                "key":format!("games:{game}/tool"),"schema":"atoll.item","version":1,
+                "payload":{"display_name":[{"text":name}],"material":"minecraft:paper"}
+            }),
+        )
+        .await;
+    }
+    let route = Route::kraken(Some(network)).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&route));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let all = settle(&mut dom, "the game choice beside both items", |html| {
+        html.contains("All games") && html.contains("Brass compass") && html.contains("Silver key")
+    })
+    .await;
+    assert!(!all.contains("Sorted by name"));
+    select(&mut dom, "kr-game", "harbor");
+    let one = settle(&mut dom, "the chosen game only", |html| {
+        html.contains("Brass compass") && !html.contains("Silver key")
+    })
+    .await;
+    assert!(one.contains("Changed, not published"));
+    assert!(!one.contains("Harbor · Changed"));
+    select(&mut dom, "kr-game", "");
+    settle(&mut dom, "both games again", |html| {
+        html.contains("Silver key") && html.contains("Brass compass")
+    })
+    .await;
+    server.abort();
+}

@@ -4,7 +4,7 @@ r#"
 .map-filters > .ui-field { flex:1 1 16rem; max-inline-size:32rem }
 .map-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr)); gap:var(--space-5) }
 .map-thumb { display:grid; place-items:center; inline-size:100%; block-size:100%; overflow:hidden; background:var(--canvas-band) }
-.map-picture { inline-size:100%; block-size:100%; min-block-size:0; image-rendering:pixelated }
+.map-picture { inline-size:100%; block-size:100%; min-block-size:0; object-fit:contain; image-rendering:pixelated; background:var(--art-basalt) }
 .map-thumb .ui-caption { padding:var(--space-3) }
 .map-facts { display:grid; gap:var(--space-1); min-inline-size:0 }
 .map-facts > button,.map-library > button { justify-self:start; align-self:start }

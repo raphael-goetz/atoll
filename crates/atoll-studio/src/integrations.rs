@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use settings::{
     Layout, Section,
     change::{Change, Save},
+    kept::{RefreshNotice, use_kept},
 };
 
 use crate::{
@@ -194,7 +195,7 @@ fn IntegrationContent() -> Element {
     }
     rsx! {
         div { class: "ui-stack studio-integrations",
-            if discord { Details { label:"Discord account linking", Discord {} } }
+            if discord { Discord {} }
             if webhooks { Notifications {} }
         }
     }
@@ -356,7 +357,7 @@ fn network_scope(session: Session, target: &str) -> atoll_ui::Scope {
 fn Notifications() -> Element {
     let session = use_context::<Session>();
     let client = session.client;
-    let mut data = use_resource(move || async move { load(&client()).await });
+    let (mut data, since) = use_kept(move || async move { load(&client()).await });
     let mut adding = use_signal(|| false);
     let mut editing = use_signal(|| None::<Webhook>);
     let mut request = use_signal(|| None::<Change>);
@@ -388,6 +389,8 @@ fn Notifications() -> Element {
     let available = !adding() && editing.read().is_none();
     rsx! {
         section {class:"ui-stack",h3 {"Notification destinations"}
+            RefreshNotice { since }
+            if since().is_some() { Button {label:"Try again",on_press:move |_|data.restart()} }
             if !message.read().is_empty(){p {role:"status","{message}"}}
             if adding() || editing.read().is_some() {
                 DestinationForm {current:editing(),request,on_close:move |_|{adding.set(false);editing.set(None);}}
@@ -528,8 +531,8 @@ pub(crate) fn key_input(typed: &str) -> Result<Value, &'static str> {
 fn Discord() -> Element {
     let session = use_context::<Session>();
     let client = session.client;
-    let mut data =
-        use_resource(move || async move { read::<Application>(&client(), GET, &json!({})).await });
+    let (mut data, since) =
+        use_kept(move || async move { read::<Application>(&client(), GET, &json!({})).await });
     let mut change = use_signal(|| None::<Change>);
     let connected = session.connected();
     let mut propose = move |title: &str, input: Value, destructive: bool| {
@@ -548,6 +551,8 @@ fn Discord() -> Element {
     };
     let view = data.read();
     rsx! {
+        RefreshNotice { since }
+        if since().is_some() { Button {label:"Try again",on_press:move |_|data.restart()} }
         match &*view {
             None => rsx! { Spinner { label: "Loading Discord settings" } },
             Some(Err(error)) => rsx! {
@@ -555,7 +560,7 @@ fn Discord() -> Element {
                 Button { label:"Try again", on_press:move |_|data.restart() }
             },
             Some(Ok(application)) => rsx! {
-                DiscordForm { application: application.clone(), busy: change.read().is_some() || !connected,
+                DiscordForm { application: application.clone(), busy: change.read().is_some() || !connected || since().is_some(),
                     on_save: move |input| propose("Save Discord application", input, false),
                     on_remove: move |_| propose("Turn Discord linking off", json!({"public_key": null}), true) }
             },
@@ -581,22 +586,32 @@ pub(crate) fn DiscordForm(
         move || saved.unwrap_or_default()
     });
     let mut invalid = use_signal(|| None::<&'static str>);
+    let mut editing = use_signal(|| false);
     let configured = saved.is_some();
     // The field follows the saved key, also when linking is turned off.
     use_effect(use_reactive((&saved,), move |(saved,)| {
         typed.set(saved.unwrap_or_default());
         invalid.set(None);
     }));
+    if !configured && !editing() {
+        return rsx! {
+            div {class:"ui-row settings-heading",
+                p { "Discord account linking · Off" }
+                Button { id:"integrations-discord-setup",label:"Set up",on_press:move |_|editing.set(true) }
+            }
+        };
+    }
     let address = endpoint(&application.interactions_path);
     let reachable = address.starts_with("https://");
     rsx! {
         section { class:"settings-block ui-stack",
+            h3 { "Discord account linking" }
             div { class: "ui-stack",
                 p { class: "ui-caption",
                     if configured {
                         "The key is saved. Players can link once Discord has the address below and your application has the command /link. The Discord page of the guide has both steps."
                     } else {
-                        "Linking is off. Save the public key of the network's own Discord application to turn it on."
+                        "Players can link their accounts with the /link command in Discord."
                     }
                 }
                 TextField { id: "integrations-discord-key", label: "Application public key", value: typed(),
@@ -615,7 +630,13 @@ pub(crate) fn DiscordForm(
                         } }
                     if configured {
                         Button { id: "integrations-discord-off", label: "Turn off", disabled: busy,
-                            variant: ButtonVariant::Secondary, on_press: move |_| on_remove.call(()) }
+                            variant: ButtonVariant::Secondary, on_press: move |_| {editing.set(false);on_remove.call(());} }
+                    } else {
+                        Button {label:"Cancel",variant:ButtonVariant::Quiet,on_press:move |_|{
+                            typed.set(String::new());
+                            invalid.set(None);
+                            editing.set(false);
+                        }}
                     }
                 }
                 CopyField { label:"Interactions Endpoint URL",value:address, compact:false }
@@ -732,10 +753,15 @@ mod tests {
         let html = settle(&mut dom, "the saved key", |html| html.contains(&key)).await;
         assert!(html.contains("The key is saved"));
         interact(&mut dom, "integrations-discord-off", None);
-        settle(&mut dom, "an empty field", |html| {
-            html.contains("Linking is off") && !html.contains(&key)
+        settle(&mut dom, "the linking summary", |html| {
+            html.contains("Discord account linking · Off")
+                && !html.contains(&key)
+                && !html.contains("integrations-discord-key")
         })
         .await;
+        interact(&mut dom, "integrations-discord-setup", None);
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("integrations-discord-key") && !html.contains(&key));
     }
 
     #[test]

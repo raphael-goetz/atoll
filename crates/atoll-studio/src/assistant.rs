@@ -354,18 +354,20 @@ fn VerifyChoices(
     /// Called with the ID and the name of the draft.
     on_check: EventHandler<(String, String)>,
 ) -> Element {
-    let mut drafts = use_resource(move || async move {
-        let input = json!({"environment": environment()});
+    let (mut drafts, since) = crate::integrations::settings::kept::use_kept(move || async move {
+        let requested = environment();
+        let input = json!({"environment": requested});
         let client = client();
         let rows = crate::kraken::collect(&client, "kraken.draft.list", input).await?;
         let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
-        Ok::<_, atoll_types::ApiError>(
+        Ok::<_, atoll_types::ApiError>((
+            requested,
             rows.iter()
                 // A closed draft is "discarded" or {"published": …}.
                 .filter(|row| row["status"].as_str().is_some_and(|s| s != "discarded"))
                 .map(|row| Choice::new(text(&row["draft_id"]), text(&row["name"])))
                 .collect::<Vec<_>>(),
-        )
+        ))
     });
     let found = drafts.read();
     let mut options = match &*found {
@@ -374,14 +376,17 @@ fn VerifyChoices(
             return rsx! {
                 VerifyEnvironment { environment, draft }
                 p { class: "ui-field-error", role: "alert", "{error.message}" }
+                Button { label:"Try again", on_press:move |_| drafts.restart() }
             };
         }
-        Some(Ok(options)) => options.clone(),
+        Some(Ok((target, options))) if *target == environment() => options.clone(),
+        Some(Ok(_)) => Vec::new(),
     };
     let name = options.iter().find(|choice| choice.id == draft());
     let name = name.map(|choice| choice.label.clone());
     options.insert(0, Choice::new("", "Choose a draft"));
     rsx! {
+        crate::integrations::settings::kept::RefreshNotice { since }
         VerifyEnvironment { environment, draft }
         Select { id: "tern-draft", label: "Draft", value: draft(), options,
             on_select: move |id| draft.set(id) }
@@ -619,7 +624,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         mode if mode == "verify" && !checks => "ask".to_owned(),
         mode => mode,
     };
-    let mut status = use_resource(move || async move {
+    let (mut status, since) = crate::integrations::settings::kept::use_kept(move || async move {
         client()
             .read::<Value>("assistant.status", &json!({}))
             .await
@@ -889,6 +894,8 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     rsx! {
         div { id: "studio-assistant", class: "tern-dock",
         SidePanel { title: ASSISTANT_NAME, on_close: on_dismiss,
+            crate::integrations::settings::kept::RefreshNotice { since }
+            if since().is_some() {Button {label:"Try again",on_press:move |_|status.restart()}}
             if status.read().is_none() {
                 atoll_ui::page::Waiting { what: "Tern" }
             } else if status_error {

@@ -6,14 +6,14 @@ use atoll_ui::{
     page::{Ago, CopyField, Details},
 };
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Note {
     author: String,
     at: Timestamp,
     text: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Thread {
     id: u32,
     dimension: String,
@@ -37,13 +37,9 @@ pub(super) fn Threads(
     let feedback = try_consume_context::<crate::actions::Feedback>();
     let destination = selection.route(session.network, None);
     let target = selection.input();
-    let mut threads = use_resource(move || {
+    let (mut threads, since) = use_kept(move || {
         let target = target.clone();
-        async move {
-            control::list::<Thread>(&(session.client)(), "map.comments", target)
-                .await
-                .map_err(|error| failure(session, error))
-        }
+        async move { control::list::<Thread>(&(session.client)(), "map.comments", target).await }
     });
     let mut reply = use_signal(|| None::<u32>);
     let mut text = use_signal(String::new);
@@ -108,10 +104,11 @@ pub(super) fn Threads(
     let items = threads.read();
     rsx! {
         section {class:"ui-stack",aria_label:"Review threads",
+            RefreshNotice { since }
             Button {label:"Refresh comments",size:ControlSize::Small,disabled:busy,on_press:move |_|threads.restart()}
             match items.as_ref() {
                 None=>rsx! {Spinner {label:"Reading comments…"}},
-                Some(Err(message))=>rsx!{ p {role:"alert","{message}"} },
+                Some(Err(error))=>rsx!{ p {role:"alert","{error.message}"} },
                 Some(Ok(list))=>rsx!{
                     if list.is_empty() {p {class:"ui-pane-meta","No comments on this revision."}}
                     for item in list {

@@ -7,6 +7,7 @@ mod model;
 mod new;
 mod picture;
 mod population;
+mod refresh;
 mod rounds;
 mod rules;
 mod story;
@@ -15,7 +16,7 @@ mod versions;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor};
 use atoll_ui::{
     Button, ButtonVariant, EmptyKind, EmptyState, Glyph,
     page::{Mood, PageHead, StateText, ThingCard, Trouble, Waiting},
@@ -38,6 +39,52 @@ pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
 
 fn allowed(session: Session, name: &str) -> bool {
     session.catalog.read().iter().any(|op| op.name == name)
+}
+
+// A waiting room's configured hostname identifies the policy entry. Only the
+// proxy knows which address, including a non-default port, players can use.
+#[component]
+fn GameAddress(group: GroupId, private: bool) -> Element {
+    let session = use_context::<Session>();
+    let current = session.live.read();
+    join_field(current.join.as_ref(), group, private)
+}
+
+fn join_field(join: Option<&live::JoinAddress>, group: GroupId, private: bool) -> Element {
+    let Some(join) = join else {
+        return rsx! {};
+    };
+    let Some(host) = join.for_group(group) else {
+        return rsx! {};
+    };
+    let Some(address) = host.address.as_deref().filter(|a| !a.is_empty()) else {
+        return rsx! {};
+    };
+    // A listener can itself be local, and a private copy cannot accept lobby
+    // transfers. Only describe a lobby when the proxy advertises one.
+    let public = |route: &live::Host| {
+        !route.local_only && route.selection != "deny" && route.address.is_some()
+    };
+    let through_lobby = !private
+        && host.room
+        && host.local_only
+        && join
+            .hosts
+            .iter()
+            .any(|route| public(route) && route.selection == "lobby")
+        && !join
+            .hosts
+            .iter()
+            .any(|route| public(route) && route.group_id == Some(group));
+    rsx! {
+        atoll_ui::page::CopyField { label:if private { "Test address" } else { "Players join at" },
+            value:address.to_string(),compact:false }
+        if through_lobby {
+            p { class:"games-note", "Only from this computer. Everybody else comes in through the lobby." }
+        } else if host.local_only {
+            p { class:"games-note", "Only from this computer." }
+        }
+    }
 }
 
 impl Route {
@@ -112,6 +159,12 @@ fn use_refresh() -> Signal<u64> {
     refresh
 }
 
+// Each visible refresh is fifteen seconds. A memo prevents the other three
+// pulses, or changes elsewhere in the page, from restarting slow reads.
+fn use_minute(refresh: Signal<u64>) -> Memo<u64> {
+    use_memo(move || refresh() / 4)
+}
+
 fn read_message(error: &ApiError) -> String {
     if error.code == ErrorCode::Conflict {
         match error.message.as_str() {
@@ -146,14 +199,20 @@ fn template_name(template: &str) -> String {
 #[component]
 fn Gallery() -> Element {
     let session = use_context::<Session>();
+    refresh::use_notices();
+    let mut keep = refresh::use_last("the games list");
     let refresh = use_refresh();
+    // The list and shared population stay live. Fetch an unchanged card's
+    // heavier definition once a minute, or immediately if its row changes.
+    let minute = use_minute(refresh);
     let actions = use_changes(String::new());
     let mut creating = use_signal(|| false);
     let mut templates = use_templates();
     let mut limit = use_signal(|| 9usize);
     let mut rows = use_resource(move || async move {
         refresh();
-        read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await
+        let rows = read::<Vec<Row>>(&(session.client)(), "game.list", &json!({})).await;
+        keep("", rows)
     });
     let mut people = use_population(refresh);
     let can_make = allowed(session, "game.scaffold");
@@ -185,6 +244,7 @@ fn Gallery() -> Element {
     rsx! {
         div { class:"games",
             PageHead { title:"Games",actions:button }
+            refresh::RefreshNotice {}
             if let Some(Err(error)) = &*choices {
                 Trouble { title:"Couldn’t load game templates",body:read_message(error),on_retry:move |_| templates.restart() }
             } else if matches!(&*choices,Some(Ok(list)) if list.is_empty()) {
@@ -211,7 +271,7 @@ fn Gallery() -> Element {
                                     let title = if duplicates==0 { row.name.clone() } else { format!("{} · {}",row.name,duplicates+1) };
                                     let removed = matches!(&*choices,Some(Ok(templates)) if !templates.iter().any(|t| t.template==row.template));
                                     rsx! {
-                                        GameCard { key:"{row.key}",row:row.clone(),title,refresh,people,removed,alternate:siblings%2==1 }
+                                        GameCard { key:"{row.key}",row:row.clone(),title,minute,people,removed,alternate:siblings%2==1 }
                                     }
                                 }
                             }
@@ -239,20 +299,20 @@ fn Gallery() -> Element {
 fn GameCard(
     row: Row,
     title: String,
-    refresh: Signal<u64>,
-    people: Resource<Result<Population, ApiError>>,
+    minute: Memo<u64>,
+    people: Resource<Result<std::rc::Rc<Population>, ApiError>>,
     removed: bool,
     alternate: bool,
 ) -> Element {
     let session = use_context::<Session>();
-    let input = json!({"key":row.key});
-    let loaded = use_resource(move || {
-        let input = input.clone();
-        async move {
-            refresh();
-            read::<Game>(&(session.client)(), "game.get", &input).await
-        }
-    });
+    let servers = use_memo(move || allowed(session, "instance.list"));
+    let mut keep = refresh::use_last("a game");
+    let loaded = use_resource(use_reactive((&row,), move |(row,)| async move {
+        minute();
+        let scope = if servers() { "rooms" } else { "game" };
+        let game = read::<Game>(&(session.client)(), "game.get", &json!({"key":row.key})).await;
+        keep(scope, game)
+    }));
     let detail = loaded.read();
     let game = detail.as_ref().and_then(|r| r.as_ref().ok());
     let failed = matches!(&*detail, Some(Err(_)));
@@ -266,7 +326,7 @@ fn GameCard(
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(Counts::default(), |p| p.counts(game));
-        game.state(counts, allowed(session, "instance.list"))
+        game.state(counts, servers())
     } else {
         match (row.tested, row.published) {
             (Some(false), _) => (Mood::Attention, "Last test failed".into()),
@@ -282,7 +342,7 @@ fn GameCard(
     };
     let state = rsx! { StateText { mood,text } };
     rsx! {
-        ThingCard { title,href,picture,state }
+        ThingCard { title,href,picture,state,top_level:true }
     }
 }
 

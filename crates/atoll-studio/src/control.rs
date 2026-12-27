@@ -350,7 +350,7 @@ async fn load(client: &Client, targets: &[(NetworkId, String)]) -> Result<Vec<Ro
 #[derive(Default)]
 pub(super) struct Groups {
     targets: Targets,
-    rows: ReadState<Vec<Row>>,
+    rows: live::Kept<Vec<Row>>,
     updated: String,
     page: usize,
 }
@@ -359,34 +359,13 @@ impl Groups {
     fn update(&mut self, targets: &[(NetworkId, String)], result: Result<Vec<Row>, ApiError>) {
         if self.targets != targets {
             self.targets = targets.to_vec();
-            self.rows = ReadState::Loading;
+            self.rows = live::Kept::default();
             self.updated.clear();
         }
-        self.rows = match result {
-            Ok(rows) => {
-                self.updated = live::now();
-                if rows.is_empty() {
-                    ReadState::Empty
-                } else {
-                    ReadState::Ready(rows)
-                }
-            }
-            Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
-                ReadState::Failed {
-                    message: "Check that the network still exists and you have access to it."
-                        .into(),
-                }
-            }
-            Err(_) => match std::mem::take(&mut self.rows) {
-                ReadState::Ready(data) | ReadState::Stale { data, .. } => ReadState::Stale {
-                    data,
-                    last_updated: self.updated.clone(),
-                },
-                _ => ReadState::Failed {
-                    message: "Couldn’t refresh server groups. Try again.".into(),
-                },
-            },
-        };
+        if result.is_ok() {
+            self.updated = live::now();
+        }
+        self.rows.update(result);
     }
 }
 
@@ -404,19 +383,14 @@ fn Poll(targets: Targets) -> Element {
             loop {
                 live::wait_until_visible().await;
                 let result = load(&client(), &targets).await;
-                if matches!(&result, Err(error) if error.code == ErrorCode::Unauthorized) {
+                let expired_session =
+                    matches!(&result,Err(error) if error.code==ErrorCode::Unauthorized);
+                groups.write().update(&targets, result);
+                if expired_session {
                     expired.call(());
                     return;
                 }
-                let quick = targets.len() == 1 && result.is_ok();
-                groups.write().update(&targets, result);
-                if quick {
-                    // Two reads per refresh for a small network. Back off
-                    // on errors and when polling several networks together.
-                    live::wait(2_000).await;
-                } else {
-                    live::interval().await;
-                }
+                live::interval().await;
             }
         }
     });
@@ -507,19 +481,20 @@ pub(super) fn ServerGroups() -> Element {
             }
         };
     }
+    let pending = live::Kept::default();
     let rows = if current.targets == targets {
         &current.rows
     } else {
-        &ReadState::Loading
+        &pending
     };
-    let stale = matches!(rows, ReadState::Stale { .. });
     let disconnected = !live
         .read()
         .connection(&live::topics(&catalog.read()))
         .is_connected();
-    let stamp = ((stale || suspended || directory_stale || disconnected)
-        && !matches!(rows, ReadState::Loading | ReadState::Failed { .. }))
-    .then(|| current.updated.clone());
+    let stamp = ((suspended || directory_stale || disconnected)
+        && rows.value.is_some()
+        && (rows.error.is_none() || suspended))
+        .then(|| current.updated.clone());
     let key = format!("{targets:?}");
     let create_in = match targets.as_slice() {
         [(id, _)] if network_count == 1 => Some(*id),
@@ -542,7 +517,7 @@ pub(super) fn ServerGroups() -> Element {
             tag: rsx! { Tag { label: "Infrastructure", tone: TagTone::Blue } },
             action: rsx! {
                 div { class: "ui-row",
-                    if stale || matches!(rows, ReadState::Failed { .. }) {
+                    if rows.error.is_some() && rows.value.is_none() {
                         Button { label: "Retry", icon: Glyph::Retry, disabled: suspended, on_press: move |_| attempt += 1 }
                     }
                     if network.is_none() && network_count > 1 {
@@ -554,13 +529,16 @@ pub(super) fn ServerGroups() -> Element {
                 Pager { label: "Networks", page, count: network_count, size: NETWORKS_PER_PAGE,
                     disabled: suspended, on_page: move |index| groups.write().page = index }
             }
-            match rows {
-                ReadState::Loading if suspended => rsx! { p { "Waiting for live updates to resume." } },
-                ReadState::Loading => rsx! { Loading {} },
-                ReadState::Failed { message } => rsx! {
-                    Alert { tone: AlertTone::Danger, title: "Server groups unavailable", body: message.clone() }
+            if !suspended && let Some(at)=rows.stale_since() {
+                live::RefreshNotice {last_success:at,on_retry:move |_|attempt+=1}
+            }
+            match (&rows.value,&rows.error) {
+                (None,None) if suspended => rsx! { p { "Waiting for live updates to resume." } },
+                (None,None) => rsx! { Loading {} },
+                (None,Some(error)) => rsx! {
+                    Alert { tone: AlertTone::Danger, title: "Server groups unavailable", body: crate::instances::failure(error) }
                 },
-                ReadState::Empty => rsx! {
+                (Some(data),_) if data.is_empty() => rsx! {
                     EmptyState {
                         title: if network_count > NETWORKS_PER_PAGE { "No server groups on this page" } else { "No server groups yet" },
                         kind: EmptyKind::FirstUse, compact: true,
@@ -573,7 +551,7 @@ pub(super) fn ServerGroups() -> Element {
                         }
                     }
                 },
-                ReadState::Ready(data) | ReadState::Stale { data, .. } => rsx! {
+                (Some(data),_) => rsx! {
                     GroupTable { key: "{key}", rows: data.clone() }
                 },
             }
@@ -1010,17 +988,19 @@ mod tests {
             Timestamp::now(),
         );
         state.update(&targets, Ok(rows.clone()));
-        state.updated = "04:20 UTC".into();
+        let at = state.rows.last_success;
         let offline = || Err(ApiError::new(ErrorCode::Unavailable, "Offline"));
         state.update(&targets, offline());
-        assert!(
-            matches!(&state.rows, ReadState::Stale { data, last_updated } if *data == rows && last_updated == "04:20 UTC")
-        );
+        assert!(state.rows.value.as_ref() == Some(&rows));
+        assert_eq!(state.rows.stale_since(), at);
+        state.update(&targets, Ok(Vec::new()));
+        state.update(&targets, offline());
+        assert!(state.rows.value.as_ref().is_some_and(Vec::is_empty));
         state.update(&targets, Err(ApiError::new(ErrorCode::Forbidden, "Denied")));
-        assert!(matches!(state.rows, ReadState::Failed { .. }));
+        assert!(state.rows.value.is_none() && state.rows.error.is_some());
         state.update(&targets, Ok(rows));
         state.update(&[(NetworkId::generate(), "Lagoon".into())], offline());
-        assert!(matches!(state.rows, ReadState::Failed { .. }));
+        assert!(state.rows.value.is_none() && state.rows.error.is_some());
         assert!(state.updated.is_empty());
     }
 
