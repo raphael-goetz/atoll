@@ -1230,6 +1230,12 @@ impl GameMatch {
         if next.same(&self.build) {
             return Ok(());
         }
+        // Keep the continuing guest's tick and a possible round end out
+        // of reach of every replay attempt at this boundary.
+        let reserve = self.budget.fuel_per_callback.saturating_mul(2);
+        if available(self.store.data()) <= reserve {
+            return Err("not enough fuel left for a reload this tick".into());
+        }
         let mut store = new_store(
             next,
             self.budget,
@@ -1240,6 +1246,7 @@ impl GameMatch {
         // Guest callbacks may mutate scores and timers before trapping.
         // Keep those changes and all effects private until replay succeeds.
         let mut data = self.data().clone();
+        data.play.fuel_spent += reserve;
         data.timers.clear();
         data.effects.retain(is_cleanup);
         data.release(None);
@@ -1263,6 +1270,7 @@ impl GameMatch {
             None
         };
         let replay = self.replay(&mut store, next, &roster, restart);
+        store.data_mut().data.play.fuel_spent -= reserve;
         // Throw away failed candidates' effects, but never refund their
         // execution time to another attempt at the same boundary.
         self.data_mut().play.fuel_spent = store.data().data.play.fuel_spent;
@@ -1649,6 +1657,42 @@ mod tests {
         }
         game.tick();
         assert_eq!(available(game.store.data()), game.budget.step_fuel());
+        Ok(())
+    }
+
+    #[test]
+    fn exhausting_replay_cannot_spend_the_running_games_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("replay", "1"),
+            &std::fs::read(files.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "replay")?;
+        for id in 1..=16 {
+            game.player_joined(Uuid::from_u128(id), &format!("Player{id}"));
+        }
+        assert!(game.start_round());
+        game.tick();
+        let (candidate, _) = host.activate(
+            GameManifest::new("replay", "2"),
+            &std::fs::read(files.next)?,
+        )?;
+        // Only one unit is left for the candidate. A repeat attempt cannot
+        // borrow from the old build, even after the first replay traps.
+        let protected = 2 * game.budget.fuel_per_callback;
+        game.data_mut().play.fuel_spent = game.budget.step_fuel() - protected - 1;
+        for _ in 0..2 {
+            assert!(game.switch(&candidate).is_err());
+            assert!(available(game.store.data()) >= protected);
+        }
+        game.tick();
+        assert_eq!(game.tick_count(), 2);
+        assert_eq!(game.status(), &MatchStatus::Running);
+        assert_eq!(game.build().manifest().version, "1");
+        assert_eq!(game.players().len(), 16);
+        assert!(game.switch(&candidate).is_ok());
         Ok(())
     }
 
