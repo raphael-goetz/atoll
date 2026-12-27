@@ -309,7 +309,7 @@ fn host_line(
         (String::new(), None)
     };
     rsx! {
-        a { key:"{machine.id}", class:"machine-line", href:machine_link(network, machine.id),
+        Link { key:"{machine.id}", id:"machine-link-{machine.id}", class:"machine-line", to:machine_link(network, machine.id),
             strong { "{machine.name}" }
             if let Some(usage) = usage {
                 Meter { label:"Processor", value:usage.percentages().0, unit:"%" }
