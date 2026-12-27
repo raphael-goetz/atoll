@@ -100,6 +100,7 @@ use pending::PendingConnection;
 
 use crate::entity::player::Player;
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
+use crate::world::World;
 use crate::net::{
     ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig, decrement_pending_bytes,
 };
@@ -499,6 +500,14 @@ impl JavaClient {
 
     /// Sends chunks and reports a chunk as delivered once the writer confirms it.
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
+        self.send_chunks_for(chunks, None).await
+    }
+
+    pub(crate) async fn send_chunks_for(
+        &self,
+        chunks: &[SyncChunk],
+        target: Option<(&World, u32)>,
+    ) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         // A handler calling back into this client cannot wait for its own writer. Checked
         // before `ChunkSend` and the encoding, which the retry would repeat. Unreported
@@ -617,7 +626,8 @@ impl JavaClient {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
-            match self.send_tracked_chunk_packet(chunk_data, frame).await {
+            let guard = target.map(|(world, epoch)| (player.as_ref(), world, epoch));
+            match self.send_tracked_chunk_packet(chunk_data, frame, guard).await {
                 Ok(()) => outcome.sent.push(pos),
                 Err(failure) => outcome.failed.push((pos, failure)),
             }
@@ -638,17 +648,18 @@ impl JavaClient {
         let start = self
             .serialize_packet(&CChunkBatchStart)
             .map_err(|_| DeliveryFailure::Deferred)?;
-        self.send_tracked_chunk_packet(start, None).await
+        self.send_tracked_chunk_packet(start, None, None).await
     }
 
     async fn send_tracked_chunk_packet(
         &self,
         data: Bytes,
         frame: Option<Bytes>,
+        target: Option<(&Player, &World, u32)>,
     ) -> Result<(), DeliveryFailure> {
         // The center chunk needs writer confirmation even without packet handlers.
         if self
-            .send_and_wait(data, OutgoingPacket::high_priority, false, frame)
+            .send_and_wait(data, OutgoingPacket::high_priority, false, frame, target)
             .await
         {
             Ok(())
@@ -846,7 +857,7 @@ impl JavaClient {
 
     #[cfg(test)]
     pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
-        self.send_and_wait(packet, OutgoingPacket::high_priority, false, None)
+        self.send_and_wait(packet, OutgoingPacket::high_priority, false, None, None)
             .await
     }
 
@@ -1124,6 +1135,7 @@ impl JavaClient {
                     OutgoingPacket::flushed,
                     self.writer_in_transform.load(Ordering::Acquire),
                     None,
+                    None,
                 ),
             )
             .await;
@@ -1148,6 +1160,7 @@ impl JavaClient {
             OutgoingPacket::high_priority,
             self.writer_in_transform.load(Ordering::Acquire),
             None,
+            None,
         )
         .await
     }
@@ -1165,20 +1178,40 @@ impl JavaClient {
         make: fn(Bytes, oneshot::Sender<bool>) -> OutgoingPacket,
         reentrant: bool,
         frame: Option<Bytes>,
+        target: Option<(&Player, &World, u32)>,
     ) -> bool {
-        let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true) else {
-            return false;
+        let completion_rx = {
+            // Login and transfer encode off-thread. The world may have changed
+            // by the time the packet reaches this connection's FIFO.
+            let _sender = if let Some((player, world, epoch)) = target {
+                let sender = player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if player.chunk_send_epoch.load(Ordering::Relaxed) != epoch
+                    || !std::ptr::eq(player.world().as_ref(), world)
+                {
+                    return false;
+                }
+                Some(sender)
+            } else {
+                None
+            };
+            let Some((packet, packet_len, transform)) = self.reserve_pending_bytes(packet, true)
+            else {
+                return false;
+            };
+            let (completion_tx, completion_rx) = oneshot::channel();
+            if !self.queue_outgoing(
+                make(packet, completion_tx)
+                    .with_transform(transform)
+                    .with_cached_frame(frame),
+                packet_len,
+            ) {
+                return false;
+            }
+            completion_rx
         };
-
-        let (completion_tx, completion_rx) = oneshot::channel();
-        if !self.queue_outgoing(
-            make(packet, completion_tx)
-                .with_transform(transform)
-                .with_cached_frame(frame),
-            packet_len,
-        ) {
-            return false;
-        }
 
         let written = wait_for_write(reentrant, completion_rx).await;
         if written.is_err() && !self.close_token.is_cancelled() {

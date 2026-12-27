@@ -3176,27 +3176,31 @@ impl World {
     /// chunks is encoded later in the tick and already includes the updated arrays.
     #[cfg(feature = "dynamic-light")]
     fn flush_light_updates(&self, updates: pumpkin_world::lighting::runtime::LightUpdates) {
+        self.flush_light_updates_with(updates, || {});
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    fn flush_light_updates_with(
+        &self,
+        updates: pumpkin_world::lighting::runtime::LightUpdates,
+        mut before_enqueue: impl FnMut(),
+    ) {
         if updates.is_empty() {
             return;
         }
         let players = self.players.load();
         for (pos, changed) in updates {
-            let mut viewers = players
+            let viewers: Vec<_> = players
                 .iter()
-                .filter(|player| {
-                    player.world().uuid == self.uuid
-                        && player
-                            .watched_section
-                            .load()
-                            .is_within_distance(pos.x, pos.y)
-                        && player
-                            .chunk_sender
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .is_chunk_sent(&pos)
+                .filter_map(|player| {
+                    let epoch = player.chunk_send_epoch.load(Relaxed);
+                    let client = player.client.java()?;
+                    (std::ptr::eq(player.world().as_ref(), self)
+                        && player.watched_section.load().is_within_distance(pos.x, pos.y))
+                    .then_some((player, client, epoch))
                 })
-                .peekable();
-            if viewers.peek().is_none() {
+                .collect();
+            if viewers.is_empty() {
                 continue;
             }
             let Some(chunk) = self
@@ -3207,9 +3211,38 @@ impl World {
             else {
                 continue;
             };
-            match crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed) {
-                Ok(packet) => Self::broadcast_java_players(&packet, viewers),
-                Err(error) => warn!(?pos, %error, "Could not encode a chunk light update"),
+            let encoded = crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed)
+                .and_then(|packet| {
+                    JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION)
+                });
+            let data = match encoded {
+                Ok(data) => data,
+                Err(error) => {
+                    warn!(?pos, %error, "Could not encode a chunk light update");
+                    continue;
+                }
+            };
+            // No chunk or light lock survives into the sender critical section.
+            before_enqueue();
+            let mut observers = crate::net::java::BroadcastObservers::default();
+            for (player, client, epoch) in viewers {
+                let mut sender = player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !std::ptr::eq(player.world().as_ref(), self)
+                    || !sender.is_chunk_sent(&pos)
+                    || !player.watched_section.load().is_within_distance(pos.x, pos.y)
+                {
+                    continue;
+                }
+                if player.chunk_send_epoch.load(Relaxed) != epoch {
+                    // A same-world teleport may retain this chunk. Refresh it
+                    // through the current sender instead of using stale bytes.
+                    sender.enqueue_chunk(pos);
+                    continue;
+                }
+                client.enqueue_broadcast(data.clone(), &mut observers);
             }
         }
     }
@@ -5875,7 +5908,6 @@ impl World {
                         }
                         player.unload_watched_chunks(self).await;
                         player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
                         destination.players.rcu(|current_list| {
                             let mut new_list = (**current_list).clone();
                             new_list.push(player.clone());
@@ -6801,7 +6833,7 @@ impl World {
         for _ in 0..2 {
             let revision = chunk.section.packet_revision();
             if !java_client
-                .send_chunks(std::slice::from_ref(&chunk))
+                .send_chunks_for(std::slice::from_ref(&chunk), Some((self, epoch)))
                 .await
                 .sent
                 .contains(&center_chunk)
@@ -11229,6 +11261,80 @@ mod tests {
     use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
     use pumpkin_protocol::ser::NetworkReadExt;
     use std::sync::{Arc, Mutex};
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn light_from_a_retired_world_cannot_follow_a_player_to_the_same_chunk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{
+            dimension::Dimension,
+            packet::{CURRENT_MC_VERSION, clientbound::play::LIGHT_UPDATE},
+        };
+        use pumpkin_protocol::java::{
+            client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder,
+        };
+        use pumpkin_world::{
+            chunk::{ChunkData, format::LightContainer},
+            cylindrical_chunk_iterator::Cylindrical,
+            lighting::runtime::LightUpdates,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let other_folder = tempfile::tempdir()?;
+        let next = test_support::world(&other_folder);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "LightViewer")?;
+        let client = player.client.java().ok_or("missing Java client")?;
+        client.version.store(CURRENT_MC_VERSION);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let pos = Vector2::new(0, 0);
+        player
+            .watched_section
+            .store(Cylindrical::new(pos, std::num::NonZeroU8::new(2).unwrap()));
+        let mark = || player.chunk_sender.lock().unwrap().mark_sent_out_of_band(pos);
+        mark();
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.light_engine.lock().unwrap().block_light =
+            vec![LightContainer::Empty(14); 24].into_boxed_slice();
+        world.level.loaded_chunks.insert(pos, chunk);
+        let updates = || {
+            let mut updates = LightUpdates::default();
+            updates.entry(pos).or_default().block.insert(8);
+            updates
+        };
+
+        world.flush_light_updates(updates());
+        world.flush_light_updates_with(updates(), || {
+            player.change_world_chunks(&world.level, &world);
+            mark();
+        });
+        assert!(player.chunk_sender.lock().unwrap().pending_chunks.contains(&pos));
+        world.flush_light_updates_with(updates(), || {
+            player.change_world_chunks(&world.level, &next);
+            mark();
+        });
+        assert!(Arc::ptr_eq(&player.world(), &next));
+        assert!(!player.chunk_sender.lock().unwrap().pending_chunks.contains(&pos));
+
+        let marker = 1234;
+        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await?;
+        assert_eq!(
+            packets
+                .iter()
+                .filter(|packet| packet.id == LIGHT_UPDATE.to_id(CURRENT_MC_VERSION))
+                .count(),
+            1
+        );
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn java_login_skips_a_departed_player_from_its_snapshot()

@@ -1858,12 +1858,15 @@ impl Player {
         if let Ok(mut listener) = self.chunk_listener.lock() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        let entity = &self.living_entity.entity;
+        entity.prepare_world_change(new_world);
         let mut sender = self
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         sender.reset();
+        entity.world.store(new_world.clone());
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
     }
@@ -4050,10 +4053,13 @@ impl Player {
                             &world.encoded_chunk_cache,
                         )
                     };
-                    let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
+                            if !Arc::ptr_eq(&self.world(), &world) {
+                                return crate::net::JavaCommit::default();
+                            }
+                            let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
@@ -6176,7 +6182,6 @@ impl Player {
                 self.unload_watched_chunks(&current_world).await;
 
                 self.change_world_chunks(&current_world.level, &new_world);
-                self.living_entity.entity.set_world(new_world.clone());
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6473,7 +6478,13 @@ impl Player {
 
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        {
+            let _sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        }
         let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
         let entity = &self.living_entity.entity;
