@@ -313,6 +313,138 @@ fn a_player_between_two_worlds_keeps_the_lease() {
     assert_eq!(until(None), preparing);
 }
 
+fn menu_move(network: NetworkId, lobby: Member, server: InstanceId) -> Request {
+    Request::Transfer {
+        player: lobby.player,
+        epoch: lobby.epoch,
+        server,
+        follow: None,
+        addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
+    }
+}
+
+fn interrupted_move(store: Store, edges: [InstanceId; 2]) -> (ClusterHandle, Member, Member) {
+    let network = NetworkId::generate();
+    let seats = Authority::standalone();
+    let backend = Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(InstanceId::generate()),
+        ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2)
+    };
+    let handle = startup(
+        store.clone(),
+        network,
+        edges,
+        seats.clone(),
+        backend.clone(),
+    );
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let (_, _, lobby) = occupy(host, &backend, edges[0], player);
+    // The durable move wins, but the reply never reaches the listener.
+    host.respond(
+        Principal::new("fixture", [READ]),
+        edges[0],
+        menu_move(network, lobby, edges[0]),
+        None,
+    )
+    .unwrap();
+    let limbo = member(host, player);
+    drop(handle);
+    let restored = startup(store, network, edges, seats, backend);
+    assert_eq!(restored.counts().unwrap().fenced, 1);
+    (restored, lobby, limbo)
+}
+
+#[test]
+fn a_restarted_menu_move_does_not_block_either_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let (handle, lobby, limbo) = interrupted_move(Store::open(dir.path()).unwrap(), edges);
+    let host = &handle.0;
+    let [edge, other] = edges;
+    let report =
+        |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
+    let transfer = |server| menu_move(host.network, lobby, server);
+    // A losing candidate must not make settlement stop at a transient error.
+    for (listener, server) in [(edge, other), (other, edge)] {
+        assert!(matches!(
+            report(listener, transfer(server)),
+            Err(StatusCode::CONFLICT)
+        ));
+    }
+    let mut wrong_peer = transfer(edge);
+    if let Request::Transfer { addresses, .. } = &mut wrong_peer {
+        *addresses = address_tokens(&[7; 32], host.network, Ipv4Addr::new(192, 0, 2, 1).into());
+    }
+    assert!(matches!(
+        report(edge, wrong_peer),
+        Err(StatusCode::CONFLICT)
+    ));
+    let renew = |listener, epoch, moving| {
+        run(
+            host,
+            listener,
+            Operation::Renew {
+                records: vec![Inventory {
+                    player: lobby.player,
+                    epoch,
+                    occupied: None,
+                    moving,
+                }],
+            },
+        )
+        .unwrap()
+    };
+    renew(other, lobby.epoch, true);
+    renew(edge, SessionEpoch::generate(), true);
+    renew(edge, lobby.epoch, false);
+    assert_eq!(handle.counts().unwrap().fenced, 1);
+    // Even before the reply is recovered, the moving socket proves liveness.
+    renew(edge, lobby.epoch, true);
+    login(host, edge, PlayerId(Uuid::from_u128(43))).unwrap();
+    login(host, other, PlayerId(Uuid::from_u128(44))).unwrap();
+    assert_eq!(
+        run(host, edge, Operation::Pressure(lobby)),
+        Err(SeatError::Stale)
+    );
+    report(edge, transfer(edge)).unwrap();
+    assert_eq!(member(host, lobby.player), limbo);
+    run(host, edge, Operation::Pressure(limbo)).unwrap();
+}
+
+#[test]
+fn a_restarted_menu_move_can_settle_or_close_without_an_inventory() {
+    for settle in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let edges = [InstanceId::generate(), InstanceId::generate()];
+        let (handle, lobby, limbo) = interrupted_move(Store::open(dir.path()).unwrap(), edges);
+        let host = &handle.0;
+        let [edge, other] = edges;
+        let report =
+            |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
+        let close = || Request::Disconnect {
+            player: lobby.player,
+            epoch: lobby.epoch,
+        };
+        assert!(matches!(report(other, close()), Err(StatusCode::CONFLICT)));
+        if settle {
+            report(edge, menu_move(host.network, lobby, edge)).unwrap();
+            assert_eq!(member(host, lobby.player), limbo);
+            run(host, other, Operation::Available).unwrap();
+        }
+        report(edge, close()).unwrap();
+        assert_eq!(handle.counts().unwrap().total(), 0);
+        login(host, edge, lobby.player).unwrap();
+        assert!(matches!(report(edge, close()), Err(StatusCode::CONFLICT)));
+        assert!(matches!(
+            report(edge, menu_move(host.network, lobby, edge)),
+            Err(StatusCode::CONFLICT)
+        ));
+        assert_ne!(member(host, lobby.player), limbo);
+    }
+}
+
 #[test]
 fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
     use atoll_control::queues::{Position, QueuePolicy, RoomPolicy};
@@ -358,13 +490,7 @@ fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
     host.respond(
         Principal::new("fixture", [READ]),
         edge,
-        Request::Transfer {
-            player,
-            epoch: lobby.epoch,
-            server: edge,
-            follow: None,
-            addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
-        },
+        menu_move(network, lobby, edge),
         None,
     )
     .unwrap();
