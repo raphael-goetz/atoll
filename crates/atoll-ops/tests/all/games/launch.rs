@@ -86,7 +86,11 @@ impl Fixture {
             .change("game.scaffold", capture(json!({"numbers":{"target":5}})))
             .await;
         self.test("hill").await;
-        let publish = self.submit(&hill["draft_id"]).await;
+        self.publish_trial(&hill["draft_id"]).await
+    }
+
+    async fn publish_trial(&self, draft: &Value) -> Value {
+        let publish = self.submit(draft).await;
         self.change(
             "kraken.rollout.schedule",
             json!({
@@ -572,6 +576,57 @@ async fn stale_or_failed_launch_leaves_neither_a_template_nor_a_room() {
 }
 
 #[tokio::test]
+async fn ghost_lobby_names_the_trial_and_refuses_a_withdrawn_gate() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let lobby = &f.groups().await[0];
+    f.change(
+        "group.content.set",
+        json!({"network_id":f.network(),"group_id":lobby["id"],"follow":"dev"}),
+    )
+    .await;
+    f.change("game.scaffold", ring()).await;
+    f.test("arena").await;
+    f.change("game.publish", json!({"key":"arena"})).await;
+    let input = json!({"template":"ghost-house","key":"manor"});
+    let draft = f
+        .change(
+            "game.scaffold",
+            json!({"template":"ghost-house","key":"manor","name":"Manor"}),
+        )
+        .await;
+    assert_eq!(f.test("manor").await["passed"], true);
+    let trial = f.publish_trial(&draft["draft_id"]).await;
+    let pack = json!({"release":trial});
+    f.change("pack.build", pack.clone()).await;
+    f.change("pack.publish", pack).await;
+    let opened = f.change(LAUNCH, json!({"key":"manor","replicas":0})).await;
+    assert_eq!(opened["release_id"], trial);
+    let plan: Plan =
+        serde_json::from_value(f.call("lobby.scaffold", Mode::Plan, &input).await.unwrap())
+            .unwrap();
+    assert_eq!(plan.impact.changes["game_release"], trial);
+    assert_eq!(plan.impact.changes["on_trial"], true);
+    assert!(plan.impact.warnings.iter().any(|w| w.contains("on trial")));
+
+    f.end_untried_publication();
+    let stale = Call {
+        mode: Mode::Apply,
+        input: input.clone(),
+        plan_id: Some(plan.plan_id),
+    };
+    let error = f
+        .ops
+        .dispatch(&f.ctx.fresh(), "lobby.scaffold", stale)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
+    let refused = f.refused("lobby.scaffold", input).await;
+    assert!(refused.message.contains("withdrawn"), "{refused:?}");
+}
+
+#[tokio::test]
 async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
     const SCAFFOLD: &str = "lobby.scaffold";
     let f = Fixture::new().await;
@@ -639,6 +694,7 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
     let plan = f.call(SCAFFOLD, Mode::DryRun, &input).await.unwrap();
     let changes = &plan["changes"];
     assert_eq!(changes["seed"], 17);
+    assert_eq!(changes["on_trial"], false);
     assert_eq!(changes["map_release"]["time"], 18000);
     assert_eq!(changes["map_release"]["approve"], true);
     assert!(changes["map_release"]["reuse"].is_null());

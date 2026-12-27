@@ -12,6 +12,7 @@ use atoll_control::{
 };
 use atoll_kraken::{
     DraftId, DraftStatus, Kraken, RevisionMetadata,
+    distribution::ReleaseTrial,
     operations::{
         Change as _, DraftBatch, InstallGameplaySchemas, InstallInteractionSchemas,
         InstallPackSchemas,
@@ -80,6 +81,7 @@ struct Target {
     previous_draft: Option<DraftId>,
     destination: GroupId,
     release: ReleaseId,
+    on_trial: bool,
     queue_revision: u64,
     profile: ValidationProfile,
 }
@@ -145,6 +147,9 @@ fn target(
     // game.launch pins the seed of the chosen publication in its room.
     // The draft may already describe a different house.
     let cms = kraken::service(ctx)?;
+    // The gate must follow the actual arena pin, even if a different
+    // publication would have been chosen by an unqualified launch.
+    let (_, trial) = launch::select_release(&cms, tx, &game, Some(release))?;
     let (published, _) = launch::publication(ctx, tx, &cms, &game, &input.key, release)?;
     if arena.game != Some(published.component) {
         return Err(missing());
@@ -183,6 +188,7 @@ fn target(
         previous_draft,
         destination: live.group_id,
         release,
+        on_trial: trial == ReleaseTrial::OnTrial,
         queue_revision: queue.revision,
         profile,
     })
@@ -408,6 +414,12 @@ impl Mutation for Scaffold {
             .map(|entry| entry.key.as_str())
             .collect::<Vec<_>>();
         let mut warnings = Vec::new();
+        if t.on_trial {
+            warnings.push(format!(
+                "Release {} is still on trial in Kraken. If Kraken withdraws it, the gate will close until you launch another release.",
+                t.release
+            ));
+        }
         if !previous.is_empty() {
             warnings.push(
                 "The proposal replaces the listed entries, including their translations.".into(),
@@ -420,7 +432,7 @@ impl Mutation for Scaffold {
                 resources: vec![t.lobby.to_string(), t.destination.to_string()],
                 changes: json!({
                     "template":input.template, "key":input.key, "lobby":t.lobby, "destination":t.destination,
-                    "game_release":t.release, "previous_revision":t.previous_revision, "seed":t.profile.seed,
+                    "game_release":t.release, "on_trial":t.on_trial, "previous_revision":t.previous_revision, "seed":t.profile.seed,
                     "map_release":{"world":staged.world.id(), "approve":reuse.is_none(), "reuse":reuse, "time":staged.time,
                         "lighting":"Bake sky and block light once off the servers. The lobby reads the saved light."},
                     "entries":entries, "replace":previous, "install_schemas":install, "environment":"dev"

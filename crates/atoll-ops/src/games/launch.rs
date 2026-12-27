@@ -125,7 +125,7 @@ pub(super) fn publication<'a>(
     Ok((published, rows))
 }
 
-fn select_release(
+pub(super) fn select_release(
     cms: &Kraken,
     tx: &impl ReadTransaction,
     known: &Record,
