@@ -536,16 +536,36 @@ fn Resolve(id: CaseId, revision: u64, record: Option<Record>) -> Element {
             resolution = Some(json!({"sanctioned":past.id}));
         }
     }
+    let outcome = options
+        .iter()
+        .find(|option| option.id == decision())
+        .map_or_else(String::new, |option| option.label.clone());
     rsx! {
         div { class: "ui-stack",
             Select { id: "case-outcome", label: "Outcome", value: decision(), options,
                 on_select: move |v| decision.set(v) }
             TextField { id: "case-conclusion", label: "Reason for closing", value: note(), on_edit: move |v| note.set(v) }
             ReviewButton { title: "Resolve report", operation: RESOLVE,
-                explanation: "Close this report and record your decision. {note}",
+                explanation: "Close this report with “{outcome}”. Record the reason “{note}”.",
                 disabled: resolution.is_none() || note().trim().is_empty(),
                 input: json!({"id":id,"expected_revision":revision,"change":{"resolve":{"resolution":resolution,"note":note().trim()}}}) }
         }
+    }
+}
+
+fn appeal_outcome(choice: &str, length: &str, at: Timestamp) -> Option<(Value, String)> {
+    match choice {
+        "uphold" => Some((json!("uphold"), "Uphold the sanction".into())),
+        "lift" => Some((json!("lift"), "Lift the sanction".into())),
+        "reduce" => {
+            let end = sanctions::expiry(at, length)?;
+            let (_, label) = sanctions::LENGTHS.iter().find(|(key, _)| *key == length)?;
+            Some((
+                json!({"reduce":{"expires_at":end}}),
+                format!("Shorten the sanction to {label}"),
+            ))
+        }
+        _ => None,
     }
 }
 
@@ -555,13 +575,10 @@ fn AppealDecision(appeal: AppealId, revision: u64) -> Element {
     let mut reason = use_signal(String::new);
     let mut reply = use_signal(String::new);
     let mut length = use_signal(|| "600".to_owned());
-    let outcome = match choice().as_str() {
-        "uphold" => Some(json!("uphold")),
-        "lift" => Some(json!("lift")),
-        "reduce" => sanctions::expiry(Timestamp::now(), &length())
-            .map(|end| json!({"reduce":{"expires_at":end}})),
-        _ => None,
-    };
+    let (outcome, action) = appeal_outcome(&choice(), &length(), Timestamp::now()).map_or_else(
+        || (None, "Decide appeal".to_owned()),
+        |(value, title)| (Some(value), title),
+    );
     rsx! {
         div { class: "ui-stack",
             Select { id: "appeal-outcome", label: "Appeal decision", value: choice(),
@@ -575,9 +592,9 @@ fn AppealDecision(appeal: AppealId, revision: u64) -> Element {
             }
             TextField { id: "appeal-reason", label: "Reason for staff", value: reason(), on_edit: move |v| reason.set(v) }
             TextField { id: "appeal-response", label: "Answer to the player", value: reply(), on_edit: move |v| reply.set(v) }
-            ReviewButton { title: "Decide appeal", operation: DECIDE,
+            ReviewButton { title: action.clone(), operation: DECIDE,
                 disabled: outcome.is_none() || reason().trim().is_empty() || reply().trim().is_empty(),
-                explanation: "Close the appeal and send this answer to the player. {reply}",
+                explanation: "{action} and close the appeal. Keep “{reason}” for staff. Send “{reply}” to the player.",
                 input: json!({"id":appeal,"expected_revision":revision,"outcome":outcome,"reason":reason(),"response":reply()}) }
         }
     }
@@ -587,6 +604,27 @@ fn AppealDecision(appeal: AppealId, revision: u64) -> Element {
 mod tests {
     use super::*;
     use atoll_types::chat::MessageId;
+
+    #[test]
+    fn appeal_review_names_the_same_change_as_the_recorded_outcome() {
+        let now = Timestamp::now();
+        assert_eq!(
+            appeal_outcome("uphold", "", now),
+            Some((json!("uphold"), "Uphold the sanction".into()))
+        );
+        assert_eq!(
+            appeal_outcome("lift", "", now),
+            Some((json!("lift"), "Lift the sanction".into()))
+        );
+        let (decision, review) = appeal_outcome("reduce", "3600", now).unwrap();
+        assert_eq!(
+            decision,
+            json!({"reduce":{"expires_at": sanctions::expiry(now, "3600").unwrap()}})
+        );
+        assert_eq!(review, "Shorten the sanction to 1 hour");
+        assert_eq!(appeal_outcome("reduce", "forever", now), None);
+        assert_eq!(appeal_outcome("", "", now), None);
+    }
 
     #[test]
     fn erased_and_decided_appeals_do_not_replace_another_pending_appeal() {
