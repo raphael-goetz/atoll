@@ -16,7 +16,8 @@ use crate::Route;
 pub(super) fn eligible(network: NetworkId, access: &Access, now: Timestamp) -> bool {
     let created = network.into_ulid().timestamp_ms();
     let now = now.into_jiff().as_millisecond().max(0) as u64;
-    now.saturating_sub(created) < 7 * 86_400_000
+    let new = now.saturating_sub(created) < 7 * 86_400_000;
+    offered(new, preference_value(network).as_deref())
         && ["group.create", "game.scaffold"]
             .iter()
             .all(|op| access.actions.contains(*op))
@@ -32,19 +33,39 @@ fn preference(id: NetworkId) -> Option<(web_sys::Storage, String)> {
     Some((storage, format!("atoll.home.steps.{key}")))
 }
 
-pub(super) fn closed(_id: NetworkId) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    if let Some((storage, key)) = preference(_id) {
-        return storage.get_item(&key).ok().flatten().as_deref() == Some("closed");
+// The age cutoff controls the first invitation only. An owner who got
+// partway through setup can return to it later, even after the first week.
+fn offered(new: bool, preference: Option<&str>) -> bool {
+    match preference {
+        Some("closed") => false,
+        Some("started") => true,
+        _ => new,
     }
-    false
 }
 
-pub(super) fn close(_id: NetworkId) {
+fn preference_value(_id: NetworkId) -> Option<String> {
     #[cfg(target_arch = "wasm32")]
     if let Some((storage, key)) = preference(_id) {
-        let _ = storage.set_item(&key, "closed");
+        return storage.get_item(&key).ok().flatten();
     }
+    None
+}
+
+pub(super) fn remember(_id: NetworkId, _closed: bool) {
+    #[cfg(target_arch = "wasm32")]
+    if let Some((storage, key)) = preference(_id) {
+        let value = if _closed { "closed" } else { "started" };
+        let _ = storage.set_item(&key, value);
+    }
+}
+
+#[cfg(test)]
+#[test]
+fn the_first_week_only_controls_the_invitation() {
+    assert!(offered(true, None));
+    assert!(!offered(false, None));
+    assert!(offered(false, Some("started")));
+    assert!(!offered(true, Some("closed")));
 }
 
 #[derive(Clone, PartialEq)]

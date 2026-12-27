@@ -66,10 +66,12 @@ fn Now(access: Access) -> Element {
     let session = use_context::<Session>();
     let installation = use_hook(crate::origin_client);
     let facts = use_signal(Facts::default);
-    let setup = session
-        .network
-        .filter(|&id| steps::eligible(id, &access, Timestamp::now()));
-    let mut closed = use_signal(|| setup.is_none_or(steps::closed));
+    let setup = use_hook(|| {
+        session
+            .network
+            .filter(|&id| steps::eligible(id, &access, Timestamp::now()))
+    });
+    let mut closed = use_signal(|| setup.is_none());
     let permissions = access.clone();
     let mut refresh = use_future(move || {
         let access = permissions.clone();
@@ -98,12 +100,18 @@ fn Now(access: Access) -> Element {
     let complete = steps
         .as_ref()
         .is_some_and(|items| items.iter().all(|item| item.done));
-    use_effect(use_reactive((&complete,), move |(complete,)| {
-        if complete && let Some(id) = setup {
-            steps::close(id);
-            closed.set(true);
-        }
-    }));
+    let started = steps.is_some();
+    use_effect(use_reactive(
+        (&started, &complete),
+        move |(started, complete)| {
+            if started && let Some(id) = setup {
+                steps::remember(id, complete);
+                if complete {
+                    closed.set(true);
+                }
+            }
+        },
+    ));
     actions::use_actions(
         home.needs
             .iter()
@@ -161,7 +169,7 @@ fn Now(access: Access) -> Element {
                 }
                 if let (Some(id), Some(items)) = (setup, steps.filter(|_| !complete)) {
                     steps::FirstSteps { items, on_close: move |_| {
-                        steps::close(id);
+                        steps::remember(id, true);
                         closed.set(true);
                     } }
                 } else {
