@@ -558,10 +558,6 @@ impl GameMatch {
                 .handle(p)
                 .filter(|_| !self.data().play.watching.contains(&p))
         };
-        let source = |p: Option<Uuid>| match p {
-            Some(p) => handle(p).map(Some),
-            None => Some(None),
-        };
         Some(match input {
             MatchInput::ItemUsed { player, item, slot }
                 if matches!(slot, 0..=8 | 40)
@@ -592,7 +588,9 @@ impl GameMatch {
                 damage,
             } if damage.is_finite() && damage > 0.0 => InputEvent::Hit(HitInfo {
                 player: handle(player)?,
-                attacker: source(attacker)?,
+                // A previous event can turn the shooter into a watcher.
+                // Keep the victim's hit and down, without giving kill credit.
+                attacker: attacker.and_then(handle),
                 damage,
             }),
             MatchInput::Down { player, attacker } => InputEvent::Down(DownInfo {
@@ -1484,6 +1482,55 @@ mod tests {
             .collect();
         assert_eq!(messages, ["hit", "down"]);
         assert!(!game.round_active());
+        Ok(())
+    }
+
+    #[test]
+    fn a_watching_attacker_cannot_suppress_a_lethal_pair() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("crossfire", "1").with_setting("round_ticks", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "crossfire")?;
+        let runner = Uuid::from_u128(1);
+        let pursuer = Uuid::from_u128(2);
+        game.player_joined(runner, "Runner");
+        game.player_joined(pursuer, "Chaser");
+        assert!(game.start_round());
+        game.take_effects();
+        let hits = game.inputs([
+            MatchInput::Down {
+                player: pursuer,
+                attacker: None,
+            },
+            MatchInput::Hit {
+                player: runner,
+                attacker: Some(pursuer),
+                damage: 20.,
+            },
+            MatchInput::Down {
+                player: runner,
+                attacker: Some(pursuer),
+            },
+        ]);
+        assert_eq!(hits.len(), 3);
+        game.tick();
+        let messages: Vec<_> = game
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Message { player, text } if player == runner => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, ["hit", "down"]);
+        let result = game
+            .unsettled()
+            .next()
+            .and_then(|r| r.result.as_ref())
+            .ok_or("missing draw")?;
+        assert!(result.winner.is_none());
         Ok(())
     }
 
