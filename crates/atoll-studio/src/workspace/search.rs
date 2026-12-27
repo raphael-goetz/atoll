@@ -77,8 +77,11 @@ async fn load(session: Session, network: NetworkId) -> Index {
         )
     {
         for (i, game) in games.output.into_iter().enumerate() {
+            let Ok(game_key) = game.key.parse() else {
+                continue;
+            };
             let route = Route::Game {
-                game_key: game.key,
+                game_key,
                 network: Some(network.to_string()),
                 tab: None,
             };
@@ -170,7 +173,12 @@ pub(super) fn use_index(session: Session, open: Signal<bool>) -> Index {
 }
 
 impl Index {
-    pub(super) fn append(&self, session: Session, commands: &mut Vec<Command>) {
+    pub(super) fn commands(
+        &self,
+        session: Session,
+        mut commands: Vec<Command>,
+        pages: Vec<Command>,
+    ) -> Vec<Command> {
         if session.network.is_some()
             && allowed(session, "sanction.issue")
             && !commands.iter().any(|item| item.label == "Ban a player")
@@ -189,6 +197,7 @@ impl Index {
             commands.push(item.clone());
         }
         commands.extend(self.names.iter().cloned());
+        commands.extend(pages);
         if allowed(session, crate::staff::DIRECTORY) {
             for (i, player) in self.players.iter().enumerate() {
                 commands.push(Command {
@@ -202,6 +211,7 @@ impl Index {
                 });
             }
         }
+        commands
     }
 
     pub(super) fn player(&self, key: &str) -> Option<Player> {

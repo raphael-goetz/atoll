@@ -79,7 +79,7 @@ pub(super) struct Navigation {
     pub links: Vec<Destination>,
     pub settings: Destination,
     pub current: String,
-    pub commands: Vec<Command>,
+    pub pages: Vec<Destination>,
 }
 
 fn page(name: &str, route: Route, icon: Glyph) -> Destination {
@@ -103,6 +103,7 @@ fn tab(route: &Route) -> usize {
         Route::Reports { .. } | Route::IntegrationSettings { .. } => 4,
         Route::NetworkSettings { .. } => 5,
         Route::Operations { .. } | Route::Operation { .. } => 6,
+        Route::RetentionSettings { .. } => 7,
         _ => 0,
     }
 }
@@ -124,6 +125,53 @@ fn preferred(pages: &[Destination], place: Place, saved: Option<usize>) -> Optio
         })
         .min_by_key(|(_, option)| Some(*option) != saved)
         .map(|(page, _)| page)
+}
+
+pub(crate) fn settings_pages(
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+) -> Vec<Destination> {
+    let scope = || network.map(|id| id.to_string());
+    let mut pages = Vec::new();
+    pages.push(page(
+        "Appearance",
+        Route::AppearanceSettings { network: scope() },
+        Glyph::Sun,
+    ));
+    if catalog.iter().any(|op| op.name == "role.list") {
+        pages.push(page(
+            "Team and rights",
+            Route::TeamSettings { network: scope() },
+            Glyph::Shield,
+        ));
+    }
+    crate::assistant::settings::navigation(network, catalog, &mut pages);
+    crate::integrations::navigation(network, catalog, &mut pages);
+    if crate::retention::available(catalog) {
+        pages.push(page(
+            "Data retention",
+            crate::retention::route(),
+            Glyph::Clock,
+        ));
+    }
+    pages.push(page(
+        "Networks",
+        Route::NetworkSettings { network: scope() },
+        Glyph::Servers,
+    ));
+    pages.push(page(
+        "Developer console",
+        Route::operations(network, String::new()),
+        Glyph::Terminal,
+    ));
+    for page in &mut pages {
+        match page.href.parse::<Route>() {
+            Ok(Route::TernSettings { .. }) => page.name = ASSISTANT_NAME.into(),
+            Ok(Route::IntegrationSettings { .. }) => page.name = "Discord and webhooks".into(),
+            _ => {}
+        }
+    }
+    pages
 }
 
 pub(super) fn destinations(
@@ -190,37 +238,7 @@ pub(super) fn destinations(
     let mut settings =
         Place::Settings.destination(Route::Settings { network: scope() }.to_string());
     pages.push(settings.clone());
-    pages.push(page(
-        "Appearance",
-        Route::AppearanceSettings { network: scope() },
-        Glyph::Sun,
-    ));
-    if offers("role.list") {
-        pages.push(page(
-            "Team and rights",
-            Route::TeamSettings { network: scope() },
-            Glyph::Shield,
-        ));
-    }
-    crate::assistant::settings::navigation(network, catalog, &mut pages);
-    crate::integrations::navigation(network, catalog, &mut pages);
-    if crate::retention::available(catalog) {
-        pages.push(page(
-            "Data retention",
-            crate::retention::route(),
-            Glyph::Clock,
-        ));
-    }
-    pages.push(page(
-        "Networks",
-        Route::NetworkSettings { network: scope() },
-        Glyph::Servers,
-    ));
-    pages.push(page(
-        "Developer console",
-        Route::operations(network, String::new()),
-        Glyph::Terminal,
-    ));
+    pages.extend(settings_pages(network, catalog));
 
     let mut links = Vec::new();
     let mut current = String::new();
@@ -256,6 +274,21 @@ pub(super) fn destinations(
         }
     }
 
+    Navigation {
+        links,
+        settings,
+        current,
+        pages,
+    }
+}
+
+/// Project the catalog into search results only while the palette is open.
+pub(super) fn commands(
+    pages: Vec<Destination>,
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+    route: &Route,
+) -> Vec<Command> {
     let mut commands: Vec<_> = pages
         .into_iter()
         .map(|p| Command {
@@ -290,17 +323,29 @@ pub(super) fn destinations(
                 ),
             }),
     );
-    Navigation {
-        links,
-        settings,
-        current,
-        commands,
-    }
+    commands
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_and_search_expose_the_same_permitted_sections() {
+        let network = Some(NetworkId::generate());
+        let sections = settings_pages(network, &[]);
+        let names = sections
+            .iter()
+            .map(|section| section.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Appearance", "Networks", "Developer console"]);
+        let nav = destinations(network, &[], &Route::overview(network), 0);
+        let results = commands(nav.pages, network, &[], &Route::overview(network));
+        for section in sections {
+            assert!(results.iter().any(|command| command.label == section.name
+                && command.intent == CommandIntent::Navigate(section.href.clone())));
+        }
+    }
 
     #[test]
     fn a_tab_preference_uses_the_current_network_and_respects_revoked_access() {
@@ -316,6 +361,24 @@ mod tests {
             Some(&pages[0])
         );
         assert!(preferred(&pages, Place::Games, saved).is_none());
+    }
+
+    #[test]
+    fn returning_to_data_retention_keeps_its_installation_scope() {
+        let settings = Route::Settings {
+            network: Some(NetworkId::generate().to_string()),
+        };
+        let retention = crate::retention::route();
+        let saved = Some(tab(&retention));
+        let pages = [
+            page("Settings", settings, Glyph::Settings),
+            page("Data retention", retention, Glyph::Clock),
+        ];
+        assert_eq!(preferred(&pages, Place::Settings, saved), Some(&pages[1]));
+        assert_eq!(
+            preferred(&pages[..1], Place::Settings, saved),
+            Some(&pages[0])
+        );
     }
 
     #[test]
@@ -338,11 +401,11 @@ mod tests {
 
     #[test]
     fn missing_permissions_hide_places_and_their_counts() {
-        let pages = destinations(Some(NetworkId::generate()), &[], &Route::overview(None), 8);
-        assert_eq!(pages.links.len(), 1);
-        assert_eq!(pages.links[0].name, "Home");
-        assert_eq!(pages.settings.name, "Settings");
-        assert!(pages.links[0].count.is_none());
-        assert!(!pages.commands.iter().any(|c| c.label == "Online"));
+        let nav = destinations(Some(NetworkId::generate()), &[], &Route::overview(None), 8);
+        assert_eq!(nav.links.len(), 1);
+        assert_eq!(nav.links[0].name, "Home");
+        assert_eq!(nav.settings.name, "Settings");
+        assert!(nav.links[0].count.is_none());
+        assert!(!nav.pages.iter().any(|page| page.name == "Online"));
     }
 }

@@ -56,12 +56,12 @@ fn main() {
     }
 }
 
-/// Preserve an unknown segment for the console's not-found state. Only a
-/// descriptor from the authorized catalog can become an actual request.
+/// A game key or operation occupies exactly one segment. Keep unknown names
+/// for the page's not-found state, but reject ambiguous paths after decoding.
 #[derive(Clone, Debug, PartialEq)]
-struct OperationName(String);
+struct RouteName(String);
 
-impl std::str::FromStr for OperationName {
+impl std::str::FromStr for RouteName {
     type Err = &'static str;
 
     fn from_str(name: &str) -> Result<Self, Self::Err> {
@@ -71,12 +71,12 @@ impl std::str::FromStr for OperationName {
         {
             Ok(Self(name.to_owned()))
         } else {
-            Err("Invalid operation name")
+            Err("Invalid page address")
         }
     }
 }
 
-impl std::fmt::Display for OperationName {
+impl std::fmt::Display for RouteName {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         self.0.fmt(f)
     }
@@ -112,7 +112,7 @@ enum Route {
     },
     #[route("/games/:game_key?:network&:tab")]
     Game {
-        game_key: String,
+        game_key: RouteName,
         network: Option<String>,
         tab: Option<String>,
     },
@@ -175,7 +175,7 @@ enum Route {
     },
     #[route("/operations/:name?:network")]
     Operation {
-        name: OperationName,
+        name: RouteName,
         network: Option<String>,
     },
 }
@@ -305,7 +305,7 @@ impl Route {
         } else {
             Self::Operation {
                 network,
-                name: OperationName(name),
+                name: RouteName(name),
             }
         }
     }
@@ -420,8 +420,8 @@ fn Games(network: Option<String>, game: Option<String>) -> Element {
 }
 
 #[component]
-fn Game(game_key: String, network: Option<String>, tab: Option<String>) -> Element {
-    rsx! { games::GamesScreen { game: Some(game_key) } }
+fn Game(game_key: RouteName, network: Option<String>, tab: Option<String>) -> Element {
+    rsx! { games::GamesScreen { game: Some(game_key.0) } }
 }
 
 #[component]
@@ -433,7 +433,7 @@ fn Reports(network: Option<String>) -> Element {
 fn Machines(network: Option<String>) -> Element {
     let href = Route::Operation {
         network,
-        name: OperationName("node.list".into()),
+        name: RouteName("node.list".into()),
     }
     .to_string();
     rsx! { Button { label: "View machines in the developer console", href, shell_link: true } }
@@ -441,44 +441,13 @@ fn Machines(network: Option<String>) -> Element {
 
 #[component]
 fn Settings(network: Option<String>) -> Element {
-    let pages = [
-        (
-            "Appearance",
-            Route::AppearanceSettings {
-                network: network.clone(),
-            },
-        ),
-        (
-            "Team and rights",
-            Route::TeamSettings {
-                network: network.clone(),
-            },
-        ),
-        (
-            atoll_ui::ASSISTANT_NAME,
-            Route::TernSettings {
-                network: network.clone(),
-            },
-        ),
-        (
-            "Discord and webhooks",
-            Route::IntegrationSettings {
-                network: network.clone(),
-            },
-        ),
-        ("Data retention", retention::route()),
-        (
-            "Networks",
-            Route::NetworkSettings {
-                network: network.clone(),
-            },
-        ),
-        ("Developer console", Route::Operations { network }),
-    ];
+    let session = use_context::<workspace::Session>();
+    let pages = workspace::settings_pages(session.network, &session.catalog.read());
     rsx! {
+        atoll_ui::page::PageHead { title: "Settings" }
         nav { aria_label: "Settings",
-            for (name, route) in pages {
-                atoll_ui::page::Row { title: name, href: route.to_string() }
+            for page in pages {
+                atoll_ui::page::Row { title: page.name, href: page.href }
             }
         }
     }
@@ -493,7 +462,7 @@ fn AppearanceSettings(network: Option<String>) -> Element {
 fn TeamSettings(network: Option<String>) -> Element {
     let href = Route::Operation {
         network,
-        name: OperationName("role.list".into()),
+        name: RouteName("role.list".into()),
     }
     .to_string();
     rsx! { Button { label: "View roles in the developer console", href, shell_link: true } }
@@ -546,7 +515,7 @@ fn Operations(network: Option<String>) -> Element {
 }
 
 #[component]
-fn Operation(name: OperationName, network: Option<String>) -> Element {
+fn Operation(name: RouteName, network: Option<String>) -> Element {
     rsx! { workspace::OperationsScreen { selected: name.0 } }
 }
 
