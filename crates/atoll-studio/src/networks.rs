@@ -101,7 +101,33 @@ pub(super) fn label(network: Option<NetworkId>, directory: &Directory) -> String
     {
         return item.name.clone();
     }
-    id.to_string()
+    "Current network".into()
+}
+
+/// Keep one network as plain text. The manual ID fallback lives in Settings.
+#[component]
+pub(super) fn Menu(disabled: bool) -> Element {
+    let session = use_context::<Session>();
+    let directory = session.networks.read();
+    let name = label(session.network, &directory);
+    let route = use_route::<Route>();
+    let items = match &*directory {
+        Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1 => items,
+        _ => return rsx! { span { title: "{name}", "{name}" } },
+    };
+    rsx! {
+        atoll_ui::Popover { id: "studio-networks", label: name, title: "Switch network", disabled,
+            for item in items {
+                Button { key: "{item.id}", label: item.name.clone(), variant: ButtonVariant::Quiet,
+                    disabled: session.network == Some(item.id), shell_link: true,
+                    href: route.with_network(Some(item.id)).to_string() }
+            }
+            if session.network.is_some() {
+                Button { label: "This installation", variant: ButtonVariant::Quiet, shell_link: true,
+                    href: route.with_network(None).to_string() }
+            }
+        }
+    }
 }
 
 /// Preserve the destination across a scope change. The router remounts the
