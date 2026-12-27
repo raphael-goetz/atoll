@@ -206,6 +206,7 @@ impl Action {
 #[component]
 fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
     let cms = use_context::<Cms>();
+    let notices = use_context::<crate::actions::Feedback>();
     let input = json!({"source":source.input(),"target":target});
     let mut report = use_resource(move || {
         let input = input.clone();
@@ -262,11 +263,18 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
         notice.set(String::new());
         spawn(async move {
             let client = (cms.session.client)().confirm(&approved.digest);
-            if let Err(e) = client
+            match client
                 .apply::<Value>(action.operation(), &args, approved.plan_id, None)
                 .await
             {
-                notice.set(failure(cms, e));
+                Err(e) => notice.set(failure(cms, e)),
+                Ok(_) => notices.saved(
+                    match action {
+                        Action::Build => "Resource pack built privately.",
+                        Action::Send => "Resource pack ready for players.",
+                    },
+                    View::Packs.route(Some(cms.network), cms.env),
+                ),
             }
             // Even a lost response may have committed. Inspect the selected
             // source again before offering another build or send.

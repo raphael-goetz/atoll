@@ -336,6 +336,39 @@ struct Review {
 }
 
 impl Review {
+    /// Only call after matching the receipt to this plan. A transfer or a
+    /// restore opens a proposal, so its link leads to review, not a live version.
+    fn feedback(&self, cms: Cms, receipt: &Value, notices: crate::actions::Feedback) {
+        let destination = &self.request.target.name;
+        let place = environment_label(destination);
+        let summary = match &self.request.action {
+            Action::Publish { .. } => {
+                format!("Published version {} to {place}.", receipt["generation"])
+            }
+            Action::Promote { .. } => format!("Changes ready for review in {place}."),
+            Action::Restore { .. } => format!("Restore ready for review in {place}."),
+            Action::Schedule { .. } => format!("Delivery scheduled for {place}."),
+            Action::Finish { .. } => format!("Delivery updated in {place}."),
+            Action::Policy { .. } => format!("Review rules updated in {place}."),
+        };
+        let view = match receipt["draft_id"].as_str() {
+            Some(id)
+                if matches!(
+                    self.request.action,
+                    Action::Promote { .. } | Action::Restore { .. }
+                ) =>
+            {
+                View::Review {
+                    draft: id.to_owned(),
+                }
+            }
+            _ => View::Release {
+                draft: String::new(),
+            },
+        };
+        notices.saved(summary, view.route(Some(cms.network), destination));
+    }
+
     fn current(&self, request: &Request, serial: u64) -> bool {
         self.serial == serial && &self.request == request && self.plan.expires_at > Timestamp::now()
     }
@@ -380,6 +413,7 @@ pub(super) fn Confirm(
     on_done: EventHandler<Value>,
 ) -> Element {
     let cms = use_context::<Cms>();
+    let notices = use_context::<crate::actions::Feedback>();
     let Sequence(mut serial) = use_context::<Sequence>();
     let mut pending = use_signal(|| false);
     let mut review = use_signal(|| None::<Review>);
@@ -473,6 +507,7 @@ pub(super) fn Confirm(
                 match result {
                     Ok(receipt) if approved.confirms(&receipt) => {
                         review.set(None);
+                        approved.feedback(cms, &receipt, notices);
                         on_done.call(receipt);
                     }
                     Ok(_) => {
