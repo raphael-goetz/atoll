@@ -123,6 +123,7 @@ fn proxy_error(error: atoll_proxy::ProxyError) -> ApiError {
 // Only the bundled listener has proof that all of its previous sockets
 // are gone. Run before serving either listener. Each epoch closes through
 // the normal disconnect transaction, so an interrupted restart can resume.
+// The players left when the old process stopped, not when this one started.
 fn recover_local_edge(
     store: atoll_store::Store,
     network: atoll_types::NetworkId,
@@ -132,10 +133,13 @@ fn recover_local_edge(
     seats
         .recover_local_edge()
         .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
+    let last_seen = seats
+        .last_seen()
+        .map_err(|_| unavailable("Cannot reconcile previous seat commitments"))?;
     let auth = Authenticator::new(store.clone());
     for stale in atoll_auth::players::recover_edge_sessions(&store, network)? {
         if stale.session().destination.proxy == proxy {
-            auth.player_disconnect(stale.subject(), stale.session().epoch)?;
+            auth.close_lost_session(&stale, last_seen)?;
         }
     }
     Ok(seats)

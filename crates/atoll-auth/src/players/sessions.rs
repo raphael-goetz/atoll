@@ -333,13 +333,35 @@ impl Authenticator {
     /// Close only the reporting proxy's epoch. A delayed disconnect cannot
     /// evict a player who has already reconnected or moved.
     pub fn player_disconnect(&self, subject: Subject, epoch: SessionEpoch) -> Result<(), ApiError> {
-        self.disconnect(subject, epoch, false)
+        self.disconnect(subject, epoch, false, |_, now| now)
     }
 
     /// Retire the authority's exact handle. Erasure may already have removed
     /// this visit. Never recreate erased history or close a replacement.
     pub fn retire_player_session(&self, session: &PlayerSession) -> Result<(), ApiError> {
-        self.disconnect(session.subject(), session.session().epoch, true)
+        let epoch = session.session().epoch;
+        self.disconnect(session.subject(), epoch, true, |_, now| now)
+    }
+
+    /// Close a session whose proxy stopped without a goodbye. It ended when
+    /// that proxy was last known to be alive, not when somebody noticed.
+    pub fn close_lost_session(
+        &self,
+        session: &PlayerSession,
+        last_seen: Option<Timestamp>,
+    ) -> Result<(), ApiError> {
+        let epoch = session.session().epoch;
+        self.disconnect(session.subject(), epoch, false, |session, now| {
+            // The player can be newer than the last sign of life. Every
+            // confirmation of this session proves that it was still open.
+            session
+                .started_at
+                .max(session.proxy_confirmed_at)
+                .max(session.backend_confirmed_at)
+                .max(session.world_confirmed_at)
+                .max(last_seen.unwrap_or(session.started_at))
+                .min(now)
+        })
     }
 
     fn disconnect(
@@ -347,6 +369,7 @@ impl Authenticator {
         subject: Subject,
         epoch: SessionEpoch,
         already_closed_ok: bool,
+        ended: impl Fn(&Session, Timestamp) -> Timestamp,
     ) -> Result<(), ApiError> {
         self.store
             .write(|tx| {
@@ -362,10 +385,11 @@ impl Authenticator {
                     };
                 };
                 let now = Timestamp::now();
-                super::insights::transition(tx, subject, Some(&active), None, now)?;
-                archive(tx, subject, active, now)?;
+                let end = ended(&active, now);
+                super::insights::transition(tx, subject, Some(&active), None, end)?;
+                archive(tx, subject, active, end)?;
                 tx.delete(LIVE, &subject, None)?;
-                super::visits::closed(tx, subject, now)?;
+                super::visits::closed(tx, subject, end)?;
                 social(tx, subject, SessionEvent::Disconnected { epoch }, now)?;
                 super::console::disconnected(tx, subject)?;
                 record(tx, subject, "player.disconnect")?;
@@ -582,6 +606,30 @@ mod tests {
             .read(|tx| activity(tx, subject.network, None, Range::Hours24, Timestamp::now()))
             .unwrap();
         assert_eq!((after.online, after.peak), (0, 1));
+    }
+
+    #[test]
+    fn a_session_the_proxy_lost_ends_when_that_proxy_was_last_alive() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let subject = subject();
+        let ended = |session: &PlayerSession, seen| {
+            auth.close_lost_session(session, seen).unwrap();
+            let sessions = auth.store.read(|tx| Ok(closed(tx, subject)?)).unwrap();
+            sessions.last().unwrap().ended_at.unwrap()
+        };
+        let session = login(&auth, subject);
+        let alive = Timestamp::now();
+        assert_eq!(ended(&session, Some(alive)), alive);
+        // The last sign of life can be older than the login, or be missing.
+        for seen in [Some(alive), None] {
+            let session = login(&auth, subject);
+            assert_eq!(ended(&session, seen), session.session().started_at);
+        }
+        // A clock that ran ahead must not end a session in the future.
+        let session = login(&auth, subject);
+        let ahead = alive.checked_add(std::time::Duration::from_secs(3600));
+        assert!(ended(&session, ahead) <= Timestamp::now());
     }
 
     #[test]
