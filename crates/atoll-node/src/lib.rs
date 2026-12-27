@@ -196,6 +196,21 @@ impl Error {
     }
 }
 
+// Only the next poll can say which ports a move consumed or an exit freed.
+// A failed start may also have been replaced in its exit transaction.
+#[derive(Default)]
+struct PortChanges {
+    moved: bool,
+    exited: bool,
+}
+
+impl PortChanges {
+    fn record_exit(&mut self, sent: bool) -> bool {
+        self.exited |= sent;
+        sent
+    }
+}
+
 /// One instance of the reconciliation loop. Dropping it leaves children running.
 pub struct Agent {
     config: Config,
@@ -500,13 +515,14 @@ impl Agent {
             return self.heartbeat().await;
         }
         let mut changed = self.processes.retire_absent(&snapshot.assignments)?;
+        let mut ports = PortChanges::default();
         // Release confirmed exits before admitting any new starts.
         for work in snapshot
             .assignments
             .iter()
             .filter(|w| w.assignment.intent != Intent::Run && !fenced.contains(&w.assignment.id))
         {
-            changed |= self.stop(work).await?;
+            changed |= self.stop(work, &mut ports).await?;
         }
         // An unstarted preparation from the backup must not get ahead of
         // the lobby. Keep servicing live neighbours and every stop request.
@@ -538,14 +554,12 @@ impl Agent {
         } else {
             HashSet::new()
         };
-        let mut spares = Some(
-            snapshot
-                .node
-                .ports
-                .iter()
-                .flat_map(|r| r.first..=r.last)
-                .filter(|port| !held.contains(port)),
-        );
+        let mut spares = snapshot
+            .node
+            .ports
+            .iter()
+            .flat_map(|r| r.first..=r.last)
+            .filter(|port| !held.contains(port));
         for work in snapshot
             .assignments
             .iter_mut()
@@ -558,7 +572,9 @@ impl Agent {
             {
                 continue;
             }
-            changed |= self.run_instance(work, &mut starting, &mut spares).await?;
+            changed |= self
+                .run_instance(work, &mut starting, &mut spares, &mut ports)
+                .await?;
         }
         self.processes.checkpoint(snapshot.generation)?;
         if settled {
@@ -819,7 +835,7 @@ impl Agent {
         }
     }
 
-    async fn stop(&mut self, work: &Work) -> Result<bool, Error> {
+    async fn stop(&mut self, work: &Work, ports: &mut PortChanges) -> Result<bool, Error> {
         let status = self.processes.stop(work)?;
         self.orphaned(work, status.orphan);
         // The engine may have completed several phases between polls. Replay
@@ -857,15 +873,18 @@ impl Agent {
             ("graceful_stop" | "cancelled" | "forced_stop", _) => Phase::Stopped,
             _ => Phase::Failed,
         };
-        self.report(work, phase, &reason, false, status.outcome)
-            .await
+        let sent = self
+            .report(work, phase, &reason, false, status.outcome)
+            .await?;
+        Ok(ports.record_exit(sent))
     }
 
     async fn run_instance(
         &mut self,
         work: &mut Work,
         starting: &mut bool,
-        spares: &mut Option<impl Iterator<Item = u16>>,
+        spares: &mut impl Iterator<Item = u16>,
+        ports: &mut PortChanges,
     ) -> Result<bool, Error> {
         let a = &work.assignment;
         if work.phase == Phase::Assigned {
@@ -882,11 +901,11 @@ impl Agent {
                 && self.processes.status(work)?.is_none()
                 && !self.processes.handing_off(work)?
             {
-                let Some(available) = spares.as_mut() else {
+                if ports.moved {
                     return Ok(false);
-                };
-                if let Some(spare) = available.find(|&port| probe(port).is_ok()) {
-                    *spares = None;
+                }
+                if let Some(spare) = spares.find(|&port| probe(port).is_ok()) {
+                    ports.moved = true;
                     let reason = Report::busy_port(spare);
                     return match self
                         .report(work, Phase::Preparing, &reason, false, None)
@@ -897,6 +916,11 @@ impl Agent {
                         Err(Error::Control(e)) if e.code == ErrorCode::Conflict => Ok(false),
                         result => result,
                     };
+                }
+                // This snapshot still lists the exiting server as a port
+                // owner. Give the next poll a chance to offer that port.
+                if ports.exited {
+                    return Ok(false);
                 }
             }
             return self
@@ -961,11 +985,12 @@ impl Agent {
                 // A failed final bind can have control pick a spare for
                 // the retry without telling us which one until we repoll.
                 if retry && reason == "port_busy" {
-                    *spares = None;
+                    ports.moved = true;
                 }
-                return self
+                let sent = self
                     .report(work, Phase::Failed, &reason, retry, outcome)
-                    .await;
+                    .await?;
+                return Ok(ports.record_exit(sent));
             }
             let runtime = status.runtime.as_ref().map(|r| r.phase);
             let ready = status.ready
@@ -1076,11 +1101,17 @@ impl Agent {
         }
         let prepared = match result {
             Ok(prepared) => prepared,
-            Err(transfer::Failure::Secret(error)) => return self.secret_failure(work, error).await,
+            Err(transfer::Failure::Secret(error)) => {
+                let sent = self.secret_failure(work, error).await?;
+                return Ok(ports.record_exit(sent));
+            }
             Err(transfer::Failure::Agent(error)) => return Err(error),
             Err(transfer::Failure::Report { reason, retry }) => {
                 let retry = retry && a.restarts < policy.restart_limit;
-                return self.report(work, Phase::Failed, reason, retry, None).await;
+                let sent = self
+                    .report(work, Phase::Failed, reason, retry, None)
+                    .await?;
+                return Ok(ports.record_exit(sent));
             }
         };
         // A transfer can outlast the original instruction. Recheck the

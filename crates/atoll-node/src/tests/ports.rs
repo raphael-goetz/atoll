@@ -1,4 +1,4 @@
-//! Exercise one whole poll without starting children. Control can reject a
+//! Exercise whole polls without starting children. Control can reject a
 //! proposed spare between plan and apply, or choose one itself on a retry.
 
 use super::*;
@@ -14,11 +14,16 @@ use axum::{
 use serde_json::json;
 use std::net::SocketAddr;
 
+// Some sockets must be free while the agent probes them.
+static PORTS: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
 #[derive(Clone, Copy, Debug)]
 enum First {
     Move,
     Refusal,
     Retry,
+    Exit,
+    NoSpare,
 }
 
 #[tokio::test]
@@ -30,7 +35,16 @@ async fn port_moves_and_conflicts_defer_only_busy_siblings_and_keep_the_heartbea
     Ok(())
 }
 
+#[tokio::test]
+async fn a_busy_assignment_uses_a_confirmed_exit_only_after_a_fresh_poll()
+-> Result<(), Box<dyn std::error::Error>> {
+    poll(First::Exit).await?;
+    // Without an exit there is nothing to gain by waiting for another poll.
+    poll(First::NoSpare).await
+}
+
 async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
+    let _ports = PORTS.lock().await;
     let addresses: Vec<_> = (24580..=24599)
         .map(|p| SocketAddr::from((Ipv4Addr::LOCALHOST, p)))
         .collect();
@@ -43,15 +57,18 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
         OperationId::generate().to_string(),
     )?;
     agent.last_sample = Some(Instant::now());
-    // Two busy assignments, one free assignment and two free spares.
-    let mut sockets = (0..5)
+    let (total, busy) = match first {
+        First::Exit | First::NoSpare => (2, 1),
+        First::Move | First::Refusal | First::Retry => (5, 2),
+    };
+    let mut sockets = (0..total)
         .map(|_| TcpListener::bind(addresses.as_slice()))
         .collect::<io::Result<Vec<_>>>()?;
     let ports = sockets
         .iter()
         .map(|s| s.local_addr().map(|a| a.port()))
         .collect::<io::Result<Vec<_>>>()?;
-    sockets.truncate(2);
+    sockets.truncate(busy);
     let node_id = agent.config.node_id;
     let digest = atoll_store::BlobId::digest(b"fixture");
     let resources = json!({"cpu_millis": 250, "memory_mib": 128});
@@ -68,10 +85,8 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
         }))
     };
     let mut a = work(ports[0])?;
-    let b = work(ports[1])?;
-    let c = work(ports[2])?;
+    let mut b = work(ports[1])?;
     let first_id = a.assignment.id;
-    let sibling_id = c.assignment.id;
     if matches!(first, First::Retry) {
         a.phase = Phase::Preparing;
         let directory = agent.processes.directory(&a);
@@ -87,8 +102,43 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
         local::publish(&directory.join("launch.json"), &launch)?;
         local::publish(&directory.join("status.json"), &status)?;
     }
+    let (assignments, expected) = match first {
+        First::Move | First::Refusal | First::Retry => {
+            let c = work(ports[2])?;
+            let retry = matches!(first, First::Retry);
+            let reason = if retry {
+                "port_busy".into()
+            } else {
+                Report::busy_port(ports[3])
+            };
+            let events = json!([
+                [first_id, reason, retry],
+                [c.assignment.id, "verifying_artifacts", false],
+                "heartbeat"
+            ]);
+            (vec![a, b, c], events)
+        }
+        First::Exit => {
+            b.assignment.intent = Intent::Stop;
+            let events = json!([
+                [b.assignment.id, "cancelled", false],
+                "heartbeat",
+                [first_id, Report::busy_port(ports[1]), false],
+                "heartbeat"
+            ]);
+            (vec![a, b], events)
+        }
+        First::NoSpare => {
+            let events = json!([
+                [first_id, "verifying_artifacts", false],
+                [b.assignment.id, "verifying_artifacts", false],
+                "heartbeat"
+            ]);
+            (vec![a, b], events)
+        }
+    };
     let snapshot = json!({
-        "generation": 1, "unchanged": false, "assignments": [a, b, c],
+        "generation": 1, "unchanged": false, "assignments": assignments,
         "node": {
             "id": node_id, "name": "local", "credential_id": TokenId::generate(),
             "capacity": {"cpu_millis": 1000, "memory_mib": 1024},
@@ -98,13 +148,19 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
     });
     let (sent, mut seen) = tokio::sync::mpsc::unbounded_channel();
     let handle = move |uri: Uri, body: Bytes| {
-        let snapshot = snapshot.clone();
+        let mut snapshot = snapshot.clone();
         let sent = sent.clone();
         async move {
             let call: CallRequest = serde_json::from_slice(&body).unwrap();
             let operation = uri.path().rsplit('/').next().unwrap();
             let output = match (operation, call.mode) {
-                (NODE_ASSIGNMENTS, _) => snapshot,
+                (NODE_ASSIGNMENTS, _) => {
+                    if matches!(first, First::Exit) && call.input["after"] == 1 {
+                        snapshot["generation"] = json!(2);
+                        snapshot["assignments"] = json!([snapshot["assignments"][0]]);
+                    }
+                    snapshot
+                }
                 (NODE_REPORT | NODE_HEARTBEAT, Mode::Plan) => json!(Plan {
                     plan_id: PlanId::generate(),
                     digest: String::new(),
@@ -143,20 +199,16 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
     };
     let router = Router::new().route("/v1/operations/{name}", post(handle));
     let service = tokio::spawn(async move { axum::serve(listener, router).await });
-    let result = agent.tick().await;
+    let mut result = agent.tick().await;
+    if result.is_ok() && matches!(first, First::Exit) {
+        result = agent.tick().await;
+    }
     service.abort();
     result?;
-    let first_report = match first {
-        First::Move | First::Refusal => json!([first_id, Report::busy_port(ports[3]), false]),
-        First::Retry => json!([first_id, "port_busy", true]),
-    };
-    assert_eq!(seen.try_recv()?, first_report, "{first:?}");
-    assert_eq!(
-        seen.try_recv()?,
-        json!([sibling_id, "verifying_artifacts", false]),
-        "{first:?}"
-    );
-    assert_eq!(seen.try_recv()?, json!("heartbeat"), "{first:?}");
-    assert!(seen.try_recv().is_err());
+    let mut events = Vec::new();
+    while let Ok(event) = seen.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(json!(events), expected, "{first:?}");
     Ok(())
 }
