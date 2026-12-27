@@ -43,14 +43,15 @@ pass the same `--data-dir` to bootstrap and serve. The sign-in page always
 includes first-run instructions. The anonymous API does not expose whether an
 owner exists. Account creation stays outside Studio.
 
-Select a network and open [Kraken CMS](../development/kraken-studio.md)
+Open [Content](../development/kraken-studio.md)
 to manage content, compare revisions and review deployments.
 
 The [Rust builder](../../xtask/src/studio.rs) checks the token
-projection and builds `atoll-studio` for `wasm32-unknown-unknown` in release
-mode. It installs the matching `wasm-bindgen` CLI from the workspace lockfile
+projection and builds `atoll-studio` for `wasm32-unknown-unknown` with the
+size-optimized `studio-wasm` profile. It installs the matching `wasm-bindgen` CLI from the workspace lockfile
 into `~/.cargo/bin` when needed. The generated self-starting ES module,
-interpreter modules, CSS and WASM have content-hashed filenames. No separate
+interpreter modules, CSS and WASM have content-hashed filenames. The builder
+adds a reproducible `.gz` copy wherever compression saves bytes. No separate
 JavaScript runtime or development server is needed.
 
 The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
@@ -73,6 +74,11 @@ The host sends a revalidating index, immutable hashed assets and a policy
 allowing same-origin scripts and WebAssembly compilation without inline
 scripts or JavaScript string evaluation.
 
+The host verifies gzip copies at startup and serves them at the original
+URLs to browsers that accept gzip. Other clients get the original bytes.
+Both variants have the same cache lifetime. A caching proxy must respect
+`Vary: Accept-Encoding` and the index also varies by `Cookie`.
+
 Studio starts in **Dark**. Choose **System** to follow the device, including
 changes while Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
 first-party preference cookie. The host varies the index by cookie so the
@@ -81,32 +87,29 @@ preference cookie leaves the choice active for the current page.
 
 ### Verify the live view
 
-1. On **Overview**, check control uptime, build, operation count, stream
-   status and the UTC update time. The activity table shows committed
-   operations by outbox cursor, including replay. It keeps 50 rows and
-   follows up to four authorized mutations at once, listed above the table.
-   Only Overview opens event streams. Returning from the console resumes
-   each stream from its last cursor.
-2. Pause updates. In **Operations**, choose `role.create` on a disposable
+1. On **Home**, open search and type **Recent changes**. The panel follows
+   up to four permitted operation streams and keeps the last 50 events
+   in this workspace. Marking them read leaves later arrivals unread.
+2. In **Developer console**, choose `role.create` on a disposable
    installation. Supply a new role name and a JSON array of grants such as
-   `["system.read"]`. Try **Dry run**, then **Plan change**. Inspect the
-   network, environment (the current API host), resources, effects, expiry
-   and digest. Cancel to leave the store unchanged, or explicitly apply to
-   create the role. Return to Overview and resume to see the committed row.
+   `["system.read"]`. Review the changes, target and affected resources.
+   The account menu has **Show technical details** for inspecting the raw
+   effects. Cancel to leave the store unchanged, or apply and check
+   **Recent changes** for the committed event.
 3. Stop the host. Once refresh or reconnect fails, the last confirmed
    readings stay visible with a stale indication. Restart the same host
    and retry. A revoked or expired session returns to sign-in.
-4. Open **This installation** to choose a network by name from
-   `network.list` or enter its ID. Switching scope keeps the destination,
-   requests a new scoped catalog and discards pending reviews.
+4. Studio selects a sole network automatically. With several networks,
+   choose one in the header. Switching requests a new scoped catalog and
+   discards pending reviews.
    The route carries only the operation name and optional network ID.
    Player queries require an exact network scope and the appropriate grants.
    Opening `/operations/player.lookup` without a network offers a picker or
    setup guidance. Unknown operations show a message inside the console.
-   With both `player.lookup` and `player.sessions`, look up a player by
-   current name. Studio follows the returned reference, refreshing the last
-   confirmed session every 15 seconds until you pause or leave Overview.
-5. On Overview, compare desired replicas with running instances from
+   With both `player.lookup` and `player.sessions`, search for **Find a player**
+   on Home and enter their current name to inspect their session.
+5. On Home, search for **See how full the machine is** to compare desired
+   replicas with running instances from
    `group.list` and `instance.list`. Running counts ready or allocated
    instances that still have run intent. The state breakdown includes
    starting, draining, stopped and failed instances. The installation view
@@ -229,8 +232,11 @@ five minutes. A restart invalidates handles. For paginated arrays,
 `result_ref` identifies the entire serialized list by BLAKE3 digest. A
 changed result requires a fresh query. A reference grants no read access.
 
-The default request budget is 256 KiB of JSON, 240 requests per minute
-with continuous refill and 16 concurrent requests or streams per subject.
+The default JSON limit is 256 KiB. Signed-in browser sessions share 1,200
+requests per minute across their tabs. Tokens and other callers retain 240
+per subject. Both budgets refill continuously and share the limit of 16
+concurrent requests or streams per subject. Use `session_requests_per_minute`
+for browser sessions and `requests_per_minute` for the other callers.
 Discovery and top-level lists default to 100 items per page. A discovery
 page also ends before the next descriptor would take it over 512 KiB of
 serialized JSON (`page_bytes`), counting the envelope and cursor. For a
