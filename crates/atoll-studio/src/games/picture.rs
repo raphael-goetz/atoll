@@ -17,7 +17,7 @@ pub(super) struct Pin {
 }
 
 impl Pin {
-    pub fn route(&self, network: Option<NetworkId>) -> Route {
+    pub(super) fn route(&self, network: Option<NetworkId>) -> Route {
         Route::MapViewer {
             map: self.map.clone(),
             branch: self.branch.clone(),

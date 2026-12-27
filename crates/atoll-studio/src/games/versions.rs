@@ -50,7 +50,7 @@ pub(super) struct Version {
 }
 
 impl History {
-    pub fn version(&self, id: Option<&String>) -> Option<&Version> {
+    pub(super) fn version(&self, id: Option<&String>) -> Option<&Version> {
         self.versions.iter().find(|v| Some(&v.id) == id)
     }
 }

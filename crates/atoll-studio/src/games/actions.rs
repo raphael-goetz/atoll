@@ -314,18 +314,18 @@ pub(super) struct Actions {
 }
 
 impl Actions {
-    pub fn busy(self) -> bool {
+    pub(super) fn busy(self) -> bool {
         (self.stale)()
             || self.pending.read().is_some()
             || self.reviewing()
             || self.job.read().is_some()
     }
 
-    pub fn reviewing(self) -> bool {
+    pub(super) fn reviewing(self) -> bool {
         self.review.read().is_some()
     }
 
-    pub fn clear(mut self) {
+    pub(super) fn clear(mut self) {
         self.error.set(None);
         self.notice.set(None);
         self.problems.set(vec![]);

@@ -19,14 +19,14 @@ pub(super) struct Edit {
 }
 
 impl Edit {
-    pub fn from_game(game: &Game) -> Self {
+    pub(super) fn from_game(game: &Game) -> Self {
         Self {
             base: game.clone(),
             form: game.form(),
         }
     }
 
-    pub fn dirty(&self) -> bool {
+    pub(super) fn dirty(&self) -> bool {
         let saved = self.base.form();
         self.form != saved
             && match self.form.input() {

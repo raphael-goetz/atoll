@@ -82,7 +82,7 @@ pub(super) struct Level {
 impl Level {
     // Checks downstream of a failed prerequisite are marked unsuccessful
     // in the protocol, but they are not independent failed tests.
-    pub fn skipped(&self) -> bool {
+    pub(super) fn skipped(&self) -> bool {
         !self.passed
             && matches!(
                 self.detail.as_str(),
@@ -103,11 +103,11 @@ pub(super) struct Report {
 }
 
 impl Report {
-    pub fn passed(&self) -> bool {
+    pub(super) fn passed(&self) -> bool {
         self.levels.len() == 5 && self.levels.iter().all(|l| l.passed) && self.limit.is_none()
     }
 
-    pub fn result(&self) -> String {
+    pub(super) fn result(&self) -> String {
         if self.passed() {
             "All 5 checks passed".into()
         } else {
@@ -148,7 +148,7 @@ pub(super) struct Counts {
 }
 
 impl Game {
-    pub fn form(&self) -> Form {
+    pub(super) fn form(&self) -> Form {
         Form::saved(
             &self.template,
             &self.key,
@@ -158,34 +158,34 @@ impl Game {
         )
     }
 
-    pub fn template<'a>(&self, templates: &'a [Template]) -> Option<&'a Template> {
+    pub(super) fn template<'a>(&self, templates: &'a [Template]) -> Option<&'a Template> {
         templates.iter().find(|t| t.template == self.template)
     }
 
-    pub fn entry(&self, name: &str) -> Option<&Entry> {
+    pub(super) fn entry(&self, name: &str) -> Option<&Entry> {
         let path = format!("games:{}/{name}", self.key);
         self.entries.iter().find(|e| e.key == path)
     }
 
-    pub fn host(&self) -> Option<&str> {
+    pub(super) fn host(&self) -> Option<&str> {
         self.live.as_ref()?.host.as_deref()
     }
 
-    pub fn current_report(&self) -> Option<&Report> {
+    pub(super) fn current_report(&self) -> Option<&Report> {
         let candidate = self.candidate.as_ref()?;
         self.reports
             .iter()
             .find(|report| report.candidate.as_ref() == Some(candidate))
     }
 
-    pub fn needs_opening(&self) -> bool {
+    pub(super) fn needs_opening(&self) -> bool {
         self.release_id.is_some()
             && (self.host().is_none()
                 || self.live.as_ref().and_then(|d| d.release_id.as_ref())
                     != self.release_id.as_ref())
     }
 
-    pub fn state(&self, counts: Counts, can_see_servers: bool) -> (Mood, String) {
+    pub(super) fn state(&self, counts: Counts, can_see_servers: bool) -> (Mood, String) {
         let mut state = if !self.problems.is_empty() || self.candidate.is_none() {
             (Mood::Bad, "Game files need repair".into())
         } else if let Some(report) = self.current_report().filter(|r| !r.passed()) {

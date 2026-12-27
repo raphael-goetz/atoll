@@ -52,7 +52,7 @@ pub(super) struct Population {
 }
 
 impl Population {
-    pub fn counts(&self, game: &Game) -> Counts {
+    pub(super) fn counts(&self, game: &Game) -> Counts {
         let Some(live) = &game.live else {
             return Counts::default();
         };
