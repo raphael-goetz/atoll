@@ -8,7 +8,7 @@
 /.env.*
 !/.env.example
 /atoll.toml
-/site/publish.toml
+/site/
 /data/
 /logs/
 
