@@ -257,7 +257,8 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
                         }
                     }
                     match super::evaluate(tx, &s, id, now, super::Mode::Automatic) {
-                        Ok((_, plan)) if !plan.blocked.is_empty() => {
+                        Ok((_, plan)) if !plan.blocked.is_empty()
+                            && (plan.actions.is_empty() || !plan.only_placement_blocked()) => {
                             if let Some(error) = plan.placement_error() {
                                 errors.insert(id, error);
                             }
@@ -300,18 +301,18 @@ fn place_group(
     now: Timestamp,
     maps: crate::maps::MapChanges,
 ) -> Result<(), ApiError> {
-    let place = |maps: crate::maps::MapChanges| {
-        store.write(|tx| {
+    let place = |maps: crate::maps::MapChanges| -> Result<bool, ApiError> {
+        let (current, shortage) = store.write(|tx| {
             // Map preparation and earlier groups may outlast a lease. A new
             // heartbeat can also have arrived while we waited for the writer.
             // Keep an explicitly advanced controller clock as a lower bound.
             let now = Timestamp::now().max(now);
             if !maps.selection_current(tx)? {
-                return Ok(false);
+                return Ok((false, None));
             }
             let mut s = Snapshot::load(tx, network)?;
             s.maps = maps;
-            let prepared = plan_group(
+            let mut prepared = plan_group(
                 s,
                 tx,
                 store,
@@ -320,9 +321,22 @@ fn place_group(
                 now,
                 super::Mode::Automatic,
             )?;
+            // Recheck the feasible batch and all safety fences on the writer.
+            // Returning a shortage from inside this transaction would undo
+            // the starts that can release their peaks for the next pass.
+            let shortage = if prepared
+                .scaling
+                .as_ref()
+                .is_some_and(|s| s.delta.starts > 0)
+            {
+                prepared.defer_placement_shortage()
+            } else {
+                None
+            };
             prepared.commit(tx)?;
-            Ok(true)
-        })
+            Ok((true, shortage))
+        })?;
+        shortage.map_or(Ok(current), Err)
     };
     if place(maps)? {
         return Ok(());

@@ -77,7 +77,7 @@ impl Totals {
     }
 }
 
-/// Complete simulation for one group. Blocked requests are never partially committed.
+/// Complete simulation for one group. Reviewed changes commit all or nothing.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Reconciliation {
     /// The group governed by this decision.
@@ -104,6 +104,14 @@ pub struct Reconciliation {
 }
 
 impl Reconciliation {
+    // The forecast may append a checkpoint, quarantine or rollout fence to
+    // the placement diagnosis. Those also forbid starting the feasible batch.
+    pub(crate) fn only_placement_blocked(&self) -> bool {
+        self.failure
+            .as_ref()
+            .is_some_and(|(count, _)| *count == self.blocked.len())
+    }
+
     /// Why this simulation cannot commit. The controller and callers with
     /// network read access may see the full explanation.
     pub fn placement_error(&self) -> Option<ApiError> {
@@ -123,7 +131,11 @@ impl Reconciliation {
             message.push(' ');
             message.push_str(reason);
         }
-        Some(ApiError::new(atoll_types::ErrorCode::Conflict, message))
+        let mut error = ApiError::new(atoll_types::ErrorCode::Conflict, message);
+        if self.only_placement_blocked() {
+            error.details = serde_json::json!({"placement_shortage": true});
+        }
+        Some(error)
     }
 
     // The read-only scaling view is also available to group-only callers.
@@ -137,6 +149,12 @@ impl Reconciliation {
         }
         self
     }
+}
+
+/// Whether only placement prevented reconciliation. A supervisor can leave
+/// this group to the replica controller while keeping management available.
+pub fn is_placement_shortage(error: &ApiError) -> bool {
+    error.code == atoll_types::ErrorCode::Conflict && error.details["placement_shortage"] == true
 }
 
 /// Keep the reason for a failed release visible without disclosing the
