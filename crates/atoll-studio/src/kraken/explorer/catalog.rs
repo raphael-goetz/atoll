@@ -67,13 +67,13 @@ impl Entry {
         if self.pin.tombstone {
             return "Marked for removal".into();
         }
-        if !self.draft.is_empty() {
-            return "Changed, not published".into();
+        let place = data.used_by.get(&self.selection());
+        match (self.draft.is_empty(), place) {
+            (true, Some(place)) => place.clone(),
+            (true, None) => "Published".into(),
+            (false, Some(place)) => format!("{place} · Changed, not published"),
+            (false, None) => "Changed, not published".into(),
         }
-        data.used_by
-            .get(&self.pin.id)
-            .cloned()
-            .unwrap_or_else(|| "Published".into())
     }
 
     fn matches(&self, filters: &Filters, label: &str, term: &str, data: &Catalog) -> bool {
@@ -88,6 +88,10 @@ impl Entry {
             ]
             .iter()
             .any(|value| value.to_lowercase().contains(term))
+                || data
+                    .used_by
+                    .get(&self.selection())
+                    .is_some_and(|place| place.to_lowercase().contains(term))
                 || self.pin.dependencies.iter().any(|edge| {
                     edge.id.to_lowercase().contains(term)
                         || data
@@ -268,12 +272,6 @@ impl Catalog {
         for (id, pin) in live {
             let author = authors.remove(&(id, pin.revision)).unwrap_or_default();
             if !pin.tombstone {
-                for edge in &pin.dependencies {
-                    catalog
-                        .used_by
-                        .entry(edge.id.clone())
-                        .or_insert_with(|| words(&pin.key));
-                }
                 catalog.entries.push(Entry {
                     pin,
                     author,
@@ -287,7 +285,76 @@ impl Catalog {
         for row in &catalog.entries {
             catalog.keys.insert(row.pin.id.clone(), row.pin.key.clone());
         }
+        let games = if catalog
+            .entries
+            .iter()
+            .any(|e| names::game_path(&e.pin.key).is_some())
+            && cms
+                .session
+                .catalog
+                .read()
+                .iter()
+                .any(|op| op.name == "game.list")
+        {
+            // A missing directory must not prevent use of the library.
+            match crate::control::list::<Value>(&(cms.session.client)(), "game.list", json!({}))
+                .await
+            {
+                Ok(rows) => rows,
+                Err(error) if error.code == ErrorCode::Unauthorized => {
+                    cms.session.expired.call(());
+                    return Err(error);
+                }
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        catalog.locate(&games);
         Ok(Rc::new(catalog))
+    }
+
+    pub(super) fn locate(&mut self, games: &[Value]) {
+        let titles: BTreeMap<_, _> = games
+            .iter()
+            .filter_map(|row| Some((row["key"].as_str()?, row["name"].as_str()?)))
+            .collect();
+        // Keep proposals separate. Prefer an actual kit edge over a game
+        // reference, regardless of iteration order in the manifest.
+        let mut parents = BTreeMap::new();
+        for owner in self.entries.iter().filter(|e| !e.pin.tombstone) {
+            for edge in &owner.pin.dependencies {
+                let key = (owner.draft.as_str(), edge.id.as_str());
+                if owner.pin.schema == "atoll.kit" {
+                    parents.insert(key, &owner.pin);
+                } else {
+                    parents.entry(key).or_insert(&owner.pin);
+                }
+            }
+        }
+        for row in &self.entries {
+            let id = row.pin.id.as_str();
+            let parent = parents
+                .get(&(row.draft.as_str(), id))
+                .or_else(|| parents.get(&("", id)));
+            let game = parent
+                .and_then(|pin| names::game_path(&pin.key))
+                .or_else(|| names::game_path(&row.pin.key))
+                .map(|(key, _)| {
+                    titles
+                        .get(key)
+                        .map_or_else(|| words(key), |title| (*title).to_owned())
+                });
+            let place = match (parent, game) {
+                (Some(kit), Some(name)) if kit.schema == "atoll.kit" => {
+                    format!("{} of {name}", words(&kit.key))
+                }
+                (_, Some(name)) => name,
+                (Some(owner), None) => words(&owner.key),
+                (None, None) => continue,
+            };
+            self.used_by.insert(row.selection(), place);
+        }
     }
 
     pub(super) fn kinds(&self) -> Vec<Kind> {

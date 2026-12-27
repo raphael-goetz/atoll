@@ -117,6 +117,37 @@ fn search_combines_display_name_dependency_lifecycle_and_authorship_within_kind(
 }
 
 #[test]
+fn identical_items_name_the_game_and_the_kit_that_uses_each_one() {
+    let mut data = Catalog::default();
+    for (id, team) in [("haunt", "ghost"), ("manor", "escape")] {
+        let item = entry(id, &format!("games:{id}/item/arrow"), "");
+        let mut kit = entry(&format!("kit-{id}"), &format!("games:{id}/kit/{team}"), "");
+        kit.pin.schema = "atoll.kit".into();
+        kit.pin.dependencies.push(Edge { id: id.into() });
+        let mut game = entry(&format!("game-{id}"), &format!("games:{id}/game"), "");
+        game.pin.schema = "atoll.game".into();
+        game.pin.dependencies.push(Edge { id: id.into() });
+        data.entries.extend([item, kit, game]);
+    }
+    data.locate(&[
+        json!({"key":"haunt","name":"Ghost House with bots"}),
+        json!({"key":"manor","name":"Ghost House"}),
+    ]);
+    assert_eq!(
+        data.entries[0].detail(&data),
+        "Ghost kit of Ghost House with bots"
+    );
+    assert_eq!(data.entries[3].detail(&data), "Escape kit of Ghost House");
+    let filters = Filters {
+        search: "WITH BOTS".into(),
+        ..Filters::default()
+    };
+    let result = data.visible("atoll.item", &filters, &Faces::new());
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].0.pin.id, "haunt");
+}
+
+#[test]
 fn retirements_and_delegated_work_open_for_review_only() {
     let mut row = entry("a", "hub:torch", "draft");
     assert!(matches!(row.edit(), View::Entry { .. }));

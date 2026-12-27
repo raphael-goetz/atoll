@@ -117,9 +117,9 @@ pub(super) fn New(
                 .get(&r.selection())
                 .map_or_else(|| words(&r.pin.key), |f| f.name.clone());
             let from = if r.name == label || r.name.is_empty() {
-                r.status
+                r.detail(&data)
             } else {
-                &r.name
+                r.name.clone()
             };
             Choice::new(r.selection(), format!("{label} · {from}"))
         })
