@@ -3,8 +3,6 @@
 
 use std::collections::BTreeSet;
 
-use url::Url;
-
 use crate::{
     config::{self, Publish},
     export::Files,
@@ -56,25 +54,6 @@ fn local_target(files: &Files, page: &str, reference: &str) -> bool {
     }
 }
 
-// An absolute invitation can point back into the published directory. Check
-// its fragment just as we do for the relative links in the navigation.
-fn same_site(base: &Url, href: &str) -> Option<String> {
-    let url = Url::parse(href).ok()?;
-    if url.origin() != base.origin() {
-        return None;
-    }
-    let prefix = base.path().trim_end_matches('/');
-    let path = url.path().strip_prefix(prefix)?;
-    let file = match path {
-        "" | "/" => "index.html",
-        path => path.strip_prefix('/')?,
-    };
-    Some(match url.fragment() {
-        Some(fragment) => format!("{file}#{fragment}"),
-        None => file.to_string(),
-    })
-}
-
 fn inspect_html(
     files: &Files,
     config: Option<&Publish>,
@@ -82,10 +61,7 @@ fn inspect_html(
     html: &str,
     issues: &mut Vec<String>,
 ) {
-    let base = config.and_then(|c| Url::parse(&c.address).ok());
-    let root = base
-        .as_ref()
-        .map(|url| format!("{}/", url.path().trim_end_matches('/')));
+    let root = config.and_then(|c| c.site_path().ok());
     for tag in tags(html) {
         if tag.starts_with("script") || tag.starts_with("style") || tag.contains(" style=") {
             issues.push(format!(
@@ -120,10 +96,26 @@ fn inspect_html(
             continue;
         }
         if external_link && config::https(target) {
-            if let Some(local) = base.as_ref().and_then(|base| same_site(base, target))
+            // In SSR output the # in a character reference is not a fragment.
+            let href = target
+                .replace("&#39;", "'")
+                .replace("&amp;", "&")
+                .replace("&#38;", "&");
+            if let Some(config) = config
+                && let Some(local) = config.local_reference(&href)
                 && !local_target(files, page, &local)
             {
-                issues.push(format!("{page} has a broken link within the site."));
+                let source = if config.join.as_ref().is_some_and(|join| join.link == href) {
+                    "join.link"
+                } else if config.repository.as_ref() == Some(&href) {
+                    "repository"
+                } else {
+                    page
+                };
+                let issue = format!("{source} has a broken link within the site.");
+                if !issues.contains(&issue) {
+                    issues.push(issue);
+                }
             }
             continue;
         }

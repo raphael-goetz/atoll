@@ -21,6 +21,25 @@ impl Publish {
         let address = Url::parse(&self.address)?;
         Ok(format!("{}/", address.path().trim_end_matches('/')))
     }
+
+    /// An owner-supplied link can point back into this same static site.
+    /// Only destinations outside it need a third-party service notice.
+    pub(crate) fn local_reference(&self, href: &str) -> Option<String> {
+        let base = Url::parse(&self.address).ok()?;
+        let url = Url::parse(href).ok()?;
+        if url.origin() != base.origin() {
+            return None;
+        }
+        let prefix = base.path().trim_end_matches('/');
+        let file = match url.path().strip_prefix(prefix)? {
+            "" | "/" => "index.html",
+            path => path.strip_prefix('/')?,
+        };
+        Some(match url.fragment() {
+            Some(fragment) => format!("{file}#{fragment}"),
+            None => file.to_string(),
+        })
+    }
 }
 
 pub(crate) struct Join {

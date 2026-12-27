@@ -502,6 +502,24 @@ country = "Test Islands"
 }
 
 #[test]
+fn a_button_within_the_site_does_not_claim_to_open_another_service() -> Result<()> {
+    let tmp = tempdir()?;
+    let mut config = configure(tmp.path(), COMPLETE)?;
+    let join = config.join.as_mut().unwrap();
+    join.link = "https://isles.test/atoll/?from=button&lang=en#status".into();
+    let files = export::build(root(), Some(&config), Vec::new())?;
+    let privacy = std::str::from_utf8(&files["privacy.html"])?;
+    assert!(!privacy.contains("another service") && !privacy.contains("anderen Dienst"));
+    config.join.as_mut().unwrap().link.push_str("-missing");
+    config.repository = Some(format!("{}/missing.html", config.address));
+    let error = export::build(root(), Some(&config), Vec::new()).unwrap_err();
+    let report = error.to_string();
+    assert!(report.contains("join.link has a broken link within the site"));
+    assert_eq!(report.matches("repository has a broken link").count(), 1);
+    Ok(())
+}
+
+#[test]
 fn invalid_inputs_report_every_problem_without_writing_or_replacing_anything() -> Result<()> {
     let tmp = tempdir()?;
     let output = tmp.path().join("output");

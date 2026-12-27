@@ -26,6 +26,10 @@ pub(crate) fn privacy(config: &Publish) -> Element {
     let country = &config.host.country;
     let email = &config.email;
     let name = config.imprint.as_ref().map(|owner| owner.name.as_str());
+    let outside = config
+        .join
+        .as_ref()
+        .filter(|join| config.local_reference(&join.link).is_none());
     rsx! {
         main { class: "wrap notice", id: "main", tabindex: "-1",
             h1 { "Privacy" }
@@ -43,7 +47,7 @@ pub(crate) fn privacy(config: &Publish) -> Element {
                 }
                 a { href: "mailto:{email}", "{email}" } ". You can ask what data is held about you, request its deletion and complain to a data protection authority."
             }
-            if let Some(join) = &config.join {
+            if let Some(join) = outside {
                 p { "The “{join.label}” button opens another service. Its own privacy rules apply there." }
             }
             section { lang: "de",
@@ -62,7 +66,7 @@ pub(crate) fn privacy(config: &Publish) -> Element {
                     }
                     "Sie erreichen den Betreiber unter " a { href: "mailto:{email}", "{email}" } ". Sie können Auskunft über Ihre Daten und deren Löschung verlangen und sich bei einer Datenschutzaufsichtsbehörde beschweren."
                 }
-                if let Some(join) = &config.join {
+                if let Some(join) = outside {
                     p { "Die Schaltfläche „{join.label}“ führt zu einem anderen Dienst. Dort gelten dessen Datenschutzregeln." }
                 }
             }
