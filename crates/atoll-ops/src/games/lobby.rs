@@ -79,6 +79,7 @@ struct LobbyDraft {
 #[derive(Eq, PartialEq, Serialize)]
 struct Follower {
     name: String,
+    environment: String,
     previous_revision: u64,
 }
 
@@ -118,29 +119,24 @@ fn target(
         .map(|row| row.group)
         .collect();
     let lobby = launch::lobby(&groups, queue.policy.lobby)?;
-    if lobby.content.as_ref().is_none_or(|p| p.follow != "dev") {
+    if lobby.content.is_none() {
         return Err(conflict(
-            "Set the lobby to follow dev with group.content.set first",
+            "Set the lobby to follow a Kraken environment with group.content.set first",
         ));
     }
     let followers = groups
         .iter()
-        .filter(|group| {
-            group.kind == GroupKind::Lobby
-                && group.template_id == lobby.template_id
-                && group
-                    .content
-                    .as_ref()
-                    .is_some_and(|policy| policy.follow == "dev")
-        })
-        .map(|group| {
-            (
+        .filter(|group| group.kind == GroupKind::Lobby && group.template_id == lobby.template_id)
+        .filter_map(|group| {
+            let policy = group.content.as_ref()?;
+            Some((
                 group.id,
                 Follower {
                     name: group.name.clone(),
+                    environment: policy.follow.clone(),
                     previous_revision: group.revision,
                 },
-            )
+            ))
         })
         .collect();
     let arena = groups

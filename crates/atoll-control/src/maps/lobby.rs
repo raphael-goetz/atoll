@@ -182,7 +182,7 @@ pub(crate) fn following_binding(
     if !approval.groups.contains(&group.id) {
         return Err(invalid(
             "group_id",
-            "This group has no approval for the lobby map. Run lobby.scaffold and review the groups.",
+            "This group has no approval for the lobby map. Review and apply lobby.scaffold with this group listed, then retry with group.content.set.",
         ));
     }
     let source = approval.source();

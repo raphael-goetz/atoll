@@ -1230,6 +1230,106 @@ async fn ghost_lobby_reuses_one_publication_after_discard_and_a_new_destination(
 }
 
 #[tokio::test]
+async fn ghost_lobby_approves_dev_and_production_and_opens_the_promoted_gate() {
+    use atoll_kraken::{Kraken, ReviewDecision, builtin::NETWORK_SETTINGS};
+
+    let (f, dev) = opened_lobby().await;
+    // Both groups can reach the same arena. Only their Kraken heads differ.
+    let live = f
+        .change(
+            "group.create",
+            json!({
+                "network_id":f.network(), "name":"live", "kind":"lobby", "environment":"dev",
+                "template_id":dev["template_id"], "revision":1, "follow":"production",
+                "policy":{"fixed":{"replicas":0}}
+            }),
+        )
+        .await;
+    let input = json!({"template":"ghost-house","key":"manor"});
+    let plan: Plan =
+        serde_json::from_value(f.call("lobby.scaffold", Mode::Plan, &input).await.unwrap())
+            .unwrap();
+    let groups = plan.impact.changes["groups"].as_object().unwrap();
+    assert_eq!(groups.len(), 2);
+    for (group, environment) in [(&dev, "dev"), (&live, "production")] {
+        let row = &groups[group["id"].as_str().unwrap()];
+        assert_eq!(row["environment"], environment);
+        assert_eq!(row["name"], group["name"]);
+    }
+    let route = plan.impact.changes["route"].as_str().unwrap();
+    let proposal = f
+        .ops
+        .dispatch(
+            &f.ctx.fresh(),
+            "lobby.scaffold",
+            Call {
+                mode: Mode::Apply,
+                input,
+                plan_id: Some(plan.plan_id),
+            },
+        )
+        .await
+        .unwrap();
+    let published = f
+        .change(
+            "kraken.release.publish",
+            f.submit(&proposal["draft_id"]).await,
+        )
+        .await;
+    let controller = Context::new(Principal::new("rollout-controller", ["network.write"]))
+        .with_service(WriteServices::new(f.store.clone(), TestHost));
+    let follow = async || {
+        let blocked = atoll_ops::follow::follow_content(&f.ops, &controller)
+            .await
+            .unwrap();
+        assert!(blocked.is_empty(), "{blocked:?}");
+    };
+    let group = |g: &Value| json!({"network_id":f.network(), "group_id":g["id"]});
+    follow().await;
+    assert_ne!(f.read("group.get", group(&dev)).await["revision"], 1);
+    assert_eq!(f.read("group.get", group(&live)).await["revision"], 1);
+
+    let cms = Kraken::new(
+        f.store.clone(),
+        serde_json::from_value(f.network()).unwrap(),
+    );
+    let author = AccountId::generate();
+    let source = serde_json::from_value(published["release_id"].clone()).unwrap();
+    let draft = cms.promote(source, "production", author).unwrap();
+    let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+    cms.review(
+        draft.id,
+        candidate.digest,
+        AccountId::generate(),
+        ReviewDecision::Approve,
+    )
+    .unwrap();
+    let promoted = cms.publish(draft.id, candidate.digest, author).unwrap();
+    follow().await;
+
+    let serving = f.read("group.get", group(&live)).await;
+    let pin = json!({
+        "network_id":f.network(), "template_id":live["template_id"], "revision":serving["revision"]
+    });
+    let selected = f.read("map.template.resolve", pin.clone()).await;
+    assert_eq!(selected["map"], proposal["map"]);
+    assert_eq!(selected["release"], proposal["map_release"]);
+    let template = f.read("map.template.get", pin).await;
+    assert_eq!(
+        template["template"]["manifest"]["content_release"],
+        json!(promoted.release)
+    );
+    let release = cms.release(promoted.release).unwrap();
+    let gate = release
+        .content
+        .values()
+        .find(|row| row.schema == NETWORK_SETTINGS && row.key.as_str().ends_with("/settings"))
+        .unwrap();
+    let settings = cms.get(gate.id, Some(gate.revision)).unwrap().unwrap();
+    assert_eq!(settings.payload["routes"][route], proposal["destination"]);
+}
+
+#[tokio::test]
 async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
     let (f, lobby) = opened_lobby().await;
     let input = json!({"template":"ghost-house","key":"manor"});
@@ -1314,4 +1414,5 @@ async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
     let ((_, id), blocked) = &follows.blocked[0];
     assert_eq!(json!(id), late["id"]);
     assert!(blocked.error.message.contains("approval"));
+    assert!(blocked.error.message.contains("group.content.set"));
 }
