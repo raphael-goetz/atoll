@@ -147,7 +147,7 @@ fn observe(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     }
 }
 
-fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear) {
+fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear, manor: &Manor) {
     combat::phase(ctx, r.phase);
     match r.phase {
         Phase::Hiding => {}
@@ -167,6 +167,9 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear) {
         }
         Phase::Escape => {
             for s in r.seats.iter_mut().filter(|s| !s.ghost) {
+                if manor.at_exit(s.pos) {
+                    s.gate = rules::Gate::AlreadyInside;
+                }
                 abilities::lights_on(s);
                 if !s.active() {
                     continue;
@@ -385,7 +388,7 @@ impl Game for House {
         }
         let advanced = r.advance(now, &self.settings);
         if advanced {
-            transition(ctx, r, &self.gear);
+            transition(ctx, r, &self.gear, &self.manor);
             if r.phase == Phase::Escape {
                 haunting.lights_on(ctx);
             } else if r.phase == Phase::End {

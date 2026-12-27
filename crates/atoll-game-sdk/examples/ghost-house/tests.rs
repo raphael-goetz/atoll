@@ -1884,3 +1884,39 @@ fn returning_before_the_hunt_deadline_still_counts() {
     g.tick(end);
     won(&mut g, Verdict::HuntOver, "ghost");
 }
+
+#[test]
+fn waiting_in_the_gate_is_not_an_escape_until_you_step_back_and_cross() {
+    let mut g = hunt(6);
+    exit(&mut g, 5);
+    open_together(&mut g, &[1, 2, 3, 4]);
+    assert_eq!(state(&g).phase, Phase::Escape);
+    let id = state(&g).seats[5].id;
+    g.tick(963);
+    g.tick(964);
+    assert_eq!(state(&g).seats[5].life, Life::Alive);
+    assert_eq!(
+        g.mock()
+            .take()
+            .iter()
+            .filter(|a| matches!(a, Action::Message(Some(p), text)
+        if *p == id && text.contains("Step back")))
+            .count(),
+        1
+    );
+    move_to(
+        &mut g,
+        5,
+        Vec3 {
+            x: 0.,
+            y: 64.,
+            z: 38.,
+        },
+    );
+    g.tick(965);
+    exit(&mut g, 5);
+    g.tick(966);
+    assert_eq!(state(&g).seats[5].life, Life::Escaped);
+    g.tick(3362);
+    won(&mut g, Verdict::EscapedInTime, "haunted");
+}

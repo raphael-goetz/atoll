@@ -6,7 +6,7 @@ use super::{
     combat::Score,
     gear::{Gear, KEY_SLOT},
     manor::distance2,
-    rules::COLOURS,
+    rules::{COLOURS, Gate},
 };
 use atoll_game_sdk::{Ctx, Dust, ItemUse, Vec3};
 
@@ -173,7 +173,17 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
                 round.route.advance(s, manor);
                 changed |= 1 << i;
             }
-            Phase::Escape if manor.at_exit(s.pos) => {
+            Phase::Escape if !manor.at_exit(s.pos) => s.gate = Gate::Outside,
+            Phase::Escape if s.gate != Gate::Outside => {
+                if s.gate == Gate::AlreadyInside
+                    && ctx
+                        .send(s.id, "Step back out of the exit, then go through.")
+                        .is_ok()
+                {
+                    s.gate = Gate::Warned;
+                }
+            }
+            Phase::Escape => {
                 s.life = Life::Escaped;
                 combat::stat(ctx, s.id, "escapes", 1);
                 combat::score(ctx, s.id, Score::Escapes, 1);
