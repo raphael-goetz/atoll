@@ -91,7 +91,7 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
     }
 }
 
-pub(super) fn turn(ctx: &Ctx, round: &Round) {
+pub(super) fn turn(ctx: &Ctx, round: &Round) -> bool {
     match round.phase {
         // Private role cards arrive with the kits in the next few ticks.
         Phase::Hiding => {}
@@ -115,7 +115,7 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) {
             check(ctx, ctx.broadcast(line));
         }
         Phase::End => {
-            let Some(v) = round.verdict else { return };
+            let Some(v) = round.verdict else { return false };
             let text = if v.ghost_won() && round.hunter.is_some() {
                 "The house wins"
             } else if v.ghost_won() {
@@ -123,9 +123,8 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) {
             } else {
                 "The haunted win"
             };
-            check(
-                ctx,
-                ctx.title(
+            if ctx
+                .title(
                     None,
                     Some(TitleCard {
                         text: text.into(),
@@ -134,11 +133,15 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) {
                         stay: 100,
                         fade_out: 12,
                     }),
-                ),
-            );
+                )
+                .is_err()
+            {
+                return false;
+            }
         }
     }
     clock(ctx, round);
+    true
 }
 
 pub(super) fn clock(ctx: &Ctx, round: &Round) {

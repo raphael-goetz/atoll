@@ -343,8 +343,7 @@ impl Game for House {
             if now >= r.deadline {
                 check(ctx, ctx.finish_round());
             } else if !r.result_shown && now >= r.since + SECOND {
-                screen::turn(ctx, r);
-                r.result_shown = true;
+                r.result_shown = screen::turn(ctx, r);
             } else if now.is_multiple_of(SECOND) {
                 screen::clock(ctx, r);
             }

@@ -2116,3 +2116,30 @@ fn a_missing_position_cannot_finish_a_turn_from_the_last_known_tile() {
     g.tick(1022);
     assert_eq!(state(&g).phase, Phase::Escape);
 }
+
+#[test]
+fn a_refused_verdict_gets_another_tick_without_repeating_the_score() {
+    let mut g = hunt(2);
+    down(&mut g, 1, 0);
+    g.tick(901);
+    g.mock().refuse_next.set(Some(HostError::LimitExceeded));
+    g.tick(921);
+    assert!(!state(&g).result_shown);
+    g.tick(922);
+    g.tick(923);
+    let calls = g.mock().take();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a, Action::Title(None, Some(_))))
+            .count(),
+        1
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|a| matches!(a, Action::Commit(_)))
+            .count(),
+        1
+    );
+}
