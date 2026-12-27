@@ -122,7 +122,7 @@ pub(crate) fn use_workload() -> Workload {
 }
 
 // The router owns the tab. Only opaque, URL-safe selections live here.
-fn parameter(address: &str, name: &str) -> Option<String> {
+pub(crate) fn parameter(address: &str, name: &str) -> Option<String> {
     address
         .split('#')
         .next()?
@@ -174,6 +174,9 @@ pub(crate) fn navigation(
 pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element {
     let route = use_route::<Route>();
     let address = use_router().full_route_string();
+    if case.as_deref().is_some_and(|id| id.starts_with("pref_")) {
+        return rsx! { crate::players_board::PlayerStats { network } };
+    }
     if matches!(route, Route::Reports { .. })
         || case.as_deref().is_some_and(|id| id.starts_with("case_"))
     {

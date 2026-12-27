@@ -439,7 +439,11 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
 }
 
 pub(crate) fn ticket_link(network: atoll_types::NetworkId, id: TicketId) -> String {
-    format!("{}&ticket={id}", Tab::Support.href(network))
+    crate::Route::Support {
+        network: Some(network.to_string()),
+        case: Some(id.to_string()),
+    }
+    .to_string()
 }
 
 /// Fetch just the first message of each visible conversation. The inbox

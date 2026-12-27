@@ -181,6 +181,9 @@ impl Roster {
     }
 
     pub(crate) fn base(self) -> String {
+        if self.permalink().is_some() {
+            return Tab::Everyone.href(self.network);
+        }
         (self.address)()
             .split('#')
             .next()
@@ -188,10 +191,15 @@ impl Roster {
             .to_owned()
     }
 
+    fn permalink(self) -> Option<String> {
+        support::parameter(&(self.address)(), "case").filter(|value| value.starts_with("pref_"))
+    }
+
     pub(crate) fn selected(self) -> Option<String> {
         (self.address)()
             .split_once("#player=")
             .map(|(_, player)| player.to_owned())
+            .or_else(|| self.permalink())
     }
 }
 

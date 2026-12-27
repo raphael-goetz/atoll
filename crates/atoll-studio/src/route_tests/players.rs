@@ -263,9 +263,12 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     assert!(!html.contains(">Move<"));
     let address = history.current_route();
     assert!(address.starts_with(&format!("{path}#player=pref_")) && !address.contains("Windward"));
+    let reference = address.split_once("#player=").unwrap().1.parse().unwrap();
+    let direct = crate::player::permalink(network, reference);
+    assert!(html.contains("Player link") && !direct.contains("Windward"));
     open(
         &owner,
-        &address,
+        &direct,
         &[
             "Windward",
             "Last here",

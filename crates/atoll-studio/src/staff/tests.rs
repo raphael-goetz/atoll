@@ -226,7 +226,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
         .await
         .unwrap()
         .output;
-    let profile = format!("{players}#player={reference}");
+    let profile = crate::player::permalink(network, reference);
     open(
         &moderator,
         &profile,

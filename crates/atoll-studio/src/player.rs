@@ -31,6 +31,25 @@ use crate::{
     workspace::Session as Workspace,
 };
 
+/// Dioxus canonicalizes undeclared fragments on a fresh page load. The
+/// existing typed Players selection accepts tickets, cases and references.
+/// In-place navigation uses a fragment so the mounted list keeps its draft.
+pub(crate) fn permalink(network: atoll_types::NetworkId, reference: PlayerRef) -> String {
+    crate::Route::Support {
+        network: Some(network.to_string()),
+        case: Some(reference.to_string()),
+    }
+    .to_string()
+}
+
+fn absolute_link(path: String) -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+        return format!("{origin}{path}");
+    }
+    path
+}
+
 /// Coalesce repeated authors in a stream. Read at most one offline name at
 /// a time. The queue and the bounded name cache die with the network and tab.
 #[derive(Clone, Copy)]
@@ -371,6 +390,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             }
             Details { label: "Technical details",
                 div { class: "ui-stack",
+                    CopyField { label: "Player link", value: absolute_link(permalink(roster.network,reference)) }
                     CopyField { label: "Player reference", value: reference.to_string() }
                     if let Some(person) = person {
                         CopyField { label: "Player UUID", value: person.player.to_string() }
