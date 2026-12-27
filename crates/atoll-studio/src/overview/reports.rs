@@ -12,11 +12,12 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::data::{Access, Facts};
+use super::data::{Access, Facts, record};
 use crate::instances::read;
 
 pub(super) type Summaries = BTreeMap<CaseId, Summary>;
 
+#[derive(Clone)]
 pub(super) struct Summary {
     pub name: Option<String>,
     pub reason: String,
@@ -69,9 +70,11 @@ pub(super) async fn refresh(
     let rows = facts.peek().reports.clone().unwrap_or_default();
     if rows.is_empty() || !access.reads.contains("moderation.case.list") {
         facts.write().report_details.clear();
+        record(facts, "report details", true);
         return Ok(());
     }
     let mut pending = BTreeMap::new();
+    let mut missed = BTreeSet::new();
     for (claimed, status) in [(false, "open"), (true, "claimed")] {
         let ids: BTreeSet<_> = rows
             .iter()
@@ -93,7 +96,12 @@ pub(super) async fn refresh(
                 }
             }
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(_) => continue,
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                facts.write().report_details.clear();
+                record(facts, "report details", true);
+                return Ok(());
+            }
+            Err(_) => missed.extend(ids),
         }
     }
 
@@ -111,11 +119,17 @@ pub(super) async fn refresh(
                 .or_insert_with(|| Some(name.clone()));
         }
     }
+    let mut complete = missed.is_empty();
     let mut details = Summaries::new();
     // Bound extra lookups for offline subjects, prioritizing the oldest cases.
     let mut remaining = 5;
     for row in rows {
         let Some(report) = pending.remove(&row.id) else {
+            if missed.contains(&row.id)
+                && let Some(previous) = facts.peek().report_details.get(&row.id)
+            {
+                details.insert(row.id, previous.clone());
+            }
             continue;
         };
         let key = report.subject.to_string();
@@ -130,13 +144,24 @@ pub(super) async fn refresh(
             {
                 Ok(person) => Some(person.profile.name),
                 Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-                Err(_) => None,
+                Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
+                    None
+                }
+                Err(_) => {
+                    complete = false;
+                    facts
+                        .peek()
+                        .report_details
+                        .get(&row.id)
+                        .and_then(|s| s.name.clone())
+                }
             };
             names.insert(key.clone(), name);
         }
         details.insert(row.id, report.summary(names.get(&key).cloned().flatten()));
     }
     facts.write().report_details = details;
+    record(facts, "report details", complete);
     Ok(())
 }
 

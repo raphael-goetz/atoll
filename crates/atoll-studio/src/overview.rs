@@ -37,7 +37,7 @@ use places::OpenPlaces;
 pub(super) fn OverviewScreen() -> Element {
     let session = use_context::<Session>();
     // Losing a grant also drops its cached readings and outstanding requests.
-    let access = Access::new(&session.catalog.read());
+    let access = use_memo(move || Access::new(&session.catalog.read()))();
     let key = format!("{:?}/{access:?}", session.network);
     rsx! { for key in [key] { Now { key: "{key}", access: access.clone() } } }
 }
@@ -71,6 +71,12 @@ fn Now(access: Access) -> Element {
                 live::wait(20_000).await;
             }
         }
+    });
+    let retry = use_callback(move |()| {
+        if !session.connected() {
+            session.retry.call(());
+        }
+        refresh.restart();
     });
     let facts = facts.read();
     let live = session.live.read();
@@ -127,6 +133,15 @@ fn Now(access: Access) -> Element {
             HomeTools {}
             {heading(&facts, &home, started && !complete)}
             div { class: "home-sections",
+                if let Some(last_success) = facts.stale_since() {
+                    live::RefreshNotice { last_success, on_retry: retry }
+                } else if !facts.failures.is_empty() && live.updates_available() {
+                    Trouble {
+                        title: "Some information is missing",
+                        body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
+                        on_retry: retry,
+                    }
+                }
                 if choose {
                     if create {
                         section {
@@ -149,18 +164,6 @@ fn Now(access: Access) -> Element {
                 }
                 if !facts.complete {
                     Waiting { what: "your network" }
-                }
-                if !facts.failures.is_empty() && live.updates_available() {
-                    Trouble {
-                        title: "Some information is missing",
-                        body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
-                        on_retry: move |_| {
-                            if !session.connected() {
-                                session.retry.call(());
-                            }
-                            refresh.restart();
-                        },
-                    }
                 }
             }
         }

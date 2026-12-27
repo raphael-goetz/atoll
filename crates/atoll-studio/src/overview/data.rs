@@ -21,7 +21,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{changes, reports, support};
-use crate::{control, instances::read, kraken, workspace::Session};
+use crate::{control, instances::read, kraken, live::Kept, workspace::Session};
 
 #[derive(Default)]
 pub(super) struct Facts {
@@ -47,7 +47,49 @@ pub(super) struct Facts {
     pub can_configure: bool,
     pub can_invite: bool,
     pub failures: BTreeSet<&'static str>,
+    pub updated: BTreeMap<&'static str, Timestamp>,
     pub complete: bool,
+}
+
+impl Facts {
+    pub fn stale_since(&self) -> Option<Timestamp> {
+        self.failures
+            .iter()
+            .filter_map(|label| self.updated.get(label))
+            .min()
+            .copied()
+    }
+
+    // One batch has independent answers and clocks. Moving a field through
+    // Kept avoids cloning the other readings or holding a signal over I/O.
+    fn apply<T>(
+        &mut self,
+        label: &'static str,
+        field: fn(&mut Self) -> &mut Option<T>,
+        result: Result<T, ApiError>,
+    ) -> Result<(), ApiError> {
+        let mut reading = Kept {
+            value: field(self).take(),
+            last_success: self.updated.get(label).copied(),
+            error: None,
+        };
+        reading.update(result);
+        *field(self) = reading.value;
+        if let Some(at) = reading.last_success {
+            self.updated.insert(label, at);
+        } else {
+            self.updated.remove(label);
+        }
+        if let Some(error) = reading.error {
+            self.failures.insert(label);
+            if error.code == ErrorCode::Unauthorized {
+                return Err(error);
+            }
+        } else {
+            self.failures.remove(label);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -182,12 +224,12 @@ pub(super) struct Game {
     pub detail: Option<Detail>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Candidate {
     pub world: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Detail {
     pub candidate: Option<Candidate>,
     pub live: Option<Deployment>,
@@ -196,7 +238,7 @@ pub(super) struct Detail {
     pub release_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Deployment {
     pub group_id: GroupId,
     pub release_id: Option<String>,
@@ -323,22 +365,8 @@ impl<'a> Batch<'a> {
         if self.access.reads.contains(op) {
             let mut facts = self.facts;
             self.jobs.push(Box::pin(async move {
-                match request.await {
-                    Ok(value) => {
-                        let mut data = facts.write();
-                        *field(&mut data) = Some(value);
-                        data.failures.remove(label);
-                    }
-                    Err(error) => {
-                        let mut data = facts.write();
-                        *field(&mut data) = None;
-                        if error.code == ErrorCode::Unauthorized {
-                            return Err(error);
-                        }
-                        data.failures.insert(label);
-                    }
-                }
-                Ok(())
+                let result = request.await;
+                facts.write().apply(label, field, result)
             }));
         }
     }
@@ -369,7 +397,23 @@ async fn games(
                 match read(client, "game.get", &json!({"key": game.key})).await {
                     Ok(detail) => game.detail = Some(detail),
                     Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-                    Err(_) => return Ok((game, false)),
+                    Err(error) => {
+                        if !matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) {
+                            game.detail = facts
+                                .peek()
+                                .games
+                                .as_deref()
+                                .unwrap_or_default()
+                                .iter()
+                                .find(|old| {
+                                    old.key == game.key
+                                        && old.published == game.published
+                                        && old.tested == game.tested
+                                })
+                                .and_then(|old| old.detail.clone());
+                        }
+                        return Ok((game, false));
+                    }
                 }
             }
             Ok::<_, ApiError>((game, true))
@@ -407,7 +451,9 @@ async fn reviews(client: &Client) -> Result<Vec<Proposal>, ApiError> {
 
 pub(super) fn record(mut facts: Signal<Facts>, label: &'static str, success: bool) {
     if success {
-        facts.write().failures.remove(label);
+        let mut data = facts.write();
+        data.updated.insert(label, Timestamp::now());
+        data.failures.remove(label);
     } else {
         facts.write().failures.insert(label);
     }
@@ -544,8 +590,12 @@ async fn installation_reads(
                 &global
             }
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(_) => {
+            Err(error) => {
                 record(facts, "installation access", false);
+                if error.code != ErrorCode::Forbidden {
+                    return Ok(());
+                }
+                facts.write().updated.remove("installation access");
                 global = Access::default();
                 &global
             }
@@ -650,7 +700,12 @@ async fn placement(
             }
             Ok(_) => {}
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(_) => complete = false,
+            Err(error) => {
+                if error.code != ErrorCode::Forbidden && facts.peek().blocked.contains(&id) {
+                    blocked.insert(id);
+                }
+                complete = false;
+            }
         }
     }
     facts.write().blocked = blocked;
@@ -710,6 +765,28 @@ pub(super) async fn refresh(
 mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn only_a_revoked_read_clears_the_previous_answer_on_home() {
+        let mut facts = Facts::default();
+        let apply = |facts: &mut Facts, result| {
+            facts.apply("team", |s| &mut s.accounts, result).unwrap();
+        };
+        apply(&mut facts, Ok(vec![]));
+        let at = facts.updated["team"];
+        for code in [ErrorCode::Unavailable, ErrorCode::RateLimited] {
+            apply(&mut facts, Err(ApiError::new(code, "Retry later")));
+            assert!(facts.accounts.is_some());
+            assert_eq!(facts.stale_since(), Some(at));
+        }
+        apply(&mut facts, Ok(vec![]));
+        assert!(facts.failures.is_empty() && facts.stale_since().is_none());
+        apply(
+            &mut facts,
+            Err(ApiError::new(ErrorCode::Forbidden, "Access removed")),
+        );
+        assert!(facts.accounts.is_none() && facts.stale_since().is_none());
+    }
 
     #[tokio::test]
     async fn one_failed_read_keeps_successes_and_a_missing_grant_never_polls_the_request() {

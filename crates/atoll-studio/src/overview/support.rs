@@ -106,7 +106,12 @@ pub(super) async fn refresh(
                 }
             }
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {}
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                facts.write().previews.clear();
+                record(facts, "player messages", true);
+                return Ok(());
+            }
+            Err(error) if error.code == ErrorCode::NotFound => {}
             Err(_) => complete = false,
         }
     }
