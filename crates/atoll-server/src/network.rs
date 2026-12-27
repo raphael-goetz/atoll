@@ -13,6 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use atoll_content::ContentId;
 use atoll_control::{CLICKS_DIR, ClickOutcome, LIVE_FILE, LiveFile, LiveValues, MenuClick};
+use atoll_pumpkin::SceneVisit;
 use atoll_types::{InstanceId, PlayerId, Timestamp};
 use tracing::warn;
 
@@ -33,6 +34,7 @@ pub(crate) struct Network {
     link: Option<Link>,
     file: Option<LiveFile>,
     pending: BTreeMap<u64, (PlayerId, Instant)>,
+    visits: BTreeMap<u64, tokio::sync::oneshot::Sender<bool>>,
 }
 
 struct Link {
@@ -112,13 +114,33 @@ impl Network {
         &mut self,
         player: PlayerId,
         release: Option<atoll_types::ReleaseId>,
-        (menu, page, slot): (ContentId, u8, u8),
+        place: (ContentId, u8, u8),
     ) -> Result<()> {
-        let now = Timestamp::now();
         ensure!(
-            self.current(now).is_some(),
+            self.current(Timestamp::now()).is_some(),
             "the control plane does not answer"
         );
+        self.enqueue(player, release, place).map(|_| ())
+    }
+
+    /// A first arrival can precede the node's first live report. Hand it
+    /// over immediately on the same bounded spool as a direct NPC click.
+    pub(crate) fn visit(&mut self, visit: SceneVisit) -> Result<()> {
+        let sequence = self.enqueue(
+            visit.player,
+            Some(visit.release),
+            (visit.scene, 0, atoll_control::DIRECT_CLICK),
+        )?;
+        self.visits.insert(sequence, visit.answer);
+        Ok(())
+    }
+
+    fn enqueue(
+        &mut self,
+        player: PlayerId,
+        release: Option<atoll_types::ReleaseId>,
+        (menu, page, slot): (ContentId, u8, u8),
+    ) -> Result<u64> {
         let Some(link) = &mut self.link else {
             bail!("no node runs this server");
         };
@@ -138,7 +160,7 @@ impl Network {
             menu,
             page,
             slot,
-            at: now,
+            at: Timestamp::now(),
         };
         // The node looks for `.json` only, so it never reads half a file.
         let directory = link.data.join(CLICKS_DIR);
@@ -146,7 +168,7 @@ impl Network {
         file.write_all(&serde_json::to_vec(&click)?)?;
         file.persist(directory.join(format!("{sequence:020}.json")))?;
         self.pending.insert(sequence, (player, Instant::now()));
-        Ok(())
+        Ok(sequence)
     }
 
     /// Whether a player waits for the end of a click.
@@ -160,12 +182,16 @@ impl Network {
         let ended = self.file.iter().flat_map(|file| &file.values.answers);
         for answer in ended {
             if let Some((player, _)) = self.pending.remove(&answer.sequence) {
-                texts.push((player, text(answer.outcome)));
+                if let Some(done) = self.visits.remove(&answer.sequence) {
+                    let _ = done.send(answer.outcome == ClickOutcome::Done);
+                } else {
+                    texts.push((player, text(answer.outcome)));
+                }
             }
         }
-        self.pending.retain(|_, (player, since)| {
+        self.pending.retain(|sequence, (player, since)| {
             let waits = since.elapsed() < ANSWER;
-            if !waits {
+            if !waits && self.visits.remove(sequence).is_none() {
                 texts.push((*player, "That did not work. Please try again later."));
             }
             waits

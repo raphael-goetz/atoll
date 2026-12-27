@@ -10,6 +10,9 @@
 mod camera;
 mod hooks;
 mod presentation;
+mod starts;
+
+pub use starts::SceneVisit;
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},
@@ -135,6 +138,7 @@ pub enum SceneError {
 struct Catalog {
     content: SceneContent,
     scenes: BTreeMap<ContentId, Arc<Scene>>,
+    starts: BTreeMap<ContentId, atoll_content::SceneStarts>,
 }
 
 /// Scenes of the next release, checked away from the tick.
@@ -226,12 +230,20 @@ impl Catalog {
             }
             scenes.insert(id, Arc::new(scene));
         }
-        Ok(Self { content, scenes })
+        let starts = scenes
+            .iter()
+            .filter_map(|(&id, scene)| Some((id, scene.starts.clone()?)))
+            .collect();
+        Ok(Self {
+            content,
+            scenes,
+            starts,
+        })
     }
 
-    fn ready(&self, server: &Server, viewer: PlayerId) -> bool {
+    fn ready(&self, server: &Server, viewer: &Player) -> bool {
         self.content.release.is_none_or(|id| {
-            crate::packs::current(server, viewer).is_some_and(|gate| gate.base_usable(id))
+            crate::packs::on_connection(server, viewer).is_some_and(|gate| gate.base_usable(id))
         })
     }
 }
@@ -252,6 +264,7 @@ fn actor_spec<'a>(
 pub(crate) struct Runtime {
     actors: Actors,
     arena: Option<Weak<Arena>>,
+    pictures: crate::arena::presentation::Services,
     state: Mutex<State>,
 }
 
@@ -260,9 +273,11 @@ struct State {
     tick: u64,
     catalog: Option<Arc<Catalog>>,
     playing: BTreeMap<Uuid, Playback>,
+    starts: starts::Scheduler,
 }
 
 struct Playback {
+    automatic: bool,
     owner: Uuid,
     player: Arc<Player>,
     world: Uuid,
@@ -282,24 +297,33 @@ impl RunningEngine {
     /// existing playbacks intact. Event handlers are installed only once.
     pub fn install_scenes(&self, content: SceneContent) -> Result<(), SceneError> {
         let catalog = Arc::new(Catalog::new(content)?);
-        let runtime = self.scene_runtime(&catalog);
+        let runtime = self.scene_runtime(Some(&catalog));
         let mut state = runtime.state();
         state.end_all(runtime, SceneEnd::Reload);
         state.catalog = Some(catalog);
         Ok(())
     }
 
-    fn scene_runtime(&self, catalog: &Catalog) -> &Arc<Runtime> {
+    fn scene_runtime(&self, catalog: Option<&Catalog>) -> &Arc<Runtime> {
         let runtime = self.scenes.get_or_init(|| {
+            let pictures = match &self.arena {
+                Some(arena) => arena.presentation.clone(),
+                None => {
+                    let pictures = crate::arena::presentation::Services::default();
+                    pictures.listen_for_preferences(&self.server);
+                    pictures
+                }
+            };
             let runtime = Arc::new(Runtime {
                 actors: self.actors(),
+                pictures,
                 arena: self.arena.as_ref().map(Arc::downgrade),
                 state: Mutex::default(),
             });
             hooks::install(&self.server, &runtime);
             runtime
         });
-        if !catalog.content.actors.is_empty() {
+        if catalog.is_some_and(|c| !c.content.actors.is_empty()) {
             runtime.actors.install(&self.server);
         }
         runtime
@@ -318,7 +342,7 @@ impl RunningEngine {
     ) {
         let next = next.map(|PreparedScenes(catalog)| Arc::new(catalog));
         let runtime = match &next {
-            Some(catalog) => Some(self.scene_runtime(catalog).clone()),
+            Some(catalog) => Some(self.scene_runtime(Some(catalog)).clone()),
             None => self.scenes.get().cloned(),
         };
         let ending = runtime.clone();
@@ -423,19 +447,31 @@ impl State {
         id: Uuid,
         scene: ContentId,
     ) -> Result<(), SceneError> {
-        let catalog = self.catalog.clone().ok_or(SceneError::Unknown)?;
-        let scene = catalog
-            .scenes
-            .get(&scene)
-            .cloned()
-            .ok_or(SceneError::Unknown)?;
         let player = server
             .get_player_by_uuid(id)
             .filter(|p| {
                 connected(p) && p.has_client_loaded() && !p.living_entity.is_dead_or_dying()
             })
             .ok_or(SceneError::Offline)?;
-        if !catalog.ready(server, PlayerId(id)) {
+        self.begin(runtime, server, player, scene, false)
+    }
+
+    fn begin(
+        &mut self,
+        runtime: &Runtime,
+        server: &Server,
+        player: Arc<Player>,
+        scene: ContentId,
+        automatic: bool,
+    ) -> Result<(), SceneError> {
+        let id = player.gameprofile.id;
+        let catalog = self.catalog.clone().ok_or(SceneError::Unknown)?;
+        let scene = catalog
+            .scenes
+            .get(&scene)
+            .cloned()
+            .ok_or(SceneError::Unknown)?;
+        if !catalog.ready(server, &player) {
             return Err(SceneError::Pack);
         }
         if player.is_observing()
@@ -452,9 +488,12 @@ impl State {
         self.playing.insert(
             id,
             Playback {
+                automatic,
                 owner: Uuid::new_v4(),
                 world: player.world().uuid,
-                origin: [pos.x, pos.y, pos.z],
+                origin: scene
+                    .origin
+                    .map_or([pos.x, pos.y, pos.z], |p| p.map(f64::from)),
                 player,
                 catalog,
                 timeline: Timeline::new(scene, self.tick + 1),
@@ -491,6 +530,9 @@ impl State {
     }
 
     fn end_all(&mut self, runtime: &Runtime, reason: SceneEnd) -> usize {
+        if reason == SceneEnd::Reload {
+            self.starts.reloaded();
+        }
         let playing = std::mem::take(&mut self.playing);
         let count = playing.len();
         for playback in playing.into_values() {
@@ -509,6 +551,7 @@ impl Runtime {
         let (now, viewers) = {
             let mut state = self.state();
             state.tick += 1;
+            state.start_due(self, server);
             let viewers: Vec<_> = state.playing.iter().map(|(id, p)| (*id, p.owner)).collect();
             (state.tick, viewers)
         };
@@ -522,7 +565,9 @@ impl Runtime {
         let Some(p) = state.playing.get_mut(&viewer).filter(|p| p.owner == owner) else {
             return false;
         };
-        let reason = if let Some(reason) = p.interrupted(server) {
+        let reason = if p.automatic && !self.pictures.pictures_enabled(&p.player) {
+            SceneEnd::Skipped
+        } else if let Some(reason) = p.interrupted(server) {
             reason
         } else {
             p.title.expire(&p.player, p.owner, &p.catalog.content, now);
@@ -603,7 +648,7 @@ impl Playback {
         {
             return Some(SceneEnd::TargetLost);
         }
-        (!self.catalog.ready(server, PlayerId(viewer))).then_some(SceneEnd::Reload)
+        (!self.catalog.ready(server, &self.player)).then_some(SceneEnd::Reload)
     }
 
     // A delayed camera or full event queue retries just this cue. Earlier

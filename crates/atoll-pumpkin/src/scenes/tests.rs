@@ -133,6 +133,7 @@ impl Fixture {
         })?;
         let runtime = Arc::new(Runtime {
             actors: Actors::new(&mut Default::default())?,
+            pictures: Default::default(),
             arena: None,
             state: Mutex::new(State {
                 catalog: Some(Arc::new(catalog)),
@@ -152,6 +153,19 @@ impl Fixture {
 
     fn id(&self) -> Uuid {
         self.player.gameprofile.id
+    }
+
+    fn schedule(&self, starts: serde_json::Value) -> Result {
+        let data = serde_json::from_value(json!({
+            "duration_ticks": 12, "cancellation": "skippable",
+            "starts": starts, "origin": [10, 64, 0],
+            "tracks": [{"kind":"text","cues":[{"tick":0,"value":[{"text":"Look up"}]}]}]
+        }))?;
+        self.runtime.state().catalog = Some(Arc::new(Catalog::new(SceneContent {
+            scenes: [(self.scene, ("port:gate".parse()?, data))].into(),
+            ..Default::default()
+        })?));
+        Ok(())
     }
 
     fn start(&self) -> Result<Uuid> {
@@ -178,6 +192,128 @@ impl Fixture {
             pumpkin_util::math::vector3::Vector3::new(14., 65., 1.)
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_arrival_waits_for_loading_and_sneak_ends_it_once() -> Result {
+    use pumpkin_core::plugin::player::player_input::PlayerInputEvent;
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+
+    let f = Fixture::new().await?;
+    f.schedule(json!({"arrival":"always"}))?;
+    f.player.set_client_loaded(false);
+    f.runtime.tick(&f.server);
+    f.clean();
+    f.player.set_client_loaded(true);
+    f.runtime.tick(&f.server);
+    f.runtime.tick(&f.server);
+    assert_eq!(f.runtime.state().playing[&f.id()].origin, [10., 64., 0.]);
+    assert!(f.player.title_owner.lock().unwrap().is_some());
+    let input = PlayerInputEvent::new(f.player.clone(), format!("{:b}", SPlayerInput::SNEAK));
+    assert!(
+        f.server
+            .plugin_manager
+            .fire(&f.server, input)
+            .await
+            .cancelled
+    );
+    f.runtime.tick(&f.server);
+    f.clean();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_regions_are_edges_and_picture_preferences_cancel_and_suppress() -> Result {
+    use pumpkin_core::plugin::player::player_command_preprocess::PlayerCommandPreprocessEvent;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let f = Fixture::new().await?;
+    f.runtime.pictures.listen_for_preferences(&f.server);
+    let world = "ab".repeat(32);
+    f.runtime
+        .state()
+        .starts
+        .bind(world.parse()?, |name, dimension, [x, _, _]| {
+            name == "gate" && dimension == "minecraft:overworld" && x >= 15.
+        });
+    f.schedule(json!({"map_revision": world, "enter":"gate"}))?;
+    let walk = |x| {
+        f.player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 65., 1.));
+        f.runtime.tick(&f.server);
+    };
+    walk(14.);
+    f.clean();
+    walk(15.);
+    assert!(f.stop(SceneEnd::Skipped));
+    walk(15.);
+    assert!(f.runtime.state().playing.is_empty());
+    walk(14.);
+    walk(15.);
+    assert_eq!(f.runtime.state().playing.len(), 1);
+    let off = PlayerCommandPreprocessEvent::new(f.player.clone(), "pictures off".into());
+    assert!(f.server.plugin_manager.fire(&f.server, off).await.cancelled);
+    walk(14.);
+    f.clean();
+    walk(15.);
+    assert!(f.runtime.state().playing.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_intervals_are_shared_and_never_steal_a_manual_scene() -> Result {
+    let f = Fixture::new().await?;
+    let (other, _peer) = viewer(&f.server)?;
+    f.schedule(json!({"interval":{"min_ticks":3, "max_ticks":3}}))?;
+    f.runtime.tick(&f.server); // Draw the first deadline.
+    let manual = f.start()?;
+    f.runtime.tick(&f.server);
+    f.runtime.tick(&f.server);
+    assert_eq!(f.runtime.state().playing.len(), 1);
+    f.runtime.tick(&f.server);
+    let state = f.runtime.state();
+    assert_eq!(state.playing[&f.id()].owner, manual);
+    assert!(state.playing[&other.gameprofile.id].automatic);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Result {
+    let f = Fixture::new().await?;
+    let mut scheduler = starts::Scheduler::default();
+    let mut visits = scheduler.visit_requests();
+    let world = "aa".repeat(32);
+    let starts = [(
+        f.scene,
+        serde_json::from_value(json!({
+            "arrival":"once", "map_revision":world
+        }))?,
+    )]
+    .into();
+    let release = ReleaseId::generate();
+    let due = Default::default();
+    let sample =
+        |s: &mut starts::Scheduler, player| s.sample(player, &starts, &due, true, Some(release));
+    assert_eq!(sample(&mut scheduler, &f.player), None);
+    assert!(visits.try_recv().is_err());
+    scheduler.bind(world.parse()?, |_, _, _| false);
+    let (second, _peer) = viewer(&f.server)?;
+    assert_eq!(sample(&mut scheduler, &second), None);
+    let request = visits.try_recv()?;
+    assert_eq!(request.player, PlayerId(second.gameprofile.id));
+    assert_eq!((request.scene, request.release), (f.scene, release));
+    scheduler.reloaded();
+    assert!(request.answer.send(true).is_err());
+    assert_eq!(sample(&mut scheduler, &second), None);
+    let (third, _peer) = viewer(&f.server)?;
+    assert_eq!(sample(&mut scheduler, &third), None);
+    assert!(visits.try_recv()?.answer.send(true).is_ok());
+    assert_eq!(sample(&mut scheduler, &third), Some(f.scene));
+    assert_eq!(sample(&mut scheduler, &third), None);
+    assert!(visits.try_recv().is_err());
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

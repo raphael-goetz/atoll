@@ -957,6 +957,7 @@ fn start(
     let mut figures = clicks.unwrap_or_else(|| mpsc::unbounded_channel().1);
     let mut pieces = furniture.unwrap_or_else(|| mpsc::channel(1).1);
     let (menus, mut events) = engine.install_menus();
+    let mut visits = engine.scene_visits();
     let (requests, mut uses) = mpsc::channel(256);
     engine.subscribe_items(Arc::new(ItemUse {
         menus: menus.clone(),
@@ -976,6 +977,15 @@ fn start(
             // In no fixed order, so clicks cannot hold up item uses and
             // refreshes. A refresh keeps the clicks made before it valid.
             let (player, result) = tokio::select! {
+                Some(visit) = visits.recv() => {
+                    let mut state = lock(&shared);
+                    if state.release == Some(visit.release) && !visit.answer.is_closed() {
+                        let player = visit.player;
+                        (player, state.network.visit(visit).context("first scene visit"))
+                    } else {
+                        continue;
+                    }
+                }
                 event = events.recv() => {
                     let Some(event) = event else { return };
                     let signal = lock(&shared).event(&pump, event);
