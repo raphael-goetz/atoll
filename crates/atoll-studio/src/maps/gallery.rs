@@ -40,38 +40,73 @@ struct GameView {
     candidate: Option<World>,
 }
 
-// game.list has no map field. Compare exact world revisions, never names:
-// two independent worlds can have the same title. Read sequentially and
-// bound the extra work on networks with large game catalogs.
-async fn usage(session: Session) -> BTreeMap<String, Vec<String>> {
-    let mut names = BTreeMap::<_, Vec<_>>::new();
-    if session.network.is_none() || !allowed(session, "game.list") || !allowed(session, "game.get")
-    {
-        return names;
-    }
-    let client = (session.client)();
-    let Ok(games) = control::list::<Game>(&client, "game.list", json!({})).await else {
-        return names;
-    };
-    for game in games.into_iter().take(32) {
-        match client
-            .read::<GameView>("game.get", &json!({"key": game.key}))
-            .await
-        {
-            Ok(view) => {
-                if let Some(candidate) = view.output.candidate {
-                    names.entry(candidate.world).or_default().push(game.name);
-                }
-            }
-            Err(error) if error.code == ErrorCode::Unauthorized => {
-                session.expired.call(());
-                break;
-            }
-            Err(error) if error.code == ErrorCode::RateLimited => break,
-            Err(_) => continue,
+#[derive(Default)]
+struct Usage {
+    names: BTreeMap<String, Vec<String>>,
+    remaining: Option<std::collections::VecDeque<Game>>,
+    failed: bool,
+}
+
+impl Usage {
+    fn record(&mut self, key: &str, candidate: Option<World>) {
+        let Some(queue) = self.remaining.as_mut() else {
+            return;
+        };
+        if queue.front().is_none_or(|game| game.key != key) {
+            return;
+        }
+        if let (Some(game), Some(candidate)) = (queue.pop_front(), candidate) {
+            self.names
+                .entry(candidate.world)
+                .or_default()
+                .push(game.name);
         }
     }
-    names
+}
+
+// game.list has no map field. Compare exact world revisions, never names.
+// Check one small batch at a time and keep completed matches on retry.
+async fn usage(session: Session, mut index: Signal<Usage>) {
+    if session.network.is_none() || !allowed(session, "game.list") || !allowed(session, "game.get")
+    {
+        return;
+    }
+    let client = (session.client)();
+    index.write().failed = false;
+    if index.peek().remaining.is_none() {
+        match control::list::<Game>(&client, "game.list", json!({})).await {
+            Ok(games) => index.write().remaining = Some(games.into()),
+            Err(error) => {
+                failure(session, error);
+                index.write().failed = true;
+                return;
+            }
+        }
+    }
+    for _ in 0..16 {
+        let next = index
+            .peek()
+            .remaining
+            .as_ref()
+            .and_then(|queue| queue.front())
+            .map(|g| g.key.clone());
+        let Some(key) = next else { break };
+        let result = client
+            .read::<GameView>("game.get", &json!({"key": key}))
+            .await;
+        match result {
+            Ok(view) => index.write().record(&key, view.output.candidate),
+            // A game removed after listing should not hide later matches.
+            Err(error) if error.code == ErrorCode::NotFound => {
+                index.write().record(&key, None);
+            }
+            Err(error) => {
+                failure(session, error);
+                index.write().failed = true;
+                break;
+            }
+        }
+    }
 }
 
 fn size(metadata: &Value) -> Option<String> {
@@ -166,7 +201,16 @@ pub(super) fn Gallery() -> Element {
             .await
             .map_err(|e| failure(session, e))
     });
-    let mut games = use_resource(move || usage(session));
+    let mut index = use_signal(Usage::default);
+    let mut games = use_resource(move || async move {
+        let visible = library
+            .read()
+            .as_ref()
+            .is_some_and(|result| result.as_ref().is_ok_and(|items| !items.is_empty()));
+        if visible {
+            usage(session, index).await;
+        }
+    });
     let open_new = use_callback(move |_| new_map.set(true));
     let can_create = library.read().as_ref().is_some_and(|result| {
         result
@@ -231,8 +275,8 @@ pub(super) fn Gallery() -> Element {
                     }
                     Button { label:"Refresh maps", icon:Glyph::Retry, icon_only:true, on_press:move |_| {
                         refresh += 1;
+                        index.set(Usage::default());
                         library.restart();
-                        games.restart();
                     } }
                     span { class:"ui-sr-only", role:"status", {format_quantity(count, "map", "maps")} }
                 }
@@ -259,7 +303,7 @@ pub(super) fn Gallery() -> Element {
                                 div { class:"map-facts",
                                     if item.archived { span { "Archived" } }
                                     Facts { selection: selection.clone(),
-                                        names: games.read().as_ref().and_then(|g| g.get(&selection.revision)).cloned().unwrap_or_default() }
+                                        names: index.read().names.get(&selection.revision).cloned().unwrap_or_default() }
                                 }
                             },
                             actions: (item.branches.len()>1).then(|| rsx! {
@@ -280,6 +324,21 @@ pub(super) fn Gallery() -> Element {
             if count > limit() {
                 Button { label:"Show more maps", on_press:move |_| limit += BATCH }
             }
+            if count > 0 {
+                if !games.finished() && index.read().remaining.is_some() {
+                    p { class:"ui-caption", role:"status", "Checking which games use these maps…" }
+                } else if index.read().failed {
+                    div { class:"ui-row",
+                        p { role:"status", "Couldn’t check every game that uses these maps." }
+                        Button { label:"Try again", on_press:move |_|games.restart() }
+                    }
+                } else if let Some(left) = index.read().remaining.as_ref().map(|queue|queue.len()).filter(|n|*n>0) {
+                    div { class:"ui-row",
+                        p { class:"ui-caption", {format_quantity(left,"game","games")} " left to check for map use." }
+                        Button { label:"Check more games", on_press:move |_|games.restart() }
+                    }
+                }
+            }
             if new_map() && can_create {
                 create::NewMap { items:items.clone(), on_close:move |_| new_map.set(false),
                     on_created:move |notice: String| {
@@ -297,6 +356,35 @@ pub(super) fn Gallery() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_matching_game_can_claim_the_next_revision() {
+        let mut index = Usage {
+            remaining: Some(
+                ["gone", "first", "second"]
+                    .into_iter()
+                    .map(|key| Game {
+                        key: key.into(),
+                        name: key.into(),
+                    })
+                    .collect(),
+            ),
+            ..Usage::default()
+        };
+        let version = || {
+            Some(World {
+                world: "reef".into(),
+            })
+        };
+        index.record("old search", version());
+        assert!(index.names.is_empty());
+        index.record("gone", None);
+        index.record("first", version());
+        index.record("first", version());
+        index.record("second", version());
+        assert_eq!(index.names["reef"], ["first", "second"]);
+        assert!(index.remaining.unwrap().is_empty());
+    }
 
     #[test]
     fn size_is_the_inclusive_footprint_and_unbounded_worlds_have_no_invented_size() {
