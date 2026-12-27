@@ -242,6 +242,16 @@ fn parse(fields: &Table, issues: &mut Vec<String>) -> Option<Publish> {
     if address.ends_with('/') || address.contains(['#', '?']) {
         issues.push("address must have no trailing slash, query or fragment.".into());
     }
+    if let Ok(url) = Url::parse(&address) {
+        let domain = url.domain().unwrap_or_default().trim_end_matches('.');
+        if !domain.contains('.') {
+            issues.push("address needs a complete domain name with a dot.".into());
+        }
+        let path = url.path().to_ascii_lowercase();
+        if path.ends_with(".html") || path.ends_with(".htm") {
+            issues.push("address must name the site, not a page such as index.html.".into());
+        }
+    }
     let email = field(fields, "email", issues);
     if !email.is_empty() && !mailbox(&email) {
         issues.push("email must be a contact email address.".into());
@@ -370,6 +380,24 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn the_address_names_a_public_site_and_not_a_page() {
+        let domain = "address needs a complete domain";
+        let page = "address must name the site";
+        for (address, problem) in [
+            ("https://atoll", domain),
+            ("https://atoll.", domain),
+            ("https://192.0.2.1", domain),
+            ("https://isles.test/index.html", page),
+            ("https://isles.test/atoll/INDEX.HTML", page),
+        ] {
+            let report = errors(&format!("address = '{address}'"));
+            assert!(report.contains(problem), "{address}: {report}");
+        }
+        let fine = errors("address = 'https://isles.test/atoll'");
+        assert!(!fine.contains("address needs") && !fine.contains("address must"));
     }
 
     #[test]
