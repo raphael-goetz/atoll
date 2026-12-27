@@ -207,8 +207,11 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
 #[test]
 fn a_finished_chunk_stays_finished_when_it_is_saved_before_its_light() {
     use crate::chunk::ChunkData;
+    use crate::tick::{ScheduledTick, TickPriority};
     use pumpkin_config::lighting::LightingEngineConfig;
-    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_data::{Block, fluid::Fluid};
+    use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
+    use std::sync::atomic::Ordering::Relaxed;
 
     let generator = get_world_gen(
         Seed(0),
@@ -227,23 +230,80 @@ fn a_finished_chunk_stays_finished_when_it_is_saved_before_its_light() {
         ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1)).unwrap()
     };
 
-    let new = ProtoChunk::new(2, -1, &generator);
-    assert!(!new.finished);
-    let mut proto = ProtoChunk::from_chunk_data(&ChunkData::empty(2, -1), &generator);
-    // Without any light, as when it was loaded to be lit again.
-    proto.light = new.light;
-    proto.stage = StagedChunkEnum::Features;
-    let mut proto = ProtoChunk::from_chunk_data(&save(proto), &generator);
-    assert_eq!(proto.stage, StagedChunkEnum::Features);
-    assert!(proto.finished);
+    assert!(!ProtoChunk::new(2, -1, &generator).finished);
+    let data = ChunkData::empty(2, -1);
+    let block = ScheduledTick {
+        delay: 3,
+        priority: TickPriority::High,
+        position: BlockPos::new(33, 72, -10),
+        value: &Block::REPEATER,
+    };
+    let fluid = ScheduledTick {
+        delay: 5,
+        priority: TickPriority::Normal,
+        position: BlockPos::new(34, 71, -10),
+        value: &Fluid::WATER,
+    };
+    data.block_ticks.schedule_tick(&block, 0);
+    data.fluid_ticks.schedule_tick(&fluid, 0);
+    data.inhabited_time.store(12_345, Relaxed);
+    let mut proto = ProtoChunk::from_chunk_data(&data, &generator);
+    for stage in [
+        StagedChunkEnum::Features,
+        StagedChunkEnum::Lighting,
+        StagedChunkEnum::Spawn,
+    ] {
+        proto.stage = stage;
+        proto = ProtoChunk::from_chunk_data(&save(proto), &generator);
+        assert_eq!(proto.stage, stage);
+        assert!(proto.finished);
+    }
 
     proto.stage = StagedChunkEnum::Full;
     let full = save(proto);
+    assert_eq!(full.inhabited_time.load(Relaxed), 12_345);
+    let blocks = full.block_ticks.to_vec();
+    let fluids = full.fluid_ticks.to_vec();
+    assert_eq!(blocks.len(), 1);
+    assert_eq!(fluids.len(), 1);
+    assert_eq!(blocks[0].to_nbt_compound(), block.to_nbt_compound());
+    assert_eq!(fluids[0].to_nbt_compound(), fluid.to_nbt_compound());
     assert!(
         !full
             .preserved_tags
             .lock()
             .unwrap()
+            .child_tags
+            .contains_key("PumpkinFinished")
+    );
+}
+
+#[test]
+fn a_stale_finished_marker_cannot_skip_decoration() {
+    use crate::chunk::ChunkData;
+    use pumpkin_data::chunk::ChunkStatus;
+
+    let generator = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let data = ChunkData {
+        status: ChunkStatus::Terrain,
+        ..ChunkData::empty(2, -1)
+    };
+    data.preserved_tags
+        .lock()
+        .unwrap()
+        .put_bool("PumpkinFinished", true);
+    let proto = ProtoChunk::from_chunk_data(&data, &generator);
+    assert_eq!(proto.stage, StagedChunkEnum::Noise);
+    assert!(!proto.finished);
+    assert!(
+        !proto
+            .preserved_tags
             .child_tags
             .contains_key("PumpkinFinished")
     );
