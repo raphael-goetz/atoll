@@ -46,10 +46,58 @@ pub(super) fn for_page(route: &Route) -> [&'static str; 3] {
             "What does a permission control?",
             "How do I check an action that timed out?",
         ],
+        Route::IntegrationSettings { .. } => [
+            "How do I link Discord?",
+            "What should I check when a notification fails?",
+            "How do I keep webhook addresses private?",
+        ],
+        Route::RetentionSettings { .. } => [
+            "Which records should I review before shortening retention?",
+            "How does a hold affect deletion?",
+            "How do I stop recording private messages?",
+        ],
+        Route::TernSettings { .. } => [
+            "How do I choose a token budget?",
+            "What does a provider receive?",
+            "What can the moderation helper suggest?",
+        ],
+        Route::NetworkSettings { .. } => [
+            "How should I divide memory between networks?",
+            "When should I create another network?",
+            "How do I give someone access to just one network?",
+        ],
+        Route::AppearanceSettings { .. } => [
+            "How do I reduce motion?",
+            "How do I change the text size?",
+            "Where can I find the keyboard shortcuts?",
+        ],
         _ => [
             "How should I choose a staff role?",
             "How can I limit program access?",
             "What should I back up?",
         ],
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn suggestions_fit_the_page_and_never_include_its_private_parameters() {
+        for (page, subject) in [
+            ("/maps", "spawn"),
+            ("/settings/integrations", "Discord"),
+            ("/settings/retention", "retention"),
+            ("/settings/tern", "budget"),
+            ("/support?case=private", "report"),
+        ] {
+            let ideas = for_page(&page.parse::<Route>().unwrap());
+            assert!(ideas.iter().any(|text| text.contains(subject)));
+            assert!(ideas.iter().all(|text| !text.contains("case=private")));
+            assert_ne!(ideas[0], ideas[1]);
+            assert_ne!(ideas[0], ideas[2]);
+            assert_ne!(ideas[1], ideas[2]);
+        }
     }
 }
