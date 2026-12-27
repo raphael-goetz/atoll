@@ -313,6 +313,17 @@ async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Re
     assert_eq!(sample(&mut scheduler, &third), Some(f.scene));
     assert_eq!(sample(&mut scheduler, &third), None);
     assert!(visits.try_recv().is_err());
+
+    let (busy, _peer) = viewer(&f.server)?;
+    assert_eq!(sample(&mut scheduler, &busy), None);
+    let request = visits.try_recv()?;
+    assert_eq!(
+        scheduler.sample(&busy, &starts, &due, false, Some(release)),
+        None
+    );
+    assert!(request.answer.send(true).is_err());
+    assert_eq!(sample(&mut scheduler, &busy), None);
+    assert!(visits.try_recv().is_err());
     Ok(())
 }
 

@@ -88,6 +88,12 @@ impl Connection {
             _ => None,
         }
     }
+
+    fn interrupt(&mut self) {
+        self.pending = None;
+        self.sampled = false;
+        self.inside.clear();
+    }
 }
 
 #[derive(Default)]
@@ -128,9 +134,7 @@ impl Scheduler {
         self.timers.clear();
         // Keep the arrival edge. Replacing content in place is not a join.
         for connection in self.connections.values_mut() {
-            connection.pending = None;
-            connection.sampled = false;
-            connection.inside.clear();
+            connection.interrupt();
         }
     }
 
@@ -183,6 +187,11 @@ impl Scheduler {
             .or_insert_with(|| Connection::new(player));
         if connection.world != world.uuid || !connection.player.ptr_eq(&Arc::downgrade(player)) {
             *connection = Connection::new(player);
+        }
+        // A later grant must not surprise a player who turned pictures off,
+        // took another camera or started a manual scene while it was in flight.
+        if !available {
+            connection.pending = None;
         }
         let mut arrival = connection.answer();
         let mut entering = None;
@@ -265,6 +274,12 @@ impl State {
                 || player.living_entity.is_dead_or_dying()
                 || !catalog.ready(server, player)
             {
+                if let Some(connection) = self.starts.connections.get_mut(&id)
+                    && connection.player.ptr_eq(&Arc::downgrade(player))
+                {
+                    // A respawn or a pack transition can reuse the same socket.
+                    connection.interrupt();
+                }
                 return;
             }
             let available = !self.playing.contains_key(&id)
