@@ -185,6 +185,100 @@ async fn released(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_flight_yields_to_sneak_and_does_not_repeat_on_return() -> Result {
+    let dir = tempfile::tempdir()?;
+    let (server, _huds) = hud::start(dir.path(), None, true).await?;
+    let flight = serde_json::from_value(json!({
+        "duration_ticks":12000, "cancellation":"skippable", "starts":{"arrival":"once"},
+        "tracks":[
+            {"kind":"camera","cues":[{"tick":0,"value":{"position":[0,2,0],"yaw":90,"pitch":0}}]},
+            {"kind":"display","cues":[{"tick":0,"value":[{
+                "kind":"block","block":"minecraft:black_concrete","position":[2,1,1],
+                "scale":[1,3,0.02],"brightness":0
+            }]}]}
+        ]
+    }))?;
+    // This marker can play only after the join edge, on an idle viewer.
+    let marker = serde_json::from_value(json!({
+        "duration_ticks":3, "cancellation":"skippable",
+        "starts":{"interval":{"min_ticks":10,"max_ticks":10}},
+        "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"On the road"}]}]}]
+    }))?;
+    server.install_scenes(SceneContent {
+        scenes: [
+            (id(INTRO), ("demo:flight".parse()?, flight)),
+            (id(NEXT), ("demo:road".parse()?, marker)),
+        ]
+        .into(),
+        ..Default::default()
+    })?;
+    let mut viewer = Bot::connect_embedded(&server, BotOptions::named("Viewer")).await?;
+    let (own, player) = (viewer.entity_id(), viewer.uuid());
+    let (mut attached, mut shutter) = (false, None);
+    viewer
+        .wait_for(
+            |event| {
+                match event {
+                    BotEvent::Camera(id) if *id != own => attached = true,
+                    BotEvent::OtherSpawned {
+                        entity_id,
+                        kind: "block_display",
+                    } => shutter = Some(*entity_id),
+                    _ => {}
+                }
+                attached && shutter.is_some()
+            },
+            WAIT,
+        )
+        .await?;
+    viewer.input(atoll_wire::serverbound::SNEAK).await?;
+    viewer.input(0).await?;
+    let (mut home, mut clear) = (false, false);
+    viewer
+        .wait_for(
+            |event| {
+                match event {
+                    BotEvent::Camera(id) if *id == own => home = true,
+                    BotEvent::EntitiesRemoved(ids)
+                        if shutter.is_some_and(|id| ids.contains(&id)) =>
+                    {
+                        clear = true
+                    }
+                    _ => {}
+                }
+                home && clear
+            },
+            WAIT,
+        )
+        .await?;
+    viewer.disconnect().await?;
+    timeout(WAIT, async {
+        while !server.online_players().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let mut returning = Bot::connect_embedded(&server, BotOptions::named("Viewer")).await?;
+    assert_eq!(returning.uuid(), player);
+    let own = returning.entity_id();
+    returning
+        .wait_for(
+            |event| {
+                assert!(
+                    !matches!(event, BotEvent::Camera(id) if *id != own),
+                    "flight repeated"
+                );
+                matches!(event, BotEvent::Hud(HudPacket::Title(text)) if text == "On the road")
+            },
+            WAIT,
+        )
+        .await?;
+    returning.disconnect().await?;
+    server.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn interruptions_release_only_the_resources_of_their_scene() -> Result {
     let dir = tempfile::tempdir()?;
     let (server, huds) = hud::start(dir.path(), None, true).await?;
