@@ -228,12 +228,14 @@ fn best_value(stat: &str, value: i64) -> String {
 }
 
 #[component]
-fn PlayerName(player: String, rank: usize) -> Element {
+fn PlayerName(player: String, rank: usize, minute: Memo<u64>) -> Element {
     let session = use_context::<Session>();
+    let permitted = use_memo(move || allowed(session, "player.resolve"));
     let name = use_resource(move || {
         let input = json!({"player":player});
         async move {
-            if !allowed(session, "player.resolve") {
+            minute();
+            if !permitted() {
                 return None;
             }
             let identity: Value = read(&(session.client)(), "player.resolve", &input)
@@ -268,20 +270,21 @@ fn Standings(game_key: String, stat: String, low: bool, refresh: Signal<u64>) ->
             Some(((name, ascending), _)) if name!=&stat || *ascending!=low => rsx! { Waiting { what:"the best scores" } },
             Some((_,Err(error))) => rsx! { Trouble { title:"Couldn’t load the best scores", body:error.message.clone(), on_retry:move |_| result.restart() } },
             Some((_,Ok(rows))) if rows.is_empty() => rsx! { p { "No finished round has this score yet." } },
-            Some((_,Ok(rows))) => rsx! { BestRows { stat, rows:rows.clone() } },
+            Some((_,Ok(rows))) => rsx! { BestRows { stat, rows:rows.clone(),refresh } },
             None => rsx! { Waiting { what:"the best scores" } },
         }
     }
 }
 
 #[component]
-fn BestRows(stat: String, rows: Vec<Best>) -> Element {
+fn BestRows(stat: String, rows: Vec<Best>, refresh: Signal<u64>) -> Element {
     let mut limit = use_signal(|| 5_usize);
+    let minute = super::use_minute(refresh);
     rsx! {
         ol { class:"games-bests",
             for (i, row) in rows.iter().take(limit()).enumerate() {
                 li { key:"{row.player}",
-                    strong { PlayerName { player:row.player.clone(), rank:i+1 } }
+                    strong { PlayerName { player:row.player.clone(), rank:i+1,minute } }
                     span { class:"games-note", Ago { at:row.recorded_at.clone() } }
                     span { "{best_value(&stat, row.value)}" }
                 }
@@ -315,7 +318,7 @@ fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>) -> Elem
             match score {
                 Score::FastestEscape(rows) => rsx! {
                     p { class:"games-note", "Escape times come from the latest 256 rounds." }
-                    BestRows { stat:"seconds_survived", rows:rows.clone() }
+                    BestRows { stat:"seconds_survived", rows:rows.clone(),refresh }
                 },
                 Score::Recorded { stat, low } => rsx! { Standings { key:"{stat}/{low}", game_key, stat:stat.clone(),low:*low,refresh } },
             }

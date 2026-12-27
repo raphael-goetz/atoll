@@ -85,8 +85,10 @@ async fn resolve(client: &Client, game: &Game) -> Result<Pin, ApiError> {
 
 pub(super) fn use_map(game: &Game) -> Resource<Result<Option<Pin>, ApiError>> {
     let session = use_context::<Session>();
+    let permitted =
+        use_memo(move || allowed(session, "map.list") && allowed(session, "kraken.entry.get"));
     use_resource(use_reactive((game,), move |(game,)| async move {
-        if !allowed(session, "map.list") || !allowed(session, "kraken.entry.get") {
+        if !permitted() {
             return Ok(None);
         }
         resolve(&(session.client)(), &game).await.map(Some)

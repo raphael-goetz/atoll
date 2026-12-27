@@ -94,15 +94,17 @@ impl Population {
 
 pub(super) fn use_population(refresh: Signal<u64>) -> Resource<Result<Population, ApiError>> {
     let session = use_context::<Session>();
+    let servers_allowed = use_memo(move || allowed(session, "instance.list"));
+    let queue_allowed = use_memo(move || allowed(session, "queue.inspect"));
     use_resource(move || async move {
         refresh();
-        if !allowed(session, "instance.list") {
+        if !servers_allowed() {
             return Ok(Population::default());
         }
         let client = (session.client)();
         let input = json!({"network_id":session.network});
         let servers = control::list(&client, "instance.list", input.clone()).await?;
-        let line = if allowed(session, "queue.inspect") {
+        let line = if queue_allowed() {
             Some(read(&client, "queue.inspect", &input).await?)
         } else {
             None

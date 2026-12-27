@@ -145,9 +145,12 @@ pub(super) fn use_history(
     changed: Signal<u64>,
 ) -> Resource<Result<History, ApiError>> {
     let session = use_context::<Session>();
+    let permitted = use_memo(move || {
+        allowed(session, "kraken.draft.list") && allowed(session, "kraken.release.history")
+    });
     use_resource(use_reactive((game,), move |(game,)| async move {
         changed();
-        if allowed(session, "kraken.draft.list") && allowed(session, "kraken.release.history") {
+        if permitted() {
             load(&(session.client)(), &game).await
         } else {
             Ok(History::default())

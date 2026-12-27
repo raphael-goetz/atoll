@@ -39,6 +39,7 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
     let refresh = use_refresh();
     let mut templates = use_templates();
     let mut people = use_population(refresh);
+    let servers = use_memo(move || allowed(session, "instance.list"));
     // Keep an open editor mounted through a transient loss of connection.
     // Never retain an old view after a refusal or a missing game.
     let mut shown = use_signal(|| None::<(u64, Game)>);
@@ -49,6 +50,7 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
             (actions.changed)();
             let version = (actions.saved)();
             refresh();
+            servers();
             match read::<Game>(&(session.client)(), "game.get", &input).await {
                 Ok(game) => {
                     if shown

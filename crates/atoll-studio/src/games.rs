@@ -158,6 +158,12 @@ fn use_refresh() -> Signal<u64> {
     refresh
 }
 
+// Each visible refresh is fifteen seconds. A memo prevents the other three
+// pulses, or changes elsewhere in the page, from restarting slow reads.
+fn use_minute(refresh: Signal<u64>) -> Memo<u64> {
+    use_memo(move || refresh() / 4)
+}
+
 fn read_message(error: &ApiError) -> String {
     if error.code == ErrorCode::Conflict {
         match error.message.as_str() {
@@ -193,6 +199,9 @@ fn template_name(template: &str) -> String {
 fn Gallery() -> Element {
     let session = use_context::<Session>();
     let refresh = use_refresh();
+    // The list and shared population stay live. Fetch an unchanged card's
+    // heavier definition once a minute, or immediately if its row changes.
+    let minute = use_minute(refresh);
     let actions = use_changes(String::new());
     let mut creating = use_signal(|| false);
     let mut templates = use_templates();
@@ -257,7 +266,7 @@ fn Gallery() -> Element {
                                     let title = if duplicates==0 { row.name.clone() } else { format!("{} · {}",row.name,duplicates+1) };
                                     let removed = matches!(&*choices,Some(Ok(templates)) if !templates.iter().any(|t| t.template==row.template));
                                     rsx! {
-                                        GameCard { key:"{row.key}",row:row.clone(),title,refresh,people,removed,alternate:siblings%2==1 }
+                                        GameCard { key:"{row.key}",row:row.clone(),title,minute,people,removed,alternate:siblings%2==1 }
                                     }
                                 }
                             }
@@ -285,20 +294,18 @@ fn Gallery() -> Element {
 fn GameCard(
     row: Row,
     title: String,
-    refresh: Signal<u64>,
+    minute: Memo<u64>,
     people: Resource<Result<Population, ApiError>>,
     removed: bool,
     alternate: bool,
 ) -> Element {
     let session = use_context::<Session>();
-    let input = json!({"key":row.key});
-    let loaded = use_resource(move || {
-        let input = input.clone();
-        async move {
-            refresh();
-            read::<Game>(&(session.client)(), "game.get", &input).await
-        }
-    });
+    let servers = use_memo(move || allowed(session, "instance.list"));
+    let loaded = use_resource(use_reactive((&row,), move |(row,)| async move {
+        minute();
+        servers();
+        read::<Game>(&(session.client)(), "game.get", &json!({"key":row.key})).await
+    }));
     let detail = loaded.read();
     let game = detail.as_ref().and_then(|r| r.as_ref().ok());
     let failed = matches!(&*detail, Some(Err(_)));
@@ -312,7 +319,7 @@ fn GameCard(
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(Counts::default(), |p| p.counts(game));
-        game.state(counts, allowed(session, "instance.list"))
+        game.state(counts, servers())
     } else {
         match (row.tested, row.published) {
             (Some(false), _) => (Mood::Attention, "Last test failed".into()),
