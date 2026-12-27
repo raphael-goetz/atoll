@@ -162,7 +162,7 @@ const KINDS: &str = "
     arena.json space.json new.toml unifont.hex
     base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
-    {name}.prom {name}.{extension} {name}-data .tmp-retired-{id}
+    {name}.prom {name}.{extension} {name}-data .tmp-retired-{id} .tmp-atoll-map
     rollout-checkpoint rollout-checkpoint.json {prefix}{digest}
     kraken-live-v1 previous reload.json game-reload.wasm game-reload.json dev.json isolation_failed
     atoll-edit restored PENDING .backup-restore-incomplete

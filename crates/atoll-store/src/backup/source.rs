@@ -12,7 +12,7 @@
 //! | `node/<environment>/instances/<id>/<generation>/world/` | Disposable terrain for that process only. |
 //! | `privacy-nodes/` | Original volumes of offline hosts, mounted only for privacy work. |
 //! | `.atoll-privacy/` | Delivery receipts have no meaning after restore. |
-//! | Node console and arena commands, live menu state and clicks | Replaying a delivery after recovery would repeat an action. |
+//! | Node console and arena commands, packed map, live menu state and clicks | Transient deliveries belong to just one process. |
 //! | Node result files already present in the snapshot | Control has the sealed round. Unacknowledged results stay. |
 //! | `build/` | Working copies of open build worlds. Their revisions are in the store. |
 //! | `.partial-*`, `.tmp*`, `.backup-*` | Staging files carry no state. |
@@ -107,7 +107,8 @@ fn delivered_or_transient(relative: &str, required: &Required) -> bool {
     // Never carry rejected payloads, including unreadable quarantine files.
     matches!(path, "data/clicks" | "data/live.json" | "data/refused")
         || path.split_once('/').is_some_and(|(generation, name)| {
-            generation.parse::<u64>().is_ok() && matches!(name, "console" | "arena.json" | "stop")
+            generation.parse::<u64>().is_ok()
+                && matches!(name, "console" | "arena.json" | "arena-map.json" | "stop")
         })
 }
 

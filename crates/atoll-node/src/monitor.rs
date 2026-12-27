@@ -155,6 +155,9 @@ impl Status {
     fn finish(&mut self, directory: &Path, reason: &str) -> io::Result<()> {
         self.ready = false;
         self.exit = Some(reason.into());
+        // Exit has been proved, including when a lost monitor was recovered.
+        // Free the payload before writing a receipt on a possibly full disk.
+        self.retire_map(directory);
         if atoll_control::server_privacy::pending_commands(
             directory,
             std::time::SystemTime::now(),
@@ -165,6 +168,13 @@ impl Status {
             tracing::warn!("could not clear the console spool after exit");
         }
         self.publish(directory)
+    }
+
+    fn retire_map(&self, directory: &Path) {
+        if crate::arena_map::retire(directory).is_err() {
+            tracing::warn!(instance = %self.instance, generation = self.generation,
+                "could not remove the private map after exit");
+        }
     }
 
     fn live_child(&self) -> io::Result<bool> {
@@ -237,7 +247,15 @@ fn survivor(directory: &Path, status: &Status) -> io::Result<Option<Survivor>> {
 /// Once no process of a generation without its monitor can run, record the
 /// exit so the node can release the generation.
 pub(crate) fn status(directory: &Path) -> io::Result<Option<Status>> {
-    inspect(directory, true)
+    let status = inspect(directory, true)?;
+    // An earlier attempt may have failed, or this may be a receipt from an
+    // older monitor. The read-only orphan probe never changes the directory.
+    if let Some(ended) = &status
+        && ended.exit.is_some()
+    {
+        ended.retire_map(directory);
+    }
+    Ok(status)
 }
 
 /// Report a process that outlived its monitor without changing any record.
@@ -1013,6 +1031,43 @@ pub(crate) mod tests {
                 .exit
                 .is_some_and(|exit| exit == MONITOR_LOST)
         );
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_confirmed_exit_reclaims_the_packed_map_and_abandoned_restore() -> io::Result<()> {
+        let _serial = serial();
+        let directory = tempfile::tempdir()?;
+        let dir = directory.path();
+        let private = dir.join(".tmp-atoll-map/interrupted/world");
+        let packed = dir.join("arena-map.json");
+        let diagnostic = dir.join(".tmp-other");
+        fs::create_dir_all(&private)?;
+        fs::write(&packed, "[]")?;
+        fs::write(&diagnostic, "keep")?;
+        let mut state = Status::new(&launch()?);
+        state.publish(dir)?;
+        File::create_new(dir.join("monitor.lock"))?;
+        let server = File::create_new(dir.join(SERVER_LOCK))?;
+        server.lock()?;
+        assert!(held(dir));
+        assert!(packed.is_file() && private.is_dir());
+        drop(server);
+        assert!(orphan(dir)?.is_none());
+        assert!(packed.is_file() && private.is_dir());
+        assert!(status(dir)?.is_some_and(|s| s.exit.as_deref() == Some(MONITOR_LOST)));
+        assert!(!packed.exists() && !private.exists());
+        assert!(diagnostic.exists() && dir.join("status.json").exists());
+
+        // Older monitors could leave the payload after writing the receipt.
+        fs::write(&packed, "[]")?;
+        assert!(status(dir)?.is_some_and(|s| s.exit.is_some()));
+        assert!(!packed.exists());
+
+        // A graceful shutdown cleans up without waiting for another poll.
+        fs::write(&packed, "[]")?;
+        state.finish(dir, "graceful_stop")?;
+        assert!(!packed.exists());
         Ok(())
     }
 
