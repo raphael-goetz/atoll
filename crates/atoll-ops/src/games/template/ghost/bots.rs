@@ -315,7 +315,7 @@ pub(in crate::games::template) fn scenario(settings: &Settings, seed: u64) -> Sc
         .unwrap_or(3)
         .clamp(1, 10)
         * 20;
-    let turns = route::turns(setting("turns", 1), 1);
+    let turns = route::turns(setting("turns", 1), 1, solo);
     let required = (turns * setting("quota", 80)).div_ceil(100);
     let (steps, failure) = script(
         seed,

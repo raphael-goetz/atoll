@@ -1325,7 +1325,7 @@ fn the_host_can_require_a_human_or_let_all_sixteen_work_together() {
 
     let mut g = with_options(16, &[("house", "2"), ("turns", "0")]);
     assert!(state(&g).seats.iter().all(|s| !s.ghost && s.equipped));
-    assert_eq!(state(&g).locks(), (0, 13));
+    assert_eq!(state(&g).locks(), (0, 39));
     begin_hunt(&mut g);
     for now in 901..=1240 {
         g.tick(now);

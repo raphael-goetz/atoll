@@ -1,8 +1,10 @@
 //! Shared by the game and the walking bot. The shuffled first colour stays
 //! the same for every roster. Subsequent turns prefer distant, unused plates.
 
-pub(super) fn turns(override_count: usize, haunted: usize) -> usize {
+pub(super) fn turns(override_count: usize, haunted: usize, house: bool) -> usize {
     match (override_count, haunted) {
+        // One hunter without a body to wound, however many people run.
+        (0, _) if house => 3,
         (0, 1) => 3,
         (0, 2 | 3) => 2,
         (0, _) => 1,

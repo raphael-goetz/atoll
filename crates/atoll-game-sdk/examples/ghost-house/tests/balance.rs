@@ -55,14 +55,7 @@ fn gallery(seed: u64, count: u32) -> Game {
     let hunt = state(&g).deadline;
     g.tick(hunt);
     assert_eq!(state(&g).phase, Phase::Hunt);
-    assert_eq!(
-        state(&g).seats[0].turns,
-        match count {
-            1 => 3,
-            2 => 2,
-            _ => 1,
-        }
-    );
+    assert_eq!(state(&g).seats[0].turns, 3);
     g.mock().take();
     g
 }
@@ -148,7 +141,7 @@ impl Walker {
     }
 }
 
-fn play(seed: u64, count: u32, careful: bool) -> bool {
+fn play(seed: u64, count: u32, careful: bool) -> u64 {
     let mut g = gallery(seed, count);
     let mut walkers: Vec<_> = (0..count as usize)
         .map(|i| Walker {
@@ -194,7 +187,12 @@ fn play(seed: u64, count: u32, careful: bool) -> bool {
             }
         }
         if state(&g).phase == Phase::End {
-            let escaped = state(&g).seats.iter().any(|s| s.life == Life::Escaped);
+            let out = state(&g)
+                .seats
+                .iter()
+                .filter(|s| s.life == Life::Escaped)
+                .count() as u64;
+            let escaped = out > 0;
             assert_eq!(escaped, !state(&g).verdict.unwrap().ghost_won());
             if count == 1 && escaped {
                 assert_eq!(state(&g).seats[0].completed, 3);
@@ -202,7 +200,7 @@ fn play(seed: u64, count: u32, careful: bool) -> bool {
             let deadline = state(&g).deadline;
             g.tick(deadline);
             assert!(g.mock().take().contains(&Action::FinishRound));
-            return escaped;
+            return out;
         }
     }
     panic!("No end for {count} people, seed {seed}, careful={careful}");
@@ -210,31 +208,29 @@ fn play(seed: u64, count: u32, careful: bool) -> bool {
 
 #[test]
 fn escape_rates_over_whole_hunts() {
-    eprintln!("Open gallery, rounds with an escape out of {SEEDS}");
-    eprintln!("players    careful     careless");
-    let mut solo = (0, 0);
+    eprintln!("Open gallery, {SEEDS} rounds each. Rounds with an escape, people who got out");
+    eprintln!("players       careful        careless");
     for count in [1, 2, 4] {
-        let wins = |careful| {
-            (0..SEEDS)
-                .filter(|&seed| play(seed, count, careful))
-                .count() as u64
+        let tally = |careful| {
+            (0..SEEDS).fold((0, 0), |(rounds, people), seed| {
+                let out = play(seed, count, careful);
+                (rounds + u64::from(out > 0), people + out)
+            })
         };
-        let (careful, careless) = (wins(true), wins(false));
+        let percent = |(rounds, people)| {
+            (
+                100 * rounds / SEEDS,
+                100 * people / (SEEDS * u64::from(count)),
+            )
+        };
+        let careful = percent(tally(true));
+        let careless = percent(tally(false));
         eprintln!(
-            "{count:>7}   {careful:>2} ({:>3}%)    {careless:>2} ({:>3}%)",
-            100 * careful / SEEDS,
-            100 * careless / SEEDS
+            "{count:>7}   {:>3}%  {:>3}%    {:>3}%  {:>3}%",
+            careful.0, careful.1, careless.0, careless.1
         );
-        if count == 1 {
-            solo = (careful, careless);
-        }
+        // One escape is enough for a group to win, so judge each person.
+        assert!(careful.1 > 50, "a planned route should usually escape");
+        assert!(careless.1 < 50, "noisy searches should usually lose");
     }
-    assert!(
-        solo.0 > SEEDS / 2,
-        "A planned solo route should usually escape"
-    );
-    assert!(
-        solo.1 < SEEDS / 2,
-        "A noisy solo search should usually lose"
-    );
 }
