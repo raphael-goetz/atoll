@@ -12,6 +12,14 @@ pub(super) enum Method {
 }
 
 impl Method {
+    fn id(self) -> &'static str {
+        match self {
+            Self::Upload => "new-map-upload",
+            Self::Template => "new-map-template-start",
+            Self::Copy => "new-map-copy",
+        }
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Upload => "Upload a world",
@@ -79,12 +87,13 @@ pub(super) fn NewMap(
     let mut generator = use_signal(|| "flat".to_owned());
     let mut source = use_signal(String::new);
     let mut branch = use_signal(String::new);
+    let mut uploaded = use_signal(|| false);
     let mut review = use_signal(|| None::<Proposal>);
     let Some(choice) = method().filter(|v| origins.contains(v)) else {
         return rsx! {
             Modal { id: "new-map-origin", title:"New map", on_dismiss:on_close,
                 div { class:"ui-stack", for origin in origins {
-                    Button { label:origin.title(), full_width:true, on_press:move |_| method.set(Some(origin)) }
+                    Button { id:origin.id(), label:origin.title(), full_width:true, on_press:move |_| method.set(Some(origin)) }
                 } }
             }
         };
@@ -109,20 +118,26 @@ pub(super) fn NewMap(
     rsx! {
         Modal { id:"new-map-form", title:choice.title(), kind:ModalKind::Form, on_dismiss:on_close,
             actions:rsx! {
-                Button { label:"Back", on_press:move |_| method.set(None) }
+                if uploaded() {
+                    Button { label:"Return to maps", variant:ButtonVariant::Game,
+                        on_press:move |_| on_created.call("Upload received. Refresh maps if the import is still running.".into()) }
+                } else {
+                    Button { label:"Back", on_press:move |_| method.set(None) }
+                }
                 if choice != Method::Upload {
                     Button { id:"new-map-review", label:"Review map", variant:ButtonVariant::Game,
                         disabled:request.is_none() || !session.connected(),
                         on_press:move |_| if let Some((operation, input)) = request.clone() {
-                            let mut scope = session.scope();
-                            scope.target = name().trim().to_owned();
+                            let scope = map_scope(session, name().trim());
                             let title = format!("Create {}", scope.target);
                             review.set(Some(Proposal { title, operation, input, scope, destructive:false }));
                         } }
                 }
             },
             if choice == Method::Upload {
-                crate::library::WorldImport { on_imported:move |_| on_created.call("World upload finished. Refresh maps if the import is still running.".into()) }
+                // Keep the import result and omitted files visible until the
+                // builder leaves the dialog.
+                crate::library::WorldImport { on_imported:move |_| uploaded.set(true) }
             } else {
                 div { class:"ui-stack",
                     if choice == Method::Copy {
