@@ -73,7 +73,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll-control/src/server_privacy.rs", 3, "world"),
     ("atoll-node/src/access.rs", 2, "console"),
     ("atoll-node/src/artifacts.rs", 2, "instance configuration"),
-    ("atoll-node/src/content.rs", 1, "published content"),
+    ("atoll-node/src/content.rs", 3, "published content"),
     ("atoll-node/src/game_reload.rs", 1, "verified game build"),
     ("atoll-node/src/live.rs", 1, "world"),
     ("atoll-node/src/local.rs", 4, "instance leases"),
@@ -162,7 +162,7 @@ const KINDS: &str = "
     {number}.batch {batches}.batch {}.batch {id}.0 {id}.{} {name}.1 {name}.base
     {name}.prom {name}.{extension} {name}-data .tmp-retired-{id}
     rollout-checkpoint rollout-checkpoint.json {prefix}{digest}
-    kraken-live-v1 reload.json game-reload.wasm game-reload.json dev.json isolation_failed
+    kraken-live-v1 previous reload.json game-reload.wasm game-reload.json dev.json isolation_failed
     atoll-edit restored PENDING .backup-restore-incomplete
     atoll-{}-{} closed-{} probe-{} {scenario}-{bots}
     {scenario}-{label} atoll floor home host index.html studio server-data
