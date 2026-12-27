@@ -50,16 +50,37 @@ fn GameAddress(group: GroupId, private: bool) -> Element {
 }
 
 fn join_field(join: Option<&live::JoinAddress>, group: GroupId, private: bool) -> Element {
-    let Some(host) = join.and_then(|join| join.for_group(group)) else {
+    let Some(join) = join else {
+        return rsx! {};
+    };
+    let Some(host) = join.for_group(group) else {
         return rsx! {};
     };
     let Some(address) = host.address.as_deref().filter(|a| !a.is_empty()) else {
         return rsx! {};
     };
+    // A listener can itself be local, and a private copy cannot accept lobby
+    // transfers. Only describe a lobby when the proxy advertises one.
+    let public = |route: &live::Host| {
+        !route.local_only && route.selection != "deny" && route.address.is_some()
+    };
+    let through_lobby = !private
+        && host.room
+        && host.local_only
+        && join
+            .hosts
+            .iter()
+            .any(|route| public(route) && route.selection == "lobby")
+        && !join
+            .hosts
+            .iter()
+            .any(|route| public(route) && route.group_id == Some(group));
     rsx! {
         atoll_ui::page::CopyField { label:if private { "Test address" } else { "Players join at" },
             value:address.to_string(),compact:false }
-        if host.local_only {
+        if through_lobby {
+            p { class:"games-note", "Only from this computer. Everybody else comes in through the lobby." }
+        } else if host.local_only {
             p { class:"games-note", "Only from this computer." }
         }
     }
