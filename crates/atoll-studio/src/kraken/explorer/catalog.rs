@@ -392,18 +392,19 @@ impl Catalog {
                 })
             })
             .collect();
-        kinds.sort_by_key(|k| names::rank(&k.schema));
+        kinds.sort_by_key(|k| {
+            (
+                group(&k.schema).unwrap_or(usize::MAX),
+                names::rank(&k.schema),
+            )
+        });
         kinds
     }
 
     /// The audit records edits at draft granularity. Read newest first and
-    /// stop as soon as every change set for the selected kind is accounted
+    /// stop as soon as every change set in this library is accounted
     /// for. A vote, a later publish or a promotion is not another edit.
-    pub(super) async fn edits(
-        &self,
-        cms: Cms,
-        schema: &str,
-    ) -> Result<BTreeMap<String, u64>, ApiError> {
+    pub(super) async fn edits(&self, cms: Cms) -> Result<BTreeMap<String, u64>, ApiError> {
         let mut order = BTreeMap::new();
         if !cms.can("history.audit") {
             return Ok(order);
@@ -411,7 +412,7 @@ impl Catalog {
         let mut wanted: BTreeMap<_, _> = self
             .entries
             .iter()
-            .filter(|row| row.pin.schema == schema && !row.origin.is_empty())
+            .filter(|row| !row.origin.is_empty())
             .map(|row| {
                 (
                     crate::kraken::api::evidence_key(&mut json!(row.origin)),

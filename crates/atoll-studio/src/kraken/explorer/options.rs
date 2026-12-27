@@ -44,7 +44,7 @@ pub(super) fn Install(on_done: EventHandler<String>) -> Element {
         });
     };
     rsx! {
-        Button { id:"kr-install", label:"Install built-in types", disabled:!cms.connected(),
+        Button { id:"kr-install", label:"Install built-in types", variant:ButtonVariant::Game, disabled:!cms.connected(),
             pending:pending().then(|| "Installing".to_owned()), on_press:install }
         if let Some(message) = problem() {
             p { role:"alert", class:"ui-field-error", "{message}" }
@@ -66,13 +66,11 @@ pub(in crate::kraken) fn Types() -> Element {
     let actions = can.then(|| rsx! {
         Button { label:"New type", variant:ButtonVariant::Game, icon:Glyph::Plus, shell_link:true, href:create.to_string() }
     });
-    let summary =
-        rsx! { "Define the fields you need for something your game uses, like a quest or a shop." };
+    let summary = rsx! { "Choose the fields for a quest, shop or other kind of content." };
     rsx! {
         PageHead { title:"Own types", back:back(cms), summary, actions }
         if let Some(message) = receipt() {
-            Banner { tone:AlertTone::Success,title:"Types installed",body:message,
-                on_dismiss:move |_|receipt.set(None) }
+            p { role:"status",class:"ui-field-help","{message}" }
         }
         match &*list.read() {
             None => rsx! { p { role:"status","Loading types…" } },
@@ -82,9 +80,8 @@ pub(in crate::kraken) fn Types() -> Element {
             },
             Some(Ok(families)) => rsx! {
                 div { class:"k-stack",
-                    if families.keys().all(|schema| names::built_in(schema)) {
-                        if can { p { "Choose “New type” to add your first one." } }
-                        else { p { "There are no custom types on this network yet." } }
+                    if !can && families.keys().all(|schema|names::built_in(schema)) {
+                        p { "No custom types yet" }
                     }
                     for (schema,versions) in families.iter().filter(|(schema,_)| !names::built_in(schema)) {
                         TypeRow { key:"{schema}", schema:schema.clone(), versions:versions.clone() }
@@ -120,7 +117,7 @@ fn TypeRow(schema: String, versions: BTreeSet<u32>) -> Element {
     .route(Some(cms.network), cms.env);
     rsx! {
         div { class:"k-type-line",
-            strong { {plural(&schema)} }
+            Link { to:href, {plural(&schema)} }
             if versions.len() > 1 {
                 Select { id:format!("kr-type-{}",dioxus::core::current_scope_id().0),
                     label:"Version", value:version().to_string(),
@@ -129,7 +126,6 @@ fn TypeRow(schema: String, versions: BTreeSet<u32>) -> Element {
             } else {
                 span { class:"ui-field-help", "Version {version}" }
             }
-            Link { to:href, "Open type" }
         }
     }
 }
@@ -137,25 +133,25 @@ fn TypeRow(schema: String, versions: BTreeSet<u32>) -> Element {
 #[component]
 pub(super) fn Preferences(
     data: Rc<Catalog>,
-    kind: Kind,
-    mut selected_version: Signal<u32>,
+    kinds: Vec<Kind>,
+    mut starter: Signal<Kind>,
     mut target: Signal<String>,
-    on_refresh: EventHandler<()>,
 ) -> Element {
     let cms = use_context::<Cms>();
     let mut filters = use_context::<Signal<Filters>>();
     let f = filters();
+    let kind = starter();
     let schema = &kind.schema;
     let versions = &data.versions[schema];
     let design = View::Designer {
         schema: schema.clone(),
-        version: selected_version(),
+        version: kind.version,
     }
     .route(Some(cms.network), cms.env);
     let ids = data
         .entries
         .iter()
-        .filter(|row| row.pin.schema == *schema)
+        .filter(|row| f.includes(&row.pin.schema))
         .map(|r| r.author.as_str())
         .filter(|s| !s.is_empty())
         .collect::<BTreeSet<_>>();
@@ -180,14 +176,26 @@ pub(super) fn Preferences(
                     options:cms.envs.iter().map(|e|Choice::new(*e,environment_label(e))).collect(),
                     on_select:move |name| cms.go_in(name,View::Explorer) }
             }
-            if kind.count > 0 {
-                Select { id:"kr-status",label:"Status",value:if f.status == states[0] { "Draft".to_owned() } else { f.status },
+            if !data.entries.is_empty() {
+                Select {id:"kr-sort",label:"Order",value:if f.changed { "changed" } else { "name" },
+                    options:vec![Choice::new("name","Sorted by name"),Choice::new("changed","Last changed first")],
+                    on_select:move |v:String| {let mut f=filters.write();f.changed=v=="changed";f.remember();} }
+                Select {id:"kr-filter-kind", label:"Kind",value:f.schema.clone(),
+                    options:std::iter::once(Choice::new("","All kinds")).chain(
+                        kinds.iter().filter(|k|k.count>0 && (k.schema==f.schema || group(&k.schema).is_some_and(|g|f.group==0 || g==f.group)))
+                            .map(|k|Choice::new(&k.schema,plural(&k.schema)))).collect(),
+                    on_select:move |s:String|{
+                        if let Some(kind)=kinds.iter().find(|k|k.schema==s) {starter.set(kind.clone());}
+                        filters.write().schema=s;
+                    }}
+
+                Select { id:"kr-status",label:"Status",value:if f.status == states[0] { "Draft".to_owned() } else { f.status.clone() },
                     options: std::iter::once(Choice::new("","All states"))
                         .chain(states.into_iter().map(|s|Choice::new(if s == states[0] { "Draft" } else { s },s))).collect(),
                     on_select:move |v:String|filters.write().status=if v == "Draft" { states[0].into() } else { v } }
             }
             if show_author {
-                Select { id:"kr-author", label:"Author",value:f.author,
+                Select { id:"kr-author", label:"Author",value:f.author.clone(),
                     options:std::iter::once(Choice::new("","All authors"))
                         .chain(ids.into_iter().enumerate().map(|(i,id)| {
                             let name = directory.and_then(|m|m.get(id)).cloned().unwrap_or_else(||format!("Author {}",i+1));
@@ -198,10 +206,10 @@ pub(super) fn Preferences(
                     Button {label:"Try loading names again", on_press:move |_|people.restart()}
                 }
             }
-            if versions.len() > 1 {
-                Select { id:"kr-version", label:"Type version for new content", value:selected_version().to_string(),
+            if versions.len()>1 && !f.schema.is_empty() {
+                Select { id:"kr-version", label:"Type version for new content", value:kind.version.to_string(),
                     options:versions.iter().rev().map(|v|Choice::new(v.to_string(),format!("Version {v}"))).collect(),
-                    on_select:move |v:String| if let Ok(v)=v.parse() { selected_version.set(v); } }
+                    on_select:move |v:String| if let Ok(v)=v.parse() { starter.write().version=v; } }
             }
             if !data.drafts.is_empty() && (cms.can("draft.add") || cms.can("draft.patch")) {
                 Select { id:"kr-draft-target",label:"Save with",value:target(),
@@ -211,11 +219,10 @@ pub(super) fn Preferences(
             }
         }
         div {class:"ui-row",
-            Link { to:design, "Open type" }
-            if !matches!(schema.as_str(),"atoll.rig" | "atoll.mob") {
-                Link { to:View::Models.route(Some(cms.network),cms.env), "Model editor" }
+            if !f.schema.is_empty() {Link {to:design,"Edit type"}}
+            if !f.schema.is_empty() || !f.status.is_empty() || !f.author.is_empty() || !f.search.is_empty() {
+                Button { label:"Clear filters",variant:ButtonVariant::Quiet,on_press:move |_|filters.write().clear() }
             }
-            Button { label:"Refresh", icon:Glyph::Retry, on_press:on_refresh }
         }
     }
 }
@@ -228,19 +235,16 @@ pub(super) fn Technical(
     target: String,
 ) -> Element {
     let mut selected = use_signal(String::new);
-    let choices = data
-        .entries
-        .iter()
-        .filter(|row| row.pin.schema == schema)
-        .collect::<Vec<_>>();
+    let choices = &data.entries;
     let active = choices
         .iter()
         .find(|row| row.selection() == selected())
-        .or_else(|| choices.first())
-        .copied();
+        .or_else(|| choices.first());
+    let (schema, version) = active.map_or((schema, version), |row| {
+        (row.pin.schema.clone(), row.pin.schema_version)
+    });
     rsx! {
-        details { class:"ui-disclosure",
-            summary { "Technical details" }
+        Details {label:"Technical details",remember:"content.library",
             div {class:"k-stack",
                 p { if data.generation > 0 { "Published version {data.generation} · " } "Type version {version}" }
                 CopyField { label:"Type key", value:schema.clone(), compact:true }
@@ -266,7 +270,7 @@ fn PinDetails(row: Entry, target: String, data: Rc<Catalog>) -> Element {
         *draft = target;
     }
     rsx! {
-        p { "{row.status} · Revision {row.pin.revision} · Type version {row.pin.schema_version}" }
+        p { "{row.status} · Revision {row.pin.revision}" }
         CopyField { label:"Key",value:row.pin.key.clone(),compact:true }
         CopyField { label:"Content ID",value:row.pin.id.clone(),compact:true }
         if !row.author.is_empty() { CopyField { label:"Author ID",value:row.author,compact:true } }
