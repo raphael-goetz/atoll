@@ -334,13 +334,9 @@ pub(crate) fn ReviewPanel(
     let mut lines = sentences;
     lines.extend(scaling::sentences(proposal.operation, &plan.impact));
     let mut scope = proposal.scope;
-    if let Some(session) = try_consume_context::<crate::workspace::Session>()
-        && let atoll_ui::ReadState::Ready(networks)
-        | atoll_ui::ReadState::Stale { data: networks, .. } = &*session.networks.read()
-        && let Some(net) = networks.iter().find(|n| n.id.to_string() == scope.network)
-    {
-        scope.network.clone_from(&net.name);
-    }
+    // Confirm checks the immutable network ID against the active session
+    // and resolves its display name separately.
+    scope.environment = crate::words::environment(&scope.environment).to_owned();
     rsx! {
         crate::confirm::Confirm { plan,action:proposal.title,scope,connected,destructive:proposal.destructive,
             sentences:lines, pending:pending.then(||"Applying".to_owned()),error,on_confirm,on_cancel:on_dismiss }

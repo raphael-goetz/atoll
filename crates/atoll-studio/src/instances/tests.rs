@@ -577,7 +577,7 @@ fn review_shows_signed_scale_and_disables_partial_or_disconnected_changes() {
     let shown = html(Review::Ready(Same(p.clone())), true);
     for cue in [
         "Lobbies",
-        "prod",
+        "Live",
         "Start 1 copy",
         "60 seats instead of 40",
         "Technical details",
@@ -585,6 +585,9 @@ fn review_shows_signed_scale_and_disables_partial_or_disconnected_changes() {
     ] {
         assert!(shown.contains(cue), "{cue} in {shown}");
     }
+    let (visible, technical) = shown.split_once("Technical details").unwrap();
+    assert!(!visible.contains(&proposal().scope.network));
+    assert!(technical.contains(&proposal().scope.network));
     assert!(html(Review::Ready(Same(p.clone())), false).contains("Reconnect before confirming"));
     p.impact.changes["blocked"] = json!(["Insufficient memory"]);
     let blocked = html(Review::Ready(Same(p)), true);

@@ -344,11 +344,7 @@ fn Settings(
     let mut proposal = use_signal(|| None::<Proposal>);
     let budget = directory.network.clone();
     let network = budget.id;
-    let network_name = budget.name.clone();
-    let review = use_callback(move |mut request: Proposal| {
-        request.scope.network.clone_from(&network_name);
-        proposal.set(Some(request));
-    });
+    let review = use_callback(move |request: Proposal| proposal.set(Some(request)));
     let allowance = budget.budget.after(budget.headroom).allowance();
     let show_servers = allowed(session, "group.list") && allowed(session, "instance.list");
     let connected = session.connected() && !stale;
