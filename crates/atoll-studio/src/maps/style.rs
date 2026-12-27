@@ -2,13 +2,14 @@ r#"
 .map-library,.map-page { min-inline-size:0; gap:var(--space-5); overflow-wrap:anywhere; container:map-page / inline-size }
 .map-filters { align-items:end }
 .map-filters > .ui-field { flex:1 1 16rem; max-inline-size:32rem }
-.map-filters details > summary { cursor:pointer; padding-block:var(--space-2) }
 .map-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr)); gap:var(--space-5) }
 .map-thumb { display:grid; place-items:center; inline-size:100%; block-size:100%; overflow:hidden; background:var(--canvas-band) }
-.map-thumb canvas { object-fit:contain; inline-size:100%; block-size:100%; min-block-size:0 }
-.map-facts,.map-branches { display:grid; gap:var(--space-1); min-inline-size:0 }
-.map-branches { justify-items:start }
-.map-branches a { max-inline-size:100% }
+.map-thumb canvas { object-fit:contain; image-rendering:pixelated; inline-size:100%; block-size:100%; min-block-size:0 }
+.map-grid .map-thumb canvas { object-fit:cover }
+.map-thumb canvas[hidden] { display:none }
+.map-thumb .ui-caption { padding:var(--space-3) }
+.map-facts { display:grid; gap:var(--space-1); min-inline-size:0 }
+.map-facts > button,.map-library > button { justify-self:start; align-self:start }
 .map-render,.map-versions { gap:var(--space-3) }
 .map-versions { padding-block:var(--space-4); border-block:1px solid var(--border) }
 .map-render > .ui-row > span:first-child { margin-inline-end:auto }

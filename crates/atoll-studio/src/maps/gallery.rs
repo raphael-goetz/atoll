@@ -1,5 +1,4 @@
-//! Expensive metadata is fetched only for visible cards. Neither missing
-//! details nor a partial game catalog should prevent opening a map.
+//! Open cards without reading metadata or edit history for every map.
 use atoll_types::Timestamp;
 use atoll_ui::{
     ButtonVariant, SearchField,
@@ -74,6 +73,7 @@ async fn usage(session: Session, mut index: Signal<Usage>) {
     let client = (session.client)();
     index.write().failed = false;
     if index.peek().remaining.is_none() {
+        crate::live::wait_until_visible().await;
         match control::list::<Game>(&client, "game.list", json!({})).await {
             Ok(games) => index.write().remaining = Some(games.into()),
             Err(error) => {
@@ -91,6 +91,7 @@ async fn usage(session: Session, mut index: Signal<Usage>) {
             .and_then(|queue| queue.front())
             .map(|g| g.key.clone());
         let Some(key) = next else { break };
+        crate::live::wait_until_visible().await;
         let result = client
             .read::<GameView>("game.get", &json!({"key": key}))
             .await;
@@ -134,51 +135,93 @@ struct Edit {
 }
 
 #[component]
-fn Facts(selection: Selection, names: Vec<String>) -> Element {
+pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
     let session = use_context::<Session>();
-    let info = use_resource(move || {
-        let selection = selection.clone();
+    let target = selection.clone();
+    let index = use_signal(Usage::default);
+    let mut games = use_resource(move || usage(session, index));
+    let changed = use_resource(move || {
+        let selection = target.clone();
         async move {
-            let client = (session.client)();
-            let bounds = if allowed(session, "map.metadata") {
-                match selection.head(&client).await {
-                    Ok(head) if head.revision == selection.revision => size(&head.metadata),
-                    Err(error) if error.code == ErrorCode::Unauthorized => {
-                        session.expired.call(());
-                        None
-                    }
-                    _ => None,
+            // Only indexed, saved bulk edits have a reliable clock.
+            if session.network.is_none() || !allowed(session, "build.edits") {
+                return None;
+            }
+            let input = json!({"map": selection.map, "branch": selection.branch});
+            match control::list::<Edit>(&(session.client)(), "build.edits", input).await {
+                Ok(edits) => edits.into_iter().filter(|e| e.saved).map(|e| e.at).max(),
+                Err(error) => {
+                    failure(session, error);
+                    None
                 }
-            } else {
-                None
-            };
-            // Only indexed, saved bulk edits have a reliable clock. Import
-            // dates and last hand placement are not part of map.list.
-            let changed = if session.network.is_some() && allowed(session, "build.edits") {
-                let input = json!({"map": selection.map, "branch": selection.branch});
-                match control::list::<Edit>(&client, "build.edits", input).await {
-                    Ok(edits) => edits.into_iter().filter(|e| e.saved).map(|e| e.at).max(),
-                    Err(error) => {
-                        failure(session, error);
-                        None
-                    }
-                }
-            } else {
-                None
-            };
-            (bounds, changed)
+            }
         }
     });
-    let info = info.read();
+    let bounds = page.metadata.as_deref().and_then(size);
+    let usage = index.read();
     rsx! {
-        if let Some((Some(size), _)) = &*info { p { class: "ui-caption", "{size}" } }
-        if !names.is_empty() {
-            p { "Version used by " {names.join(", ")} }
-        }
-        if let Some((_, Some(at))) = &*info {
-            p { class: "ui-caption", "Last bulk edit " Ago { at: at.to_string() } }
+        div { class:"map-facts",
+            if let Some(size) = bounds { p { "{size}" } }
+            if let Some(category) = &page.record.category { p { "Category " strong { "{category}" } } }
+            if !allowed(session, "map.release.list") && page.record.branches.len() > 1 {
+                for (branch, revision) in &page.record.branches {
+                    if branch != &selection.branch {
+                        Link { to:Selection { map:selection.map.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None),
+                            "{branch}" }
+                    }
+                }
+            }
+            if let Some(names) = usage.names.get(&selection.revision) {
+                p { "Used by " {names.join(", ")} }
+            }
+            if games.finished() && (usage.failed || usage.remaining.as_ref().is_some_and(|q| !q.is_empty())) {
+                Button { label:"Check more games", on_press:move |_|games.restart() }
+            }
+            if let Some(Some(at)) = &*changed.read() {
+                p { class:"ui-caption", "Last bulk edit " Ago { at:at.to_string() } }
+            }
         }
     }
+}
+
+// Copies can share an immutable revision. Prefer the matching game name
+// for the caption, but only among games already matched by world digest.
+fn caption<'a>(name: &str, games: &'a [String]) -> Option<&'a str> {
+    games
+        .iter()
+        .min_by_key(|game| (!game.eq_ignore_ascii_case(name), game.len(), game.as_str()))
+        .map(String::as_str)
+}
+
+#[component]
+fn Card(item: Record, selection: Selection, names: Vec<String>, isometric: bool) -> Element {
+    let session = use_context::<Session>();
+    let mut picture = use_signal(|| Picture::Working);
+    let mut generation = use_signal(|| 0u64);
+    let can_make = picture() == Picture::Large && !item.archived && allowed(session, "map.render");
+    rsx! {
+        ThingCard { title:item.name.clone(),
+            href:selection.route(session.network, None).to_string(),
+            picture:rsx! {
+                Thumbnail { key:"{isometric}/{generation}", isometric, map:item.id.clone(),
+                    revision:selection.revision.clone(), state:picture }
+            },
+            state:rsx! {
+                if item.archived { p { "Archived" } }
+                if let Some(game) = caption(&item.name, &names) { p { "Used by {game}" } }
+            },
+            actions:can_make.then(||rsx! {
+                render::Make { selection:selection.clone(), label:"Make a picture", on_queued:move |_| {
+                    picture.set(Picture::Working);
+                    generation += 1;
+                } }
+            })
+        }
+    }
+}
+
+fn show_search(count: usize, query: &str) -> bool {
+    count >= 7 || !query.is_empty()
 }
 
 #[component]
@@ -187,7 +230,7 @@ pub(super) fn Gallery() -> Element {
     let mut search = use_signal(String::new);
     let mut archived = use_signal(|| atoll_ui::preferences::read("maps", "archived") == Some(1));
     let mut limit = use_signal(|| BATCH);
-    let mut isometric = use_signal(|| atoll_ui::preferences::read("maps", "isometric") == Some(1));
+    let mut isometric = use_signal(|| atoll_ui::preferences::read("maps", "isometric") != Some(0));
     let mut refresh = use_signal(|| 0u64);
     let mut new_map = use_signal(|| false);
     let mut message = use_signal(String::new);
@@ -197,7 +240,9 @@ pub(super) fn Gallery() -> Element {
         atoll_ui::preferences::write("maps", "archived", usize::from(value));
     };
     let mut library = use_resource(move || async move {
-        records(&(session.client)(), archived())
+        let include_archived = archived();
+        crate::live::wait_until_visible().await;
+        records(&(session.client)(), include_archived)
             .await
             .map_err(|e| failure(session, e))
     });
@@ -217,16 +262,26 @@ pub(super) fn Gallery() -> Element {
             .as_ref()
             .is_ok_and(|items| !create::methods(session, items).is_empty())
     });
-    crate::actions::use_actions(if can_create {
-        vec![crate::actions::Action::callback(
+    let reload = use_callback(move |_| {
+        refresh += 1;
+        index.set(Usage::default());
+        library.restart();
+    });
+    let mut actions = vec![crate::actions::Action::callback(
+        "Refresh maps",
+        "reload pictures",
+        Glyph::Retry,
+        reload,
+    )];
+    if can_create {
+        actions.push(crate::actions::Action::callback(
             "New map",
             "upload world template copy",
             Glyph::Map,
             open_new,
-        )]
-    } else {
-        Vec::new()
-    });
+        ));
+    }
+    crate::actions::use_actions(actions);
     let query = search().trim().to_lowercase();
     let result = library.read();
     let items = match result.as_ref() {
@@ -254,70 +309,45 @@ pub(super) fn Gallery() -> Element {
     let count = matches.len();
     rsx! {
         section { class:"ui-stack map-library", aria_label:"Map library",
-            PageHead { title: "Maps", actions: can_create.then(|| rsx! {
-                Button { id:"new-map", label:"New map", variant:ButtonVariant::Game,
-                    icon:Glyph::Plus, on_press:open_new }
-            }) }
-            if !message.read().is_empty() { p { role: "status", "{message}" } }
-            if !items.is_empty() || archived() || !query.is_empty() {
+            PageHead { title:"Maps", actions:rsx! {
+                if can_create {
+                    Button { id:"new-map", label:"New map", variant:ButtonVariant::Game,
+                        icon:Glyph::Plus, on_press:open_new }
+                }
+                atoll_ui::DropdownMenu { id:"map-library-menu", label:"⋯", subject:"Maps",
+                    items:vec![
+                        atoll_ui::MenuItem::new("overhead","Overhead pictures").checked(!isometric()),
+                        atoll_ui::MenuItem::new("archived","Include archived").checked(archived()),
+                    ],
+                    on_select:move |item:String| match item.as_str() {
+                        "overhead" => {
+                            isometric.toggle();
+                            atoll_ui::preferences::write("maps", "isometric", usize::from(isometric()));
+                        }
+                        "archived" => show_archived(!archived()),
+                        _ => (),
+                    } }
+            } }
+            if !message.read().is_empty() { p { role:"status", "{message}" } }
+            if show_search(items.len(), &query) {
                 div { class:"ui-row map-filters",
                     SearchField { id:"map-search", label:"Search maps", placeholder:"Name or category",
                         value:search(), on_edit:move |q| { search.set(q); limit.set(BATCH); } }
-                    details { class:"ui-disclosure",
-                        summary { "View options" }
-                        div { class:"ui-row",
-                            Toggle { label:"Isometric previews", pressed:isometric(), on_toggle:move |value| {
-                                isometric.set(value);
-                                atoll_ui::preferences::write("maps", "isometric", usize::from(value));
-                            } }
-                            Toggle { label:"Include archived", pressed:archived(), on_toggle:show_archived }
-                        }
-                    }
-                    Button { label:"Refresh maps", icon:Glyph::Retry, icon_only:true, on_press:move |_| {
-                        refresh += 1;
-                        index.set(Usage::default());
-                        library.restart();
-                    } }
-                    span { class:"ui-sr-only", role:"status", {format_quantity(count, "map", "maps")} }
                 }
             }
+            span { class:"ui-sr-only", role:"status", {format_quantity(count, "map", "maps")} }
             if items.is_empty() {
                 p { if can_create { "Use New map to add a world for players to explore." }
                     else { "Maps you can open will appear here." } }
-                if !archived() {
-                    Button { label:"Include archived", on_press:move |_| show_archived(true) }
-                }
             } else if count == 0 {
                 p { role:"status", "No matches. Try a different name or category." }
             }
             div { class:"map-grid",
                 for item in matches.into_iter().take(limit()) {
                     if let Some(selection) = item.primary() {
-                        ThingCard { key:"{item.id}/{selection.revision}/{refresh}", title:item.name.clone(),
-                            href:selection.route(session.network, None).to_string(),
-                            picture: rsx! {
-                                Thumbnail { key:"{isometric}", isometric:isometric(), map:item.id.clone(), revision:selection.revision.clone() }
-                            },
-                            detail: item.category.clone(),
-                            state: rsx! {
-                                div { class:"map-facts",
-                                    if item.archived { span { "Archived" } }
-                                    Facts { selection: selection.clone(),
-                                        names: index.read().names.get(&selection.revision).cloned().unwrap_or_default() }
-                                }
-                            },
-                            actions: (item.branches.len()>1).then(|| rsx! {
-                                details { class:"ui-disclosure",
-                                    summary { "Other branches" }
-                                    div { class:"map-branches",
-                                        for (branch, revision) in item.branches.iter().filter(|(b,_)| **b != selection.branch) {
-                                            Link { key:"{branch}", to:Selection { map:item.id.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None),
-                                                "{branch}" }
-                                        }
-                                    }
-                                }
-                            })
-                        }
+                        Card { key:"{item.id}/{selection.revision}/{refresh}", item:item.clone(),
+                            names:index.read().names.get(&selection.revision).cloned().unwrap_or_default(),
+                            selection, isometric:isometric() }
                     }
                 }
             }
@@ -325,14 +355,12 @@ pub(super) fn Gallery() -> Element {
                 Button { label:"Show more maps", on_press:move |_| limit += BATCH }
             }
             if count > 0 {
-                if !games.finished() && index.read().remaining.is_some() {
-                    p { class:"ui-caption", role:"status", "Checking which games use these maps…" }
-                } else if index.read().failed {
+                if index.read().failed {
                     div { class:"ui-row",
                         p { role:"status", "Couldn’t check every game that uses these maps." }
                         Button { label:"Try again", on_press:move |_|games.restart() }
                     }
-                } else if let Some(left) = index.read().remaining.as_ref().map(|queue|queue.len()).filter(|n|*n>0) {
+                } else if let Some(left) = index.read().remaining.as_ref().map(|queue|queue.len()).filter(|n|*n>0 && games.finished()) {
                     div { class:"ui-row",
                         p { class:"ui-caption", {format_quantity(left,"game","games")} " left to check for map use." }
                         Button { label:"Check more games", on_press:move |_|games.restart() }
@@ -356,6 +384,20 @@ pub(super) fn Gallery() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn small_libraries_need_no_filter_and_shared_revisions_have_one_caption() {
+        assert!(!show_search(6, ""));
+        assert!(show_search(7, ""));
+        assert!(show_search(6, "reef"));
+        let names = ["Ghost House with bots".into(), "Ghost House".into()];
+        assert_eq!(caption("Ghost House", &names), Some("Ghost House"));
+        assert_eq!(
+            caption("Ghost House with bots", &names),
+            Some("Ghost House with bots")
+        );
+        assert_eq!(caption("Ghost House", &[]), None);
+    }
 
     #[test]
     fn only_a_matching_game_can_claim_the_next_revision() {

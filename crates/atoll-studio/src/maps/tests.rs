@@ -23,6 +23,15 @@ use crate::route_tests::{change, open, serve_raw};
 
 const WORLD: &str = "minecraft:overworld";
 
+#[test]
+fn pictures_fit_the_occupied_pixels_even_for_dark_or_off_center_worlds() {
+    let mut pixels = [0; 6 * 5 * 4];
+    assert_eq!(super::picture_bounds(&pixels, 6), None);
+    pixels[(6 + 2) * 4 + 3] = 255;
+    pixels[(18 + 5) * 4 + 3] = 1;
+    assert_eq!(super::picture_bounds(&pixels, 6), Some([2, 1, 4, 3]));
+}
+
 // One uncompressed Anvil section starting at Y=64. The bridge and the floor
 // share a footprint, making an incorrect surface-only pick easy to detect.
 fn bridge_region() -> Vec<u8> {
@@ -134,9 +143,9 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             "Map library",
             "1 map",
             "New map",
-            "Isometric previews",
+            "Isometric preview",
             "Bridge crossing",
-            "Practice",
+            "The picture is being made",
             &route,
         ],
     )
@@ -145,9 +154,7 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         &client,
         &route,
         &[
-            "No preview for this revision",
-            "Render now",
-            "Versions and playtest",
+            "The picture is being made",
             "aria-label=\"Terrain preview\"",
             "aria-label=\"Map inspector\"",
             "Bridge deck",
@@ -156,22 +163,31 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
     )
     .await;
 
-    let receipt = change(&client, "map.render", selection.input()).await;
+    let receipt = super::render::make(client.clone(), selection.clone())
+        .await
+        .unwrap();
     let auth = Authenticator::new(store.clone());
     let registry = atoll_auth::registry().unwrap();
-    for _ in 0..32 {
-        if !registry
-            .run_job_step(&store, |owner| auth.job_context(owner))
-            .unwrap()
-        {
-            break;
+    let job = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let job = client
+                .read::<Job>("job.get", &receipt)
+                .await
+                .unwrap()
+                .output;
+            if !matches!(job.state, State::Queued | State::Running) {
+                break job;
+            }
+            if !registry
+                .run_job_step(&store, |owner| auth.job_context(owner))
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
-    }
-    let job = client
-        .read::<Job>("job.get", &receipt)
-        .await
-        .unwrap()
-        .output;
+    })
+    .await
+    .unwrap();
     assert_eq!(job.state, State::Committed);
     let report = client
         .read::<Report>(

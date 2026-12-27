@@ -98,6 +98,7 @@ pub(super) fn Viewer(
     page: Rc<Page>,
     link: Option<String>,
     writable: bool,
+    on_refresh: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let nav = use_navigator();
@@ -264,7 +265,10 @@ pub(super) fn Viewer(
                         }
                     }
                 } else {
-                    div { class:"map-placeholder", p { "Render this version to explore its terrain." } }
+                    div { class:"map-placeholder",
+                        render::Status { selection:selection.clone(), report:None, picture:page.picture,
+                            writable:!page.record.archived && allowed(session, "map.render"), on_refresh }
+                    }
                 }
             }
             // Keep the editors mounted while switching tools, including
