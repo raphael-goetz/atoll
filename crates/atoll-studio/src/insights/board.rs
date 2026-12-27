@@ -9,22 +9,47 @@ use atoll_ui::{
 use dioxus::prelude::*;
 
 use super::{CaseDisclosure, Period, local_stamp};
-use crate::overview::duration;
 
-fn window(period: Period, coverage: Coverage) -> Element {
+pub(super) fn summary(data: &Activity) -> String {
+    let peak = format_number(data.peak);
+    let online = match data.online {
+        0 if data.peak == 0 => return "Nobody played during this time.".into(),
+        0 => "Nobody is online".into(),
+        1 => "1 player is online".into(),
+        n => format!("{} players are online", format_number(n)),
+    };
+    if data.online == data.peak {
+        format!("{online}, matching the peak.")
+    } else {
+        format!("{online}, down from a peak of {peak}.")
+    }
+}
+
+fn window(coverage: Coverage) -> Element {
+    rsx! {
+        if coverage.from > coverage.requested_from {
+            p { class: "ui-caption",
+                if coverage.from == coverage.counted_since {
+                    "Counting began "
+                } else {
+                    "The first available figures are from "
+                }
+                Ago { at: coverage.from.to_string() }
+                "."
+            }
+        }
+    }
+}
+
+fn collection(period: Period, coverage: Coverage) -> Element {
     rsx! {
         p { class: "ui-caption",
-            if coverage.from > coverage.requested_from {
-                "Only part of the last {period.label} is available, starting "
-                Ago { at: coverage.from.to_string() }
-                ". "
-            }
-            if coverage.counted_since != coverage.from || coverage.from == coverage.requested_from {
+            if coverage.from <= coverage.requested_from || coverage.from != coverage.counted_since {
                 "Counting began "
                 Ago { at: coverage.counted_since.to_string() }
                 ". "
             }
-            "Figures collected "
+            "Last updated "
             Ago { at: coverage.as_of.to_string() }
             if period.range == Range::Hours24 {
                 ", including this hour so far."
@@ -67,7 +92,7 @@ fn players(data: &Activity, period: Period) -> Element {
     let hourly = period.range == Range::Hours24;
     let (timestamps, time_zone) = axis(data, hourly);
     let mut series = vec![ChartSeries {
-        name: "Peak online".into(),
+        name: "Peak players".into(),
         slot: SeriesSlot::Circle,
         values: data.players.iter().map(|p| Some(p.peak as f64)).collect(),
     }];
@@ -99,24 +124,49 @@ fn players(data: &Activity, period: Period) -> Element {
     }
     let unit = if hourly { "Hourly" } else { "Daily" };
     rsx! {
-        Chart { title: "When do people play?", period: "{period.label} · {unit}",
-            unit: "players", time_zone, timestamps, series }
+        div { "data-solo-line": series.len() == 1 && timestamps.len() > 1,
+            Chart { title: "When do people play?", period: "{unit} for {period.label}",
+                unit: "players", time_zone, timestamps, series }
+        }
     }
 }
 
-fn elapsed(seconds: Option<u64>) -> String {
-    // Preserve histogram upper bounds when dropping smaller units.
-    match seconds {
-        None => "No sample".into(),
-        Some(s) if s >= 86_400 => {
-            let hours = s.div_ceil(3600);
-            format!("{}d {}h", format_number(hours / 24), hours % 24)
+fn elapsed(seconds: u64) -> String {
+    fn amount(n: u64, unit: &str) -> String {
+        let plural = if n == 1 { "" } else { "s" };
+        format!("{} {unit}{plural}", format_number(n))
+    }
+    // Never round a histogram upper bound down when dropping smaller units.
+    let (total, divisor, large, small) = match seconds {
+        86_400.. => (seconds.div_ceil(3600), 24, "day", "hour"),
+        3600.. => (seconds.div_ceil(60), 60, "hour", "minute"),
+        60.. => (seconds, 60, "minute", "second"),
+        _ => return amount(seconds, "second"),
+    };
+    let mut time = amount(total / divisor, large);
+    if !total.is_multiple_of(divisor) {
+        time.push(' ');
+        time.push_str(&amount(total % divisor, small));
+    }
+    time
+}
+
+fn wait_bar(who: &str, seconds: u64, longest: u64) -> Element {
+    let sentence = if seconds == 0 {
+        format!("{who} got in immediately.")
+    } else {
+        format!("{who} got in within {}.", elapsed(seconds))
+    };
+    let width = seconds as f64 * 100.0 / longest.max(1) as f64;
+    rsx! {
+        div { class: "trends-wait",
+            p { "{sentence}" }
+            if longest > 0 {
+                div { class: "trends-track", aria_hidden: "true",
+                    span { style: "inline-size:{width}%" }
+                }
+            }
         }
-        Some(s) if s >= 3600 => {
-            let minutes = s.div_ceil(60);
-            format!("{}h {}m", minutes / 60, minutes % 60)
-        }
-        Some(s) => duration(s),
     }
 }
 
@@ -162,12 +212,12 @@ fn waits(
                             if times.len() > 1 {
                                 strong { "{name}" }
                             }
-                            for (label, sample) in [("Half within", data.median_seconds), ("9 in 10 within", data.p90_seconds)] {
+                            for (label, sample) in [("Half of them", data.median_seconds), ("9 in 10", data.p90_seconds)] {
                                 if let Some(seconds) = sample {
                                     if chart {
-                                        {bar(label, seconds, longest, elapsed(sample))}
+                                        {wait_bar(label, seconds, longest)}
                                     } else {
-                                        span { "{label} {elapsed(sample)}" }
+                                        span { "{label} within {elapsed(seconds)}" }
                                     }
                                 }
                             }
@@ -202,42 +252,49 @@ fn waits(
     }
 }
 
-pub(super) fn activity(data: &Activity, period: Period, cases: bool) -> Element {
-    let admissions = format!(
-        "{} got in, {} left while waiting.",
-        format_number(data.queue.samples),
-        format_number(data.abandoned),
-    );
-    let queue = data.queue.samples > 0 || data.abandoned > 0;
-    let support = data.first_reply.samples > 0 || data.resolution.samples > 0;
+pub(super) fn activity(data: &Activity, period: Period) -> Element {
+    let admissions = match (data.queue.samples, data.abandoned) {
+        (0, n) => format!("{} left while waiting.", format_number(n)),
+        (n, 0) => format!("{} got in.", format_number(n)),
+        (n, lost) => format!(
+            "{} got in, {} left while waiting.",
+            format_number(n),
+            format_number(lost)
+        ),
+    };
     rsx! {
         section { class: "trends-section", aria_label: "Player activity",
-            p {
-                "{format_number(data.online)} online now · Peak of {format_number(data.peak)}"
-                if let Some(day) = data.unique.last() {
-                    " · About {format_number(day.estimated)} "
+            {players(data, period)}
+            {window(data.coverage)}
+        }
+        if data.queue.samples > 0 || data.abandoned > 0 {
+            {waits("trends-joining", "How long do they wait?", &admissions, &[("To join", data.queue)], true)}
+        }
+    }
+}
+
+pub(super) fn more(data: &Activity, period: Period, cases: bool) -> Element {
+    rsx! {
+        Details { label: "About these figures", remember: "trends-coverage",
+            if let Some(day) = data.unique.last() {
+                p {
+                    "About {format_number(day.estimated)} "
                     if day.estimated == 1 { "player since " } else { "players since " }
                     if day.start < data.coverage.counted_since {
-                        "counting began"
+                        "counting began."
                     } else {
-                        "midnight UTC"
+                        "midnight UTC."
                     }
                 }
             }
-            {players(data, period)}
-            {window(period, data.coverage)}
+            {collection(period, data.coverage)}
         }
-        if queue || support {
-            div { class: "trends-columns",
-                if queue {
-                    {waits("trends-joining", "How long do they wait?", &admissions, &[("To join", data.queue)], true)}
-                }
-                if support {
-                    {waits("trends-support", "How quickly does support help?", "Entire network", &[
-                        ("First reply", data.first_reply),
-                        ("Conversation closed", data.resolution),
-                    ], !queue)}
-                }
+        if data.first_reply.samples > 0 || data.resolution.samples > 0 {
+            Details { label: "Support times", remember: "trends-replies",
+                {waits("trends-support", "How quickly does support help?", "Entire network", &[
+                    ("First reply", data.first_reply),
+                    ("Conversation closed", data.resolution),
+                ], false)}
             }
         }
         if data.unresolved > 0 {
@@ -246,15 +303,13 @@ pub(super) fn activity(data: &Activity, period: Period, cases: bool) -> Element 
                 p {
                     "{format_number(data.unresolved)} open or claimed across the network"
                     if let Some(seconds) = data.oldest_seconds {
-                        " · Oldest case open for {duration(seconds)}"
+                        " · Oldest case open for {elapsed(seconds)}"
                     }
                 }
                 if cases {
-                    CaseDisclosure { key: "{data.coverage.as_of}" }
+                    CaseDisclosure { updated: data.coverage.as_of }
                 }
             }
-        } else {
-            p { class: "ui-caption", "No unresolved cases on this network." }
         }
     }
 }
@@ -271,8 +326,7 @@ fn row(label: &str, value: u64) -> Element {
 pub(super) fn oversight(report: &OversightReport, period: Period) -> Element {
     let data = &report.counts;
     rsx! {
-        section { class: "trends-section", aria_label: "Staff decisions",
-            h2 { "Staff decisions" }
+        Details { label: "Staff decisions", remember: "trends-staff",
             p { class: "ui-caption", "Entire network · {period.label}" }
             if *data == Oversight::default() {
                 p { "No appeals decided or exceptions recorded in this period." }
@@ -282,7 +336,8 @@ pub(super) fn oversight(report: &OversightReport, period: Period) -> Element {
             } else {
                 {decisions(data)}
             }
-            {window(period, report.coverage)}
+            {window(report.coverage)}
+            {collection(period, report.coverage)}
         }
     }
 }
@@ -317,8 +372,9 @@ fn decisions(data: &Oversight) -> Element {
 
 #[test]
 fn insights_durations_never_round_down() {
-    assert_eq!(elapsed(Some(3601)), "1h 1m");
-    assert_eq!(elapsed(Some(7199)), "2h 0m");
-    assert_eq!(elapsed(Some(86_400)), "1d 0h");
-    assert_eq!(elapsed(Some(2_592_001)), "30d 1h");
+    assert_eq!(elapsed(90), "1 minute 30 seconds");
+    assert_eq!(elapsed(3601), "1 hour 1 minute");
+    assert_eq!(elapsed(7199), "2 hours");
+    assert_eq!(elapsed(86_400), "1 day");
+    assert_eq!(elapsed(2_592_001), "30 days 1 hour");
 }

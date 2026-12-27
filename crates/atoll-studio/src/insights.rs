@@ -122,7 +122,6 @@ pub(super) fn Insights(network: Option<String>) -> Element {
     let game_names = names && offers(&catalog, "game.get");
     // Drop previously authorized results when a grant goes away.
     rsx! {
-        PageHead { title: "Trends", back: BackLink { label: "Home".into(), href: Route::overview(Some(network)).to_string() } }
         for key in [format!("{network}/{activity}/{oversight}/{cases}/{names}/{game_names}")] {
             Dashboard { key: "{key}", network, activity, oversight, cases, names, game_names }
         }
@@ -286,7 +285,12 @@ fn Dashboard(
         .iter()
         .find(|item| item.id == selected && selected != "network")
         .map(|item| item.label.clone());
+    let summary = view
+        .and_then(|(_, _, result)| result.as_ref().ok())
+        .map(|data| rsx! { "{board::summary(data)}" });
     rsx! {
+        PageHead { title: "Trends", summary,
+            back: BackLink { label: "Home".into(), href: Route::overview(Some(network)).to_string() } }
         div { class: "ui-stack studio-insights",
             div { class: "ui-row insights-filters",
                 SegmentedControl { id: "insights-range", label: "Time range",
@@ -324,7 +328,7 @@ fn Dashboard(
             }
             if activity {
                 match view {
-                    Some((_, _, Ok(data))) => board::activity(data, current, cases),
+                    Some((_, _, Ok(data))) => board::activity(data, current),
                     Some((_, _, Err(error))) => rsx! {
                         Trouble { title: "Activity unavailable", body: failure(error),
                             on_retry: move |_| counts.restart() }
@@ -335,6 +339,9 @@ fn Dashboard(
             if let Some((_, None, Ok(data))) = view
                 && let Some(Ok(directory)) = &*names {
                 {games::comparison(directory, data, current)}
+            }
+            if let Some((_, _, Ok(data))) = view {
+                {board::more(data, current, cases)}
             }
             if oversight {
                 match audit {
@@ -369,7 +376,7 @@ fn local_stamp(time: Timestamp, pattern: &str) -> String {
 }
 
 #[component]
-fn CaseDisclosure() -> Element {
+fn CaseDisclosure(updated: Timestamp) -> Element {
     let mut expanded = use_signal(|| false);
     rsx! {
         div { class: "ui-stack",
@@ -379,7 +386,7 @@ fn CaseDisclosure() -> Element {
                     on_press: move |_| expanded.toggle() }
             }
             div { id: "insights-case-list", hidden: !expanded(),
-                if expanded() { Cases {} }
+                if expanded() { Cases { key: "{updated}" } }
             }
         }
     }
