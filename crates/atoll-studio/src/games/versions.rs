@@ -102,10 +102,6 @@ fn history(game: &Game, drafts: &[Value], releases: &[Value]) -> History {
             history.in_review = row["status"] == "in_review";
         }
     }
-    history.next = match releases.first() {
-        Some(row) => row["generation"].as_u64().and_then(|n| n.checked_add(1)),
-        None => Some(1),
-    };
     for row in releases {
         let (Some(id), Some(number)) = (row["release_id"].as_str(), row["generation"].as_u64())
         else {
@@ -129,6 +125,14 @@ fn history(game: &Game, drafts: &[Value], releases: &[Value]) -> History {
                     .and_then(|id| created_at(id.into_ulid().timestamp_ms())),
             });
         }
+    }
+    // Generations belong to the network. A first publication should never
+    // suggest that this game already has several versions.
+    if !history.versions.is_empty() {
+        history.next = releases
+            .first()
+            .and_then(|row| row["generation"].as_u64())
+            .and_then(|n| n.checked_add(1));
     }
     history
 }
@@ -299,6 +303,16 @@ pub(super) fn Versions(
 mod tests {
     use super::*;
     use crate::games::model::tests::game;
+
+    #[test]
+    fn another_games_releases_do_not_number_a_first_publication() {
+        let mut game = game();
+        game.release_id = None;
+        game.live = None;
+        let releases = [json!({"generation":4,"release_id":"other"})];
+        assert_eq!(history(&game, &[], &releases).next, None);
+        assert_eq!(history(&game, &[], &[]).next, None);
+    }
 
     #[test]
     fn separate_games_with_a_shared_prefix_and_unrelated_versions_stay_separate() {

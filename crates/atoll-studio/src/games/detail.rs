@@ -429,9 +429,9 @@ fn Stations(
             li { "data-done":"{game.release_id.is_some() && game.draft_id.is_none()}",
                 strong { "Published" }
                 if let Some(version)=published {
-                    p { "Version {version.number}"
-                        if let Some(at)=&version.prepared { " · Prepared " Ago { at:at.clone() } }
-                    }
+                    if let Some(at)=&version.prepared {
+                        p { title:"Version {version.number} prepared", Ago { at:at.clone() } }
+                    } else { p { "Version {version.number}" } }
                 } else if game.release_id.is_some() { p { "A version is available" } }
                 else { p { "Not published yet" } }
                 if history.in_review {
