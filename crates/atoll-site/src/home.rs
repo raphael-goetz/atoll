@@ -38,12 +38,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
                 div { class: "opening",
                     Headline {}
                     p { "{INTRO}" }
-                    div { class: "actions",
-                        Button { label, href: destination, size: ControlSize::Large, variant: ButtonVariant::Game }
-                        if show_status_link {
-                            a { href: "#status", "{STATUS_LINK}" Icon { glyph: Glyph::ArrowDown, size: 18 } }
-                        }
-                    }
+                    Actions { label, destination, show_status_link }
                 }
                 Sea {}
             }
@@ -52,6 +47,20 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
             GhostHouse {}
             Machine { single }
             Status {}
+        }
+    }
+}
+
+// Button creates an event handler even for a native link. Build it inside
+// the SSR component runtime, after the outer document has been assembled.
+#[component]
+fn Actions(label: String, destination: String, show_status_link: bool) -> Element {
+    rsx! {
+        div { class: "actions",
+            Button { label, href: destination, size: ControlSize::Large, variant: ButtonVariant::Game }
+            if show_status_link {
+                a { href: "#status", "{STATUS_LINK}" Icon { glyph: Glyph::ArrowDown, size: 18 } }
+            }
         }
     }
 }
