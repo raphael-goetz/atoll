@@ -113,24 +113,33 @@ pub(super) fn Packs() -> Element {
     });
     rsx! {
         PageHead { title: "Resource pack", back: back(cms),
-            actions: rsx! {
-                Button { label: "Refresh", icon: Glyph::Retry, disabled: busy() || pending, on_press: refresh }
-            }
+            summary: selected.map(|source| rsx! {
+                span { "{source.label}"
+                    if cms.envs.len() > 1 { ", {environment_label(cms.env)}" }
+                    if target() == COMPATIBILITY { ", Java 1.21.4" }
+                }
+            })
         }
         section { class: "k-packs", aria_label: "Resource pack",
-            div { class: "k-pack-options",
-                if cms.envs.len() > 1 {
-                    Select { id: "pack-environment", label: "Where", value: cms.env, disabled: busy(),
-                        options: cms.envs.iter().map(|&e| Choice::new(e, environment_label(e))).collect(),
-                        on_select: move |name| cms.go_in(name, View::Packs) }
+            Details { label: "Build options", remember: "content.pack-options",
+                div { class: "k-pack-options",
+                    if cms.envs.len() > 1 {
+                        Select { id: "pack-environment", label: "Where", value: cms.env, disabled: busy(),
+                            options: cms.envs.iter().map(|&e| Choice::new(e, environment_label(e))).collect(),
+                            on_select: move |name| cms.go_in(name, View::Packs) }
+                    }
+                    if let (Some(rows), Some(source)) = (rows, selected) {
+                        Select { id: "pack-source", label: "Content", value: source.id.clone(), disabled: busy(),
+                            options: rows.iter().map(|s| Choice::new(&s.id, &s.label)).collect(),
+                            on_select: move |id| choice.set(id) }
+                        Select { id: "pack-target", label: "Minecraft version", value: target(), disabled: busy(),
+                            options: vec![Choice::new(JAVA, "Java 26.4.1"), Choice::new(COMPATIBILITY, "Java 1.21.4 · Build only")],
+                            on_select: move |id| target.set(id) }
+                    }
+                    Button { label: "Refresh", icon: Glyph::Retry, disabled: busy() || pending, on_press: refresh }
                 }
-                if let (Some(rows), Some(source)) = (rows, selected) {
-                    Select { id: "pack-source", label: "Content", value: source.id.clone(), disabled: busy(),
-                        options: rows.iter().map(|s| Choice::new(&s.id, &s.label)).collect(),
-                        on_select: move |id| choice.set(id) }
-                    Select { id: "pack-target", label: "Minecraft version", value: target(), disabled: busy(),
-                        options: vec![Choice::new(JAVA, "Java 26.4.1"), Choice::new(COMPATIBILITY, "Java 1.21.4 · Build only")],
-                        on_select: move |id| target.set(id) }
+                if selected.is_some_and(|source| source.draft) {
+                    p { class:"k-pack-note", "The preview uses the last saved changes." }
                 }
             }
             if let Some(source) = selected {
@@ -142,12 +151,7 @@ pub(super) fn Packs() -> Element {
             } else if rows.is_none() {
                 Waiting { what: "content" }
             } else {
-                div { class: "k-stack",
-                    p { "Save something in Content to see how its resource pack will look." }
-                    div { class: "ui-row",
-                        Button { label: "Open Content", on_press: move |_| cms.go(View::Explorer) }
-                    }
-                }
+                p { "Save something in Content to preview its resource pack." }
             }
         }
     }
@@ -325,7 +329,7 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
                     on_retry: move |_| { report.clear(); report.restart(); } }
             },
             Some(Ok(data)) => rsx! {
-                Report { data: data.clone(), source: source.clone(), on_open: move |view| cms.go(view),
+                Report { data: data.clone(), source: source.clone(), network: cms.network, environment: cms.env,
                     actions: rsx! {
                         if let Some(action) = data.action(&source) {
                             if can(cms,action.operation()) {
@@ -352,7 +356,7 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
                     Scope {
                         network: cms.network(),
                         environment: environment_label(cms.env),
-                        target: format!("{} · {target}",source.label),
+                        target: format!("{}, {target}",source.label),
                     }
                 },
                 sentences: action.sentences(&plan),

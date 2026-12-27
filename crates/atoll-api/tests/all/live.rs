@@ -907,6 +907,23 @@ async fn audit_continuations_are_bound_to_unchanged_filters() {
 }
 
 #[tokio::test]
+async fn token_requests_do_not_draw_from_the_interactive_session_budget() {
+    let host = Host::new(Limits {
+        requests_per_minute: 1,
+        ..Default::default()
+    })
+    .await;
+    let token = host.delegate(&["system.read"]).await;
+    let delegated = Client::new(&host.url).unwrap().bearer(token);
+    delegated.discover_page(None).await.unwrap();
+    assert_eq!(
+        delegated.discover_page(None).await.unwrap_err().code,
+        ErrorCode::RateLimited
+    );
+    host.owner.discover_page(None).await.unwrap();
+}
+
+#[tokio::test]
 async fn rate_and_live_concurrency_are_per_subject() {
     // Each probe must make one request, even when discovery spans several pages.
     let host = Host::new(Limits {
@@ -919,7 +936,7 @@ async fn rate_and_live_concurrency_are_per_subject() {
     assert!(error.retryable);
     assert_eq!(error.code, ErrorCode::RateLimited);
     let quota = Host::new(Limits {
-        requests_per_minute: 1,
+        session_requests_per_minute: 1,
         page_size: 2,
         ..Default::default()
     })

@@ -20,10 +20,7 @@ use futures_util::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{
-    changes::{self, Change},
-    reports,
-};
+use super::reports;
 use crate::{control, instances::read, kraken, workspace::Session};
 
 #[derive(Default)]
@@ -42,7 +39,8 @@ pub(super) struct Facts {
     pub backup: Option<Backup>,
     pub accounts: Option<Vec<Account>>,
     pub tokens: Option<Vec<Token>>,
-    pub changes: Option<Vec<Change>>,
+    pub can_audit: bool,
+    pub can_name_actors: bool,
     pub blocked: BTreeSet<GroupId>,
     pub visited: bool,
     pub can_configure: bool,
@@ -173,6 +171,8 @@ pub(super) struct Map {
 pub(super) struct Game {
     pub key: String,
     pub name: String,
+    #[serde(default)]
+    pub template: String,
     pub tested: Option<bool>,
     pub published: bool,
     #[serde(skip)]
@@ -520,6 +520,7 @@ async fn installation_reads(
     network: Option<NetworkId>,
     access: &Access,
     mut facts: Signal<Facts>,
+    setup: bool,
 ) -> Result<(), ApiError> {
     if !access.installation() && network.is_none() {
         return Ok(());
@@ -551,17 +552,15 @@ async fn installation_reads(
         let mut data = facts.write();
         data.can_configure = access.actions.contains("backup.configure");
         data.can_invite = access.actions.contains("account.create");
-        if !access.reads.contains("account.list") {
+        data.can_audit = access.reads.contains("audit.query");
+        data.can_name_actors = access.reads.contains("account.list");
+        if !data.can_name_actors || !setup {
             data.accounts = None;
             data.failures.remove("team");
         }
         if !access.reads.contains("backup.status") {
             data.backup = None;
             data.failures.remove("backups");
-        }
-        if !access.reads.contains("audit.query") {
-            data.changes = None;
-            data.failures.remove("latest changes");
         }
         if !access.reads.contains("token.list") {
             data.tokens = None;
@@ -570,12 +569,14 @@ async fn installation_reads(
     }
     let empty = json!({});
     let mut batch = Batch::new(facts, access);
-    batch.add(
-        "account.list",
-        "team",
-        control::list(&client, "account.list", empty.clone()),
-        |s| &mut s.accounts,
-    );
+    if setup {
+        batch.add(
+            "account.list",
+            "team",
+            control::list(&client, "account.list", empty.clone()),
+            |s| &mut s.accounts,
+        );
+    }
     batch.add(
         "backup.status",
         "backups",
@@ -587,12 +588,6 @@ async fn installation_reads(
         "token expiry",
         control::list(&client, "token.list", empty.clone()),
         |s| &mut s.tokens,
-    );
-    batch.add(
-        "audit.query",
-        "latest changes",
-        changes::latest(&client, network),
-        |s| &mut s.changes,
     );
     batch.run(2).await
 }
@@ -689,7 +684,7 @@ pub(super) async fn refresh(
     };
     future::try_join(
         network,
-        installation_reads(installation, session.network, access, facts),
+        installation_reads(installation, session.network, access, facts, setup),
     )
     .await?;
     facts.write().complete = true;

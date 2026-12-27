@@ -128,6 +128,7 @@ fn Progress(receipt: Value, on_finish: EventHandler<()>) -> Element {
         let request = request.clone();
         async move {
             loop {
+                live::wait_until_visible().await;
                 let found = read::<Job>(&client(), "job.get", &request).await;
                 let active =
                     matches!(&found, Ok(job) if matches!(job.state.as_str(), "queued" | "running"));

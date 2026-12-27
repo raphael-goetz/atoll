@@ -75,6 +75,13 @@ fn Now(access: Access) -> Element {
     let live = session.live.read();
     let join = live.join.as_ref();
     let home = Home::new(&facts, &access, session.network, join, Timestamp::now());
+    crate::workspace::use_home_count(
+        home.needs.len(),
+        home.needs
+            .iter()
+            .filter(|need| need.priority != model::Priority::Waiting)
+            .count(),
+    );
     let steps = setup
         .filter(|_| !closed())
         .and_then(|id| steps::checklist(&facts, &home, id));
@@ -98,8 +105,8 @@ fn Now(access: Access) -> Element {
             .iter()
             .map(|need| {
                 Action::link(
-                    format!("{} · {}", need.button, need.title),
-                    "needs you",
+                    &need.command,
+                    format!("needs you {} {}", need.button, need.title),
                     need.icon,
                     &need.href,
                 )
@@ -107,15 +114,6 @@ fn Now(access: Access) -> Element {
             .collect(),
     );
 
-    let figures = figures(&facts, &home, session.network);
-    let title = if steps.is_some() && !complete {
-        "Set up your network".into()
-    } else if !facts.complete && home.needs.is_empty() {
-        "Checking your network".into()
-    } else {
-        home.title()
-    };
-    let summary = summary(online(&facts), home.servers).map(|line| rsx! { "{line}" });
     let choose = session.network.is_none();
     let create = matches!(&*session.networks.read(), ReadState::Empty)
         && session
@@ -126,7 +124,7 @@ fn Now(access: Access) -> Element {
     rsx! {
         section { class: "studio-home", aria_label: "Network overview",
             HomeTools {}
-            PageHead { title, summary }
+            {heading(&facts, &home, started && !complete)}
             div { class: "home-sections",
                 if choose {
                     if create {
@@ -146,19 +144,12 @@ fn Now(access: Access) -> Element {
                         closed.set(true);
                     } }
                 } else {
-                    if !home.needs.is_empty() { Needs { items: home.needs } }
-                    {figures}
-                    if !home.open.is_empty() { OpenPlaces { items: home.open } }
-                    else if !choose && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
-                        div { Button { label: "Add servers", shell_link: true,
-                            href: Route::groups(session.network).to_string() } }
-                    }
-                    {latest(&facts, live.visible())}
+                    {readings(&facts, home, session.network, &access, live.visible())}
                 }
                 if !facts.complete {
                     Waiting { what: "your network" }
                 }
-                if !facts.failures.is_empty() && session.connected() {
+                if !facts.failures.is_empty() && live.updates_available() {
                     Trouble {
                         title: "Some information is missing",
                         body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
@@ -198,16 +189,16 @@ fn HomeTools() -> Element {
     let mut tools = vec![];
     if servers {
         tools.push(Action::callback(
-            "Check server capacity",
-            "running copies groups",
+            "See how full the machine is",
+            "check server capacity running copies groups",
             Glyph::Servers,
             capacity,
         ));
     }
     if players {
         tools.push(Action::callback(
-            "Look up a player session",
-            "last visit player name",
+            "Find a player",
+            "look up a player session last visit player name",
             Glyph::Players,
             lookup,
         ));
@@ -225,6 +216,38 @@ fn HomeTools() -> Element {
                 }
             }
         }
+    }
+}
+
+fn heading(facts: &Facts, home: &Home, setup: bool) -> Element {
+    let title = if setup {
+        "Set up your network".into()
+    } else if !facts.complete && home.needs.is_empty() {
+        "Checking your network".into()
+    } else {
+        home.title()
+    };
+    let summary = summary(online(facts), home.servers).map(|line| rsx! { "{line}" });
+    rsx! { PageHead { title, summary } }
+}
+
+fn readings(
+    facts: &Facts,
+    home: Home,
+    network: Option<NetworkId>,
+    access: &Access,
+    snapshot: &Snapshot,
+) -> Element {
+    let figures = figures(facts, &home, network);
+    rsx! {
+        if !home.needs.is_empty() { Needs { items: home.needs } }
+        {figures}
+        if !home.open.is_empty() { OpenPlaces { items: home.open } }
+        else if network.is_some() && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
+            div { Button { label: "Add servers", shell_link: true,
+                href: Route::groups(network).to_string() } }
+        }
+        {latest(facts, snapshot)}
     }
 }
 
@@ -320,14 +343,21 @@ fn FigureLink(route: Route, title: &'static str, children: Element) -> Element {
 
 #[component]
 fn Needs(items: Vec<Need>) -> Element {
+    // When the headline already names the only fault, the row can go
+    // straight to its effect and the action that resolves it.
+    let in_heading = matches!(items.as_slice(), [item] if item.names_fault());
     rsx! {
         section { class: "home-needs", aria_label: "Needs you",
             for (index, item) in items.into_iter().enumerate() {
                 div { class: "ui-page-row", key: "{index}/{item.href}",
                     Icon { glyph: item.icon, size: 18 }
                     div { class: "ui-row-text",
-                        strong { "{item.title}" }
-                        if !item.detail.is_empty() {
+                        if in_heading {
+                            span { "{item.detail}" }
+                        } else {
+                            strong { "{item.title}" }
+                        }
+                        if !in_heading && !item.detail.is_empty() {
                             span { class: "ui-page-detail home-reason", title: item.detail.clone(), "{item.detail}" }
                         }
                         if let Some(since) = item.since {
@@ -342,40 +372,23 @@ fn Needs(items: Vec<Need>) -> Element {
 }
 
 fn latest(facts: &Facts, snapshot: &Snapshot) -> Element {
-    let accounts = facts.accounts.as_deref().unwrap_or_default();
-    let mut items: Vec<_> = facts
-        .changes
-        .iter()
-        .flatten()
-        .map(|change| (change.sentence(accounts), change.timestamp))
-        .collect();
-    if items.is_empty() {
-        items.extend(snapshot.events.iter().rev().filter_map(|(cursor, name)| {
-            Some((
-                format!("Someone {}", changes::action(name)),
-                *snapshot.occurred.get(cursor)?,
-            ))
-        }));
+    if facts.can_audit {
+        return rsx! {
+            changes::History { key: "{facts.can_name_actors}", can_name: facts.can_name_actors }
+        };
     }
-    if items.is_empty() {
+    let items = snapshot.events.iter().rev().filter_map(|(cursor, name)| {
+        Some((changes::action(name), *snapshot.occurred.get(cursor)?))
+    });
+    let mut items = items.peekable();
+    if items.peek().is_none() {
         return rsx! {};
     }
-    let audit = facts.changes.is_some();
     rsx! {
-        section {
-            h2 { "Latest changes" }
-            for (action, at) in items.iter().take(5) {
-                div { class: "home-change", span { "{action}" } Ago { at: at.to_string() } }
-            }
-            if audit {
-                changes::History { accounts: accounts.to_vec() }
-            } else if items.len() > 5 {
-                details { class: "ui-page-details",
-                    summary { "All changes" }
-                    for (action, at) in items.iter().skip(5) {
-                        div { class: "home-change", span { "{action}" } Ago { at: at.to_string() } }
-                    }
-                }
+        details { class: "ui-page-details",
+            summary { "Recent changes" }
+            for (action, at) in items {
+                div { class: "home-change", span { "Someone {action}" } Ago { at: at.to_string() } }
             }
         }
     }

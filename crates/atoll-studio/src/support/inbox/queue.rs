@@ -14,21 +14,21 @@ pub(super) enum Target {
 }
 
 impl Target {
-    pub fn parse(id: &str) -> Option<Self> {
+    pub(super) fn parse(id: &str) -> Option<Self> {
         id.parse()
             .ok()
             .map(Self::Conversation)
             .or_else(|| id.parse().ok().map(Self::Report))
     }
 
-    pub fn id(self) -> String {
+    pub(super) fn id(self) -> String {
         match self {
             Self::Conversation(id) => id.to_string(),
             Self::Report(id) => id.to_string(),
         }
     }
 
-    pub fn link(self, network: NetworkId) -> String {
+    pub(super) fn link(self, network: NetworkId) -> String {
         match self {
             Self::Conversation(id) => ticket_link(network, id),
             Self::Report(id) => timeline::link(network, id),

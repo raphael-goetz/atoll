@@ -8,6 +8,7 @@ mod support;
 
 use std::{
     fs,
+    io::{Read, Write},
     net::{Ipv4Addr, SocketAddr},
     path::Path,
     time::Duration,
@@ -34,23 +35,39 @@ async fn development_directory_and_api_share_a_listener() {
     let dir = tempfile::tempdir().unwrap();
     let js = support::studio_fixture(dir.path());
     fs::write(dir.path().join("other.js"), []).unwrap();
+    for file in fs::read_dir(dir.path()).unwrap() {
+        let path = file.unwrap().path();
+        let source = fs::read(&path).unwrap();
+        let mut writer = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        writer.write_all(&source).unwrap();
+        let gzip = writer.finish().unwrap();
+        if gzip.len() < source.len() {
+            fs::write(path.with_added_extension("gz"), gzip).unwrap();
+        }
+    }
     check_host(Some(dir.path())).await;
 
     // An immutable URL cannot be used to serve different bytes.
-    fs::write(dir.path().join(js), b"changed").unwrap();
     let data = tempfile::tempdir().unwrap();
-    let api = Api::new(
+    let router = Api::new(
         atoll_auth::registry().unwrap(),
         Store::open(data.path()).unwrap(),
-    );
-    assert!(
+    )
+    .router();
+    let invalid = || {
         studio::router(
-            api.router(),
+            router.clone(),
             "https://example.test".into(),
-            Some(dir.path())
+            Some(dir.path()),
         )
         .is_err()
-    );
+    };
+    let stale = dir.path().join(format!("{js}.gz"));
+    fs::copy(dir.path().join("index.html.gz"), &stale).unwrap();
+    assert!(invalid());
+    fs::remove_file(stale).unwrap();
+    fs::write(dir.path().join(js), b"changed").unwrap();
+    assert!(invalid());
 }
 
 async fn check_host(dir: Option<&Path>) {
@@ -178,7 +195,8 @@ async fn check_assets(http: &Client, base: &str) {
     let headers = response.headers();
     assert_eq!(headers["content-type"], "text/html; charset=utf-8");
     assert_eq!(headers["cache-control"], "no-cache");
-    assert_eq!(headers["vary"], "Cookie");
+    assert_eq!(headers["vary"], "Cookie, Accept-Encoding");
+    assert!(!headers.contains_key("content-encoding"));
     assert_eq!(headers["referrer-policy"], "same-origin");
     assert_eq!(headers["cross-origin-resource-policy"], "same-origin");
     let csp = headers["content-security-policy"].to_str().unwrap();
@@ -251,7 +269,7 @@ async fn check_assets(http: &Client, base: &str) {
             .send()
             .await
             .unwrap();
-        assert_eq!(response.headers()["vary"], "Cookie");
+        assert_eq!(response.headers()["vary"], "Cookie, Accept-Encoding");
         assert_eq!(response.headers()["cache-control"], "no-cache");
         assert_eq!(response.headers()["content-security-policy"], csp);
         let expected = choice.map_or_else(
@@ -259,6 +277,20 @@ async fn check_assets(http: &Client, base: &str) {
             |theme| html.replacen("<html", &format!("<html data-theme=\"{theme}\""), 1),
         );
         assert_eq!(response.text().await.unwrap(), expected);
+        let response = http
+            .get(base)
+            .header("cookie", cookies)
+            .header("accept-encoding", "br, gzip")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(response.headers()["content-encoding"], "gzip");
+        assert_eq!(response.headers()["vary"], "Cookie, Accept-Encoding");
+        assert_eq!(response.headers()["cache-control"], "no-cache");
+        assert_eq!(
+            unpacked(&response.bytes().await.unwrap()),
+            expected.as_bytes()
+        );
     }
     let mut types = Vec::new();
     for path in html.split('"').filter(|s| s.starts_with("/studio-")) {
@@ -277,7 +309,8 @@ async fn check_assets(http: &Client, base: &str) {
             other => panic!("unexpected asset type {other}"),
         };
         assert_eq!(response.headers()["content-type"], mime);
-        assert!(!response.headers().contains_key("vary"));
+        assert_eq!(response.headers()["vary"], "Accept-Encoding");
+        assert!(!response.headers().contains_key("content-encoding"));
         assert_eq!(response.headers()["x-content-type-options"], "nosniff");
         assert_eq!(
             response.headers()["cache-control"],
@@ -290,6 +323,7 @@ async fn check_assets(http: &Client, base: &str) {
         );
         if extension == "wasm" {
             assert!(bytes.starts_with(b"\0asm"));
+            check_encoding(http, &format!("{base}{path}"), &bytes).await;
         }
         types.push(extension);
     }
@@ -298,6 +332,7 @@ async fn check_assets(http: &Client, base: &str) {
     }
     for route in [
         "/other.js",
+        "/index.html.gz",
         "/v1/operations",
         "/v1/unknown",
         "/v1/queues",
@@ -317,4 +352,55 @@ async fn check_assets(http: &Client, base: &str) {
         .await
         .unwrap();
     assert_eq!(denied.status(), StatusCode::FORBIDDEN);
+}
+
+fn unpacked(data: &[u8]) -> Vec<u8> {
+    let mut plain = Vec::new();
+    flate2::read::GzDecoder::new(data)
+        .read_to_end(&mut plain)
+        .unwrap();
+    plain
+}
+
+async fn check_encoding(http: &Client, url: &str, plain: &[u8]) {
+    for accept in ["gzip;q=0", "*;q=1, GZIP; q=0.000", "br"] {
+        let response = http
+            .get(url)
+            .header("accept-encoding", accept)
+            .send()
+            .await
+            .unwrap();
+        assert!(!response.headers().contains_key("content-encoding"));
+        assert_eq!(response.bytes().await.unwrap().as_ref(), plain);
+    }
+    let response = http
+        .get(url)
+        .header("accept-encoding", "br, gzip;q=0.8")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(response.status(), StatusCode::OK);
+    assert_eq!(response.headers()["content-type"], "application/wasm");
+    assert_eq!(response.headers()["content-encoding"], "gzip");
+    assert_eq!(
+        response.headers()["cache-control"],
+        "public, max-age=31536000, immutable"
+    );
+    assert_eq!(response.headers()["vary"], "Accept-Encoding");
+    let compressed = response.bytes().await.unwrap();
+    assert!(compressed.len() < plain.len());
+    assert_eq!(unpacked(&compressed), plain);
+    let head = http
+        .head(url)
+        .header("accept-encoding", "gzip")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(head.status(), StatusCode::OK);
+    assert_eq!(head.headers()["content-encoding"], "gzip");
+    assert_eq!(
+        head.headers()["content-length"],
+        compressed.len().to_string()
+    );
+    assert!(head.bytes().await.unwrap().is_empty());
 }

@@ -44,7 +44,15 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     facts.instances = Some(parse(json!([server(group, 19_000)])));
     assert_eq!(home(&facts, network).title(), "Night road is a little slow");
     facts.instances = Some(parse(json!([server(group, 14_999)])));
-    assert_eq!(home(&facts, network).title(), "Night road is slow");
+    let page = home(&facts, network);
+    assert_eq!(page.title(), "Night road is slow");
+    let head = heading(&facts, &page, false);
+    let html = dioxus::ssr::render_element(rsx! {
+        {head}
+        Needs { items: page.needs }
+    });
+    assert_eq!(html.matches("Night road is slow").count(), 1);
+    assert!(html.contains("Players may notice a delay.") && html.contains("Check server"));
     facts.backup = Some(parse(json!({"suspended":true,"unsatisfied":[]})));
     assert_eq!(home(&facts, network).title(), "2 things need you");
     let ticket = TicketId::generate();
@@ -109,8 +117,9 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     let mut instance = server(id, 20_000);
     instance["runtime"]["arena"] = json!({"matches":[{"state":"running","resets":3}]});
     instance["runtime"]["map"] = json!("revision");
-    let mut game: data::Game =
-        parse(json!({"key":"manor","name":"Ghost House","published":true,"tested":true}));
+    let mut game: data::Game = parse(
+        json!({"key":"manor","name":"Ghost House","template":"ghost-house","published":true,"tested":true}),
+    );
     game.detail = Some(parse(
         json!({"live":{"group_id":id,"state":"running","release_id":"same"},
         "release_id":"same","releasable":true}),
@@ -133,6 +142,11 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     let join = parse(json!({"address":"localhost","local_only":true,"hosts":[
         {"address":"manor.localhost:25566","group_id":id,"local_only":true,"selection":"group","room":true}
     ]}));
+    // The deployment has no waiting room. The explicit host is the only
+    // reason players can still enter this running server.
+    let closed = home(&facts, network);
+    assert!(closed.open.is_empty());
+    assert_eq!(closed.games, Some(0));
     let page = Home::new(
         &facts,
         &Access::default(),
@@ -146,9 +160,11 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     assert_eq!(place.name, "Ghost House");
     assert_eq!(place.picture, Some(("house".into(), "revision".into())));
     assert_eq!(place.address.as_deref(), Some("manor.localhost:25566"));
-    assert_eq!(place.detail, "Round 4, 3 playing, 1 waiting");
+    assert_eq!(place.detail, "3 are playing, 1 waiting");
+    assert_eq!(place.round.as_deref(), Some("Round 4"));
     let html = dioxus::ssr::render_element(rsx! { OpenPlaces { items: page.open } });
-    assert!(html.contains("Only from this computer") && html.contains("Copy address"));
+    assert!(html.contains("Round 4") && html.contains("3 are playing, 1 waiting"));
+    assert!(!html.contains("Only from this computer") && !html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
 }
 
@@ -168,6 +184,14 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
         items.iter().map(|step| step.done).collect::<Vec<_>>(),
         [true, true, false, false, false]
     );
+    let lobby = page.open.iter_mut().find(|p| p.lobby).unwrap();
+    lobby.address = Some("localhost".into());
+    lobby.local_only = true;
+    let items = steps::checklist(&facts, &page, network).unwrap();
+    let html = dioxus::ssr::render_element(rsx! {
+        steps::FirstSteps { items, on_close: |_| {} }
+    });
+    assert!(html.contains("Copy address") && html.contains("Only from this computer"));
     facts.games = Some(parse(
         json!([{"key":"race","name":"Race","published":true}]),
     ));
@@ -189,7 +213,7 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
 }
 
 #[test]
-fn latest_changes_limit_replay_and_never_expose_cursors_or_raw_names() {
+fn recent_changes_keep_the_whole_replay_behind_one_disclosure_without_raw_names() {
     let mut snapshot = Snapshot::default();
     for cursor in 1..=7 {
         snapshot.events.insert(
@@ -203,14 +227,8 @@ fn latest_changes_limit_replay_and_never_expose_cursors_or_raw_names() {
         snapshot.occurred.insert(cursor, Timestamp::now());
     }
     let html = dioxus::ssr::render_element(latest(&Facts::default(), &snapshot));
-    assert_eq!(
-        html.split("All changes")
-            .next()
-            .unwrap()
-            .matches("published a game")
-            .count(),
-        5
-    );
+    assert!(html.contains("<summary>Recent changes</summary>"));
+    assert_eq!(html.matches("published a game").count(), 6);
     assert!(html.contains("created a role"));
     assert!(!html.contains("role.create") && !html.contains("Cursor"));
 }
@@ -401,6 +419,73 @@ fn quiet_activity(as_of: &str) -> atoll_types::insights::Activity {
 }
 
 #[test]
+fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
+    let network = NetworkId::generate();
+    let lobby = GroupId::generate();
+    let arena = GroupId::generate();
+    let mut facts = network_with_lobby(lobby);
+    let idle = |group| {
+        let mut copy = server(group, 20_000);
+        copy["runtime"]["connections"] = json!(0);
+        copy
+    };
+    facts.instances = Some(parse(json!([idle(arena), idle(lobby)])));
+    facts.groups.as_mut().unwrap().insert(
+        0,
+        parse(json!({
+            "id":arena, "name":"play-manor", "kind":"game", "target":1,
+        })),
+    );
+    let mut game: data::Game = parse(json!({
+        "key":"manor", "name":"Ghost House", "template":"ghost-house", "published":true
+    }));
+    game.detail = Some(parse(json!({
+        "live":{"group_id":arena, "state":"ready", "release_id":"same", "host":"manor.localhost"},
+        "releasable":true, "release_id":"same"
+    })));
+    facts.games = Some(vec![game]);
+    facts.activity = Some(quiet_activity("2026-03-01T04:30:00Z"));
+    let page = home(&facts, network);
+    let head = heading(&facts, &page, false);
+    let body = readings(
+        &facts,
+        page,
+        Some(network),
+        &Access::default(),
+        &Snapshot::default(),
+    );
+    let html = dioxus::ssr::render_element(rsx! { {head} {body} });
+    for label in [
+        "All is well.",
+        "Nobody is online.",
+        "players online",
+        "game open",
+        "players today",
+        "Open right now",
+        "home-lobby",
+        "home-game",
+    ] {
+        assert!(html.contains(label), "missing {label}");
+    }
+    assert!(html.find("Night road").unwrap() < html.find("Ghost House").unwrap());
+    assert!(html.contains(&Route::group(Some(network), lobby).to_string()));
+    assert!(html.contains("/games/manor?network="));
+    assert_eq!(html.matches("href=").count(), 5);
+    for unwanted in [
+        "Needs you",
+        "home-needs",
+        "play-manor",
+        "0 playing",
+        "last 24 hours",
+        "Copy address",
+        "<button",
+        "Only from this computer",
+    ] {
+        assert!(!html.contains(unwanted), "unexpected {unwanted}");
+    }
+}
+
+#[test]
 fn the_summary_says_who_is_online_and_never_guesses_a_missing_count() {
     assert_eq!(
         summary(Some(7), Some(3)).as_deref(),
@@ -446,6 +531,30 @@ fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_li
 }
 
 #[test]
+fn palette_names_an_answer_only_when_the_operator_can_reply() {
+    let network = NetworkId::generate();
+    let mut access = Access::default();
+    let facts = Facts {
+        directory: Some(parse(
+            json!({"total":1,"players":[{"reference":"guest","name":"Guest42"}]}),
+        )),
+        support: Some(parse(
+            json!([{"id":TicketId::generate(),"player":"guest","waiting_since":Timestamp::now(),"unanswered":1}]),
+        )),
+        ..Default::default()
+    };
+    let command = |access: &Access| {
+        Home::new(&facts, access, Some(network), None, Timestamp::now())
+            .needs
+            .remove(0)
+            .command
+    };
+    assert_eq!(command(&access), "Read Guest42’s message");
+    access.actions.insert("support.reply".into());
+    assert_eq!(command(&access), "Answer Guest42");
+}
+
+#[test]
 fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
     let network = NetworkId::generate();
     let case = atoll_types::CaseId::generate();
@@ -463,11 +572,13 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
         },
     );
     let items = home(&facts, network).needs;
+    assert_eq!(items[0].command, "Look at the report about Guest42");
     let html = dioxus::ssr::render_element(rsx! { Needs { items } });
     assert!(html.contains("Guest42 was reported") && html.contains("Advertising in chat"));
     assert!(!html.contains("<b>again</b>") && !html.contains("<h2"));
     assert!(html.contains(&format!("case={case}")));
     facts.report_details.clear();
+    assert_eq!(home(&facts, network).needs[0].command, "Look at the report");
     assert_eq!(
         home(&facts, network).needs[0].title,
         "A player was reported"
@@ -492,6 +603,7 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(warning.title, "There is no backup of your network yet");
     assert_eq!(warning.detail, "One damaged disk and everything is gone");
     assert_eq!(warning.button, "Set up backups");
+    assert_eq!(warning.command, "Set up backups");
     assert_eq!(
         warning.href,
         Route::operations(None, "backup.configure".into()).to_string()

@@ -1,10 +1,7 @@
 //! Keep the inspector alive if GPU initialization, a tile or a render fails.
 use std::collections::BTreeSet;
 
-use atoll_mapview::{
-    camera::{Camera, Mode},
-    stream::fit,
-};
+use atoll_mapview::{camera::Camera, stream::fit};
 use atoll_ui::{
     ButtonVariant, Choice, ControlSize, Progress, ProgressVariant, Select, Status, StatusPill,
 };
@@ -37,6 +34,16 @@ enum Tool {
 }
 
 impl Tool {
+    fn icon(self) -> Glyph {
+        match self {
+            Self::Move => Glyph::ArrowRight,
+            Self::Markers => Glyph::Circle,
+            Self::Compare => Glyph::Copy,
+            Self::Cut => Glyph::ArrowDown,
+            Self::Comments => Glyph::Chat,
+        }
+    }
+
     fn label(self) -> &'static str {
         match self {
             Self::Move => "Move",
@@ -64,32 +71,64 @@ fn dimensions(page: &Page) -> BTreeSet<String> {
 }
 
 fn fit_map(page: &Page, dimension: &str, aspect: f64) -> Camera {
+    if let Some(bounds) = page
+        .metadata
+        .as_ref()
+        .and_then(|v| v["dimensions"][dimension].get("bounds"))
+        && let (Ok(min), Ok(max)) = (
+            serde_json::from_value::<[i32; 3]>(bounds["min"].clone()),
+            serde_json::from_value::<[i32; 3]>(bounds["max"].clone()),
+        )
+        && min.iter().zip(max).all(|(&lo, hi)| lo <= hi)
+    {
+        return corner(min.map(f64::from), max.map(|v| f64::from(v) + 1.), aspect);
+    }
     let tiles = page
         .report
         .iter()
         .flat_map(|data| &data.tiles)
         .filter(|s| s.id.dimension == dimension);
-    Camera {
-        mode: Mode::TopDown,
-        ..fit(tiles, aspect)
-    }
+    // A historical version may have no metadata. Keep the saved horizontal
+    // extent from the renderer, with extra room for a diagonal view.
+    let mut camera = fit(tiles, aspect);
+    camera.yaw = 35.;
+    camera.pitch = 32.;
+    camera.distance *= 1.15;
+    camera
 }
 
-fn initial(page: &Page, dimension: &str) -> Camera {
-    if let Some(spawns) = page.metadata.as_ref().and_then(|v| v["spawns"].as_object()) {
-        for spawn in spawns.values() {
-            if spawn["position"]["dimension"] == dimension
-                && let Ok(target) = serde_json::from_value(spawn["position"]["xyz"].clone())
-            {
-                return Camera {
-                    target,
-                    distance: 40.,
-                    ..Camera::default()
-                };
-            }
+fn corner(min: [f64; 3], max: [f64; 3], aspect: f64) -> Camera {
+    let span = std::array::from_fn::<_, 3, _>(|i| max[i] - min[i]);
+    let mut camera = Camera {
+        target: [
+            min[0] + span[0] * 0.5,
+            min[1] + span[1] * 0.3,
+            min[2] + span[2] * 0.5,
+        ],
+        yaw: 35.,
+        pitch: 32.,
+        ..Camera::default()
+    };
+    // Use the viewer's own perspective projection. The nearest corner,
+    // a tall roof or the narrow axis of a phone may determine the distance.
+    let mut near = 0.25;
+    let mut far = 2. * span.iter().sum::<f64>() / aspect.clamp(0.001, 1.);
+    for _ in 0..24 {
+        camera.distance = (near + far) * 0.5;
+        let fits = (0..8).all(|mask| {
+            let point = std::array::from_fn(|i| if mask & (1 << i) == 0 { min[i] } else { max[i] });
+            camera
+                .project(point, aspect)
+                .is_some_and(|[x, y]| (0.04..=0.96).contains(&x) && (0.08..=0.96).contains(&y))
+        });
+        if fits {
+            far = camera.distance;
+        } else {
+            near = camera.distance;
         }
     }
-    fit_map(page, dimension, 1.)
+    camera.distance = far;
+    camera
 }
 
 #[component]
@@ -98,6 +137,7 @@ pub(super) fn Viewer(
     page: Rc<Page>,
     link: Option<String>,
     writable: bool,
+    on_refresh: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let nav = use_navigator();
@@ -115,7 +155,7 @@ pub(super) fn Viewer(
             .or_else(|| names.first())
             .cloned()
             .unwrap_or_default();
-        (initial(&page, &dim), dim, link.is_some())
+        (fit_map(&page, &dim, 1.), dim, link.is_some())
     });
     let mut view = View {
         camera: use_signal(|| start),
@@ -140,14 +180,25 @@ pub(super) fn Viewer(
     let mut labels = use_signal(|| true);
     let changes = use_signal(|| Rc::new(Vec::<comparison::Mark>::new()));
     let mut tool = use_signal(|| None::<Tool>);
-    let can_inspect = page.metadata.is_some();
-    use_effect(move || {
-        // A terrain pick opens the inspector without stealing the user
-        // away from a comment, a comparison or an open editing tool.
-        if (view.block)().is_some() && can_inspect && tool.peek().is_none() {
-            tool.set(Some(Tool::Markers));
+    let mut opened_markers = use_signal(|| false);
+    // Refine the initial framing once the canvas has dimensions or the
+    // first render arrives. Never replace a bookmark or a user's movement.
+    let mut fitted = use_signal(|| (link.is_none() || invalid).then_some(start));
+    use_effect(use_reactive((&page,), move |(page,)| {
+        let aspect = (view.aspect)();
+        let Some(previous) = *fitted.peek() else {
+            return;
+        };
+        if *view.camera.peek() != previous {
+            fitted.set(None);
+        } else {
+            let next = fit_map(&page, &view.dimension.peek(), aspect);
+            if previous != next {
+                view.camera.set(next);
+                fitted.set(Some(next));
+            }
         }
-    });
+    }));
     let mut opened_comments = use_signal(|| false);
     // Sharing the immutable document keeps camera updates independent of its size.
     let mut preview = use_signal(|| None::<Rc<Value>>);
@@ -196,6 +247,8 @@ pub(super) fn Viewer(
         comments.then_some(Tool::Comments),
     ];
     let active = tool().filter(|choice| tools.contains(&Some(*choice)));
+    let show_markers = active == Some(Tool::Markers) && labels();
+    let show_comparison = active == Some(Tool::Compare) && !changes.read().is_empty();
     let failed_graphics = view.graphics_error.read().is_some();
     let save_target = selection.clone();
     let on_open_revision = move |revision| {
@@ -207,30 +260,33 @@ pub(super) fn Viewer(
         nav.push(next.route(session.network, Some(bookmark)));
     };
     rsx! {
-        div { class: "map-tools ui-row", role:"group", aria_label:"Map tools",
+        if !view.notice.read().is_empty() { p { role:"status", "{(view.notice)()}" } }
+        div { class:"map-workspace", "data-panel":active.is_some().to_string(),
+            section { class:"map-scene", aria_label:"Terrain preview",
+              div { class: "map-tools ui-row", role:"group", aria_label:"Map tools",
             for choice in tools.into_iter().flatten() {
                 Button { key:"{choice.label()}", label:choice.label(), size:ControlSize::Small,
+                    id:format!("map-tool-{}",choice.label().split_whitespace().next().unwrap_or_default().to_lowercase()),
+                    icon:choice.icon(), icon_only:true,
                     variant:ButtonVariant::Quiet, pressed:active==Some(choice),
                     controls:"map-inspector",
                     on_press:move |_| {
                         if choice == Tool::Comments { opened_comments.set(true); }
+                        if choice == Tool::Markers { opened_markers.set(true); }
                         tool.set((active != Some(choice)).then_some(choice));
                     } }
             }
             if has_terrain && !failed_graphics {
-                Button { id:"map-fit", label:"Fit map", icon:Glyph::Map, variant:ButtonVariant::Quiet,
+                Button { id:"map-fit", label:"Fit map", icon:Glyph::FullScreen, icon_only:true, variant:ButtonVariant::Quiet,
                     size:ControlSize::Small, on_press:move |_| on_fit.call(()) }
             }
             if let Some(y) = current.clip {
                 span { class:"ui-caption", "Clipped above Y {y}" }
             }
             if let Some([x,y,z]) = (view.block)() {
-                code { role:"status", "X {x} · Y {y} · Z {z}" }
+                code { role:"status", "X {x}  Y {y}  Z {z}" }
             }
         }
-        if !view.notice.read().is_empty() { p { role:"status", "{(view.notice)()}" } }
-        div { class:"map-workspace", "data-panel":active.is_some().to_string(),
-            section { class:"map-scene", aria_label:"Terrain preview",
                 if let Some(report) = &page.report {
                     if failed_graphics {
                         FlatPreview { selection:selection.clone(), error:(view.graphics_error)().unwrap_or_default(),
@@ -239,8 +295,9 @@ pub(super) fn Viewer(
                         for data in [report.clone()] {
                             Canvas { key:"{data.report}/{dim}", selection:selection.clone(), report:data,
                                 view, on_fit,
-                                if labels() || view.block.read().is_some() || !changes.read().is_empty() {
-                                    markers::Overlay { changes:changes(),metadata:if labels() && page.metadata.is_some() { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
+                                if show_markers || view.block.read().is_some() || show_comparison {
+                                    markers::Overlay { changes:if show_comparison {changes()} else {Rc::default()},
+                                        metadata:if show_markers { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
                                         selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
                                 }
                             }
@@ -264,7 +321,10 @@ pub(super) fn Viewer(
                         }
                     }
                 } else {
-                    div { class:"map-placeholder", p { "Render this version to explore its terrain." } }
+                    div { class:"map-placeholder",
+                        render::Status { selection:selection.clone(), report:None, picture:page.picture,
+                            writable:!page.record.archived && allowed(session, "map.render"), on_refresh }
+                    }
                 }
             }
             // Keep the editors mounted while switching tools, including
@@ -281,25 +341,18 @@ pub(super) fn Viewer(
                     if names.len()>1 {
                         Select { id:"map-dimension", label:"Dimension", value:dim.clone(),
                             options:names.iter().map(|name| Choice::new(name,name)).collect::<Vec<_>>(),
-                            on_select:move |name:String| restore.call((initial(&switch_page,&name),name)) }
+                            on_select:move |name:String| restore.call((fit_map(&switch_page,&name,(view.aspect)()),name)) }
                     }
                     if !failed_graphics {
                         div { class:"ui-row",
                             Toggle { label:"Terrain", size:ControlSize::Small, pressed:(view.terrain)(), on_toggle:move |v| {
                                 view.terrain.set(v); view.block.set(None); view.pick.set(None);
                             } }
-                            Toggle { label:"Annotations", size:ControlSize::Small, pressed:labels(), on_toggle:move |v|labels.set(v) }
                         }
                     }
                     camera::Movement { selection:selection.clone(), camera:view.camera,
                         aspect:view.aspect, dimension:view.dimension,
                         on_pick:move |point| view.pick.set(Some(point)), on_restore:restore }
-                    if has_terrain && !failed_graphics {
-                        details { class:"ui-disclosure",
-                            summary { "Technical details" }
-                            p { "{(view.status)()} · {format_number(loaded)} of {format_number(wanted)} tiles" }
-                        }
-                    }
                 }
                 if has_terrain {
                     div { hidden:active!=Some(Tool::Cut),
@@ -316,10 +369,11 @@ pub(super) fn Viewer(
                         discussion::Threads {selection:selection.clone(),dimension:dim.clone(),picked:(view.block)(),on_locate:locate}
                     }
                 }
-                if let Some(metadata) = &page.metadata {
+                if let Some(metadata) = page.metadata.as_ref().filter(|_|opened_markers()) {
                     div { hidden:active!=Some(Tool::Markers),
+                        Toggle { label:"Annotations", size:ControlSize::Small, pressed:labels(), on_toggle:move |v|labels.set(v) }
                         markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
-                            selection, on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
+                            selection:selection.clone(), on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
                             on_locate:move |(dimension,target)| {
                                 let mut camera = (view.camera)();
                                 camera.target = target;
@@ -330,6 +384,16 @@ pub(super) fn Viewer(
                         }
                     }
                 }
+            }
+        }
+        atoll_ui::page::Details { label:"Technical details",
+            atoll_ui::page::CopyField { label:"Map", value:selection.map.clone(), compact:false }
+            atoll_ui::page::CopyField { label:"Revision", value:selection.revision.clone(), compact:false }
+            if let Some(report) = &page.report {
+                p { "{format_number(report.tiles.len())} tiles" }
+            }
+            if has_terrain && !failed_graphics {
+                p { "{(view.status)()} · {format_number(loaded)} of {format_number(wanted)} tiles" }
             }
         }
     }
@@ -343,7 +407,7 @@ fn FlatPreview(selection: Selection, error: String, on_retry: EventHandler<()>) 
             Thumbnail { map:selection.map, revision:selection.revision, isometric:false }
             div { class:"ui-row",
                 Button { label:"Try 3D again", on_press:on_retry }
-                details { class:"ui-disclosure", summary { "Technical details" } p { "{error}" } }
+                atoll_ui::page::Details { label:"Graphics error", error:true, p { "{error}" } }
             }
         }
     }
@@ -352,6 +416,25 @@ fn FlatPreview(selection: Selection, error: String, on_retry: EventHandler<()>) 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+    #[test]
+    fn first_view_fits_all_corners_on_desktop_and_phone() {
+        let min = [-40., 59., -40.];
+        let max = [40., 100., 40.];
+        for aspect in [0.48, 1., 1.78, 3.] {
+            let view = corner(min, max, aspect);
+            assert_eq!(view.mode, atoll_mapview::camera::Mode::Orbit);
+            assert!(view.yaw > 0. && view.yaw < 90.);
+            assert!(view.pitch > 0. && view.pitch < 45.);
+            for x in [min[0], max[0]] {
+                for y in [min[1], max[1]] {
+                    for z in [min[2], max[2]] {
+                        assert!(view.project([x, y, z], aspect).is_some());
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn graphics_failure_offers_the_matching_overhead_preview_and_a_retry() {
         let mut dom = VirtualDom::new(|| {

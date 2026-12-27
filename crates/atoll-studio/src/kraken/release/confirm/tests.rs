@@ -102,7 +102,7 @@ fn dialog(request: &Request, plan: &Plan) -> String {
 }
 
 #[test]
-fn confirmation_displays_exact_scope_pins_policy_and_effect_before_submission() {
+fn confirmation_displays_scope_policy_and_effect_before_submission() {
     let review = promotion();
     let html = dialog(&review.request, &review.plan);
     for text in [
@@ -110,11 +110,9 @@ fn confirmation_displays_exact_scope_pins_policy_and_effect_before_submission() 
         &review.request.network,
         "Staging",
         "Prepare for Live",
-        "pinned-release",
-        "pinned-digest",
-        "previous",
+        "Version 5",
         "1 independent approval",
-        "ops.production",
+        "permission to make live changes",
         "Players keep the current version",
         "3 added",
     ] {
@@ -163,7 +161,7 @@ fn restores_and_guards_preserve_selected_pins_and_threshold() {
 }
 
 #[test]
-fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
+fn guarded_release_binds_the_exact_candidate_and_displays_the_recovery_scope() {
     fn request() -> Request {
         let mut req = promotion().request;
         req.action = Action::Publish {
@@ -199,14 +197,25 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
     let html = dialog(&req, &plan);
     plan.impact.changes["candidate"] = json!("new-digest");
     assert!(!req.matches(&plan));
-    for expected in [
-        "candidate-digest",
-        "candidate-draft",
-        "early-access",
-        "after 3 rejections",
-    ] {
+    for expected in ["Version 5", "early-access", "after 3 rejections"] {
         assert!(html.contains(expected), "{expected} missing from {html}");
     }
+}
+
+#[test]
+fn change_totals_omit_zeroes_without_losing_removals_or_renames() {
+    assert_eq!(
+        change_counts(&json!({"added":1,"updated":0,"removed":0})),
+        "1 added"
+    );
+    assert_eq!(
+        change_counts(&json!({"added":0,"changed":3,"removed":1})),
+        "3 changed, 1 removed"
+    );
+    assert_eq!(
+        change_counts(&json!({"added":0,"updated":0,"removed":0})),
+        "No entries changed"
+    );
 }
 
 #[test]

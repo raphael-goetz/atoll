@@ -74,7 +74,7 @@ pub(super) struct Step {
     pub done: bool,
     label: &'static str,
     href: String,
-    address: Option<String>,
+    address: Option<(String, bool)>,
 }
 
 impl Step {
@@ -117,7 +117,12 @@ pub(super) fn checklist(facts: &Facts, home: &Home, id: NetworkId) -> Option<Vec
         "View servers",
         servers.clone(),
     );
-    visit.address = lobby.and_then(|place| place.address.clone());
+    visit.address = lobby.and_then(|place| {
+        place
+            .address
+            .clone()
+            .map(|address| (address, place.local_only))
+    });
     Some(vec![
         Step::link("Run a lobby", lobby.is_some(), "Servers", servers),
         visit,
@@ -150,6 +155,7 @@ pub(super) fn FirstSteps(items: Vec<Step>, on_close: EventHandler<()>) -> Elemen
             }
             for item in items {
                 Row { key: "{item.title}", title: item.title,
+                    detail: matches!(item.address, Some((_, true))).then(|| "Only from this computer".to_owned()),
                     leading: rsx! {
                         span { class: "home-step", "data-done": "{item.done}",
                             Icon { glyph: if item.done { Glyph::Check } else { Glyph::Circle } }
@@ -157,7 +163,7 @@ pub(super) fn FirstSteps(items: Vec<Step>, on_close: EventHandler<()>) -> Elemen
                         }
                     },
                     actions: rsx! {
-                        if let Some(value) = item.address {
+                        if let Some((value, _)) = item.address {
                             CopyAddress { address: value }
                         } else {
                             Button { label: item.label, shell_link: true, href: item.href }

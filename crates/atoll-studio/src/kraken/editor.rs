@@ -13,9 +13,9 @@ use std::{
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, CodeBlock, ControlSize, Fieldset, Glyph, Select, Status,
-    StatusPill, StructuredView, Tabs, TextField, TextKind, Toggle,
-    page::{CopyField, PageHead, PageTab, PageTabs},
+    Button, ButtonVariant, Choice, CodeBlock, ControlSize, DropdownMenu, Fieldset, Glyph, MenuItem,
+    Select, StructuredView, Tabs, TextField, TextKind, Toggle,
+    page::{CopyField, Details, PageHead, PageTab, PageTabs},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -51,15 +51,6 @@ fn display(value: &Value) -> String {
     value
         .as_str()
         .map_or_else(|| value.to_string(), str::to_owned)
-}
-
-fn diagnostic(error: &ApiError) -> String {
-    let path = error.field_paths().join(", ");
-    if path.is_empty() {
-        error.message.clone()
-    } else {
-        format!("{path} · {}", error.message)
-    }
 }
 
 fn key_error(key: &str) -> Option<String> {
@@ -148,6 +139,7 @@ async fn load(
     version: u32,
     id: String,
     draft: String,
+    history: bool,
 ) -> Result<Document, ApiError> {
     let mut details = Value::Null;
     let mut changes = Vec::new();
@@ -164,12 +156,18 @@ async fn load(
     } else {
         cms.read("entry.get", json!({"id":id})).await?
     };
-    let schema = if id.is_empty() {
-        json!({"schema":schema,"version":version})
+    // History never mounts field controls. Restoring needs only the type
+    // identity to return to the editor, not every possible reference target.
+    let schema = if history {
+        json!({"id":entry["schema"], "version":entry["schema_version"]})
     } else {
-        json!({"schema":entry["schema"],"version":entry["schema_version"]})
+        let query = if id.is_empty() {
+            json!({"schema":schema,"version":version})
+        } else {
+            json!({"schema":entry["schema"], "version":entry["schema_version"]})
+        };
+        cms.read("schema.get", query).await?
     };
-    let schema = cms.read("schema.get", schema).await?;
     let mut targets = BTreeMap::new();
     for family in schema["references"]
         .as_object()
@@ -250,8 +248,16 @@ pub(super) fn Entry(
             .take()
             .filter(|seed| id.is_empty() && schema == seed.schema && version == seed.version)
     });
-    let mut document =
-        use_resource(move || load(cms, schema.clone(), version, id.clone(), draft.clone()));
+    let mut document = use_resource(move || {
+        load(
+            cms,
+            schema.clone(),
+            version,
+            id.clone(),
+            draft.clone(),
+            history,
+        )
+    });
     match document() {
         None => rsx! { p { aria_busy:"true", "Opening the editor…" } },
         Some(Err(error)) => rsx! {
@@ -612,17 +618,16 @@ fn History(
     match rows() {
         Some(Ok(rows)) if !rows.is_empty() => rsx! {
             section { class:"k-stack", aria_label:"Earlier versions",
-                for row in rows {
+                for row in &rows {
                     if let Some(number) = row["revision"].as_u64() {
                         article { class:"ce-section k-stack", key:"{number}",
-                            div { class:"ui-row k-heading",
-                                strong { "Version {number}" if number == head { " · Latest" } }
-                                Button { id:"kr-inspect-{number}", label:"View version {number}", size: ControlSize::Small,
-                                    expanded:revision() == Some(number), on_press:move |_| {
-                                        let next = (revision() != Some(number)).then_some(number);
-                                        revision.set(next);
-                                    } }
-                            }
+                            Button { id:"kr-inspect-{number}",
+                                label:if number == head { format!("Version {number} · Latest") } else { format!("Version {number}") },
+                                variant:ButtonVariant::Quiet, full_width:true,
+                                expanded:revision() == Some(number), on_press:move |_| {
+                                    let next = (revision() != Some(number)).then_some(number);
+                                    revision.set(next);
+                                } }
                             if revision() == Some(number) {
                                 match selected() {
                                     Some(Ok(entry)) if entry["revision"] == number => rsx! {
@@ -633,7 +638,7 @@ fn History(
                                             }
                                         }
                                         if number < head && entry["tombstone"] != true && cms.can("entry.restore") {
-                                            p { "This replaces your saved changes with the values from version {number}. Players keep the published version until you publish again." }
+                                            p { "This replaces your saved changes. Players keep the published version until you publish again." }
                                             div { class:"ui-row",
                                                 Button { id:"kr-restore-{number}", label:"Bring this version back", disabled: !enabled,
                                                     on_press: {
@@ -642,22 +647,27 @@ fn History(
                                                     } }
                                             }
                                         }
-                                        details { class:"ui-disclosure",
-                                            summary { "Technical details" }
-                                            div { class:"kr-stack",
-                                                CopyField { label:"Key", value:text(&row["key"]), compact:true }
-                                                p { {format!("Type version {}",row["schema_version"])} }
-                                                CopyField { label:"Digest", value:text(&row["digest"]), compact:true }
-                                                StructuredView { key:"{number}", id:"kr-history-payload", label:"Version {number}",
-                                                    value:entry["payload"].clone(), initially_expanded:true }
-                                            }
-                                        }
                                     },
                                     Some(Err(error)) => rsx! { p { class:"ui-field-error", "{error.message}" } Button { label:"Retry", on_press: move |_| selected.restart() } },
                                     _ => rsx! { p { aria_busy:"true", "Loading version…" } }
                                 }
                             }
                         }
+                    }
+                }
+            }
+            if let Some(number) = revision()
+                && let Some(Ok(entry)) = selected()
+                && entry["revision"] == number
+                && let Some(row) = rows.iter().find(|row| row["revision"] == number)
+            {
+                Details { label:"Technical details",
+                    div { class:"kr-stack",
+                        CopyField { label:"Key", value:text(&row["key"]), compact:true }
+                        p { {format!("Type version {}",row["schema_version"])} }
+                        CopyField { label:"Digest", value:text(&row["digest"]), compact:true }
+                        StructuredView { key:"{number}", id:"kr-history-payload", label:"Version {number}",
+                            value:entry["payload"].clone(), initially_expanded:true }
                     }
                 }
             }
@@ -724,7 +734,13 @@ fn MobPicture(model: String, draft: String) -> Element {
 }
 
 #[component]
-fn PreviewPane(family: String, saved: Record, payload: Value, dirty: bool) -> Element {
+fn PreviewPane(
+    family: String,
+    version: u64,
+    saved: Record,
+    payload: Value,
+    dirty: bool,
+) -> Element {
     let cms = use_context::<Cms>();
     let item = family == "atoll.item";
     let localized = matches!(
@@ -734,10 +750,29 @@ fn PreviewPane(family: String, saved: Record, payload: Value, dirty: bool) -> El
     let picture = super::picture::available(&family, &payload);
     let model = crate::content::supported(&family);
     let rich = super::review::rich;
-    let title = super::title(&saved.key, &payload);
+    let mut languages = use_signal(|| localized);
+    let sample = payload["text"]["packaged"]
+        .as_str()
+        .filter(|s| !s.is_empty());
+    let model_editor = matches!(family.as_str(), "atoll.mob" | "atoll.rig");
+    let visible =
+        model || picture || model_editor || (localized && saved.staged) || sample.is_some();
+    if !visible {
+        return rsx! {};
+    }
+    let styled = payload["display_name"].as_array().is_some_and(|spans| {
+        spans.len() > 1
+            || spans
+                .first()
+                .and_then(Value::as_object)
+                .is_some_and(|run| run.len() > 1)
+    });
+    let has_lore = payload["lore"]
+        .as_array()
+        .is_some_and(|rows| !rows.is_empty());
     rsx! {
         aside { class:"ce-preview-column k-stack", aria_label:"Preview",
-            if item {
+            if item && (styled || has_lore) {
                 div { class:"ce-tooltip",
                     for span in payload["display_name"].as_array().into_iter().flatten() { {rich(span)} }
                     for row in payload["lore"].as_array().into_iter().flatten() {
@@ -755,25 +790,27 @@ fn PreviewPane(family: String, saved: Record, payload: Value, dirty: bool) -> El
                 }
             } else if picture {
                 div { class:"ce-still", super::Picture { schema:family.clone(), payload:payload.clone() } }
-            } else if !localized || !saved.staged {
-                div { class:"ce-still",
-                    h3 { "{title}" }
-                    if let Some(sample) = payload["text"]["packaged"].as_str() { p { "{sample}" } }
-                }
+            } else if (!localized || !saved.staged) && let Some(sample) = sample {
+                div { class:"ce-still", p { "{sample}" } }
             }
             if item || family == "atoll.block" {
                 crate::content::give::GiveToPlayer { schema:family.clone(), id:saved.id.clone(), environment:cms.environment() }
             }
-            if matches!(family.as_str(),"atoll.mob"|"atoll.rig") {
+            if model_editor {
                 div { class:"ui-row",
                     Button { label:"Open model editor", shell_link:true, href:View::Models.route(Some(cms.network),cms.env).to_string() }
                 }
             }
             if saved.staged && (localized || item) {
-                details { class:"ui-disclosure", open:localized,
-                    summary { "Language preview" }
-                    if dirty { p { "This shows the last saved version." } }
-                    Preview { key: "{saved.draft}/{saved.id}/{saved.expected}", draft:saved.draft.clone(), id:saved.id.clone() }
+                details { class:"ui-disclosure", open:languages(),
+                    summary { onclick:move |event| {event.prevent_default(); languages.toggle();}, "Language preview" }
+                    if languages() {
+                        div { key: "{saved.draft}/{saved.id}/{saved.expected}", class:"kr-stack",
+                            if dirty { p { "Last saved version" } }
+                            Preview { draft:saved.draft.clone(), id:saved.id.clone(),
+                                entry:json!({"id":saved.id,"key":saved.key,"schema":family,"schema_version":version,"payload":saved.base}) }
+                        }
+                    }
                 }
             }
         }
@@ -811,7 +848,7 @@ fn Editor(doc: Document, history: bool) -> Element {
     let mut pending = use_signal(|| false);
     let mut failure = use_signal(|| None::<(u64, ApiError)>);
     let comparison = use_signal(|| None::<Comparison>);
-    let require_save = use_signal(|| false);
+    let mut require_save = use_signal(|| false);
     let mut notice = use_signal(String::new);
     let saved = record();
     let tick = body.read().tick;
@@ -836,12 +873,19 @@ fn Editor(doc: Document, history: bool) -> Element {
     let writable = saved.read_only.is_none()
         && cms.can(if new { "draft.add" } else { "draft.patch" })
         && (!saved.draft.is_empty() || cms.can("draft.create"));
+    let mut edit_key = use_signal(|| saved.key.is_empty());
     let mut key_issue = key_error(&saved.key);
-    let mut errors = fields::validate(&definition, &body.read().payload);
     let family = text(&definition.schema["id"]);
-    for (path, problem) in crate::content::errors(&family, &body.read().payload) {
-        errors.entry(path).or_insert(problem);
-    }
+    let mut errors = if history {
+        BTreeMap::new()
+    } else {
+        let value = body.read();
+        let mut errors = fields::validate(&definition, &value.payload);
+        for (path, problem) in crate::content::errors(&family, &value.payload) {
+            errors.entry(path).or_insert(problem);
+        }
+        errors
+    };
     let available = writable && !pending() && cms.connected() && comparison.read().is_none();
     let ready = available && key_issue.is_none() && errors.is_empty() && dirty;
     let last_error = failure()
@@ -929,24 +973,44 @@ fn Editor(doc: Document, history: bool) -> Element {
             else if dirty { "Unsaved changes" }
             else if saved.staged { "Saved" }
             else if new { "Changes save automatically" }
-            else if let Some(head) = saved.head { "Version {head}" }
         }
     };
+    let show_key = new && (edit_key() || key_issue.is_some());
+    let manual =
+        writable && dirty && (last_error.is_some() || require_save() || saved.candidate.is_some());
     let actions = rsx! {
-        if !history && writable && comparison.read().is_none() {
-            Button { id:"kr-undo", label:"Undo", disabled: !body.read().undo.can_undo(),
-                on_press: move |_| body.write().step(false) }
-            Button { id:"kr-redo", label:"Redo", disabled: !body.read().undo.can_redo(),
-                on_press: move |_| body.write().step(true) }
-            if last_error.is_some() || require_save() || saved.candidate.is_some() {
+        if !history && comparison.read().is_none() {
+            if manual {
                 Button { id:"kr-save", label:if last_error.is_some() { "Retry save" } else { "Save draft" },
-                    disabled:!ready, on_press:move |_|save.call(None) }
+                    variant:ButtonVariant::Game, disabled:!ready, on_press:move |_|save.call(None) }
+            } else if saved.staged && saved.changes > 0 {
+                Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
+                    disabled:pending() || dirty, on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
             }
-        }
-        if !draft.is_empty() && !history {
-            Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
-                disabled:pending() || dirty || comparison.read().is_some() || !saved.staged,
-                on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
+            if writable {
+                DropdownMenu { id:"kr-edits", label:"⋯", subject:title.clone(),
+                    items: {
+                        let mut items = vec![
+                            MenuItem::new("undo","Undo").disabled(!body.read().undo.can_undo()),
+                            MenuItem::new("redo","Redo").disabled(!body.read().undo.can_redo()),
+                        ];
+                        if !manual { items.push(MenuItem::new("save","Save draft").disabled(!ready)); }
+                        if new && !show_key { items.push(MenuItem::new("key","Change entry key").disabled(pending())); }
+                        items
+                    },
+                    on_select:move |action:String| match action.as_str() {
+                        "undo" => body.write().step(false),
+                        "redo" => body.write().step(true),
+                        "save" => save.call(None),
+                        "key" => {
+                            edit_key.set(true);
+                            require_save.set(true);
+                            notice.set("Save when the key is ready.".into());
+                        }
+                        _ => {}
+                    }
+                }
+            }
         }
     };
     rsx! {
@@ -956,12 +1020,15 @@ fn Editor(doc: Document, history: bool) -> Element {
         }
         if let Some(error) = last_error.as_ref() {
             p { class:"ui-field-error", role:"alert", "{error.message}" }
+            if !error.field_paths().is_empty() {
+                details { class:"ui-disclosure", summary { "Error details" } code { {error.field_paths().join(", ")} } }
+            }
         }
-        if saved.candidate.is_some() && writable {
+        if saved.candidate.is_some() && writable && dirty {
             p { class:"ui-field-help", "Saving reopens this review and clears its approvals." }
         }
-        if !writable {
-            p { {saved.read_only.as_deref().unwrap_or("You can view this. Ask an administrator for permission to edit it.")} }
+        if !writable && !history {
+            p { {saved.read_only.as_deref().unwrap_or("Ask an administrator for permission to edit this.")} }
         }
         if let Some(mut pending_merge) = comparison() {
             Conflicts { conflicts:pending_merge.merge().conflicts, on_choose:move |(path,ours)| {
@@ -972,41 +1039,33 @@ fn Editor(doc: Document, history: bool) -> Element {
             History { id:id.clone(), head:saved.head.unwrap_or_default(), enabled:can_restore, on_restore:move |revision| save.call(Some(revision)) }
         } else {
             div { class:"ce-editor",
-                PreviewPane { family:family.clone(), saved:saved.clone(), payload:body.read().payload.clone(), dirty }
-                div { class:"k-stack",
-                    fieldset { id:"kr-entry-form", class:"k-stack k-form-root", disabled:!writable, aria_label:"Entry fields",
-                        Node { form:form.clone(), node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
+                PreviewPane { family:family.clone(), version: version.as_u64().unwrap_or_default(),
+                    saved:saved.clone(), payload:body.read().payload.clone(), dirty }
+                fieldset { id:"kr-entry-form", class:"k-stack k-form-root", disabled:!writable, aria_label:"Entry fields",
+                    if show_key {
+                        TextField { id:"kr-key",label:"Entry key",required:true,value:saved.key.clone(),placeholder:"hub:welcome",
+                            error:key_issue.filter(|_| tick > 0 || !saved.key.is_empty()),disabled:pending() || !writable,on_edit:move |key| {
+                                edit_key.set(true);
+                                record.write().key=key;
+                                body.write().tick += 1;
+                                failure.set(None);
+                            } }
                     }
-                    details { class:"ui-disclosure", open:new && key_issue.is_some(),
-                        summary { "Technical details" }
-                        div { class:"kr-stack",
-                            if new {
-                                TextField { id:"kr-key",label:"Entry key",required:true,value:saved.key.clone(),placeholder:"hub:welcome",
-                                    error:key_issue.clone(),disabled:pending() || !writable,on_edit:move |key| {
-                                        record.write().key=key;
-                                        body.write().tick += 1;
-                                        failure.set(None);
-                                    } }
-                            } else {
-                                CopyField { label:"Key", value:saved.key.clone(), compact:true }
-                                CopyField { label:"Content ID", value:id.clone(), compact:true }
-                            }
-                            p { "{family} · Type version {version}" }
-                            p { {super::environment_label(cms.env)} }
-                            if let Some(head) = saved.head { p { "Version {head}" } }
-                            if !draft.is_empty() {
-                                CopyField { label:"Draft ID", value:draft.clone(), compact:true }
-                                p { "Edit version {saved.expected}" }
-                            }
-                            if let Some(error) = last_error.as_ref() { p { {diagnostic(error)} } }
-                            StructuredView { id:"kr-current-payload", label:"Document", value:body.read().payload.clone(), initially_expanded:true }
-                            if writable && last_error.is_none() && !require_save() && saved.candidate.is_none() {
-                                div { class:"ui-row",
-                                    Button { id:"kr-save", label:"Save draft", disabled:!ready, on_press:move |_|save.call(None) }
-                                }
-                            }
-                        }
+                    Node { form, node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
+                }
+            }
+            Details { label:"Technical details",
+                div { class:"kr-stack",
+                    if !show_key { CopyField { label:"Key", value:saved.key.clone(), compact:true } }
+                    if !new { CopyField { label:"Content ID", value:id.clone(), compact:true } }
+                    p { "{family} · Type version {version}" }
+                    p { {super::environment_label(cms.env)} }
+                    if let Some(head) = saved.head { p { "Version {head}" } }
+                    if !draft.is_empty() {
+                        CopyField { label:"Draft ID", value:draft.clone(), compact:true }
+                        p { "Edit version {saved.expected}" }
                     }
+                    StructuredView { id:"kr-current-payload", label:"Document", value:body.read().payload.clone(), initially_expanded:true }
                 }
             }
         }

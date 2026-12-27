@@ -1,7 +1,7 @@
 //! A playtest always refers to the same frozen version the builder sees.
 use super::*;
 use crate::integrations::settings::change::{Change, Save};
-use atoll_ui::{ControlSize, page::CopyField};
+use atoll_ui::ControlSize;
 
 #[derive(Deserialize)]
 struct Index {
@@ -145,7 +145,6 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
     let target = selection.clone();
     rsx! {
         div { class:"ui-stack map-versions",
-            h2 { "Versions and playtest" }
             div { class:"ui-row",
                 for (branch, revision) in &record.branches {
                     if branch == &selection.branch && revision == &selection.revision {
@@ -179,11 +178,6 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
                         summary:"Freeze this version for playtesting and replace any earlier review of this branch.".into(),
                         input:target.input(), destructive:false }));
                 } }
-            }
-            details { class:"ui-disclosure",
-                summary { "Technical details" }
-                CopyField { label:"Map", value:selection.map.clone(), compact:false }
-                CopyField { label:"Revision", value:selection.revision.clone(), compact:false }
             }
             if review.read().is_some() {
                 Save { client:session.client, request:review,

@@ -100,7 +100,7 @@ pub(crate) fn Preferences() -> Element {
 }
 
 #[component]
-pub(super) fn Appearance() -> Element {
+pub(crate) fn Appearance() -> Element {
     let mut size = use_signal(|| Preference::Size.load());
     let mut motion = use_signal(|| Preference::Motion.load());
     let mut saved = use_signal(|| None::<bool>);
@@ -111,7 +111,6 @@ pub(super) fn Appearance() -> Element {
             .collect::<Vec<_>>()
     };
     rsx! {
-        p { class: "ui-caption", "Changes save automatically in this browser and apply to every network." }
         div { class: "ui-stack settings-preference", h3 { "Theme" } crate::theme::Palette {} }
         div { class: "ui-stack settings-preference", h3 { "Text size" }
             SegmentedControl { id: "settings-size", label: "Text size", options: choices(Preference::Size),

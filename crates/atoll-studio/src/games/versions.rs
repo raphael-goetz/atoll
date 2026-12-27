@@ -219,8 +219,9 @@ pub(super) fn Versions(
                                         if let Some(at) = &version.prepared { " · Prepared " Ago { at:at.clone() } }
                                     }
                                 }
-                                if allowed(session,"game.launch") && (Some(&version.id) != live || game.host().is_none()) {
-                                    Button { label:if Some(&version.id)==game.release_id.as_ref() { "Open this version" } else { "Go back to this version" },
+                                if allowed(session,"game.launch") && Some(&version.id) != game.release_id.as_ref()
+                                    && (Some(&version.id) != live || game.host().is_none()) {
+                                    Button { label:"Go back to this version",
                                         disabled:actions.busy(), on_press:{
                                             let release = version.id.clone();
                                             move |_| actions.start.call(Change::Launch { release:Some(release.clone()), minimum:None })
