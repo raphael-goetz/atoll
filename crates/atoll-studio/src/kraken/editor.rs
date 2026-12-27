@@ -772,6 +772,13 @@ fn PreviewPane(
                 .and_then(Value::as_object)
                 .is_some_and(|run| run.len() > 1)
     });
+    let language = (saved.staged && (localized || item)).then(|| rsx! {
+        div { key: "{saved.draft}/{saved.id}/{saved.expected}", class:"kr-stack",
+            if dirty { p { "Last saved version" } }
+            Preview { draft:saved.draft.clone(), id:saved.id.clone(),
+                entry:json!({"id":saved.id,"key":saved.key,"schema":family,"schema_version":version,"payload":saved.base}) }
+        }
+    });
     let has_lore = payload["lore"]
         .as_array()
         .is_some_and(|rows| !rows.is_empty());
@@ -786,7 +793,7 @@ fn PreviewPane(
                 }
             }
             if model {
-                crate::content::ContentPreview { schema: family.clone(), payload:payload.clone() }
+                crate::content::ContentPreview { schema: family.clone(), payload:payload.clone(), language:language.clone() }
             } else if family == "atoll.mob" {
                 if let Some(model) = payload["model"].as_str().filter(|id|!id.is_empty()) {
                     MobPicture { model:model.to_owned(),draft:saved.draft.clone() }
@@ -806,16 +813,10 @@ fn PreviewPane(
                     Button { label:"Open model editor", shell_link:true, href:View::Models.route(Some(cms.network),cms.env).to_string() }
                 }
             }
-            if saved.staged && (localized || item) {
+            if localized && let Some(language) = language {
                 details { class:"ui-disclosure", open:languages(),
                     summary { onclick:move |event| {event.prevent_default(); languages.toggle();}, "Language preview" }
-                    if languages() {
-                        div { key: "{saved.draft}/{saved.id}/{saved.expected}", class:"kr-stack",
-                            if dirty { p { "Last saved version" } }
-                            Preview { draft:saved.draft.clone(), id:saved.id.clone(),
-                                entry:json!({"id":saved.id,"key":saved.key,"schema":family,"schema_version":version,"payload":saved.base}) }
-                        }
-                    }
+                    if languages() { {language} }
                 }
             }
         }

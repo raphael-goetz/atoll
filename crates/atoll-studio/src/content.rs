@@ -22,8 +22,9 @@ use std::{collections::BTreeMap, rc::Rc};
 use atoll_content::{Block, Diagnostic, Furniture, Item, Severity};
 use atoll_model::rig::Motion;
 use atoll_ui::{
-    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, FileDropzone, FileEntry,
-    FileStatus, Select, Status, StatusPill, Tag, TagTone, page::Details,
+    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, DropdownMenu, FileDropzone,
+    FileEntry, FileStatus, Glyph, MenuItem, Select, Status, StatusPill, Tag, TagTone,
+    page::Details,
 };
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -277,7 +278,10 @@ pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Eleme
 /// Live preview beside the item, block or furniture form. It follows the
 /// current payload: the model hash binding and the furniture transform.
 #[component]
-pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
+pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<Element>) -> Element {
+    let item = schema == "atoll.item";
+    let mut tool = use_signal(String::new);
+    let active = tool();
     let upload = use_signal(|| Upload::Empty);
     let mut appearance = use_signal(|| 0usize);
     let looks = if schema == "atoll.block" {
@@ -369,8 +373,32 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
         "atoll.block" => "block",
         _ => "furniture",
     };
+    let loaded = geometry.is_some();
+    let local_file = rsx! {
+        p { class: "ui-field-help",
+            if path.is_empty() { "Choose a Blockbench project (.bbmodel) or a Java model (.json)." }
+            else if expected.len() == 64 { "Choose a file to compare with {path}." }
+            else { "Choose {path} to preview it." }
+        }
+        ModelPicker { id: "ce-model-file", label: "Preview model", upload, java: Some(textures) }
+    };
     rsx! {
         section { class: "ce-preview", aria_label: "3D preview",
+            if item {
+                div { class: if loaded { "ce-picture-tools" } else { "ce-preview-tools" },
+                    DropdownMenu { id:"ce-tools", label:"⋯", subject:"Item preview",
+                        items: {
+                            let mut tools = Vec::new();
+                            if loaded { tools.push(MenuItem::new("view","View details")); }
+                            if loaded || !path.is_empty() { tools.push(MenuItem::new("model","Model details")); }
+                            tools.push(MenuItem::new("local","Preview a file from this computer"));
+                            if language.is_some() { tools.push(MenuItem::new("language","Language preview")); }
+                            tools
+                        },
+                        on_select:move |action:String| tool.set(action)
+                    }
+                }
+            }
             if let Some(text) = base_look(&schema, &payload) {
                 p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
             }
@@ -387,17 +415,23 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
                     viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
                         framing: framing(&loaded.0, &triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
-                        lines: Shared::new(guides.clone()), legend: legend.clone() }
+                        lines: Shared::new(guides.clone()), legend: legend.clone(),
+                        view_details:item.then_some(active == "view") }
                     if !expected.is_empty() && loaded.0.digest != expected {
                         StatusPill { status: Status::Degraded, label: "This preview differs from the selected model." }
                     }
                     Findings { findings: loaded.0.findings() }
-                    Details { label:"Model details",
-                        if !expected.is_empty() && loaded.0.digest == expected {
-                            p { class: "ui-field-help", "Matches the selected model" }
+                    if !item || active == "model" {
+                        {
+                            let facts = rsx! {
+                                if !expected.is_empty() && loaded.0.digest == expected {
+                                    p { class: "ui-field-help", "Matches the selected model" }
+                                }
+                                facts::ModelFacts { loaded: loaded.clone(), triangles }
+                                atoll_ui::page::CopyField { label:"File hash", value:loaded.0.digest.clone(), compact:true }
+                            };
+                            if item { facts } else { rsx! { Details { label:"Model details", {facts} } } }
                         }
-                        facts::ModelFacts { loaded: loaded.clone(), triangles }
-                        atoll_ui::page::CopyField { label:"File hash", value:loaded.0.digest.clone(), compact:true }
                     }
                 },
                 (Upload::Rejected(_, rejected), _) => rsx! {
@@ -411,13 +445,21 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 _ if schema == "atoll.item" && path.is_empty() => rsx! {},
                 _ => rsx! { viewport::Placeholder {} },
             }
-            Details { label:"Preview a file from this computer",
-                p { class: "ui-field-help",
-                    if path.is_empty() { "Choose a Blockbench project (.bbmodel) or a Java model (.json)." }
-                    else if expected.len() == 64 { "Choose a file to compare with {path}." }
-                    else { "Choose {path} to preview it." }
+            if !item {
+                Details { label:"Preview a file from this computer", {local_file} }
+            } else if !active.is_empty() {
+                if active == "model" && !path.is_empty() {
+                    atoll_ui::page::CopyField { label:"Library path", value:path.clone(), compact:true }
+                    if !expected.is_empty() && state.loaded().is_none_or(|file| file.0.digest != expected) {
+                        atoll_ui::page::CopyField { label:"Selected file hash", value:expected.clone(), compact:true }
+                    }
+                } else if active == "local" {
+                    {local_file}
+                } else if active == "language" {
+                    {language}
                 }
-                ModelPicker { id: "ce-model-file", label: "Preview model", upload, java: Some(textures) }
+                Button { label:"Close preview options", icon:Glyph::Close, variant:ButtonVariant::Quiet,
+                    on_press:move |_|tool.set(String::new()) }
             }
         }
     }

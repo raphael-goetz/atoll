@@ -279,7 +279,8 @@ fn the_preview_renders_its_states_on_the_server() {
         super::ContentPreview { schema: "atoll.item", payload: json!({"model":{"path":"demo:models/sword.bbmodel","hash":""}}) }
     });
     assert!(item.contains("3D preview"));
-    assert!(item.contains("Choose demo:models/sword.bbmodel to preview it."));
+    assert!(item.contains("ce-tools-trigger"));
+    assert!(!item.contains("Preview model"));
     assert!(item.contains("No model loaded"));
     let furniture = dioxus::ssr::render_element(rsx! {
         super::ContentPreview { schema: super::FURNITURE, payload: json!({"shape":

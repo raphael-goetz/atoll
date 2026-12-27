@@ -674,7 +674,7 @@ pub(crate) fn AssetField(
                     on_retry: move |_| assets.restart(), on_select: pick }
             }
             if !choose_only {
-                if !hash.is_empty() {
+                if !hash.is_empty() && !(texture == "item" && field == "/model") {
                     {file_details(path, hash)}
                 }
                 Details { label: "Upload a new file", open: false,
