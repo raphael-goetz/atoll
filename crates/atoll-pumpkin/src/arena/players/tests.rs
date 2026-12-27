@@ -503,6 +503,8 @@ fn a_death_confirmed_after_delivery_does_not_repeat_the_hit_or_invent_a_totem_de
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> Result {
     let f = Fixture::new().await?;
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
     for (owner, clear) in [(Some((1, 0)), true), (Some((1, 0)), false), (None, false)] {
         let mut bot = f.bot(4.)?;
         let player = bot.id();
@@ -540,7 +542,18 @@ async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> R
             f.game.clear(&f.world, None);
             // An immediate next round may queue its start while the engine is
             // still finding a spawn. No respawn command is sent by this client.
+            assert!(f.game.teleport(&f.world, player, [9., 65., 9.]));
+            assert!(
+                f.game
+                    .equip(&f.world, player, vec![(2, ItemStack::new(1, &Item::STICK))])
+            );
+            f.game.clear(&f.world, None);
+            assert!(f.game.state().get(&bot.player).is_none());
             assert!(f.game.teleport(&f.world, player, [7., 65., 7.]));
+            assert!(
+                f.game
+                    .equip(&f.world, player, vec![(1, ItemStack::new(1, &Item::TORCH))])
+            );
         } else if owner.is_some() {
             // No owned changes, no clear, no start teleport and no idle tick.
             f.game.tick(&f.world, Some((2, 0)));
@@ -555,6 +568,8 @@ async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> R
         f.game.tick(&f.world, Some((2, 0)));
         if clear {
             assert_eq!(bot.player.position(), Vector3::new(7., 65., 7.));
+            assert_eq!(bot.player.inventory.get_stack(1).item, &Item::TORCH);
+            assert!(bot.player.inventory.get_stack(2).is_empty());
         }
         assert!(f.game.may_interact(&bot.player));
         assert_eq!(bot.player.living_entity.health.load(), 20.);

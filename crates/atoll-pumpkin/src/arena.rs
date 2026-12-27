@@ -282,6 +282,14 @@ impl MatchActions<'_> {
         self.players.teleport(&self.world, player, at)
     }
 
+    pub(crate) fn equip(
+        &self,
+        player: Uuid,
+        kit: Vec<(usize, pumpkin_data::item_stack::ItemStack)>,
+    ) -> bool {
+        self.players.equip(&self.world, player, kit)
+    }
+
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
         self.players.apply(&self.world, action)

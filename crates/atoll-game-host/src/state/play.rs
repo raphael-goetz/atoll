@@ -1232,6 +1232,18 @@ mod tests {
     }
 
     #[test]
+    fn a_teleport_alone_owns_round_cleanup() {
+        let mut game = state(1);
+        game.granted.insert(Capability::Teleport);
+        super::super::teleport::Host::teleport(&mut game, 1, vector([1., 64., 2.])).unwrap();
+        game.data.release_round();
+        assert!(matches!(
+            game.data.effects.last(),
+            Some(Effect::Clear(None))
+        ));
+    }
+
+    #[test]
     fn legacy_effects_have_independent_tick_limits_across_callbacks() {
         use super::super::{blocks, messages, teleport};
         let mut game = state(32);

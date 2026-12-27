@@ -51,11 +51,31 @@ impl Session {
 struct Actor {
     connection: Weak<Player>,
     start: Option<Vector3<f64>>,
+    kit: Option<Kit>,
     team: u8,
     down: bool,
     condition: Condition,
     view: View,
     inventory: Inventory,
+}
+
+type Kit = Vec<(usize, ItemStack)>;
+
+fn equip_now(player: &Player, kit: Kit) {
+    use pumpkin_inventory::inventory::{Clearable, Inventory as _};
+    player.inventory.clear();
+    for (slot, stack) in kit {
+        player.inventory.set_stack(slot, stack);
+    }
+    if crate::scenes::connected(player) {
+        player.sync_inventory_to_client();
+    }
+}
+
+fn awaiting_spawn(player: &Player) -> bool {
+    player.living_entity.is_dead_or_dying()
+        || player.is_respawning()
+        || (!player.has_client_loaded() && player.is_awaiting_teleport())
 }
 
 impl Actor {
@@ -439,10 +459,14 @@ impl GamePlayers {
                 && !player.living_entity.is_dead_or_dying()
                 && !player.is_respawning()
             {
-                let start = self
+                let (kit, start) = self
                     .state()
                     .get_mut(player)
-                    .and_then(|actor| actor.start.take());
+                    .map(|actor| (actor.kit.take(), actor.start.take()))
+                    .unwrap_or_default();
+                if let Some(kit) = kit {
+                    equip_now(player, kit);
+                }
                 if let Some(at) = start {
                     player.request_teleport(at, 0., 0.);
                 }
@@ -471,6 +495,31 @@ impl GamePlayers {
         }
     }
 
+    // The actor is owned by a single connection and round. Releasing it
+    // discards both commands even if no input subscription was installed.
+    pub(super) fn equip(&self, world: &World, id: Uuid, kit: Kit) -> bool {
+        let retired = lock(&self.retired);
+        let Some(player) = world
+            .get_player_by_uuid(id)
+            .filter(|p| !p.is_observing() && crate::scenes::connected(p))
+        else {
+            return false;
+        };
+        if *retired {
+            return false;
+        }
+        if awaiting_spawn(&player) {
+            self.state().actor(&player).kit = Some(kit);
+            player.request_respawn();
+        } else {
+            if let Some(actor) = self.state().get_mut(&player) {
+                actor.kit = None;
+            }
+            equip_now(&player, kit);
+        }
+        true
+    }
+
     /// Retain the latest round start through an asynchronous real respawn.
     /// Departure or another release also discards the queued move.
     pub(super) fn teleport(&self, world: &World, id: Uuid, at: [f64; 3]) -> bool {
@@ -486,10 +535,7 @@ impl GamePlayers {
         }
         let [x, y, z] = at;
         let at = Vector3::new(x, y, z);
-        if player.living_entity.is_dead_or_dying()
-            || player.is_respawning()
-            || (!player.has_client_loaded() && player.is_awaiting_teleport())
-        {
+        if awaiting_spawn(&player) {
             self.state().actor(&player).start = Some(at);
             player.request_respawn();
         } else {

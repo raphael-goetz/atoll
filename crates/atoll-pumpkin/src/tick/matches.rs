@@ -8,7 +8,7 @@ use atoll_types::play::WorldView;
 
 use pumpkin_core::{entity::EntityBase, world::World};
 use pumpkin_data::{BlockStateId, item::Item, item_stack::ItemStack};
-use pumpkin_inventory::inventory::{Clearable, Inventory};
+use pumpkin_inventory::inventory::Inventory;
 use pumpkin_util::{
     math::{position::BlockPos, vector3::Vector3},
     text::TextComponent,
@@ -192,30 +192,20 @@ impl TickContext<'_> {
     /// player is not in the match or an item ID is unknown; then the inventory
     /// is unchanged.
     pub fn equip_in_match(&self, id: MatchId, player: Uuid, stacks: &[(u8, &str, u8)]) -> bool {
-        let Some(player) = self
-            .match_world(id)
-            .and_then(|world| world.get_online_player_by_uuid(player))
-            .filter(|p| crate::scenes::connected(p) && !p.is_observing())
-        else {
+        let Some(actions) = self.game_actions(id) else {
             return false;
         };
         let Some(items) = stacks
             .iter()
             .map(|(slot, item, count)| {
-                Item::from_registry_key(item).map(|item| (usize::from(*slot), item, *count))
+                Item::from_registry_key(item)
+                    .map(|item| (usize::from(*slot), ItemStack::new(*count, item)))
             })
             .collect::<Option<Vec<_>>>()
         else {
             return false;
         };
-        player.inventory.clear();
-        for (slot, item, count) in items {
-            player
-                .inventory
-                .set_stack(slot, ItemStack::new(count, item));
-        }
-        player.sync_inventory_to_client();
-        true
+        actions.equip(player, items)
     }
 
     /// The non-empty inventory slots of a match player as `(slot, item, count)`,

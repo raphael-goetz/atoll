@@ -244,7 +244,10 @@ impl MatchState {
             .play
             .charge_effect(&effect, self.data.roster.len())?;
         self.effects += 1;
-        if matches!(effect, Effect::Player(_) | Effect::Present(_)) {
+        if matches!(
+            effect,
+            Effect::Player(_) | Effect::Present(_) | Effect::Teleport { .. } | Effect::Equip { .. }
+        ) {
             self.data.play.owned = true;
         }
         self.data.effects.push(effect);
