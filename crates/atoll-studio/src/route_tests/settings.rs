@@ -276,6 +276,25 @@ async fn integrations_show_destinations_and_take_the_discord_key_after_a_review(
     assert!(!html.contains("STUDIO-TOKEN-MARKER"));
     assert!(html.contains(&format!("/v1/discord/interactions/{id}")));
 
+    press(&mut dom, "Edit destination");
+    interact(&mut dom, "hook-name", Some("Reports channel"));
+    interact(&mut dom, "hook-save", None);
+    let review = settle(
+        &mut dom,
+        "changing a destination without replacing its address",
+        |html| html.contains("Update destination") && html.contains("What will happen"),
+    )
+    .await;
+    assert!(!review.contains("STUDIO-TOKEN-MARKER"));
+    press(&mut dom, "Update destination");
+    let refreshed = settle(&mut dom, "the renamed destination", |html| {
+        html.contains("Reports channel")
+            && !html.contains("hook-save")
+            && !html.contains("What will happen")
+    })
+    .await;
+    assert!(!refreshed.contains("STUDIO-TOKEN-MARKER"));
+
     interact(&mut dom, "integrations-discord-save", None);
     settle(&mut dom, "what is wrong with the key", |html| {
         html.contains("The public key has 64 characters")

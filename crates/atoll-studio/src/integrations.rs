@@ -67,6 +67,8 @@ pub(crate) struct Webhook {
     id: String,
     url: String,
     description: String,
+    #[serde(default)]
+    events: Vec<String>,
     state: String,
     failed: u64,
     #[serde(default)]
@@ -214,22 +216,100 @@ fn event_name(kind: &str) -> &str {
         .map_or("Test delivery", |(_, label)| *label)
 }
 
+// A read deliberately returns only the receiver's host. Blank on edit
+// means keep the sealed address, never submit that partial address.
+fn destination_input(
+    current: Option<&Webhook>,
+    name: &str,
+    address: &str,
+    format: &str,
+    events: &[String],
+) -> Option<Value> {
+    let name = name.trim();
+    let address = address.trim();
+    if name.is_empty()
+        || name.len() > 512
+        || name.contains(char::is_control)
+        || events.is_empty()
+        || !matches!(format, "discord" | "atoll")
+    {
+        return None;
+    }
+    let mut input = json!({"description":name, "format":format, "events":events});
+    if let Some(hook) = current {
+        input["id"] = json!(hook.id);
+    }
+    if current.is_none() || !address.is_empty() {
+        let host = address.strip_prefix("https://")?.split('/').next()?;
+        if host.is_empty()
+            || host.contains('@')
+            || address.contains(['?', '#', '…'])
+            || address.to_ascii_lowercase().contains("%e2%80%a6")
+            || address.contains(char::is_whitespace)
+            || address.contains(char::is_control)
+        {
+            return None;
+        }
+        input["url"] = json!(address);
+    }
+    Some(input)
+}
+
 #[component]
-fn NewWebhook(mut request: Signal<Option<Change>>, on_close: EventHandler<()>) -> Element {
+fn DestinationForm(
+    current: Option<Webhook>,
+    mut request: Signal<Option<Change>>,
+    on_close: EventHandler<()>,
+) -> Element {
     let session = use_context::<Session>();
-    let mut name = use_signal(String::new);
+    let mut name = use_signal(|| {
+        current
+            .as_ref()
+            .map(|h| h.description.clone())
+            .unwrap_or_default()
+    });
     let mut url = use_signal(String::new);
-    let mut format = use_signal(|| "discord".to_owned());
-    let mut events = use_signal(Vec::<String>::new);
-    let valid = !name.read().trim().is_empty()
-        && url.read().trim().starts_with("https://")
-        && !events.read().is_empty();
+    let mut format = use_signal(|| {
+        current
+            .as_ref()
+            .map_or_else(|| "discord".to_owned(), |h| h.format.clone())
+    });
+    let mut events = use_signal(|| {
+        current
+            .as_ref()
+            .map(|h| h.events.clone())
+            .unwrap_or_default()
+    });
+    let editing = current.is_some();
+    let dirty = current.as_ref().map_or_else(
+        || {
+            !name.read().is_empty()
+                || !url.read().is_empty()
+                || !events.read().is_empty()
+                || format() != "discord"
+        },
+        |h| {
+            h.description != name()
+                || !url.read().is_empty()
+                || h.format != format()
+                || h.events.len() != events.read().len()
+                || h.events.iter().any(|e| !events.read().contains(e))
+        },
+    );
+    let input = destination_input(
+        current.as_ref(),
+        &name.read(),
+        &url.read(),
+        &format.read(),
+        &events.read(),
+    );
     rsx! {
-        div {class:"ui-stack", h4 {"New destination"}
+        div {class:"ui-stack", h4 {if editing {"Edit destination"} else {"New destination"}}
             TextField {id:"hook-name",label:"Destination name",value:name(),required:true,
                 hint:"Use a channel or service name that staff can recognize.".to_owned(),on_edit:move |v|name.set(v)}
-            TextField {id:"hook-address",label:"Webhook address",kind:TextKind::Password,value:url(),required:true,
-                hint:"Paste the full HTTPS address. Only its host will be visible after saving.".to_owned(),
+            TextField {id:"hook-address",label:if editing {"Replace webhook address"} else {"Webhook address"},
+                kind:TextKind::Password,value:url(),required:!editing,
+                hint:if editing {"Leave blank to keep the saved address.".to_owned()} else {"Paste the full HTTPS address without query parameters. Only its host will be visible after saving.".to_owned()},
                 autocomplete:"off".to_owned(),on_edit:move |v|url.set(v)}
             Select {id:"hook-format",label:"Message format",value:format(),
                 options:vec![Choice::new("discord","Discord message"),Choice::new("atoll","Signed Atoll notification")],
@@ -244,12 +324,18 @@ fn NewWebhook(mut request: Signal<Option<Change>>, on_close: EventHandler<()>) -
                         }}
                 }
             }
-            p {role:"status","This destination hasn’t been saved."}
+            if dirty {
+                p {role:"status","This destination hasn’t been saved."}
+                if input.is_none() {
+                    p { "Check the name, enter a full HTTPS address if needed and choose at least one event." }
+                }
+            }
             div {class:"ui-row",
-                Button {id:"hook-save",label:"Save destination",disabled:!valid || !session.connected(),on_press:move |_|{
-                    let input=json!({"description":name().trim(),"url":url.read().trim(),"format":format(),"events":events()});
+                Button {id:"hook-save",label:"Save destination",disabled:!dirty || input.is_none() || !session.connected(),on_press:move |_|{
+                    let Some(input) = input.clone() else { return; };
                     url.set(String::new());
-                    request.set(Some(Change { op:"webhook.create",action:"Add destination".into(),input,destructive:false,
+                    request.set(Some(Change { op:if editing {"webhook.update"} else {"webhook.create"},
+                        action:if editing {"Update destination"} else {"Add destination"}.into(),input,destructive:false,
                         summary:format!("Send {} to {}.",events.read().iter().map(|e|event_name(e)).collect::<Vec<_>>().join(", "),name().trim()) }));
                 }}
                 Button {label:"Cancel",on_press:on_close}
@@ -270,6 +356,7 @@ fn Notifications() -> Element {
     let client = session.client;
     let mut data = use_resource(move || async move { load(&client()).await });
     let mut adding = use_signal(|| false);
+    let mut editing = use_signal(|| None::<Webhook>);
     let mut request = use_signal(|| None::<Change>);
     let mut secret = use_signal(|| None::<String>);
     let mut message = use_signal(String::new);
@@ -285,6 +372,7 @@ fn Notifications() -> Element {
         Some(Ok(found)) => found,
     };
     let allowed = |name| offers(&session.catalog.read(), name);
+    let available = !adding() && editing.read().is_none() && secret.read().is_none();
     rsx! {
         section {class:"ui-stack",h3 {"Notification destinations"}
             if !message.read().is_empty(){p {role:"status","{message}"}}
@@ -292,8 +380,8 @@ fn Notifications() -> Element {
                 p {"Save the signing secret securely now if your receiver checks signatures. It can’t be retrieved later."}
                 code {class:"settings-credential","{value}"}
                 Button {label:"Done",on_press:move |_|secret.set(None)}
-            } else if adding(){
-                NewWebhook {request,on_close:move |_|adding.set(false)}
+            } else if adding() || editing.read().is_some() {
+                DestinationForm {current:editing(),request,on_close:move |_|{adding.set(false);editing.set(None);}}
             } else {
                 if found.webhooks.is_empty(){p {"Add a webhook to send notifications to Discord or another service."}}
                 if allowed("webhook.create") {
@@ -303,11 +391,30 @@ fn Notifications() -> Element {
             for hook in &found.webhooks {
                 {
                     let (mood,text)=state(hook);
+                    let current=hook.clone();
+                    let active = hook.state == "active";
+                    let op = if active {"webhook.disable"} else {"webhook.resume"};
+                    let action = if active {"Turn off notifications"} else {"Resume notifications"};
+                    let input = json!({"id":hook.id});
+                    let summary = format!("{action} for {}.",hook.description);
                     rsx!{
                         article {key:"{hook.id}",class:"settings-person ui-stack",
                             strong {"{hook.description}"}
                             StateText {mood,text}
-                            p {class:"ui-caption","{hook.format} · {hook.url}"}
+                            p {class:"ui-caption", if hook.format=="discord" {"Discord"} else {"Atoll"} " · {hook.url}" }
+                            if !hook.events.is_empty() { p { {hook.events.iter().map(|event|event_name(event)).collect::<Vec<_>>().join(", ")} } }
+                            if available {
+                                div {class:"ui-row",
+                                    if allowed("webhook.update"){
+                                        Button {label:"Edit destination",on_press:move |_|editing.set(Some(current.clone()))}
+                                    }
+                                    if allowed(op) && matches!(hook.state.as_str(), "active" | "paused" | "disabled"){
+                                        Button {label:action,disabled:!session.connected(),on_press:move |_|request.set(Some(Change{
+                                            op,action:action.into(),summary:summary.clone(),input:input.clone(),destructive:active
+                                        }))}
+                                    }
+                                }
+                            }
                             if hook.failed>0 {
                                 p {"Open failures · {hook.failed}" if let Some(at)=hook.last_failure_at {" · Last failure " Ago { at:at.to_string() }}}
                             }
@@ -336,7 +443,7 @@ fn Notifications() -> Element {
                                 strong {"{name} · {event}"}
                                 p {{reason(delivery)}}
                                 p {class:"ui-caption",{atoll_ui::format_quantity(delivery.attempts.len(),"attempt","attempts")} " · " Ago {at:delivery.updated_at.to_string()}}
-                                if allowed("webhook.replay") && !delivery.event.id.is_empty(){
+                                if available && allowed("webhook.replay") && !delivery.event.id.is_empty(){
                                     Button { label:"Send again",disabled:!session.connected(),on_press:move |_|request.set(Some(Change{
                                         op:"webhook.replay",action:"Send again".into(),summary:summary.clone(),input:input.clone(),destructive:false
                                     })) }
@@ -349,8 +456,9 @@ fn Notifications() -> Element {
             if request.read().is_some(){
                 Save {client,request,scope:network_scope(session,"Notifications"),on_saved:move |output:Value|{
                     secret.set(output["secret"].as_str().map(str::to_owned));
-                    message.set(if adding() {"Destination saved."} else {"Delivery requested."}.into());
+                    message.set(if adding() || editing.read().is_some() {"Destination saved."} else {""}.into());
                     adding.set(false);
+                    editing.set(None);
                     data.restart();
                 }}
             }
@@ -519,6 +627,24 @@ mod tests {
             webhooks,
             failures: vec![("a".into(), delivery)],
         }
+    }
+
+    #[test]
+    fn editing_filters_never_submits_the_masked_destination() {
+        let hook = &deliveries().webhooks[0];
+        let events = vec!["case.opened".to_owned()];
+        let input =
+            |address: &str| destination_input(Some(hook), "Reports", address, "discord", &events);
+        let edit = input("").unwrap();
+        assert_eq!(edit["id"], hook.id);
+        assert_eq!(edit["events"], json!(events));
+        assert!(edit.get("url").is_none());
+        assert!(edit.get("environments").is_none());
+        assert!(input(&hook.url).is_none());
+        assert!(input("https://chat.example.test/%E2%80%A6").is_none());
+        assert!(input("https://chat.example.test/?query").is_none());
+        assert!(input("https://chat.example.test/new").is_some());
+        assert!(destination_input(None, "Reports", "", "discord", &events).is_none());
     }
 
     #[test]
