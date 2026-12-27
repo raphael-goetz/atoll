@@ -39,7 +39,6 @@ impl Held {
         let replaced = match kind {
             Hold::Pass => return Some(packet),
             Hold::Drop => return None,
-            Hold::Latest(_) => self.packets.iter().rposition(|(k, _)| *k == kind),
             Hold::Move(..) => self.previous_step(kind),
             Hold::Keep => None,
         };
@@ -60,7 +59,6 @@ impl Held {
         };
         for (at, (kind, _)) in self.packets.iter().enumerate().rev() {
             match kind {
-                Hold::Latest(_) => {}
                 Hold::Move(_, end) if *end == ground => {
                     if *kind == step {
                         return Some(at);
@@ -107,7 +105,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn half_a_minute_of_walking_stays_below_the_packet_limiter() -> Result<(), WireError> {
+    fn a_long_walk_keeps_the_position_and_aim_of_each_swing() -> Result<(), WireError> {
         // The packet carries the time at which it was built.
         let chat = serverbound::chat("hello")?;
         let mut held = Held::default();
@@ -116,7 +114,9 @@ mod tests {
             assert!(held.hold(serverbound::client_tick_end()?).is_none());
             held.hold(serverbound::move_player([x, 0.0, 0.0], true)?);
             held.hold(serverbound::look(f32::from(tick), 0.0, true)?);
-            held.hold(serverbound::swing()?);
+            if matches!(tick, 125 | 425) {
+                held.hold(serverbound::swing()?);
+            }
             if tick == 300 {
                 held.hold(chat.clone());
             }
@@ -125,12 +125,17 @@ mod tests {
         assert_eq!(
             sent,
             [
+                serverbound::move_player([125.0, 0.0, 0.0], true)?,
+                serverbound::look(125.0, 0.0, true)?,
+                serverbound::swing()?,
                 serverbound::move_player([300.0, 0.0, 0.0], true)?,
                 serverbound::look(300.0, 0.0, true)?,
                 chat,
+                serverbound::move_player([425.0, 0.0, 0.0], true)?,
+                serverbound::look(425.0, 0.0, true)?,
+                serverbound::swing()?,
                 serverbound::move_player([599.0, 0.0, 0.0], true)?,
                 serverbound::look(599.0, 0.0, true)?,
-                serverbound::swing()?,
             ]
         );
         assert_eq!(held.bytes, 0);
@@ -170,6 +175,7 @@ mod tests {
         let actions = [
             items::click(1, 0, items::Click::Pickup)?,
             serverbound::attack(7)?,
+            serverbound::swing()?,
             items::use_item(0, 1, 0.0, 0.0)?,
             serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
             serverbound::interact(7, [0.0; 3], false)?,

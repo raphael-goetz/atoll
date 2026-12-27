@@ -311,8 +311,6 @@ pub enum Hold {
     Pass,
     /// It says nothing once its moment has passed.
     Drop,
-    /// Only the newest packet with this number matters.
-    Latest(i32),
     /// A step of the player, by packet number and whether it ends on the
     /// ground. Only the newest one of an unbroken way matters.
     Move(i32, bool),
@@ -396,9 +394,8 @@ impl ClientState {
                 | sb::play::MOVE_PLAYER_STATUS_ONLY),
                 // All of them end with the flags. The lowest bit is the ground.
             ) => Hold::Move(id.0, packet.last().is_some_and(|flags| flags & 1 != 0)),
-            Ok(id @ sb::play::SWING) => Hold::Latest(id.0),
-            // Vehicle packets and player input stay in order. A press and
-            // release of sneak can dismount between two steps on foot.
+            // A swing uses the player's position and aim to detect an air
+            // click. Keep it in order, just like a dismount between steps.
             _ => Hold::Keep,
         }
     }
@@ -633,6 +630,7 @@ mod tests {
         for packet in [
             dig,
             ride,
+            serverbound::swing()?,
             serverbound::input(serverbound::SNEAK)?,
             serverbound::input(0)?,
         ] {
