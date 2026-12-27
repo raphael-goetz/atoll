@@ -2,12 +2,17 @@
 //! Use separate read grants so the registry rechecks the exact permission
 //! for the returned view once more in the audit transaction.
 
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
+
 use atoll_ops::{
-    Context, Operation, PrincipalKind, ReadOperation, RegistrationError, Registry, Risk,
+    Context, Operation, PrincipalKind, ReadCheck, ReadOperation, RegistrationError, Registry, Risk,
 };
 use atoll_store::{ReadTransaction, Snapshot, Storage};
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, NetworkId, PlayerId,
+    AccountId, ApiError, ErrorCode, NetworkId, PlayerId, Timestamp,
     players::{Identity, IdentityHistory, PlayerRef, Session},
 };
 use schemars::JsonSchema;
@@ -90,20 +95,107 @@ macro_rules! query {
     };
 }
 
-query!(
-    Lookup,
-    "player.lookup",
-    "players.read",
-    "Find an opaque network reference by current name",
-    |tx, network, input: ByName| -> PlayerRef {
-        let subject = read_subject(tx, network, input.name)?;
-        let profile = tx.get(PROFILES, &subject)?.ok_or_else(missing)?.value;
-        if !profile.visible(tx, network, atoll_types::Timestamp::now())? {
-            return Err(missing());
-        }
-        Ok(profile.reference)
+/// Set while somebody waits for the answer. Dropping the request does not stop
+/// a blocking worker, so a longer read asks here between its rows.
+pub(super) struct Open(Arc<AtomicBool>);
+
+struct Waiting(Arc<AtomicBool>);
+
+impl Drop for Waiting {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
     }
-);
+}
+
+impl Open {
+    #[cfg(test)]
+    pub(super) fn new(open: bool) -> Self {
+        Self(Arc::new(AtomicBool::new(open)))
+    }
+
+    pub(super) fn check(&self) -> Result<(), ApiError> {
+        if self.0.load(Ordering::Relaxed) {
+            Ok(())
+        } else {
+            Err(ApiError::new(
+                ErrorCode::Unavailable,
+                "Nobody waits for this answer any more",
+            ))
+        }
+    }
+}
+
+/// Run a read over many rows on a blocking worker. It ends with its request.
+pub(super) async fn scan<T: Send + 'static>(
+    ctx: &Context,
+    read: impl FnOnce(&Snapshot, &Open) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let store = ctx.service::<Service>()?.0.store.clone();
+    let open = Arc::new(AtomicBool::new(true));
+    let _waiting = Waiting(open.clone());
+    let open = Open(open);
+    tokio::task::spawn_blocking(move || {
+        store
+            .read(|tx| Ok(read(tx, &open)?))
+            .map_err(ApiError::from)
+    })
+    .await
+    .map_err(|_| ApiError::new(ErrorCode::Internal, "Player worker stopped"))?
+}
+
+/// Each of these lets staff act on a person, so its holder also finds a
+/// concealed one by the exact name. For everybody else that name is unknown.
+const ACTING: [&str; 4] = [
+    "moderation.sanction",
+    "players.identity",
+    "players.links",
+    "social.moderate",
+];
+
+struct Lookup;
+
+impl Operation for Lookup {
+    type Input = ByName;
+    type Output = PlayerRef;
+    const NAME: &'static str = "player.lookup";
+    const SUMMARY: &'static str = "Find an opaque network reference by current name";
+    const DESCRIPTION: &'static str = "Find an opaque network reference by the exact current name. A concealed person is found only with moderation.sanction, players.identity, players.links or social.moderate.";
+    const CAPABILITY: &'static str = "players.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Lookup {
+    async fn execute(&self, ctx: &Context, input: ByName) -> Result<PlayerRef, ApiError> {
+        let network = network(ctx)?;
+        let acting = ACTING.iter().any(|grant| ctx.principal.allows(grant));
+        scan(ctx, move |tx, _| {
+            let subject = read_subject(tx, network, input.name)?;
+            let profile = tx.get(PROFILES, &subject)?.ok_or_else(missing)?.value;
+            if !acting && !profile.visible(tx, network)? {
+                return Err(missing());
+            }
+            Ok(profile.reference)
+        })
+        .await
+    }
+
+    fn read_check(output: &PlayerRef) -> Option<ReadCheck> {
+        let reference = *output;
+        Some(Arc::new(move |ctx, tx| {
+            let network = network(ctx)?;
+            resolve(tx, network, reference)?;
+            if atoll_social::concealed(tx, network, reference)?
+                && !ACTING
+                    .iter()
+                    .any(|grant| ctx.principal.allows_in(grant, tx))
+            {
+                return Err(missing());
+            }
+            Ok(())
+        }))
+    }
+}
 
 query!(
     Resolve,

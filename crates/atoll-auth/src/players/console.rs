@@ -191,7 +191,7 @@ fn list(
             || input.server.is_some_and(|s| s != route.backend)
             || input.proxy.is_some_and(|p| p != route.proxy)
             || input.world.as_ref().is_some_and(|w| *w != route.world)
-            || !profile.visible(tx, network, as_of)?
+            || !profile.visible(tx, network)?
         {
             continue;
         }

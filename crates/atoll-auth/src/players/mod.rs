@@ -203,15 +203,11 @@ fn resolve(
 }
 
 impl PlayerRecord {
-    // Staff may see offline players, but a concealed social identity stays
-    // hidden in the live directory, name search and retained visit counts.
-    fn visible(
-        &self,
-        tx: &impl ReadTransaction,
-        network: NetworkId,
-        now: Timestamp,
-    ) -> Result<bool, ApiError> {
-        Ok(atoll_social::lookup(tx, network, None, self.reference, now)?.is_some())
+    // Staff may see offline players, but a concealed person stays out of the
+    // live directory, the list, their counts and their live events. An exact
+    // name still answers staff who have to act, see `operations::Lookup`.
+    fn visible(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<bool, ApiError> {
+        Ok(!atoll_social::concealed(tx, network, self.reference)?)
     }
 
     /// Every retained name, including the current one.

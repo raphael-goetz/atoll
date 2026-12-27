@@ -96,7 +96,7 @@ impl ReadOperation for List {
                 let profile = tx.get(PROFILES, &subject)?.ok_or_else(forbidden)?.value;
                 if profile.reference != *reference
                     || profile.profile.name != *name
-                    || !profile.visible(tx, network, now)?
+                    || !profile.visible(tx, network)?
                     || oldest_end.is_some_and(|end| end <= cutoff)
                 {
                     return Err(forbidden());
@@ -130,7 +130,7 @@ pub(super) fn visit(
         };
         let profile = profile.value;
         if !profile.profile.name.eq_ignore_ascii_case(&name)
-            || !profile.visible(tx, network, now)?
+            || !profile.visible(tx, network)?
         {
             return Ok(());
         }

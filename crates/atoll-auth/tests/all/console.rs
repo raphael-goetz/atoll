@@ -271,15 +271,15 @@ async fn player_list_keeps_a_concealed_staff_character_out_of_every_directory_co
         assert_eq!(summary["online"], 1);
         assert_eq!(summary["active_24h"], 1);
         assert_eq!(summary["sessions_24h"], 1);
-        assert_eq!(
-            f.host
-                .read(reader, "player.lookup", name.clone())
-                .await
-                .unwrap_err()
-                .code,
-            ErrorCode::NotFound
-        );
     }
+    // Who has to act on somebody can address them by the exact name. Nobody
+    // else learns that the name exists.
+    let lookup = async |reader| f.host.read(reader, "player.lookup", name.clone()).await;
+    assert_eq!(lookup(&f.moderator).await.unwrap(), hidden);
+    assert_eq!(
+        lookup(&f.supporter).await.unwrap_err().code,
+        ErrorCode::NotFound
+    );
 
     f.host
         .auth
