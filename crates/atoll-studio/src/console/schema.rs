@@ -40,7 +40,14 @@ fn resolve<'a>(root: &'a Value, mut schema: &'a Value) -> &'a Value {
 fn kind(name: &str, schema: &Value) -> Kind {
     if matches!(
         name,
-        "password" | "second_factor" | "confirmation" | "token" | "secret"
+        "password"
+            | "second_factor"
+            | "confirmation"
+            | "token"
+            | "secret"
+            | "api_key"
+            | "approval_token"
+            | "url"
     ) || schema["writeOnly"] == true
         || schema["format"] == "password"
     {
@@ -98,7 +105,11 @@ pub(super) struct Field {
 impl Field {
     fn new(root: &Value, name: &str, property: &Value, required: bool) -> Self {
         let schema = resolve(root, property);
-        let kind = kind(name, schema);
+        let kind = if property["writeOnly"] == true || property["format"] == "password" {
+            Kind::Secret
+        } else {
+            kind(name, schema)
+        };
         let hint = property["description"]
             .as_str()
             .or_else(|| schema["description"].as_str())
@@ -175,6 +186,43 @@ pub(super) struct Form {
 }
 
 impl Form {
+    pub(super) fn clear_secrets(&mut self) {
+        for field in &mut self.fields {
+            if field.kind == Kind::Secret {
+                field.raw.clear();
+            }
+        }
+    }
+
+    // Missing or malformed values become placeholders without running
+    // validation on the live form. Keep structured inputs out of snippets
+    // when they can contain credentials at any depth.
+    pub(super) fn example(&self) -> (Value, bool, bool) {
+        let mut input = json!({});
+        let mut template = false;
+        let mut secret = false;
+        for (index, field) in self.fields.iter().enumerate() {
+            if self.variant.is_some_and(|v| v != index) || (!field.required && field.raw.is_empty())
+            {
+                continue;
+            }
+            let value = match field.parse() {
+                Ok(Some(value)) if field.kind != Kind::Secret && !contains_secret(&value) => value,
+                other => {
+                    secret |= field.kind == Kind::Secret || other.is_ok();
+                    template = true;
+                    json!(format!("<{}>", field.name))
+                }
+            };
+            if self.whole_input {
+                input = value;
+                break;
+            }
+            input[&field.name] = value;
+        }
+        (input, template, secret)
+    }
+
     pub(super) fn new(schema: &Value) -> Self {
         let root = resolve(schema, schema);
         if let Some(props) = root["properties"].as_object() {
@@ -240,6 +288,16 @@ impl Form {
             }
         }
         valid.then_some(input)
+    }
+}
+
+fn contains_secret(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(contains_secret),
+        Value::Object(object) => object
+            .iter()
+            .any(|(key, value)| kind(key, &Value::Null) == Kind::Secret || contains_secret(value)),
+        _ => false,
     }
 }
 

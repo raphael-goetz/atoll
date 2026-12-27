@@ -100,34 +100,92 @@ fn switching_named_routes_remounts_the_editor_with_only_the_authorized_schema() 
     let html = dioxus::ssr::render(&dom);
     for fragment in [
         "role.create",
-        "system.info",
         "op-capabilities",
         "op-name",
         "Dry run",
-        "Plan change",
-        "aria-label=\"Operation catalog\"",
-        "role=\"radiogroup\"",
-        "id=\"operation-list-option-role.create\"",
-        "Console operations · 2",
-        "id=\"operation\"",
-        "role=\"separator\"",
-        "aria-controls=\"operation-work-primary\"",
-        "aria-label=\"Inputs for role.create actions\"",
-        "aria-controls=\"operation-schema\"",
-        "ui-tag-amber",
-        "type=\"submit\"",
+        "Review change",
+        "Command line and MCP",
+        "atoll ops call role.create --plan",
+        "role_create",
+        "Input schema",
     ] {
         assert!(html.contains(fragment), "missing {fragment}");
     }
-    for hidden in ["account.create", "Apply role.create", "Run query"] {
+    for hidden in [
+        "account.create",
+        "Apply role.create",
+        "Run query",
+        "system.info",
+    ] {
         assert!(!html.contains(hidden));
     }
     dom.mark_dirty(ScopeId::APP);
     dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("Run query") && html.contains("No input required."));
-    assert!(html.contains("ui-tag-blue") && html.contains("ui-game-face"));
-    assert!(!html.contains("op-name") && !html.contains("Plan change"));
+    assert!(html.contains("atoll ops call system.info"));
+    assert!(!html.contains("op-name") && !html.contains("Review change"));
+}
+
+#[test]
+fn catalog_groups_only_authorized_matches_and_opens_without_a_form() {
+    let ops = || {
+        vec![
+            descriptor(),
+            OperationDescriptor {
+                name: "account.create".into(),
+                ..descriptor()
+            },
+            OperationDescriptor {
+                name: "system.info".into(),
+                summary: "Show the version".into(),
+                ..descriptor()
+            },
+        ]
+    };
+    let catalog = ops();
+    assert_eq!(groups(&catalog, "").len(), 2);
+    assert_eq!(
+        groups(&catalog, "  VERSION  system ")["system"][0].name,
+        "system.info"
+    );
+    assert!(groups(&catalog, "account").is_empty());
+    let html = render(|| {
+        let client = use_signal(|| Client::new("http://localhost").unwrap());
+        let catalog = use_signal(|| vec![descriptor()]);
+        rsx! { Console { client, catalog, network: "This installation", environment: "Current host",
+        scoped: false, connected: true, selected: "", on_select: |_| {}, on_expired: |_| {}, on_applied: |_| {} } }
+    });
+    assert!(html.contains("Find an operation") && html.contains("role.create"));
+    assert!(!html.contains("radiogroup") && !html.contains("operation-inputs"));
+}
+
+#[test]
+fn examples_quote_the_cli_and_wrap_reserved_mcp_fields_without_copying_secrets() {
+    let mut op = descriptor();
+    op.input_schema = json!({"type":"object","properties":{"mode":{"type":"string"}}});
+    let mut form = Form::new(&op.input_schema);
+    form.fields[0].raw = "it's a test".into();
+    let id = atoll_types::NetworkId::generate();
+    let lines = examples::lines(&op, Some(id), &form);
+    assert!(lines.cli.contains(r"it'\''s") && lines.cli.contains(&id.to_string()));
+    assert_eq!(
+        serde_json::from_str::<Value>(&lines.mcp).unwrap(),
+        json!({"name":"role_create","arguments":{"input":{"mode":"it's a test"},"mode":"plan"}})
+    );
+    for (field, schema) in [
+        ("url", json!({"type":"string"})),
+        ("api_key", json!({"type":"string"})),
+        ("value", json!({"type":"string","writeOnly":true})),
+        ("config", json!({"type":"object"})),
+    ] {
+        op.input_schema = json!({"type":"object","properties":{(field):schema}});
+        let mut form = Form::new(&op.input_schema);
+        form.fields[0].raw = json!({"secret":"test-marker"}).to_string();
+        let lines = examples::lines(&op, None, &form);
+        assert!(lines.template && lines.cli.ends_with("--input -"));
+        assert!(!lines.mcp.contains("test-marker") && !lines.cli.contains("test-marker"));
+    }
 }
 
 #[test]
@@ -259,22 +317,25 @@ fn review_names_the_server_effect_and_keeps_confirmation_separate() {
     });
     for fragment in [
         "This installation",
-        "Environment",
+        "What will happen",
         "Installation-wide",
-        "Connected",
         "Affected scope",
         "observer",
-        "Expected effect",
         "system.read",
         "Human confirmation",
-        "reviewed-digest",
-        "ui-key-value",
-        "aria-label=\"Code · Expected changes\"",
+        "Technical details",
         "Apply role.create",
         "Cancel",
     ] {
         assert!(html.contains(fragment), "missing {fragment}");
     }
+}
+
+#[test]
+fn nested_approval_fields_never_reach_the_copyable_result() {
+    let mut value = json!({"plans":[{"approval_token":42,"description":"review"}],"api_key":23});
+    redact(&mut value);
+    assert_eq!(value, json!({"plans":[{"description":"review"}]}));
 }
 
 fn response(output: Value) -> CallResponse {
@@ -342,7 +403,7 @@ fn offline_results_keep_the_last_sample_and_disable_the_page_command() {
             let mut run = Run::new(&json!({}));
             let mut page = response(json!([{"status":"visible"}]));
             page.next_cursor = Some(Cursor::new("cursor-marker"));
-            run.updated = "04:06 UTC".to_owned();
+            run.updated = Timestamp::now().to_string();
             run.result = Some(ReadState::Ready(page));
             run
         });
@@ -350,7 +411,6 @@ fn offline_results_keep_the_last_sample_and_disable_the_page_command() {
     });
     for fragment in [
         "Stale",
-        "Last updated 04:06 UTC",
         "visible",
         "role=\"region\" aria-label=\"Operation result\"",
         "aria-label=\"Result pages\"",

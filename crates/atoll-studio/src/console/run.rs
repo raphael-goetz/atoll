@@ -210,6 +210,7 @@ impl Run {
         self.state = WriteState::Succeeded;
         match result {
             Ok(Reply::Output(response)) => {
+                self.form.clear_secrets();
                 self.updated = Timestamp::now().to_string();
                 self.review = None;
                 self.previous = None;
@@ -235,6 +236,7 @@ impl Run {
             }
             Err(error) => {
                 if matches!(error.code, ErrorCode::Forbidden | ErrorCode::Unauthorized) {
+                    self.form.clear_secrets();
                     self.reset();
                 }
                 for path in error.field_paths() {

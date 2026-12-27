@@ -1,16 +1,18 @@
 r#"
-.studio-console { container:studio-console / inline-size }
-.studio-console-layout { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:var(--space-4) }
-.studio-console-body { padding:var(--space-4) }
+.studio-console { display:grid; gap:var(--space-6); min-inline-size:0; overflow-wrap:anywhere; grid-template-columns:minmax(0,1fr) }
 .studio-console .ui-code-scroll { max-block-size:32rem }
-.studio-fullscreen-result { display:none }
-:fullscreen .studio-fullscreen-result { display:block }
-.studio-catalog > .ui-pane:not(:fullscreen) { display:none }
-.studio-operation-list { max-block-size:50dvh; overflow:auto; position:relative; padding:var(--space-1); margin:calc(-1 * var(--space-1)) }
-.studio-catalog :fullscreen .studio-operation-list { max-block-size:none }
-@container studio-console (width >= 68rem) {
-  .studio-console-layout:has(.studio-catalog) { grid-template-columns:18rem minmax(0,1fr) }
-  .studio-catalog > .ui-pane:not(:fullscreen) { display:block }
-  .studio-catalog > .ui-field { display:none }
-}
+.studio-catalog { display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
+.studio-catalog > .ui-field { max-inline-size:36rem }
+.op-groups { columns:19rem; column-gap:var(--space-6) }
+.op-group { break-inside:avoid; border-top:1px solid var(--border) }
+.op-group[open] { column-span:all; margin-block-end:var(--space-4) }
+.op-group summary { padding-block:var(--space-3); cursor:pointer; font-weight:600 }
+.op-group summary span { margin-inline-start:var(--space-3); color:var(--muted) }
+.op-entry { display:grid; inline-size:100%; grid-template-columns:repeat(auto-fit,minmax(min(100%,17rem),1fr)); gap:var(--space-2); color:var(--text); background:transparent; border:none; border-top:1px solid var(--border); text-align:start; cursor:pointer; font:inherit; padding:var(--space-3) }
+.op-entry code { color:var(--accent); overflow-wrap:anywhere }
+.op-entry:hover, .op-group summary:hover { background:var(--raised) }
+.op-form,.op-examples { max-inline-size:48rem }
+.op-examples { border-block-start:1px solid var(--border); padding-block-start:var(--space-4) }
+.op-examples[open] summary { margin-block-end:var(--space-4) }
+.op-result { min-inline-size:0 }
 "#
