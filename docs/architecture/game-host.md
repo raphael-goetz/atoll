@@ -106,8 +106,10 @@ to trusted components.
 
 A step has four times the callback fuel allowance. Instantiation, joins,
 departures, inputs, signals, the tick, timers and replacement callbacks all
-spend actual fuel from that allowance. A failed replacement still pays for
-its replay. The driver replenishes fuel after the tick and its callbacks.
+spend actual fuel from that allowance. A candidate may use only the fuel
+left after reserving two full callbacks for the continuing guest's tick
+and a possible round end. A failed replay still spends the fuel it used.
+The driver replenishes fuel after the step.
 Each callback gets at most the smaller of the remaining fuel and its own
 limit. A due timer waits for enough fuel for its callback and a
 possible round end. A callback that exhausts its allowance still traps.
@@ -115,8 +117,9 @@ possible round end. A callback that exhausts its allowance still traps.
 Interactive calls also spend a separate allowance for each group in each
 match. The first number below applies to one callback, the second across
 callbacks at the same guest tick number. The counters reset when the
-guest clock advances. A refused call queues nothing. Cleanup can still
-run when a guest has used up the allowance.
+guest clock advances or the host pauses that clock to drain accepted
+inputs. A refused call queues nothing. Cleanup can still run when a guest
+has used up the allowance.
 
 | Grant | Callback / tick | Work counted |
 | --- | --- | --- |
@@ -146,8 +149,9 @@ particle line one per sample and a visibility or watcher change eight.
 A prop costs two units per viewer to show and one to move or remove.
 Replacing a prop also counts the old audience.
 
-The arena has one 1,024-unit delivery limit per match boundary. It counts
-the audience at delivery, including late arrivals. Public prop pairing and
+The arena renews its 1,024-unit allowance once per match per engine tick,
+even on a plain map with no game driver. It counts the audience at
+delivery, including late arrivals. Public prop pairing and
 pack refresh draw from this same limit. A pair of spawn and metadata
 packets waits for room for both. A broad sound stop counts matching voices.
 A boss bar update can cost three units. Messages, teleports, equipment,
@@ -196,20 +200,23 @@ the work fits into a tick. Scores stay in the host.
 A world swap invalidates outstanding samples immediately. The host stages
 round records during a sampled step and during a provisional start. It
 publishes a winner only after the world check and a successful start. A
-rejected round keeps its number and an aborted record. A refusal before
-the start callback leaves setup intact on the same map. If the callback
-traps, the host still releases claims from earlier joins on that map.
+rejected round keeps its number and an aborted record. If the map and
+guest survive, the host restores the timers from before the start. Timer
+IDs already issued stay spent. A refusal before the start callback leaves
+setup intact. A trap releases claims from earlier joins on that map.
 Round end, a replacement and a stopped guest revoke outstanding batches.
-Closing cues belong to the completed round and a new start retires any
-still pending.
+A new start retires pending closing cues. Welcome messages and kits queued
+between rounds have a separate lifetime and survive the start.
 
 The driver drops a Java connection from the roster when it leaves Play,
 even if the world still holds the body. It removes all departures from the
 sample before calling the first `player-left` and waits for the remaining
-departure callbacks before settling. An unsealed result is withdrawn if
-its winner or a first-place finisher leaves. Through the end of that sample,
-a departed name cannot become a team label. When the same account returns,
-the old connection's cleanup cannot clear the new connection's claims.
+departure callbacks before settling. With `results.commit`, an unsealed
+result is withdrawn if its winner or a first-place finisher leaves.
+A label matching a departed name is refused for the rest of that sample.
+An explicit team win survives a departure. The host removes the departing
+player's placement. When the same account returns, the old connection's
+cleanup cannot clear the new connection's claims.
 
 ### Input, damage and departure
 
@@ -226,10 +233,13 @@ their counts differ by at least two. Other excess inputs are dropped.
 
 The host accepts up to 16 inputs per batch. It leaves the next batch in
 the engine while a previous one is deferred. Before starting an input it
-reserves fuel for two callbacks and the tick. A confirmed adjacent `Hit`
-and `Down` for one victim are admitted together, and a requested finish
-settles after both callbacks. A trap can still stop the guest. The
-engine reserves space for deaths. When it promotes a lethal pair ahead
+checks for enough fuel for two callbacks and the tick. A confirmed adjacent
+`Hit` and `Down` for one victim are admitted together. The host waits for
+the admitted batch before settling a finish or advancing the guest clock
+and its timers. If the attacker has left or started watching, both events
+report no attacker. A departed victim loses their pending events. A trap,
+abort or world change can still interrupt delivery.
+The engine reserves space for deaths. When it promotes a lethal pair ahead
 of a backlog it discards older actions and hits involving that victim.
 A normal lethal hit is confirmed after the totem check. If the hit was
 already delivered, only the confirmed `Down` follows.
@@ -255,12 +265,18 @@ when control returns. A movement lock allows rotation and corrects only
 displacement, preserving the Java client's latest view.
 
 Watchers are absent from ordinary players' tracking and tab lists. They
-cannot interact, deal or receive damage, or score. A voluntary watcher
-returns to their saved pose. An eliminated player returns to world spawn,
-including on cleanup before a decision. Returning an eliminated player
-to play restores full health even when the game skips the watcher seat.
-A direct revive also sets the destination. Both paths reset motion, fall
-distance, fire and frost. An upward game push resets the flight counter.
+cannot interact, deal or receive damage, or score. A live return request
+queues a change. The host keeps blocking input and scoring until the arena
+confirms the return. A refused exit retries before new guest traffic on
+later steps. A new role request, departure or cleanup can cancel the retry.
+Virtual matches apply the return immediately.
+
+A voluntary watcher normally returns to their saved pose. If an operator
+has changed the player's mode, the game no longer owns their position.
+An eliminated player normally returns to world spawn at full health.
+A direct revive sets the destination. Returning to spawn or reviving
+resets motion, fall distance, fire and frost. An upward game push resets
+the flight counter.
 For Java movement the flight check compares the final accepted height
 with the height before the first move of the tick. A net descent greater
 than 1/32 block clears the floating count. Exactly 1/32 still counts as
@@ -269,9 +285,10 @@ floating when the other flight checks apply.
 Hiding a player leaves their tab entry intact. The same viewer check gates
 tracking, body sounds and player damage. Projectiles including thrown items
 and fishing hooks skip protected targets. A hook checks again before a pull.
-An arena player's shot keeps its original world and shooter connection,
-even when its chunk unloads and loads again. A departed shooter's pearl
-cannot teleport a returning player.
+An arena shot binds to the shooter's world and connection, even across a
+chunk unload. A bounce keeps that identity. A deflection or explosion that
+changes the shooter transfers the whole identity. A departed shooter's
+pearl cannot teleport a returning player.
 A mace checks each bystander before pushing them. Unrelated world sounds
 still play.
 
@@ -288,8 +305,9 @@ and sounds have at most 100 more ticks unless replaced. Refreshing a bar or
 replaying a sound on the same channel cancels its old deadline. Closing
 the match, replacing a build or trapping releases all remaining ownership.
 The arena takes the owned state before restoring it, so repeated releases
-do nothing. An unsuccessful reload keeps the previous instance and its
-state. The game borrows the title surface and yields it to a scene. It
+do nothing. A failed replay keeps the previous instance, roster, timers
+and queued effects. The attempt still costs fuel and can leave a diagnostic.
+The game borrows the title surface and yields it to a scene. It
 has no camera control. On release the latest underlying HUD is visible
 again. A cue accepted by the host can still be skipped if a scene owns
 the surface, a client leaves or a required release sound or item is unavailable.
@@ -357,9 +375,10 @@ queues an engine effect:
   or the match ends.
 - `stats.add-stat` adds to a player's statistic and returns the match total.
   A round changes at most 768 statistics, counted by player and name.
-- `results.commit` accepts one result per round, only while the round runs,
-  with at most 256 placements of current players. Control accepts the same
-  numbers, so every sealed record fits into one report.
+- `results.commit` and `results.commit-team` share one result per active
+  round, with at most 256 placements of current players. The first binds a
+  winning name to a unique matching player. The second requires a team
+  label and never assigns the victory to a player by name.
 
 When a round ends (finished, aborted by the host, at close, or by a trap)
 the host seals one immutable `RoundRecord` with the match, game, build

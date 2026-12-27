@@ -113,7 +113,11 @@ pub fn deflect(
     }
     deflection.apply(projectile, deflecting_entity, power);
     if let Some(owner) = projectile.get_projectile_owner() {
-        owner.set_uuid(new_owner);
+        owner.redirect(
+            &projectile.get_entity().world.load(),
+            new_owner,
+            deflecting_entity.map(|entity| entity.get_entity()),
+        );
     }
     projectile.on_deflection(by_attack);
     true

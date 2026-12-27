@@ -37,6 +37,7 @@ pub enum MatchStatus {
 #[derive(Default)]
 struct Publication {
     round: u32,
+    before_start: Option<crate::state::Timers>,
     records: Vec<RoundRecord>,
     ticked: bool,
 }
@@ -66,9 +67,9 @@ pub struct GameMatch {
     writes: Arc<()>,
     awaiting_world: bool,
     reload_due: bool,
-    // Some(n) marks an ended round's first n undrained effects. Some(0)
-    // still has a batch in flight. None is fresh setup, even after reset.
-    completed_effects: Option<usize>,
+    // Closing effects occupy the first n positions and use `writes`.
+    // Later setup already owns the next round's delivery lease.
+    completed_effects: Option<(usize, Arc<()>)>,
 }
 
 /// Pause new rounds at this many waiting records. Open rounds can still finish.
@@ -353,6 +354,17 @@ impl GameMatch {
         }
     }
 
+    /// A live driver confirms spectator exits after applying the command.
+    /// Virtual matches deliver synchronously.
+    pub fn require_return_confirmation(&mut self) {
+        self.data_mut().play.confirm_returns = true;
+    }
+
+    /// Apply successful role changes before the next guest callbacks.
+    pub fn confirm_returns(&mut self, delivered: &BTreeMap<Uuid, crate::PlayerAction>) {
+        self.data_mut().confirm_returns(delivered);
+    }
+
     /// Correct the slot projection after a release change or refused delivery.
     /// Signals since the last boundary can already have made newer changes.
     pub fn set_props(&mut self, mut slots: BTreeMap<u8, Option<Uuid>>) {
@@ -391,6 +403,7 @@ impl GameMatch {
                 // A watch request queued just before real death was refused
                 // at the engine boundary. Do not mute the returning player.
                 play.watching.remove(&player);
+                play.returns.remove(&player);
                 play.eliminated_watchers.remove(&player);
                 play.down_deadlines.remove(&player);
             }
@@ -450,7 +463,11 @@ impl GameMatch {
     /// Accept one standalone observation. Engine batches use [Self::inputs]
     /// to reserve both callbacks of a confirmed lethal hit together.
     pub fn input(&mut self, input: MatchInput) -> bool {
-        self.accept_input(input, None)
+        let accepted = self.accept_input(input, None);
+        if accepted {
+            self.settle();
+        }
+        accepted
     }
 
     /// Return the accepted observations, in order, for a scenario timeline.
@@ -471,6 +488,8 @@ impl GameMatch {
                 accepted.extend(second);
             }
         }
+        // A result from an earlier hit cannot cut off the rest of the batch.
+        self.settle();
         accepted
     }
 
@@ -531,7 +550,6 @@ impl GameMatch {
                 return false;
             }
         }
-        self.settle();
         true
     }
 
@@ -540,10 +558,6 @@ impl GameMatch {
             self.data()
                 .handle(p)
                 .filter(|_| !self.data().play.watching.contains(&p))
-        };
-        let source = |p: Option<Uuid>| match p {
-            Some(p) => handle(p).map(Some),
-            None => Some(None),
         };
         Some(match input {
             MatchInput::ItemUsed { player, item, slot }
@@ -575,7 +589,9 @@ impl GameMatch {
                 damage,
             } if damage.is_finite() && damage > 0.0 => InputEvent::Hit(HitInfo {
                 player: handle(player)?,
-                attacker: source(attacker)?,
+                // A previous event can turn the shooter into a watcher.
+                // Keep the victim's hit and down, without giving kill credit.
+                attacker: attacker.and_then(handle),
                 damage,
             }),
             MatchInput::Down { player, attacker } => InputEvent::Down(DownInfo {
@@ -662,6 +678,7 @@ impl GameMatch {
             records,
             ticked,
             round,
+            before_start,
         }) = self.staged.take()
         else {
             return false;
@@ -684,6 +701,14 @@ impl GameMatch {
             self.publish(record, valid);
         }
         if !valid {
+            if current
+                && self.status == MatchStatus::Running
+                && let Some(timers) = before_start
+            {
+                // Restore cancellations as well as additions. Never reuse
+                // handles that the guest saw during a rejected callback.
+                self.data_mut().timers = timers;
+            }
             self.writes = Arc::new(());
             // A start trap can leave claims from an earlier join on this
             // map. A replaced world already reclaimed its own claims.
@@ -731,6 +756,7 @@ impl GameMatch {
         let data = self.data_mut();
         let finished = outcome == RoundOutcome::Finished;
         let result = data.result.take().filter(|_| finished);
+        data.team_result = false;
         let result_at = data.result_at.take().filter(|_| finished);
         let sessions: Vec<_> = std::mem::take(&mut data.round_stats)
             .into_values()
@@ -770,9 +796,38 @@ impl GameMatch {
         self.data().timers.len()
     }
 
+    /// Drain the live driver's work without tying a fresh welcome or kit
+    /// to the lifetime of a previous round's closing effects.
+    pub fn take_batches(&mut self) -> Vec<(std::sync::Weak<()>, Vec<Effect>)> {
+        let mut batches = Vec::new();
+        let closing = self.completed_effects.as_ref().map_or(0, |(n, _)| *n);
+        self.data_mut().retry_returns(closing);
+        if let Some((count, setup)) = &mut self.completed_effects {
+            let lease = Arc::downgrade(setup);
+            let fresh = self
+                .store
+                .data_mut()
+                .data
+                .effects
+                .split_off(std::mem::take(count));
+            if !self.data().effects.is_empty() {
+                batches.push((self.delivery(), self.take_effects()));
+            }
+            self.data_mut().effects = fresh;
+            if !self.data().effects.is_empty() {
+                batches.push((lease, self.take_effects()));
+            }
+        } else if !self.data().effects.is_empty() {
+            batches.push((self.delivery(), self.take_effects()));
+        }
+        batches
+    }
+
     /// Take the effects queued since the last call, in call order.
     pub fn take_effects(&mut self) -> Vec<Effect> {
-        self.completed_effects = self.completed_effects.map(|_| 0);
+        if let Some((count, _)) = &mut self.completed_effects {
+            *count = 0;
+        }
         let mut effects = std::mem::take(&mut self.store.data_mut().data.effects);
         // Keep the last complete replacement for each member at its original
         // position. Earlier commands must not trigger inventory synchronizations.
@@ -821,6 +876,7 @@ impl GameMatch {
         }
         tracing::warn!(match_id = self.id, %reason, "game match ended");
         self.writes = Arc::new(());
+        self.completed_effects = None;
         self.instance = None;
         if self.data().round_active {
             self.data_mut().round_active = false;
@@ -843,7 +899,9 @@ impl GameMatch {
 
     /// End the round the guest finished during the last callback.
     fn settle(&mut self) {
-        if let Some(outcome) = self.data_mut().finish.take() {
+        if self.data().play.deferred.is_empty()
+            && let Some(outcome) = self.data_mut().finish.take()
+        {
             self.end_round(outcome);
         }
     }
@@ -885,12 +943,12 @@ impl GameMatch {
         data.next_handle = data.next_handle.checked_add(1)?;
         // Keep the boundary between stale effects and new setup in sync
         // when discarding private writes for a previous connection.
-        let mut old = self.completed_effects.unwrap_or_default();
+        let mut old = self.completed_effects.as_ref().map_or(0, |(n, _)| *n);
         data.effects.retain(|effect| {
             let keep = effect.targets_current(|target| target != uuid);
             if old > 0 {
                 old -= 1;
-                if !keep && let Some(n) = &mut self.completed_effects {
+                if !keep && let Some((n, _)) = &mut self.completed_effects {
                     *n -= 1;
                 }
             }
@@ -938,7 +996,12 @@ impl GameMatch {
             if let Some(member) = data.roster.remove(&handle) {
                 data.departing.push(member.name);
             }
-            if data.result.as_ref().is_some_and(|result| {
+            if data.team_result {
+                // A departed player's score cannot cancel a team's victory.
+                if let Some(result) = &mut data.result {
+                    result.placements.retain(|p| p.player != uuid);
+                }
+            } else if data.result.as_ref().is_some_and(|result| {
                 result.winner_player == Some(uuid)
                     || result
                         .placements
@@ -985,8 +1048,8 @@ impl GameMatch {
             );
             return false;
         }
-        if let Some(mut remaining) = self.completed_effects.take() {
-            self.writes = Arc::new(());
+        if let Some((mut remaining, setup)) = self.completed_effects.take() {
+            self.writes = setup;
             // Only already-ended callbacks are stale. A replacement's
             // match-created and fresh joins still belong to the next start.
             self.data_mut().effects.retain(|effect| {
@@ -996,6 +1059,9 @@ impl GameMatch {
                 remaining -= 1;
                 is_cleanup(effect)
             });
+        }
+        if let Some(staged) = &mut self.staged {
+            staged.before_start = Some(self.store.data().data.timers.clone());
         }
         self.round = self.round.saturating_add(1);
         self.data_mut().round_active = true;
@@ -1022,13 +1088,6 @@ impl GameMatch {
         if self.status != MatchStatus::Running {
             return;
         }
-        let tick = {
-            let data = self.data_mut();
-            data.tick = data.tick.saturating_add(1);
-            data.tick
-        };
-        self.clock.store(tick, Ordering::Relaxed);
-        self.store.data_mut().begin_callback();
         // Replay the previous batch before a tick or timer can end its round.
         while self.round_active() && self.accepts_input() && self.input_room() {
             let queue = &mut self.data_mut().play.deferred;
@@ -1042,6 +1101,22 @@ impl GameMatch {
             };
             self.deliver_inputs(first, second);
         }
+        if !self.data().play.deferred.is_empty() {
+            // An engine boundary renews the budget, but a guest deadline
+            // must not advance past a hit we have already accepted.
+            self.data_mut().play.reset_work();
+            return;
+        }
+        self.settle();
+        if self.status != MatchStatus::Running {
+            return;
+        }
+        let tick = {
+            let data = self.data_mut();
+            data.tick = data.tick.saturating_add(1);
+            data.tick
+        };
+        self.clock.store(tick, Ordering::Relaxed);
         if !self.deliver("tick", |game, store| {
             game.atoll_game_callbacks().call_tick(store, tick)
         }) {
@@ -1085,6 +1160,10 @@ impl GameMatch {
         if self.status != MatchStatus::Running || !self.data().round_active {
             return;
         }
+        if outcome == RoundOutcome::Finished && !self.data().play.deferred.is_empty() {
+            self.data_mut().finish = Some(outcome);
+            return;
+        }
         // Revoke work already handed to the driver, including moves or
         // equipment waiting for a respawn. Closing cues get their own lease.
         self.writes = Arc::new(());
@@ -1100,7 +1179,7 @@ impl GameMatch {
         });
         self.seal_round(outcome);
         self.data_mut().release_round();
-        self.completed_effects = Some(self.data().effects.len());
+        self.completed_effects = Some((self.data().effects.len(), Arc::new(())));
         if delivered && (self.staged.is_some() || !self.current()) {
             self.reload_due = true;
         } else if delivered {
@@ -1157,6 +1236,12 @@ impl GameMatch {
         if next.same(&self.build) {
             return Ok(());
         }
+        // Keep the continuing guest's tick and a possible round end out
+        // of reach of every replay attempt at this boundary.
+        let reserve = self.budget.fuel_per_callback.saturating_mul(2);
+        if available(self.store.data()) <= reserve {
+            return Err("not enough fuel left for a reload this tick".into());
+        }
         let mut store = new_store(
             next,
             self.budget,
@@ -1167,6 +1252,7 @@ impl GameMatch {
         // Guest callbacks may mutate scores and timers before trapping.
         // Keep those changes and all effects private until replay succeeds.
         let mut data = self.data().clone();
+        data.play.fuel_spent += reserve;
         data.timers.clear();
         data.effects.retain(is_cleanup);
         data.release(None);
@@ -1190,6 +1276,7 @@ impl GameMatch {
             None
         };
         let replay = self.replay(&mut store, next, &roster, restart);
+        store.data_mut().data.play.fuel_spent -= reserve;
         // Throw away failed candidates' effects, but never refund their
         // execution time to another attempt at the same boundary.
         self.data_mut().play.fuel_spent = store.data().data.play.fuel_spent;
@@ -1213,7 +1300,7 @@ impl GameMatch {
         if let Some(outcome) = finished {
             self.seal_round(outcome);
             self.data_mut().release_round();
-            self.completed_effects = Some(self.data().effects.len());
+            self.completed_effects = Some((self.data().effects.len(), Arc::new(())));
         }
         Ok(())
     }
@@ -1405,10 +1492,12 @@ mod tests {
         game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
         assert_eq!(game.inputs(pair.clone()), pair);
         assert!(game.take_effects().is_empty());
+        // Request settlement before the first boundary, while both callbacks wait.
+        game.end_round(RoundOutcome::Finished);
+        game.settle();
         game.tick();
+        assert!(game.round_active());
         assert_eq!(game.data().play.deferred.len(), 2);
-        // Model a pending finish at the point where Hit used to settle it.
-        game.data_mut().finish = Some(RoundOutcome::Finished);
         game.tick();
         let messages: Vec<_> = game
             .take_effects()
@@ -1420,6 +1509,91 @@ mod tests {
             .collect();
         assert_eq!(messages, ["hit", "down"]);
         assert!(!game.round_active());
+        Ok(())
+    }
+
+    #[test]
+    fn a_watching_attacker_cannot_suppress_a_lethal_pair() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("crossfire", "1").with_setting("round_ticks", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "crossfire")?;
+        let runner = Uuid::from_u128(1);
+        let pursuer = Uuid::from_u128(2);
+        game.player_joined(runner, "Runner");
+        game.player_joined(pursuer, "Chaser");
+        assert!(game.start_round());
+        game.take_effects();
+        let hits = game.inputs([
+            MatchInput::Down {
+                player: pursuer,
+                attacker: None,
+            },
+            MatchInput::Hit {
+                player: runner,
+                attacker: Some(pursuer),
+                damage: 20.,
+            },
+            MatchInput::Down {
+                player: runner,
+                attacker: Some(pursuer),
+            },
+        ]);
+        assert_eq!(hits.len(), 3);
+        game.tick();
+        let messages: Vec<_> = game
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Message { player, text } if player == runner => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, ["hit", "down"]);
+        let result = game
+            .unsettled()
+            .next()
+            .and_then(|r| r.result.as_ref())
+            .ok_or("missing draw")?;
+        assert!(result.winner.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_deadline_waits_for_the_last_admitted_hit() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("deadline", "1").with_setting("round_ticks", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "deadline")?;
+        let player = Uuid::from_u128(1);
+        let attacker = Some(Uuid::from_u128(2));
+        game.player_joined(player, "Runner");
+        game.player_joined(Uuid::from_u128(2), "Chaser");
+        assert!(game.start_round());
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        let admitted = game.inputs([
+            MatchInput::Hit {
+                player,
+                attacker,
+                damage: 20.,
+            },
+            MatchInput::Down { player, attacker },
+        ]);
+        assert_eq!(admitted.len(), 2);
+        game.tick();
+        assert_eq!(game.tick_count(), 0);
+        assert!(game.round_active());
+        assert!(game.unsettled().next().is_none());
+        game.tick();
+        assert!(!game.round_active());
+        let sealed = game.unsettled().next().ok_or("missing round")?;
+        assert_eq!(
+            sealed.result.as_ref().and_then(|r| r.winner.as_deref()),
+            Some("pursuer")
+        );
         Ok(())
     }
 
@@ -1489,6 +1663,42 @@ mod tests {
         }
         game.tick();
         assert_eq!(available(game.store.data()), game.budget.step_fuel());
+        Ok(())
+    }
+
+    #[test]
+    fn exhausting_replay_cannot_spend_the_running_games_tick()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("replay", "1"),
+            &std::fs::read(files.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "replay")?;
+        for id in 1..=16 {
+            game.player_joined(Uuid::from_u128(id), &format!("Player{id}"));
+        }
+        assert!(game.start_round());
+        game.tick();
+        let (candidate, _) = host.activate(
+            GameManifest::new("replay", "2"),
+            &std::fs::read(files.next)?,
+        )?;
+        // Only one unit is left for the candidate. A repeat attempt cannot
+        // borrow from the old build, even after the first replay traps.
+        let protected = 2 * game.budget.fuel_per_callback;
+        game.data_mut().play.fuel_spent = game.budget.step_fuel() - protected - 1;
+        for _ in 0..2 {
+            assert!(game.switch(&candidate).is_err());
+            assert!(available(game.store.data()) >= protected);
+        }
+        game.tick();
+        assert_eq!(game.tick_count(), 2);
+        assert_eq!(game.status(), &MatchStatus::Running);
+        assert_eq!(game.build().manifest().version, "1");
+        assert_eq!(game.players().len(), 16);
+        assert!(game.switch(&candidate).is_ok());
         Ok(())
     }
 
@@ -1640,6 +1850,33 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_start_restores_cancelled_timers_and_discards_new_ones()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::timers;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("warmup", "1").with_capability(Capability::Timers),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "warmup")?;
+        let old = timers::Host::schedule(game.store.data_mut(), 10, 77).unwrap();
+        let before = game.data().timers.clone();
+        game.begin_sample();
+        assert!(game.start_round());
+        assert_eq!(game.pending_timers(), 2);
+        let refused = game.data().next_timer;
+        assert!(timers::Host::cancel(game.store.data_mut(), old).unwrap());
+        assert!(!game.finish_sample(false));
+        assert_eq!(game.data().timers, before);
+        game.begin_sample();
+        assert!(game.start_round());
+        assert!(game.finish_sample(true));
+        assert_eq!(game.pending_timers(), 2);
+        assert!(!timers::Host::cancel(game.store.data_mut(), refused).unwrap());
+        Ok(())
+    }
+
+    #[test]
     fn publication_rejects_a_finished_start_and_revokes_writes_on_signal_trap()
     -> Result<(), Box<dyn std::error::Error>> {
         let bytes = std::fs::read(guests()?.first)?;
@@ -1736,6 +1973,32 @@ mod tests {
         assert_eq!(record.outcome, RoundOutcome::Aborted);
         assert!(record.result.is_none());
         assert!(game.take_effects().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn drained_setup_outlives_the_previous_round() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("welcome", "1").with_capability(Capability::Messages),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "welcome")?;
+        let id = Uuid::from_u128(1);
+        game.player_joined(Uuid::from_u128(2), "Old");
+        assert!(game.start_round());
+        game.end_round(RoundOutcome::Aborted);
+        game.player_joined(id, "New");
+        let batches = game.take_batches();
+        assert_eq!(batches.len(), 2);
+        assert!(game.start_round());
+        assert_eq!(batches[0].0.strong_count(), 0);
+        assert_ne!(batches[1].0.strong_count(), 0);
+        assert!(matches!(batches[1].1.as_slice(),
+            [Effect::Message { player, text }] if *player == id && text == "welcome New from build first"
+        ));
+        game.end_round(RoundOutcome::Aborted);
+        assert_eq!(batches[1].0.strong_count(), 0);
         Ok(())
     }
 
@@ -1857,6 +2120,44 @@ mod tests {
                 if both { 2 } else { 1 }
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn departing_first_place_cannot_revoke_a_team_result() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("award", "1").with_capability(Capability::Results),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "award")?;
+        let uuid = Uuid::from_u128(1);
+        let player = game.player_joined(uuid, "Blue").ok_or("missing player")?;
+        assert!(game.start_round());
+        let result = |winner| results::RoundResult {
+            winner,
+            placements: vec![results::Placement {
+                player,
+                rank: 1,
+                score: 2,
+            }],
+            summary: String::new(),
+        };
+        let state = game.store.data_mut();
+        assert!(results::Host::commit_team(state, result(None)).is_err());
+        assert!(results::Host::commit_team(state, result(Some("blue".to_owned()))).is_ok());
+        assert!(results::Host::commit(state, result(None)).is_err());
+        game.player_left(uuid);
+        game.end_round(RoundOutcome::Finished);
+        let result = game
+            .take_unsettled()
+            .pop()
+            .and_then(|r| r.result)
+            .ok_or("team win")?;
+        assert_eq!(result.winner.as_deref(), Some("blue"));
+        assert!(result.winner_player.is_none());
+        assert!(result.placements.is_empty());
         Ok(())
     }
 

@@ -230,6 +230,11 @@ all their handles before the first `player-left`. If an unsealed result
 names a departing winner, the host withdraws it. The game can submit a
 new one while the round is still active.
 
+Use `Outcome::team("blue")` for a team win. A player called Blue can
+leave on the winning tick without cancelling that result. Use
+`Outcome::winner(name)` when the winning label should identify a player.
+Both calls use the `results` grant and share the one-result limit.
+
 Item and outline feedback targets Java clients. A kit takes a vanilla name
 like `minecraft:stick` or the item's permanent `cnt_…` ID. Slots 0–35 are
 inventory, 36–39 run from boots to head, and 40 is the offhand. Use that

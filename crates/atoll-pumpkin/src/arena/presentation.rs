@@ -82,6 +82,7 @@ pub(super) struct GamePresentation {
 // Cleanup is unconditional: exhausting a budget must never strand a viewer.
 #[derive(Default)]
 struct Delivery {
+    tick: u64,
     used: usize,
     figures: usize,
 }
@@ -190,6 +191,16 @@ impl GamePresentation {
 
     pub(super) fn props(&self) -> std::collections::BTreeMap<u8, Option<Uuid>> {
         lock(&self.state).props.audiences()
+    }
+
+    pub(super) fn begin_tick(&self, tick: u64) {
+        let mut state = lock(&self.state);
+        if state.delivery.tick != tick {
+            state.delivery = Delivery {
+                tick,
+                ..Default::default()
+            };
+        }
     }
 
     pub(super) fn reserve(&self, cost: usize) -> bool {
@@ -399,7 +410,6 @@ impl GamePresentation {
             props, delivery, ..
         } = &mut *state;
         props.tick(world, &self.services, delivery);
-        *delivery = Delivery::default();
         if state.viewers.is_empty() {
             return;
         }
