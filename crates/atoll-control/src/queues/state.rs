@@ -6,7 +6,10 @@ use std::{
     time::Duration,
 };
 
-use atoll_routing::seats::{Claim, Ledger, Member, ReservationId, SeatError};
+use atoll_routing::{
+    matchmaking::Deferred,
+    seats::{Claim, Ledger, Member, ReservationId, SeatError},
+};
 use atoll_store::{
     WriteTx,
     insights::{self, Fact},
@@ -588,17 +591,25 @@ impl Book {
         if ticket.live_until <= now {
             return Err(SeatError::Expired);
         }
+        let rule = ticket
+            .room
+            .and_then(|group| policy.rooms.iter().find(|r| r.group == group));
         let room = ticket.room.and_then(|group| self.rooms.get(&group));
+        // The roster can reach or lose its minimum between allocation passes.
+        // Keep any more specific decision, such as a missing party member.
+        let deferred = match (ticket.reason, rule) {
+            (None | Some(Deferred::Capacity), Some(rule))
+                if rule.matchmaking.is_some() && ticket.waiting(now) =>
+            {
+                (rule.minimum == 1 || room.is_some_and(|r| r.deadline.is_some()))
+                    .then_some(Deferred::Capacity)
+            }
+            (reason, _) => reason,
+        };
         Ok(Position {
             game_refused: ticket.game_refused,
-            menu_host: ticket.room.filter(|_| ticket.menu).and_then(|group| {
-                policy
-                    .rooms
-                    .iter()
-                    .find(|r| r.group == group)
-                    .map(|r| r.host.clone())
-            }),
-            deferred: ticket.reason,
+            menu_host: rule.filter(|_| ticket.menu).map(|r| r.host.clone()),
+            deferred,
             offer: ticket
                 .offer
                 .as_ref()

@@ -6,10 +6,10 @@ use atoll_control::{
     Group, GroupRef, Heartbeat, Intent, JAVA_PROTOCOL, Policy, Poll, PublishTemplate, Query,
     RegisterNode, Report, RuntimePhase, RuntimeReport, ScaleGroup,
     admission::Authority,
-    queues::{Attachment, SetQueueSettings},
+    queues::{Attachment, GetQueueSettings, SetQueueSettings},
     scaling,
 };
-use atoll_routing::seats::Member;
+use atoll_routing::{matchmaking::Deferred, seats::Member};
 use atoll_store::{Storage, Store};
 use atoll_types::{
     InstanceId, PlayerId, Timestamp, TokenId,
@@ -214,7 +214,7 @@ impl Dev {
             })
             .unwrap();
         let seats = Authority::managed(self.store.clone(), network);
-        let player = PlayerId(uuid::Uuid::from_u128(42));
+        let player = PlayerId(uuid::Uuid::from_u128(reference.into_ulid().into()));
         let key = seats
             .enqueue(
                 Member {
@@ -295,10 +295,48 @@ fn a_staff_zero_keeps_a_managed_dev_room_closed() {
     );
     dev.tick(3);
     dev.stop();
-    let (_seats, _key) = dev.queue();
+    let (seats, key) = dev.queue();
+    assert_eq!(
+        seats.queue_position(key, true).unwrap().deferred,
+        Some(Deferred::Capacity)
+    );
     dev.tick(4);
+    seats.refresh().unwrap();
+    assert_eq!(
+        seats.queue_position(key, true).unwrap().deferred,
+        Some(Deferred::Capacity)
+    );
     assert_eq!(dev.current().policy, Policy::Fixed { replicas: 0 });
     assert!(dev.poll().assignments.is_empty());
+}
+
+#[test]
+fn a_managed_room_waits_for_a_game_once_enough_players_arrive() {
+    let dir = TempDir::new().unwrap();
+    let dev = Dev::new(&dir, true);
+    let network_id = dev.group.network_id;
+    let mut settings = dev
+        .store
+        .read(|tx| Ok(GetQueueSettings { network_id }.query(tx, Boundary::Installation)?))
+        .unwrap();
+    settings.policy.rooms[0].minimum = 2;
+    change::<SetQueueSettings>(
+        &dev.store,
+        Boundary::Installation,
+        dev.now,
+        json!({
+            "network_id":network_id, "expected_revision":settings.revision, "policy":settings.policy
+        }),
+    );
+    let (seats, key) = dev.queue();
+    assert_eq!(seats.queue_position(key, true).unwrap().deferred, None);
+    let (_, second) = dev.queue();
+    let status = seats.queue_position(key, true).unwrap();
+    assert_eq!(status.remaining, Some(0));
+    assert_eq!(status.deferred, Some(Deferred::Capacity));
+    seats.refresh().unwrap();
+    seats.leave_queue(second, false).unwrap();
+    assert_eq!(seats.queue_position(key, true).unwrap().deferred, None);
 }
 
 #[test]
