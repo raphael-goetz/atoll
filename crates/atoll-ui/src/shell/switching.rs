@@ -152,6 +152,7 @@ pub fn SegmentedControl(
     selected: String,
     on_select: EventHandler<String>,
 ) -> Element {
+    crate::preferences::use_filter(&id, &selected, &options, on_select);
     if options.is_empty() {
         return rsx! { p { id, class: "ui-caption", role: "status", "{label} · No views available." } };
     }

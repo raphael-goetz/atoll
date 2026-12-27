@@ -188,32 +188,28 @@ pub fn CopyField(label: String, value: String, #[props(default)] compact: bool) 
 pub fn Details(
     label: String,
     #[props(default)] open: bool,
-    remember: Option<String>,
+    remember: Option<&'static str>,
     children: Element,
 ) -> Element {
+    let preference = remember.or(match label.as_str() {
+        "Technical details" => Some("technical"),
+        "More options" => Some("options"),
+        _ => None,
+    });
     let mut expanded = use_signal(|| {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(key) = &remember
-            && let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-            && let Ok(Some(value)) = storage.get_item(&format!("atoll.details.{key}"))
-        {
-            return value == "open";
-        }
-        open
+        preference
+            .and_then(|key| crate::preferences::read("details", key))
+            .filter(|value| *value <= 1)
+            .map_or(open, |value| value == 1)
     });
     rsx! {
         details { class: "ui-page-details", open: expanded(),
             summary { onclick: move |event| {
                 event.prevent_default();
                 expanded.toggle();
-                #[cfg(target_arch = "wasm32")]
-                if let Some(key) = &remember
-                    && let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-                {
-                    let _ = storage.set_item(&format!("atoll.details.{key}"), if expanded() { "open" } else { "closed" });
+                if let Some(key) = preference {
+                    crate::preferences::write("details", key, usize::from(expanded()));
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                let _ = &remember;
             }, "{label}" }
             {children}
         }
