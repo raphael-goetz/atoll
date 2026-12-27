@@ -190,6 +190,7 @@ pub(crate) const CSS: &str = r#"
 .ui-studio-brand > a { color:var(--text); flex:none }
 .ui-studio-brand .ui-mark { inline-size:1.75rem; block-size:1.75rem }
 .ui-studio-network { padding-inline-start:var(--space-4); border-inline-start:1px solid var(--border); color:var(--muted) }
+.ui-studio-network:empty { display:none }
 .ui-studio-network > span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
 .ui-studio-network .ui-popover-root { display:flex }
 .ui-studio-network .ui-btn { max-inline-size:100% }
@@ -216,6 +217,10 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
 .ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
+/* Route changes move reading focus to the heading or its fallback region.
+   Interactive controls, including editable fields, retain their own focus ring. */
+.ui-studio #ui-page-title[tabindex="-1"]:focus,.ui-studio h1[tabindex="-1"]:focus {
+  outline:none; caret-color:transparent }
 .ui-studio .ui-main > :is(.ui-page-head,.ui-page-tabs) { margin-block-end:0 }
 .ui-studio .ui-main > :is(.ui-page-row,.ui-thing) + .ui-page-row { margin-block-start:calc(-1 * var(--space-6)) }
 .ui-studio .ui-main:has(.ui-side-panel) { max-inline-size:none }
@@ -234,8 +239,11 @@ pub(crate) const CSS: &str = r#"
   .ui-studio-row { padding-inline:.5rem; gap:.25rem }
   .ui-studio-brand { gap:.25rem }
   .ui-studio-brand .ui-wordmark { display:none }
-  .ui-studio-tools #studio-assistant-open .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
-  .ui-studio-brand .ui-studio-network { padding-inline-start:.5rem }
+  .ui-studio-tools #studio-assistant-open .ui-btn-text,.ui-studio-network .ui-popover-root > button .ui-btn-text {
+    position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
+  .ui-studio-network:not(:has(.ui-popover-root)) { display:none }
+  .ui-studio-brand .ui-studio-network { padding:0; border:0 }
+  .ui-studio-network .ui-popover-root > button { padding:0; inline-size:var(--ui-target); justify-content:center }
   .ui-studio-tools { gap:0 }
   .ui-studio .ui-main { padding-block-start:var(--space-5) }
 }
@@ -286,6 +294,7 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         assert_eq!(html.matches("<h1").count(), 1);
+        assert!(html.contains("<h1 tabindex=\"-1\""));
         assert!(html.contains("Atoll home") && html.contains("Island"));
         assert!(!html.contains("Breadcrumbs") && !html.contains("Connected"));
         assert!(html.find("play.example.org").unwrap() < html.find("href=\"/settings\"").unwrap());

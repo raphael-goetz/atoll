@@ -261,7 +261,13 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
         html.contains("Sign out")
     })
     .await;
-    for item in ["Dark", "Light", "System", "Keyboard shortcuts"] {
+    for item in [
+        "Dark",
+        "Light",
+        "System",
+        "Show technical details",
+        "Keyboard shortcuts",
+    ] {
         assert!(html.contains(item), "{item}");
     }
     interact(&mut dom, "studio-shortcuts", None);

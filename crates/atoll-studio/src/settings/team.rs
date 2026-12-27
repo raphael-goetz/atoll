@@ -4,7 +4,6 @@ mod tokens;
 
 use super::change::{Change, Save};
 use crate::{
-    Route,
     instances::{failure, read},
     workspace::Session,
 };
@@ -126,13 +125,11 @@ fn assign(person: &Account, assignment: &Assignment, where_: String, remove: boo
 
 #[component]
 pub(super) fn Team(client: Signal<Client>, accounts: bool, tokens: bool, staff: bool) -> Element {
-    let session = use_context::<Session>();
     rsx! {
         if accounts { People { client } }
         if staff {
-            section { class:"settings-block ui-stack", h3 { "Moderation limits" }
-                Button { label:"Manage staff limits", shell_link:true,
-                    href:Route::Support { network:session.network.map(|id| id.to_string()), case:None }.to_string() }
+            section { class:"settings-block ui-stack",
+                crate::support::StaffDirectory {}
             }
         }
         if tokens { tokens::Programs { client } }

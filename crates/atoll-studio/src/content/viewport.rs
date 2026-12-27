@@ -19,7 +19,7 @@ pub(crate) const HEIGHT: usize = 360;
 pub(crate) fn Placeholder() -> Element {
     rsx! {
         div { class: "ce-stage ce-empty", role: "note",
-            p { "No model loaded. Choose a model to see it in 3D." }
+            p { "No model loaded" }
         }
     }
 }
@@ -118,7 +118,7 @@ pub(crate) fn Viewport(
             }
             canvas { id: id.clone(), class: "ce-canvas ui-pixelated", width: "{WIDTH}", height: "{HEIGHT}",
                 tabindex: "0", role: "img", hidden: unsupported,
-                aria_label: "{label}. Drag or use the arrow keys to orbit, plus and minus to zoom, 0 to reset.",
+                aria_label: "{label}. {status}. Drag or use the arrow keys to orbit, plus and minus to zoom, 0 to reset.",
                 onmousedown: move |e| {
                     let p = e.client_coordinates();
                     drag.set(Some((p.x, p.y)));
@@ -152,10 +152,15 @@ pub(crate) fn Viewport(
                 },
             }
             div { class: "ui-row ce-stage-bar",
-                span { class: "ui-caption", role: "status", "{count} · {status}" }
                 for entry in legend.iter() { span { key: "{entry}", class: "ui-caption", "{entry}" } }
-                Button { label: "Reset view", icon: Glyph::Retry, variant: ButtonVariant::Ghost,
-                    on_press: move |_| camera.set(framing) }
+                if view != framing {
+                    Button { label: "Reset view", icon: Glyph::Retry, variant: ButtonVariant::Ghost,
+                        on_press: move |_| camera.set(framing) }
+                }
+            }
+            atoll_ui::page::Details { label:"View details",
+                p { class:"ui-caption", "{count}" }
+                p { class:"ui-caption", role:"status", "{status}" }
             }
         }
     }

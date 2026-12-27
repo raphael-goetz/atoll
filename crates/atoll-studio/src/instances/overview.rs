@@ -14,8 +14,10 @@ use super::{
     Replica, failure,
     groups::{ServerLink, allowed},
     health::Health,
+    history::History,
     read,
-    summary::{GroupRow, kind},
+    settings::{Placement, policy_line},
+    summary::{GroupRow, kind, ticks},
 };
 use crate::{
     Route, control, live,
@@ -23,7 +25,15 @@ use crate::{
 };
 
 #[component]
-pub(super) fn Overview(network: NetworkId, row: GroupRow, copy: Option<InstanceId>) -> Element {
+pub(super) fn Overview(
+    network: NetworkId,
+    row: GroupRow,
+    copy: Option<InstanceId>,
+    earlier: bool,
+    editing: bool,
+    editable: bool,
+    on_count: EventHandler<()>,
+) -> Element {
     let session = use_context::<Session>();
     let can = |name| allowed(&session, name);
     let selected = row.replicas.iter().find(|r| Some(r.base.id) == copy);
@@ -31,7 +41,20 @@ pub(super) fn Overview(network: NetworkId, row: GroupRow, copy: Option<InstanceI
     let revision = selected.map_or(group.revision, |r| r.revision);
     let queues = can("queue.settings.get");
     let routes = can("routing.policy.get");
-    let lobby = group.kind.as_deref() == Some("lobby");
+    let active = row
+        .replicas
+        .iter()
+        .filter(|r| !r.base.phase.terminal())
+        .count();
+    let pending = group
+        .rollout
+        .as_ref()
+        .is_some_and(|update| update.pending());
+    let join = session.live.read().join.clone();
+    let host = join
+        .as_ref()
+        .and_then(|j| j.for_group(group.id))
+        .and_then(|h| h.address.clone());
     let directory = row
         .replicas
         .iter()
@@ -41,34 +64,53 @@ pub(super) fn Overview(network: NetworkId, row: GroupRow, copy: Option<InstanceI
     rsx! {
         div { class: "servers-columns",
             div {
-                Copies { network, row: row.clone(), copy, console:can("instance.logs") }
                 if !directory.is_empty() && can("player.directory") {
                     Here { key: "{network}-{group.id}-{copy:?}", copies:directory }
                 }
+                if active > 1 && copy.is_none() {
+                    Copies { network, row:row.clone(), copy, console:can("instance.logs"), technical:false }
+                }
+                div { class:"ui-row servers-policy",
+                    span { "{policy_line(group)}" }
+                    if !editing {
+                        Button { id:"server-rules", label:if editable && !pending { "Change" } else { "Rules" },
+                            variant:ButtonVariant::Link,on_press:on_count }
+                    }
+                }
             }
-            aside { class:"servers-aside", aria_label:"About this server",
-                if can("map.template.resolve") && can("tiles.thumbnail") {
+            div { class:"servers-aside",
+                if can("map.template.resolve") && can("tiles.thumbnail") && can("map.list") {
                     for version in [revision] {
                         Picture { key: "{group.template_id}-{version}", network, template:group.template_id, revision:version }
                     }
                 }
-                for id in [group.id] {
-                    Address { key:"{id}-{queues}-{routes}", network, group:id, queues, routes, lobby }
-                }
-                Details { label:"Technical details", open:false, remember:"server-details",
-                    div { class:"ui-stack",
-                        {facts(&row, selected)}
-                        if can("template.list") {
-                            TemplateName { network, template: group.template_id }
-                        }
-                        if let Some(replica) = selected && can("node.health") {
-                            for lifetime in [replica] {
-                                Health { key:"{lifetime.base.id}-{lifetime.generation}", network,
-                                    node:lifetime.node_id, instance:lifetime.base.id, generation:lifetime.generation }
-                            }
-                        }
+                if let Some(address) = host {
+                    Join { address }
+                } else if join.is_none() && (queues || routes) {
+                    for id in [group.id] {
+                        Address { key:"{id}-{queues}-{routes}", network, group:id, queues, routes }
                     }
                 }
+            }
+        }
+        History { key:"{earlier}", row:row.clone(),copy,expanded:earlier }
+        Details { label:"Technical details", open:false, remember:"server-details",
+            div { class:"ui-stack",
+                {facts(&row, selected)}
+                if !row.replicas.is_empty() {
+                    Copies { network,row:row.clone(),copy,console:can("instance.logs"),technical:true }
+                }
+                Placement { network, row:row.clone() }
+                if can("template.list") {
+                    TemplateName { network, template: group.template_id }
+                }
+                if let Some(replica) = selected && can("node.health") {
+                    for lifetime in [replica] {
+                        Health { key:"{lifetime.base.id}-{lifetime.generation}", network,
+                            node:lifetime.node_id, instance:lifetime.base.id, generation:lifetime.generation }
+                    }
+                }
+                {super::history::diagnostics(&row, copy)}
             }
         }
     }
@@ -88,6 +130,10 @@ fn facts(row: &GroupRow, selected: Option<&Replica>) -> Element {
             format_number(group.capacity.players),
         ),
     ];
+    let speed = selected.map_or_else(|| row.speed(), Replica::speed);
+    if let Some(rate) = speed {
+        items.push(("Ticks per second".into(), ticks(rate)));
+    }
     if let Some(copy) = selected {
         items.extend([
             ("Generation".into(), format_number(copy.generation)),
@@ -161,6 +207,7 @@ pub(super) fn Copies(
     row: GroupRow,
     copy: Option<InstanceId>,
     console: bool,
+    technical: bool,
 ) -> Element {
     // Older, successfully retired copies never turn a healthy group yellow.
     // Keep an unreplaced failure on the surface until recovery.
@@ -183,16 +230,23 @@ pub(super) fn Copies(
             else if row.desired == 0 { p { "This server is stopped. Change how many run to start it again." } }
             else { p { "Waiting for a machine to start this server." } }
         } else {
-            {table(network, &row, &active, console)}
+            {table(network, &row, &active, console, technical)}
         }
-        if !old.is_empty() {
-            Details { label, open:false, {table(network, &row, &old, console)} }
+        if technical && !old.is_empty() {
+            p { class:"servers-note", "{label}" }
+            {table(network, &row, &old, console, true)}
         }
     }
 }
 
-fn table(network: NetworkId, row: &GroupRow, copies: &[&Replica], console: bool) -> Element {
-    let show_memory = copies.iter().any(|r| memory(r).is_some());
+fn table(
+    network: NetworkId,
+    row: &GroupRow,
+    copies: &[&Replica],
+    console: bool,
+    technical: bool,
+) -> Element {
+    let show_memory = technical && copies.iter().any(|r| memory(r).is_some());
     let show_players = copies.iter().any(|r| !r.base.phase.terminal());
     let group = row.group.id;
     rsx! {
@@ -239,6 +293,7 @@ struct Directory {
 #[derive(Clone, Deserialize, PartialEq)]
 struct Player {
     name: String,
+    reference: Option<String>,
     server: InstanceId,
     online_since: Timestamp,
 }
@@ -283,7 +338,12 @@ fn Here(copies: Vec<InstanceId>) -> Element {
                 h2 { "Players here" }
                 ul {
                     for player in here {
-                        li { strong { "{player.name}" } " · joined " Ago { at:player.online_since.to_string() } }
+                        li {
+                            if let Some(reference) = &player.reference {
+                                ServerLink { label:player.name.clone(), href:format!("{}#player={reference}", Route::players(session.network)) }
+                            } else { strong { "{player.name}" } }
+                            span { class:"servers-joined", " joined " Ago { at:player.online_since.to_string() } }
+                        }
                     }
                 }
                 if partial { p { class:"servers-note", "Only players in the first 500 results are shown." } }
@@ -303,12 +363,46 @@ struct Thumbnail {
     data_base64: String,
 }
 
+#[derive(Deserialize)]
+struct MapName {
+    id: String,
+    name: String,
+}
+
+struct Preview {
+    name: String,
+    src: String,
+}
+
+fn preview(
+    map: &Resolved,
+    image: Thumbnail,
+    names: Vec<MapName>,
+) -> Result<Option<Preview>, ApiError> {
+    let Some(name) = names.into_iter().find(|row| row.id == map.map) else {
+        return Ok(None);
+    };
+    if !STANDARD
+        .decode(&image.data_base64)
+        .is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == image.digest)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Unavailable,
+            "Couldn’t verify the map picture.",
+        ));
+    }
+    Ok(Some(Preview {
+        name: name.name,
+        src: format!("data:image/png;base64,{}", image.data_base64),
+    }))
+}
+
 async fn picture(
     client: &Client,
     network: NetworkId,
     template: TemplateId,
     revision: u64,
-) -> Result<String, ApiError> {
+) -> Result<Option<Preview>, ApiError> {
     let map: Resolved = read(
         client,
         "map.template.resolve",
@@ -321,16 +415,8 @@ async fn picture(
         &json!({"map":map.map,"revision":map.revision,"preset":"overhead"}),
     )
     .await?;
-    if !STANDARD
-        .decode(&image.data_base64)
-        .is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == image.digest)
-    {
-        return Err(ApiError::new(
-            ErrorCode::Unavailable,
-            "Couldn’t verify the map picture.",
-        ));
-    }
-    Ok(format!("data:image/png;base64,{}", image.data_base64))
+    let names = control::list(client, "map.list", json!({"include_archived":true})).await?;
+    preview(&map, image, names)
 }
 
 #[component]
@@ -341,8 +427,13 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
     });
     let result = image.read();
     match result.as_ref() {
-        Some(Ok(src)) => {
-            rsx! { img { src:src.clone(), alt:"Overhead view of the map selected for new starts" } }
+        Some(Ok(Some(preview))) => {
+            rsx! {
+                figure { class:"servers-picture",
+                    img { src:preview.src.clone(), alt:"Overhead view of {preview.name}" }
+                    figcaption { strong { "{preview.name}" } span { class:"servers-note", "Map for new starts" } }
+                }
+            }
         }
         Some(Err(e)) if !matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => rsx! {
             Trouble { title:"Couldn’t load the map", body:failure(e), on_retry:move |_| image.restart() }
@@ -392,11 +483,18 @@ fn route_host(publication: &Value, group: GroupId) -> Option<String> {
 }
 
 #[component]
-fn Address(network: NetworkId, group: GroupId, queues: bool, routes: bool, lobby: bool) -> Element {
+fn Join(address: String) -> Element {
+    let shared =
+        try_consume_context::<Signal<JoinAddress>>().and_then(|value| value.read().0.clone());
+    if shared.as_ref() == Some(&address) {
+        return rsx! {};
+    }
+    rsx! { CopyField { label:"Players join at",value:address,compact:false } }
+}
+
+#[component]
+fn Address(network: NetworkId, group: GroupId, queues: bool, routes: bool) -> Element {
     let session = use_context::<Session>();
-    let fallback = try_consume_context::<Signal<JoinAddress>>()
-        .filter(|_| lobby)
-        .and_then(|address| address.read().0.clone());
     let mut address = use_resource(move || async move {
         let input = json!({"network_id":network});
         let client = (session.client)();
@@ -420,13 +518,10 @@ fn Address(network: NetworkId, group: GroupId, queues: bool, routes: bool, lobby
     let value = address.read();
     match value.as_ref() {
         Some(Ok(Some(host))) => {
-            rsx! { CopyField { label:"Players join at", value:host.clone(), compact:false } }
+            rsx! { Join { address:host.clone() } }
         }
         Some(Err(e)) if !matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => rsx! {
             Trouble { title:"Couldn’t check the join address",body:failure(e),on_retry:move |_| address.restart() }
-        },
-        Some(_) if fallback.is_some() => rsx! {
-            if let Some(host) = fallback { CopyField { label:"Players join the network at", value:host, compact:false } }
         },
         _ => rsx! {},
     }
@@ -435,6 +530,40 @@ fn Address(network: NetworkId, group: GroupId, queues: bool, routes: bool, lobby
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_uses_the_selected_map_name_and_rejects_an_unverified_picture() {
+        let map = Resolved {
+            map: "court".into(),
+            revision: "revision".into(),
+        };
+        let names = || {
+            vec![
+                MapName {
+                    id: "other".into(),
+                    name: "Island".into(),
+                },
+                MapName {
+                    id: "court".into(),
+                    name: "Courtyard".into(),
+                },
+            ]
+        };
+        let thumbnail = |bytes: &[u8]| Thumbnail {
+            digest: blake3::hash(b"image").to_hex().to_string(),
+            data_base64: STANDARD.encode(bytes),
+        };
+        let shown = preview(&map, thumbnail(b"image"), names())
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.name, "Courtyard");
+        assert!(
+            preview(&map, thumbnail(b"image"), Vec::new())
+                .unwrap()
+                .is_none()
+        );
+        assert!(preview(&map, thumbnail(b"changed"), names()).is_err());
+    }
 
     #[test]
     fn only_a_dedicated_unrestricted_address_is_advertised_for_this_server() {

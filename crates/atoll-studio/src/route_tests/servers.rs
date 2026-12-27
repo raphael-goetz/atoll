@@ -39,26 +39,62 @@ async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights()
         &path,
         &[
             "harbor",
-            "Change how many",
+            "Atoll keeps",
             "Overview",
             "Console",
             "Files",
-            "Settings",
-            "History",
-            "Technical details",
+            "What happened",
+        ],
+    )
+    .await;
+    let mut edit = mount(owner.clone(), &path);
+    let overview = settle(&mut edit, "the current policy", |s| {
+        s.contains("server-rules")
+    })
+    .await;
+    assert!(!overview.contains("server-usual") && !overview.contains("tab=settings"));
+    interact(&mut edit, "server-rules", None);
+    let form = settle(&mut edit, "the scaling panel", |s| {
+        s.contains("server-save")
+    })
+    .await;
+    let disabled = |s: &str| {
+        s.split('<').any(|tag| {
+            tag.contains("id=\"server-save\"")
+                && tag
+                    .split('>')
+                    .next()
+                    .is_some_and(|attrs| attrs.contains("disabled"))
+        })
+    };
+    assert!(disabled(&form));
+    interact(&mut edit, "server-usual", Some("0"));
+    settle(&mut edit, "a changed policy", |s| {
+        s.contains("server-save") && !disabled(s)
+    })
+    .await;
+    interact(&mut edit, "server-usual", Some("1"));
+    assert!(disabled(&dioxus::ssr::render(&edit)));
+    drop(edit);
+    open(
+        &owner,
+        &format!("{path}&tab=settings"),
+        &[
+            "20 seats per copy",
+            "How many run?",
+            "Let Atoll decide",
+            "Save",
         ],
     )
     .await;
     open(
         &owner,
-        &format!("{path}&tab=settings"),
-        &["20 seats per copy", "Start and stop copies"],
-    )
-    .await;
-    open(
-        &owner,
         &format!("{path}&tab=history"),
-        &["got a place on a machine.", "was requested."],
+        &[
+            "What happened",
+            "got a place on a machine.",
+            "was requested.",
+        ],
     )
     .await;
     let copies = control::list::<instances::Replica>(
@@ -79,7 +115,7 @@ async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights()
             "got a place on a machine.",
             "Console",
             "Files",
-            "Settings",
+            "What happened",
         ],
     )
     .await;
@@ -153,7 +189,7 @@ async fn add_servers_requires_three_distinct_confirmations_and_opens_the_created
         press(&mut dom, action);
     }
     settle(&mut dom, "the newly created server", |s| {
-        s.contains("night-road") && s.contains("Change how many") && s.contains("History")
+        s.contains("night-road") && s.contains("Atoll keeps") && s.contains("server-rules")
     })
     .await;
     let saved = groups(&owner, network)

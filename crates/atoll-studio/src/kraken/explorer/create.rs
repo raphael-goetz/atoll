@@ -111,8 +111,8 @@ fn name_problem(name: &str) -> Option<&'static str> {
 #[component]
 pub(super) fn New(
     data: Rc<Catalog>,
-    schema: String,
-    version: u32,
+    kinds: Vec<Kind>,
+    mut starter: Signal<Kind>,
     draft: String,
     replace: bool,
     faces: Signal<Faces>,
@@ -127,7 +127,23 @@ pub(super) fn New(
     let mut pending = use_signal(|| false);
     let mut tried = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let Kind {
+        schema, version, ..
+    } = starter();
     let label = kind_name(&schema);
+    let options = kinds
+        .iter()
+        .filter(|k| k.schema != "atoll.map")
+        .map(|k| {
+            let name = kind_name(&k.schema);
+            let mut letters = name.chars();
+            let label = letters
+                .next()
+                .map(|c| c.to_uppercase().chain(letters).collect::<String>())
+                .unwrap_or_default();
+            Choice::new(&k.schema, label)
+        })
+        .collect::<Vec<_>>();
     let sources = data
         .entries
         .iter()
@@ -255,6 +271,19 @@ pub(super) fn New(
     rsx! {
         Modal { id:"kr-create",title:"New {label}",kind:ModalKind::Form,on_dismiss:on_close,pending:pending(),actions:action,
             div { class:"k-stack",
+                if !replace && options.len()>1 {
+                    Select { id:"kr-new-type",label:"Kind",options,value:schema.clone(),disabled:pending(),
+                        on_select:move |v:String| {
+                            if let Some(kind)=kinds.iter().find(|k|k.schema==v) {
+                                starter.set(kind.clone());
+                                method.set("empty".into());
+                                asset.set(Value::Null);
+                                copy.set(String::new());
+                                error.set(None);
+                                tried.set(false);
+                            }
+                        } }
+                }
                 TextField { id:"kr-new-name",label:"Name",value:suggested.clone(),required:true,disabled:pending(),autofocus:true,
                     error:tried().then(|| name_problem(&suggested)).flatten().map(str::to_owned),
                     on_edit:move |s| name.set(Some(s)) }

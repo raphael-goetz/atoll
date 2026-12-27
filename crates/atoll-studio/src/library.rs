@@ -449,7 +449,7 @@ pub(crate) fn AssetUpload(
             } else {
               FileDropzone { id: id.clone(), label: label.clone(), accept, max_bytes: MAX_ASSET_BYTES,
                 disabled: blocked,
-                hint: if can { "Atoll checks the file before adding it to this network’s library." } else { "Ask someone with permission to add files." },
+                hint: if can { "Atoll checks each file before saving it." } else { "Ask someone with permission to add files." },
                 files: current.entry(),
                 on_remove: {
                     let mut phase = phase;
@@ -469,11 +469,15 @@ pub(crate) fn AssetUpload(
               }
             }
             if can && matches!(current, Phase::Chosen { .. } | Phase::Failed { .. }) {
-                TextField { id: "{id}-path", label: "Library path", value: path(), disabled: blocked,
-                    hint: "Keep this path or choose another.",
-                    on_edit: move |value| { path.set(value); replace.set(false); } }
-                Checkbox { id: "{id}-replace", label: REPLACE_LABEL, checked: replace(), hint: REPLACE_HINT,
-                    disabled: blocked, on_toggle: move |on| replace.set(on) }
+                Details { label: "File destination",
+                    TextField { id: "{id}-path", label: "Library path", value: path(), disabled: blocked,
+                        on_edit: move |value| { path.set(value); replace.set(false); } }
+                    Checkbox { id: "{id}-replace", label: REPLACE_LABEL, checked: replace(), hint: REPLACE_HINT,
+                        disabled: blocked, on_toggle: move |on| replace.set(on) }
+                }
+                if replace() {
+                    p { class:"ui-field-help", "Replacing " code { "{path}" } }
+                }
                 Button { id: "{id}-save",
                     label: if replace() { "Replace file" } else if checked { "Save to library" } else { "Upload to library" },
                     variant: if checked { ButtonVariant::Game } else { ButtonVariant::Secondary }, icon: Glyph::Plus,
@@ -482,7 +486,7 @@ pub(crate) fn AssetUpload(
             if let Phase::Done { result, .. } = &current {
                 if checked {
                     p { role: "status", "Saved to the asset library." }
-                    p { class: "ui-field-help", "Choose this file under Model when editing an item, block or piece of furniture." }
+                    p { class: "ui-field-help", "Choose it under Model for items, blocks or furniture." }
                     {file_details(result["path"].as_str().unwrap_or_default(), result["hash"].as_str().unwrap_or_default())}
                 } else {
                     p { role: "status", class: "ui-field-help",
@@ -630,7 +634,7 @@ pub(crate) fn AssetField(
     let hint = if outdated {
         Some("This file changed in the library. Choose it again to use the new copy.".to_owned())
     } else if hash.is_empty() {
-        Some("Choose a file from this network’s library.".to_owned())
+        Some("Choose a file from the library.".to_owned())
     } else {
         None
     };
@@ -764,17 +768,10 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
     };
     rsx! {
         section { class: "ui-stack map-import", aria_label: "Import world",
-            h3 { "Import world" }
-            p { class: "ui-field-help", "Upload a ZIP of one Java world with level.dat at its root or one folder deep. The host checks every entry before the map appears." }
-            div { class: "ui-row",
-                TextField { id: "map-import-name", label: "Map name", value: name(), required: true,
-                    on_edit: move |v| name.set(v) }
-                TextField { id: "map-import-category", label: "Category (optional)", value: category(),
-                    on_edit: move |v| category.set(v) }
-            }
+            p { class: "ui-field-help", "Use one Java world with level.dat at the root or one folder deep. Atoll checks every file." }
             FileDropzone { id: "map-import-file", label: "World ZIP", accept: ".zip", max_bytes: MAX_WORLD_BYTES,
                 disabled: current.busy() || !can,
-                hint: if can { "Up to 1 GiB." } else { "Importing needs the maps.write permission." },
+                hint: if can { "Up to 1 GiB." } else { "Ask an administrator for permission to import maps." },
                 files: current.entry(),
                 on_remove: move |_| { phase.set(Phase::Idle); source.set(None); job.set(None); left_out.set(Value::Null); },
                 on_choose: move |files: Vec<ChosenFile>| {
@@ -785,6 +782,15 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
                     source.set(Some(Source::chosen(&file)));
                     phase.set(Phase::Chosen { name: file.name.clone(), size: file.size });
                 } }
+            if !can {
+                Details { label:"Required permission", code { "maps.write" } }
+            }
+            div { class: "ui-row",
+                TextField { id: "map-import-name", label: "Map name", value: name(), required: true, disabled:current.busy(),
+                    on_edit: move |v| name.set(v) }
+                TextField { id: "map-import-category", label: "Category (optional)", value: category(), disabled:current.busy(),
+                    on_edit: move |v| category.set(v) }
+            }
             if let Some(state) = job() { p { role: "status", "Import job: {state}" } }
             LeftOut { findings: left_out() }
             Button { label: "Import world", icon: Glyph::Plus, variant: ButtonVariant::Primary,

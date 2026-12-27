@@ -274,7 +274,7 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
         .unwrap();
     let path = format!("/support?network={network}");
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
-    let mut dom = VirtualDom::new(App)
+    let mut dom = VirtualDom::new(DetailedApp)
         .with_root_context(history.clone())
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
