@@ -49,6 +49,7 @@ fn args(cursor: Option<Cursor>) -> PlayerListQuery {
         prefix: None,
         limit: Some(1),
         cursor,
+        reference: None,
     }
 }
 
@@ -281,7 +282,8 @@ fn a_page_reads_as_many_rows_in_a_large_network_as_in_a_small_one() {
                     prefix: prefix.map(str::to_owned),
                     limit: Some(10),
                     cursor,
-                            };
+                    reference: None,
+                };
                 let page = page(&tx, network, input, now, true, &open)?;
                 Ok((page, tx.1.get()))
             })

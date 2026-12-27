@@ -14,7 +14,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    NAMES, PROFILES, PlayerRecord, RECENT, Subject, VISITS,
+    NAMES, PROFILES, PlayerRecord, RECENT, REFERENCES, Subject, VISITS,
     operations::{Open, PlayerSummary, network, scan},
     privacy, resolve, sessions,
     visits::Slot,
@@ -32,7 +32,12 @@ pub(super) struct PlayerListQuery {
     limit: Option<u16>,
     /// Continue after the last row of the previous page for this prefix.
     cursor: Option<Cursor>,
+    /// Exactly this person, or an empty page. Not together with a prefix.
+    reference: Option<PlayerRef>,
 }
+
+/// Protects how often and how long somebody was here.
+const SESSIONS_GRANT: &str = "players.sessions";
 
 #[derive(Serialize, JsonSchema)]
 pub(super) struct KnownPlayer {
@@ -41,15 +46,15 @@ pub(super) struct KnownPlayer {
     online: bool,
     /// Last departure or most recent live confirmation, if retained.
     last_seen: Option<Timestamp>,
-    /// Start of the earliest retained visit.
+    /// Start of the earliest retained visit. Needs `players.sessions`.
     #[serde(skip_serializing_if = "Option::is_none")]
     first_seen: Option<Timestamp>,
     /// Continuous visits, including the current one. Transfers do not add
-    /// visits.
+    /// visits. Needs `players.sessions`.
     #[serde(skip_serializing_if = "Option::is_none")]
     visits: Option<u64>,
     /// Time connected across retained sessions, including the current one.
-    ///
+    /// Needs `players.sessions`.
     #[serde(skip_serializing_if = "Option::is_none")]
     seconds: Option<u64>,
     // Check expiry again before releasing the page, without loading every
@@ -65,7 +70,7 @@ impl Operation for List {
     type Output = Page<KnownPlayer>;
     const NAME: &'static str = "player.list";
     const SUMMARY: &'static str = "List known players by newest visit";
-    const DESCRIPTION: &'static str = "Find players by current name prefix in this network. Lists people who are online or have a visit within the retention period. Continue with the same prefix and the returned cursor.";
+    const DESCRIPTION: &'static str = "Find players by current name prefix or by reference in this network. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.";
     const CAPABILITY: &'static str = "players.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -79,11 +84,19 @@ impl ReadOperation for List {
     ) -> Result<Self::Output, ApiError> {
         let network = network(ctx)?;
         ctx.service::<WriteServices>()?;
-        let figures = true;
+        let figures = ctx.principal.allows(SESSIONS_GRANT);
         scan(ctx, move |tx, open| {
             page(tx, network, input, Timestamp::now(), figures, open)
         })
         .await
+    }
+
+    fn read_grants(output: &Self::Output) -> &'static [&'static str] {
+        if output.items.iter().any(|row| row.visits.is_some()) {
+            &[SESSIONS_GRANT]
+        } else {
+            &[]
+        }
     }
 
     fn read_check(output: &Self::Output) -> Option<ReadCheck> {
@@ -252,6 +265,30 @@ fn page(
         return Err(invalid("Choose a page size from 1 to 100."));
     }
     let cutoff = history_cutoff(tx, now)?;
+    if let Some(reference) = input.reference {
+        if input.prefix.is_some() || input.cursor.is_some() {
+            return Err(invalid("Choose either a name or one player."));
+        }
+        // A person who is concealed and one who never existed look the same.
+        let found = match tx.get(REFERENCES, &(network, reference))? {
+            Some(player) => known(
+                tx,
+                Subject {
+                    network,
+                    player: player.value,
+                },
+                cutoff,
+            )?,
+            None => None,
+        };
+        return Ok(Page {
+            items: found
+                .into_iter()
+                .map(|(profile, history)| row(profile, history, now, figures))
+                .collect(),
+            next_cursor: None,
+        });
+    }
     let prefix = input.prefix.unwrap_or_default().to_ascii_lowercase();
     if prefix.len() > 16
         || !prefix

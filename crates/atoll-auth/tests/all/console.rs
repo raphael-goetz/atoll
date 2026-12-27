@@ -271,6 +271,9 @@ async fn player_list_keeps_a_concealed_staff_character_out_of_every_directory_co
         assert_eq!(summary["online"], 1);
         assert_eq!(summary["active_24h"], 1);
         assert_eq!(summary["sessions_24h"], 1);
+        let exactly = json!({"reference":hidden});
+        let page = f.host.read(reader, "player.list", exactly).await.unwrap();
+        assert_eq!(page, json!({"items":[],"next_cursor":null}));
     }
     // Who has to act on somebody can address them by the exact name. Nobody
     // else learns that the name exists.

@@ -10,7 +10,7 @@
 //!
 //! | Operation | Grant | Input |
 //! |---|---|---|
-//! | `player.list` | `players.read` | Optional name `prefix`, `limit` and `cursor` for retained visits |
+//! | `player.list` | `players.read` | Optional name `prefix`, `limit` and `cursor` for retained visits, or one `reference` |
 //! | `player.lookup` | `players.read` | Current `name`, returns only a [PlayerRef] |
 //! | `player.resolve` | `players.identity` | One of `name`, `reference` or `player` (UUID) |
 //! | `player.history` | `players.identity` | `reference` |
