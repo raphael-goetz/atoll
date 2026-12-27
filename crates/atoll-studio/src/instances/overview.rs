@@ -5,7 +5,6 @@ use atoll_ui::{
     Button, ButtonVariant, ControlSize, KeyValue, format_number,
     page::{Ago, CopyField, Details, StateText, Trouble, Waiting},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -79,7 +78,7 @@ pub(super) fn Overview(
                 }
             }
             div { class:"servers-aside",
-                if can("map.template.resolve") && can("tiles.thumbnail") && can("map.list") {
+                if can("map.template.resolve") && can("tiles.thumbnail") && can("tiles.status") && can("map.list") {
                     for version in [revision] {
                         Picture { key: "{group.template_id}-{version}", network, template:group.template_id, revision:version }
                     }
@@ -361,12 +360,6 @@ struct Resolved {
     revision: String,
 }
 #[derive(Deserialize)]
-struct Thumbnail {
-    digest: String,
-    data_base64: String,
-}
-
-#[derive(Deserialize)]
 struct MapName {
     id: String,
     name: String,
@@ -374,30 +367,17 @@ struct MapName {
 
 struct Preview {
     name: String,
-    src: String,
+    map: String,
+    revision: String,
 }
 
-fn preview(
-    map: &Resolved,
-    image: Thumbnail,
-    names: Vec<MapName>,
-) -> Result<Option<Preview>, ApiError> {
-    let Some(name) = names.into_iter().find(|row| row.id == map.map) else {
-        return Ok(None);
-    };
-    if !STANDARD
-        .decode(&image.data_base64)
-        .is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == image.digest)
-    {
-        return Err(ApiError::new(
-            ErrorCode::Unavailable,
-            "Couldn’t verify the map picture.",
-        ));
-    }
-    Ok(Some(Preview {
-        name: name.name,
-        src: format!("data:image/png;base64,{}", image.data_base64),
-    }))
+fn preview(resolved: Resolved, names: Vec<MapName>) -> Option<Preview> {
+    let name = names.into_iter().find(|row| row.id == resolved.map)?.name;
+    Some(Preview {
+        name,
+        map: resolved.map,
+        revision: resolved.revision,
+    })
 }
 
 async fn picture(
@@ -412,14 +392,8 @@ async fn picture(
         &json!({"network_id":network,"template_id":template,"revision":revision}),
     )
     .await?;
-    let image: Thumbnail = read(
-        client,
-        "tiles.thumbnail",
-        &json!({"map":map.map,"revision":map.revision,"preset":"overhead"}),
-    )
-    .await?;
     let names = control::list(client, "map.list", json!({"include_archived":true})).await?;
-    preview(&map, image, names)
+    Ok(preview(map, names))
 }
 
 #[component]
@@ -432,8 +406,8 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
     match result.as_ref() {
         Some(Ok(Some(preview))) => {
             rsx! {
-                figure { class:"servers-picture",
-                    img { src:preview.src.clone(), alt:"Overhead view of {preview.name}" }
+                figure { class:"servers-picture", aria_label:"Map of {preview.name}",
+                    crate::map_picture::MapPicture { map:preview.map.clone(),revision:preview.revision.clone() }
                     figcaption { strong { "{preview.name}" } span { class:"servers-note", "Map for new starts" } }
                 }
             }
@@ -535,37 +509,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_uses_the_selected_map_name_and_rejects_an_unverified_picture() {
-        let map = Resolved {
+    fn preview_uses_the_resolved_revision_and_its_own_name() {
+        let map = || Resolved {
             map: "court".into(),
-            revision: "revision".into(),
+            revision: "pinned".into(),
         };
-        let names = || {
-            vec![
-                MapName {
-                    id: "other".into(),
-                    name: "Island".into(),
-                },
-                MapName {
-                    id: "court".into(),
-                    name: "Courtyard".into(),
-                },
-            ]
-        };
-        let thumbnail = |bytes: &[u8]| Thumbnail {
-            digest: blake3::hash(b"image").to_hex().to_string(),
-            data_base64: STANDARD.encode(bytes),
-        };
-        let shown = preview(&map, thumbnail(b"image"), names())
-            .unwrap()
-            .unwrap();
+        let names = vec![
+            MapName {
+                id: "other".into(),
+                name: "Island".into(),
+            },
+            MapName {
+                id: "court".into(),
+                name: "Courtyard".into(),
+            },
+        ];
+        let shown = preview(map(), names).unwrap();
         assert_eq!(shown.name, "Courtyard");
-        assert!(
-            preview(&map, thumbnail(b"image"), Vec::new())
-                .unwrap()
-                .is_none()
-        );
-        assert!(preview(&map, thumbnail(b"changed"), names()).is_err());
+        assert_eq!(shown.map, "court");
+        assert_eq!(shown.revision, "pinned");
+        assert!(preview(map(), Vec::new()).is_none());
     }
 
     #[test]
