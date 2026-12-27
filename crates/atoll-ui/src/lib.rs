@@ -82,6 +82,7 @@ pub fn stylesheet() -> String {
         overlay::MENU_CSS,
         palette::CSS,
         shell::CSS,
+        shell::frame::CSS,
         shell::pagination::CSS,
         shell::progress::CSS,
         shell::switching::CSS,
