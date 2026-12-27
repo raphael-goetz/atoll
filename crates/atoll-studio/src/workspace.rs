@@ -275,6 +275,7 @@ fn ScopedWorkspace(
             home: Route::overview(selected).to_string(), address: address().0,
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled } },
+            on_shortcuts: move |_| shortcuts.set(true),
             on_command: move |intent| {
                 match intent {
                     CommandIntent::Navigate(path) => navigate.call(path),
@@ -317,6 +318,9 @@ fn ScopedWorkspace(
             Modal { id: "studio-keys", title: "Keyboard shortcuts", on_dismiss: move |_| shortcuts.set(false),
                 dl { class: "studio-keys",
                     for (key, action) in [("⌘ K, Ctrl K or /", "Find a page, a player or an action"),
+                        ("g then h", "Home"), ("g then g", "Games"), ("g then s", "Servers"),
+                        ("g then p", "Players"), ("g then c", "Content"), ("g then m", "Maps"),
+                        ("n", "Use the blue button"), ("?", "Show keyboard shortcuts"),
                         ("↑ or ↓", "Move through results"), ("Enter", "Choose a result"), ("Esc", "Close the top window")] {
                         dt { kbd { "{key}" } } dd { "{action}" }
                     }
