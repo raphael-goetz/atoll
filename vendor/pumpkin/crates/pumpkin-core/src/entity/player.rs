@@ -4105,6 +4105,7 @@ impl Player {
                         // A `PacketSentEvent` handler can still cancel these on the writer.
                         let world = world.clone();
                         let uuid = self.gameprofile.id;
+                        let owner = client.player.load_full().as_ref().as_ref().map(Arc::downgrade);
                         self.spawn_task(async move {
                             let mut deliveries = Vec::new();
                             let mut dropped = Vec::new();
@@ -4133,14 +4134,14 @@ impl Player {
                                 }
                             }
                             if let Some(end) = commit.batch_end
-                                && let Some(sender_state) = end.wait_for_unsent().await
-                                && let Some(player) = world.get_player_by_uuid(uuid)
+                                && end.was_dropped().await
+                                && let Some(player) = owner.and_then(|owner| owner.upgrade())
                             {
                                 player
                                     .chunk_sender
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .release_unsent_batch(&sender_state);
+                                    .release_unsent_batch();
                             }
                         });
                     }

@@ -75,13 +75,12 @@ pub struct JavaCommit {
 /// A Java batch end awaiting the writer's delivery result.
 pub struct JavaBatchEnd {
     written: tokio::sync::oneshot::Receiver<bool>,
-    sender_state: Arc<()>,
 }
 
 impl JavaBatchEnd {
-    /// Returns the sender state whose slot must be released if the writer dropped the end.
-    pub async fn wait_for_unsent(self) -> Option<Arc<()>> {
-        (self.written.await != Ok(true)).then_some(self.sender_state)
+    /// An unwritten end never receives a client acknowledgement.
+    pub async fn was_dropped(self) -> bool {
+        self.written.await != Ok(true)
     }
 }
 
@@ -191,8 +190,7 @@ pub struct ChunkSender {
     batch_tick: u64,
     /// Monotonic across resets, so a superseded dispatch can never match again.
     next_delivery_token: u64,
-    /// Identity of the sender state that owns the in-flight Java batch slots.
-    sender_state: Arc<()>,
+    /// Acknowledgements belong to the connection FIFO and carry no world id.
     pub in_flight_batches: u16,
     pub desired_rate: f32,
     pub send_quota: f32,
@@ -211,7 +209,6 @@ impl ChunkSender {
             park_queue: VecDeque::new(),
             batch_tick: 0,
             next_delivery_token: 0,
-            sender_state: Arc::new(()),
             in_flight_batches: 0,
             desired_rate: INITIAL_CHUNKS_PER_TICK,
             send_quota: 0.0,
@@ -226,8 +223,7 @@ impl ChunkSender {
         self.encode_failures.clear();
         self.parked_chunks.clear();
         self.park_queue.clear();
-        self.sender_state = Arc::new(());
-        self.in_flight_batches = 0;
+        // Old batch ends still consume a slot until acknowledged or cancelled.
         self.send_quota = 0.0;
     }
 
@@ -765,24 +761,19 @@ impl ChunkSender {
         commit
     }
 
-    fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
+    pub(super) fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
         let batch_end = match enqueued {
             Enqueued::Dropped => return None,
             Enqueued::Queued => None,
-            Enqueued::Tracked(written) => Some(JavaBatchEnd {
-                written,
-                sender_state: self.sender_state.clone(),
-            }),
+            Enqueued::Tracked(written) => Some(JavaBatchEnd { written }),
         };
         self.in_flight_batches = self.in_flight_batches.saturating_add(1);
         batch_end
     }
 
-    /// Releases the slot for an unwritten batch end that belongs to the current sender state.
-    pub fn release_unsent_batch(&mut self, sender_state: &Arc<()>) {
-        if Arc::ptr_eq(&self.sender_state, sender_state) {
-            self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
-        }
+    /// Release the connection slot even when the player has since changed world.
+    pub fn release_unsent_batch(&mut self) {
+        self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
     }
 
     /// Marks `pos` sent but not ready until the returned token is settled.
@@ -1000,6 +991,20 @@ mod tests {
         assert!(!sender.is_chunk_ready(&position));
     }
 
+    #[test]
+    fn an_ack_after_reset_does_not_consume_the_new_batch() {
+        let mut sender = ChunkSender::new();
+        assert!(sender.record_batch_end(Enqueued::Queued).is_none());
+        sender.reset();
+        assert!(sender.record_batch_end(Enqueued::Queued).is_none());
+        assert_eq!(sender.in_flight_batches, 2);
+        assert!(sender.on_batch_acknowledged(4.0));
+        assert_eq!(sender.in_flight_batches, 1);
+        assert!(sender.on_batch_acknowledged(8.0));
+        assert_eq!(sender.in_flight_batches, 0);
+        assert!(!sender.on_batch_acknowledged(8.0));
+    }
+
     #[tokio::test]
     async fn stale_java_batch_end_cannot_release_a_slot_after_reset() {
         let mut sender = ChunkSender::new();
@@ -1015,11 +1020,13 @@ mod tests {
             .unwrap();
 
         old_writer.send(false).unwrap();
-        sender.release_unsent_batch(&old_end.wait_for_unsent().await.unwrap());
+        assert!(old_end.was_dropped().await);
+        sender.release_unsent_batch();
         assert_eq!(sender.in_flight_batches, 1);
 
         new_writer.send(false).unwrap();
-        sender.release_unsent_batch(&new_end.wait_for_unsent().await.unwrap());
+        assert!(new_end.was_dropped().await);
+        sender.release_unsent_batch();
         assert_eq!(sender.in_flight_batches, 0);
     }
 
