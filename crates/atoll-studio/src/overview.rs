@@ -58,6 +58,7 @@ fn Now(access: Access) -> Element {
         let installation = installation.clone();
         async move {
             loop {
+                live::wait_until_visible().await;
                 let show_steps = !*closed.peek();
                 if data::refresh(session, installation.clone(), &access, facts, show_steps)
                     .await
@@ -157,7 +158,7 @@ fn Now(access: Access) -> Element {
                 if !facts.complete {
                     Waiting { what: "your network" }
                 }
-                if !facts.failures.is_empty() {
+                if !facts.failures.is_empty() && session.connected() {
                     Trouble {
                         title: "Some information is missing",
                         body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),

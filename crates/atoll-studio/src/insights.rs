@@ -133,6 +133,7 @@ pub(super) async fn query<T: DeserializeOwned>(
     name: &str,
     input: Value,
 ) -> Result<T, ApiError> {
+    crate::live::wait_until_visible().await;
     let result = read(&(session.client)(), name, &input).await;
     if let Err(error) = &result
         && error.code == ErrorCode::Unauthorized
