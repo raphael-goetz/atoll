@@ -247,49 +247,61 @@ pub(crate) fn complete_generator(nbt: &mut Vec<u8>) -> Result<bool> {
 
 const VOID: &str = "minecraft:the_void";
 
-/// Dimensions that the generator settings of a world leave without any block.
-/// Settings in another form name none, so nothing is taken for void by mistake.
-pub(crate) fn void_dimensions(settings: &[u8]) -> Result<Option<BTreeSet<String>>> {
-    fn is_void(dimension: &Tag<'_>) -> bool {
-        let Ok(Some(generator)) = dimension
-            .compound("dimensions")
-            .and_then(|dimension| dimension.child("generator"))
-        else {
-            return false;
-        };
-        if !matches!(generator.text("type"), Ok(Some("minecraft:flat"))) {
-            return false;
-        }
-        match generator.get("settings") {
-            Some(Tag::Text(preset)) => *preset == VOID.as_bytes(),
-            Some(Tag::Compound(settings)) => {
-                matches!(settings.text("biome"), Ok(Some(VOID)))
-                    && settings.list("layers", 10).is_ok_and(|layers| {
-                        layers.iter().all(|layer| {
-                            layer.compound("layers").is_ok_and(|layer| {
-                                matches!(layer.text("block"), Ok(Some("minecraft:air")))
-                            })
-                        })
-                    })
-            }
-            _ => false,
-        }
+/// The flat generator chooses a biome independently of its block layers.
+fn empty_flat_biome<'a>(dimension: &'a Tag<'_>) -> Option<&'a str> {
+    let dimension = dimension.compound("dimensions").ok()?;
+    let generator = dimension.child("generator").ok().flatten()?;
+    if !matches!(generator.text("type"), Ok(Some("minecraft:flat"))) {
+        return None;
     }
+    match generator.get("settings")? {
+        Tag::Text(preset) if *preset == VOID.as_bytes() || *preset == b"the_void" => Some(VOID),
+        Tag::Compound(settings) => {
+            let biome = settings.text("biome").ok().flatten()?;
+            let layers = settings.list("layers", 10).ok()?;
+            layers
+                .iter()
+                .all(|layer| {
+                    layer.compound("layers").is_ok_and(|layer| {
+                        matches!(layer.text("block"), Ok(Some("minecraft:air" | "air")))
+                    })
+                })
+                .then_some(biome)
+        }
+        _ => None,
+    }
+}
+
+/// Whether the selected generator leaves the spawn column empty. A file
+/// without a seed is skipped by the engine, which tries the next file.
+pub(crate) fn generates_only_air(settings: &[u8], dimension: &str) -> Result<Option<bool>> {
     let root = nbt::root(settings)?;
     let Some(data) = settings_payload(&root) else {
         return Ok(None);
     };
-    let Some(dimensions) = data.child("dimensions")? else {
-        return Ok(Some(BTreeSet::new()));
-    };
     Ok(Some(
-        dimensions
-            .fields
-            .iter()
-            .filter(|(_, field)| is_void(&field.value))
-            .filter_map(|(name, _)| str::from_utf8(name).ok().map(str::to_owned))
-            .collect(),
+        data.child("dimensions")?
+            .and_then(|all| all.get(dimension))
+            .and_then(empty_flat_biome)
+            .is_some(),
     ))
+}
+
+/// Only a void biome can replace the void chunks omitted from a save.
+pub(crate) fn void_dimensions(settings: &[u8]) -> Result<BTreeSet<String>> {
+    let root = nbt::root(settings)?;
+    let Some(data) = settings_payload(&root) else {
+        return Ok(BTreeSet::new());
+    };
+    let Some(dimensions) = data.child("dimensions")? else {
+        return Ok(BTreeSet::new());
+    };
+    Ok(dimensions
+        .fields
+        .iter()
+        .filter(|(_, field)| empty_flat_biome(&field.value) == Some(VOID))
+        .filter_map(|(name, _)| str::from_utf8(name).ok().map(str::to_owned))
+        .collect())
 }
 
 /// Independent Anvil indexes at the same chunk coordinates.

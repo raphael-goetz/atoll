@@ -535,10 +535,7 @@ impl MapStore {
                     chunk::validate_nbt(&nbt).map_err(error)?;
                 }
                 if path == GENERATOR_SETTINGS {
-                    void = chunk::void_dimensions(&nbt)
-                        .ok()
-                        .flatten()
-                        .unwrap_or_default();
+                    void = chunk::void_dimensions(&nbt).unwrap_or_default();
                 }
                 let bytes = own_items(foreign, path, bytes, &nbt, &mut skipped)?;
                 files.insert(path.clone(), blobs.put(&bytes)?);
@@ -708,13 +705,15 @@ impl MapStore {
         }
         for path in [GENERATOR_SETTINGS, OVERWORLD_SETTINGS] {
             if let Some(&id) = manifest.files.get(path)
-                && let Some(void) =
-                    chunk::void_dimensions(&read(path, id)?).map_err(|source| WorldError::Nbt {
-                        path: path.into(),
-                        source,
+                && let Some(air) =
+                    chunk::generates_only_air(&read(path, id)?, dimension).map_err(|source| {
+                        WorldError::Nbt {
+                            path: path.into(),
+                            source,
+                        }
                     })?
             {
-                return Ok(void.contains(dimension).then_some(pos));
+                return Ok(air.then_some(pos));
             }
         }
         Ok(None)
@@ -930,11 +929,25 @@ mod tests {
             source.join("level.dat"),
             b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
         )?;
-        let mut noise = b"\x0a\0\0\x04\0\x04seed\0\0\0\0\0\0\0\x07".to_vec();
-        noise.extend(b"\x0a\0\x0adimensions\x0a\0\x13minecraft:overworld");
-        noise.extend(b"\x0a\0\x09generator\x08\0\x04type\0\x0fminecraft:noise\0\0\0\0");
+        let mut start = b"\x0a\0\0\x04\0\x04seed\0\0\0\0\0\0\0\x07".to_vec();
+        start.extend(b"\x0a\0\x0adimensions\x0a\0\x13minecraft:overworld");
+        start.extend(b"\x0a\0\x09generator\x08\0\x04type");
+        let mut noise = start.clone();
+        noise.extend(b"\0\x0fminecraft:noise\0\0\0\0");
         fs::write(source.join(GENERATOR_SETTINGS), gzip(&noise)?)?;
         assert_eq!(maps.empty_spawn(maps.stage_directory(&source)?.id())?, None);
+
+        // A flat world can have the plains biome but no ground at all.
+        let mut plains = start;
+        plains
+            .extend(b"\0\x0eminecraft:flat\x0a\0\x08settings\x08\0\x05biome\0\x10minecraft:plains");
+        plains.extend(b"\x09\0\x06layers\x0a\0\0\0\0\0\0\0\0\0");
+        fs::write(source.join(GENERATOR_SETTINGS), gzip(&plains)?)?;
+        assert_eq!(
+            maps.empty_spawn(maps.stage_directory(&source)?.id())?,
+            Some([0, 200, 0])
+        );
+        assert!(chunk::void_dimensions(&plains).unwrap().is_empty());
         Ok(())
     }
 
