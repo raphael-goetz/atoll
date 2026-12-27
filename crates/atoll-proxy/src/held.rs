@@ -95,7 +95,17 @@ impl Held {
         }
         let (packet, queued) = match self.next() {
             Some(packet) => (packet, true),
-            None => (socket.await?, false),
+            None if self.replay_until.is_none() => return socket.await,
+            None => {
+                // A slow backend write can spend the entire delay while the
+                // socket is still full. Only a read that waits can end replay.
+                tokio::pin!(socket);
+                tokio::select! {
+                    biased;
+                    packet = &mut socket => (packet?, true),
+                    () = std::future::ready(()) => (socket.await?, false),
+                }
+            }
         };
         let now = Instant::now();
         self.replay_until = match self.replay_until {
@@ -260,6 +270,11 @@ mod tests {
         }
         let start = Instant::now();
         for id in 0..600 {
+            if id == 400 {
+                // The backend stalled after the last held packet. All 200
+                // packets in the socket are still immediately readable.
+                held.replay_until = Some(Instant::now());
+            }
             let packet = held
                 .receive(async { socket.pop_front().ok_or(ProxyError::Backend) })
                 .await?;
@@ -269,6 +284,13 @@ mod tests {
         // Even a full queue fits into one second. Its tail in the socket
         // must keep spending the same allowance.
         assert!(start.elapsed() >= Duration::from_secs(1));
+        held.replay_until = Some(Instant::now());
+        held.receive(async {
+            tokio::task::yield_now().await;
+            Ok(serverbound::client_tick_end()?)
+        })
+        .await?;
+        assert!(held.replay_until.is_none());
         Ok(())
     }
 
