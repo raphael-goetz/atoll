@@ -174,10 +174,16 @@ impl Network {
         for close in pending {
             self.finish(close).await;
         }
+        let sessions = switches.social_sessions();
+        // A storage failure can fence the ledger even while both listeners
+        // are empty. Only a renewal reconciles the surviving owners against it.
+        if sessions.is_empty() {
+            self.renew(switches, Vec::new()).await?;
+        }
         let mut records = Vec::with_capacity(BATCH);
         // Also those without a confirmed place. An expired lease of a player who
         // waits for the authority would close the admission for everybody.
-        for entry in switches.social_sessions() {
+        for entry in sessions {
             records.push(Inventory {
                 player: entry.player,
                 epoch: entry.epoch,
