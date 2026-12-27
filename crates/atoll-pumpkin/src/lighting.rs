@@ -341,6 +341,55 @@ pub(crate) mod fixture {
         Ok(())
     }
 
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lamp_switched_on_and_off_in_one_tick_leaves_no_block_light()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+
+        let directory = tempfile::tempdir()?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let id = server
+            .create_match(crate::MatchTemplate {
+                map: "void".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        server.start_match(id)?;
+        let on = crate::game_block_state("minecraft:redstone_lamp[lit=true]").ok_or("on")?;
+        let off = crate::game_block_state("minecraft:redstone_lamp[lit=false]").ok_or("off")?;
+        let (_, previous) = server
+            .commands()
+            .try_enqueue(move |ctx| {
+                [
+                    ctx.set_block_in_match(id, [2, 64, 2], on),
+                    ctx.set_block_in_match(id, [2, 64, 2], off),
+                    ctx.set_block_in_match(id, [13, 64, 13], on),
+                ]
+            })?
+            .wait()
+            .await?;
+        let air = Some(BlockStateId::AIR.as_u16());
+        assert_eq!(previous, [air, Some(on), air]);
+        // Wait for the simulation phase. The distant lamp proves the flood ran.
+        server.commands().try_enqueue(|_| ())?.wait().await?;
+        let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+        let at = |x, z| world.get_block_light_level(&BlockPos::new(x, 64, z));
+        assert_eq!((at(13, 13), at(12, 13)), (Some(15), Some(14)));
+        assert_eq!((at(2, 2), at(3, 2)), (Some(0), Some(0)));
+        drop(world);
+        server.shutdown().await?;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn refuse_unlit_snapshot_before_startup() -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
