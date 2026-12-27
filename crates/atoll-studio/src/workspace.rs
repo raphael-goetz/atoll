@@ -209,7 +209,10 @@ fn ScopedWorkspace(
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
-    let details = use_context::<atoll_ui::page::TechnicalDetails>();
+    let details = use_context_provider(|| {
+        try_consume_context::<atoll_ui::page::TechnicalDetails>()
+            .unwrap_or_else(atoll_ui::page::TechnicalDetails::load)
+    });
     let show_details = (details.0)();
     let toggle_details = use_callback(move |()| details.set(!(details.0)()));
     crate::actions::use_actions(vec![crate::actions::Action::callback(

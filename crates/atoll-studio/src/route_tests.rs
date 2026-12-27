@@ -175,7 +175,7 @@ pub(crate) fn click(dom: &mut VirtualDom, mount: &dioxus::dioxus_core::Mutations
 #[component]
 pub(crate) fn DetailedApp() -> Element {
     use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
-    rsx! { Studio {} }
+    rsx! { App {} }
 }
 
 pub(crate) async fn open(client: &Client, path: &str, expected: &[&str]) {
