@@ -11331,13 +11331,7 @@ mod tests {
         player
             .watched_section
             .store(Cylindrical::new(pos, std::num::NonZeroU8::new(2).unwrap()));
-        let mark = || {
-            player
-                .chunk_sender
-                .lock()
-                .unwrap()
-                .mark_sent_out_of_band(pos)
-        };
+        let mark = || player.lock_chunk_sender().mark_sent_out_of_band(pos);
         mark();
         let chunk = ChunkData::empty_sync(0, 0);
         chunk.light_engine.lock().unwrap().block_light =
@@ -11370,27 +11364,13 @@ mod tests {
             player.change_world_chunks(&world.level, &world);
             mark();
         });
-        assert!(
-            player
-                .chunk_sender
-                .lock()
-                .unwrap()
-                .pending_chunks
-                .contains(&pos)
-        );
+        assert!(player.lock_chunk_sender().pending_chunks.contains(&pos));
         world.flush_light_updates_with(updates(), || {
             player.change_world_chunks(&world.level, &next);
             mark();
         });
         assert!(Arc::ptr_eq(&player.world(), &next));
-        assert!(
-            !player
-                .chunk_sender
-                .lock()
-                .unwrap()
-                .pending_chunks
-                .contains(&pos)
-        );
+        assert!(!player.lock_chunk_sender().pending_chunks.contains(&pos));
 
         let marker = 1234;
         assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -11409,6 +11389,10 @@ mod tests {
                 1
             );
         }
+        player.change_world_chunks(&next.level, &world);
+        next.level.shutdown().await;
+        next.release_references();
+        server.shutdown().await;
         Ok(())
     }
 
@@ -13620,6 +13604,7 @@ mod tests {
                 .contains_key(&pos)
         );
         world.level.shutdown().await;
+        world.release_references();
         Ok(())
     }
 
