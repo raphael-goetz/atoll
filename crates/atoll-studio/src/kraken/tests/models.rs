@@ -245,11 +245,24 @@ mod library {
             html.contains("Choose a file")
         })
         .await;
-        open(
-            &base,
-            &Route::maps(Some(n)).to_string(),
-            &["Import world", "World ZIP", "map-import-file"],
-        )
+        drop(dom);
+        let maps = Route::maps(Some(n)).to_string();
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&maps));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(base.clone());
+        dom.rebuild_in_place();
+        let gallery = settle(&mut dom, "the map gallery", |html| html.contains("New map")).await;
+        assert!(!gallery.contains("World ZIP"));
+        interact(&mut dom, "new-map", None);
+        settle(&mut dom, "the map sources", |html| {
+            html.contains("Upload a world")
+        })
+        .await;
+        interact(&mut dom, "new-map-upload", None);
+        settle(&mut dom, "the world importer", |html| {
+            html.contains("World ZIP") && html.contains("Import world") && html.contains("Map name")
+        })
         .await;
         server.abort();
     }
