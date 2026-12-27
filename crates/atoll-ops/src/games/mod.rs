@@ -8,6 +8,7 @@ mod bundle;
 mod definition;
 mod deploy;
 mod launch;
+mod lobby;
 mod operations;
 mod reload;
 mod scenario;
@@ -307,5 +308,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     reload::register(registry)?;
     trial::register(registry)?;
     deploy::register(registry)?;
-    launch::register(registry)
+    launch::register(registry)?;
+    lobby::register(registry)
 }

@@ -385,7 +385,7 @@ fn planned_release(
 
 /// The map release of this world and component: the recorded one if both are
 /// the same, else a new one, on the game's map if that can take the world.
-fn publish_world(
+pub(super) fn publish_world(
     tx: &mut WriteTx,
     maps: &MapStore,
     ctx: &Context,

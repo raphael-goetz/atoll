@@ -1,0 +1,467 @@
+//! Prepare a lobby for a launched game. The map approval and the draft are
+//! atomic. The normal content follower publishes the binding after review.
+
+mod content;
+
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
+
+use atoll_control::{
+    GroupKind, ListGroups, ListTemplates, Query as _, WorldPolicy, bind_lobby_map, lobby_map,
+    queues::GetQueueSettings,
+};
+use atoll_kraken::{
+    DraftId, DraftStatus, RevisionMetadata,
+    operations::{
+        Change as _, DraftBatch, InstallGameplaySchemas, InstallInteractionSchemas,
+        InstallPackSchemas,
+    },
+};
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_types::{ApiError, ContentId, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId};
+use atoll_world::{
+    GameField, MapAction, MapId, MapReleaseId, MapSelector, MapStore, PortableWorld,
+    ValidationProfile, manor,
+};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+
+use self::content::Entry;
+use super::{Template, conflict, consent, definition, hash, launch, operations, record};
+use crate::{
+    Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
+    WriteServices,
+    control::boundary,
+    kraken::{self, EDIT, READ},
+};
+
+const DRAFTS: Table<(NetworkId, TemplateId), DraftId> = Table::new("ops.lobby_drafts", 1);
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "kebab-case")]
+enum LobbyTemplate {
+    GhostHouse,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LobbyInput {
+    /// Lobby to make.
+    template: LobbyTemplate,
+    /// Key of the game opened with game.launch.
+    #[schemars(length(min = 1, max = 32))]
+    key: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+struct LobbyDraft {
+    /// Submit this draft for review.
+    draft_id: DraftId,
+    /// Expected version for kraken.review.request.
+    edit_version: u64,
+    /// Lobby group following the proposal's environment.
+    lobby: GroupId,
+    /// Revision to select to restore the previous lobby.
+    previous_revision: u64,
+    /// Waiting room behind the gate.
+    destination: GroupId,
+    /// Approved map and immutable release.
+    map: MapId,
+    map_release: MapReleaseId,
+}
+
+#[derive(Eq, PartialEq, Serialize)]
+struct Target {
+    network: NetworkId,
+    lobby: GroupId,
+    template: TemplateId,
+    previous_revision: u64,
+    previous_draft: Option<DraftId>,
+    destination: GroupId,
+    release: ReleaseId,
+    queue_revision: u64,
+    profile: ValidationProfile,
+}
+
+fn target(
+    ctx: &Context,
+    input: &LobbyInput,
+    tx: &impl ReadTransaction,
+) -> Result<Target, ApiError> {
+    let network_id = super::network(ctx)?;
+    let scope = boundary(ctx)?;
+    let game = record(tx, network_id, &input.key)?;
+    let missing = || conflict("Open a Ghost House game with game.launch first");
+    let live = game
+        .live
+        .filter(|_| game.template == Template::GhostHouse)
+        .ok_or_else(missing)?;
+    let queue = GetQueueSettings { network_id }.query(tx, scope)?;
+    let groups: Vec<_> = ListGroups { network_id }
+        .query(tx, scope)?
+        .into_iter()
+        .map(|row| row.group)
+        .collect();
+    let lobby = launch::lobby(&groups, queue.policy.lobby)?;
+    if lobby.content.as_ref().is_none_or(|p| p.follow != "dev") {
+        return Err(conflict(
+            "Set the lobby to follow dev with group.content.set first",
+        ));
+    }
+    let arena = groups
+        .iter()
+        .find(|g| {
+            g.id == live.group_id
+                && g.template_id == live.template_id
+                && g.kind == GroupKind::Arena
+                && g.environment == lobby.environment
+        })
+        .ok_or_else(missing)?;
+    if [arena, lobby]
+        .iter()
+        .any(|g| g.rollout.as_ref().is_some_and(|r| r.running()))
+    {
+        return Err(conflict("Wait for the game and lobby rollouts to finish"));
+    }
+    let templates = ListTemplates { network_id }.query(tx, scope)?;
+    let manifest = |group: &atoll_control::Group| {
+        templates
+            .iter()
+            .find(|t| t.id == group.template_id)
+            .and_then(|t| t.revisions.get(&group.revision))
+            .ok_or_else(missing)
+    };
+    let release = manifest(arena)?.content_release.ok_or_else(missing)?;
+    let room = queue
+        .policy
+        .rooms
+        .iter()
+        .find(|room| room.group == arena.id)
+        .and_then(|room| room.matchmaking.as_ref())
+        .ok_or_else(missing)?;
+    // game.launch pins the seed of the chosen publication in its room.
+    // The draft may already describe a different house.
+    let cms = kraken::service(ctx)?;
+    let store = &ctx.service::<WriteServices>()?.store;
+    let rows = definition::published_rows(store, &input.key, &cms.release(release)?)?;
+    let digest = definition::definition_digest(&rows)?;
+    let published = game
+        .published
+        .iter()
+        .find(|p| p.release_id == release)
+        .or_else(|| game.published.iter().find(|p| p.definition == digest))
+        .filter(|p| p.definition == digest)
+        .ok_or_else(missing)?;
+    let seed = published.seed.unwrap_or(room.seed);
+    if room.seed != seed {
+        return Err(conflict(
+            "Launch the game again to restore its waiting room seed",
+        ));
+    }
+    let serving = manifest(lobby)?;
+    if serving.world != WorldPolicy::ReadOnly {
+        return Err(conflict("Select a read-only lobby before making a new map"));
+    }
+    let mut profile = ValidationProfile::vanilla(serving.runtime_digest);
+    profile.seed = seed;
+    profile.target.dependencies.pack = serving.pack;
+    if let Some(id) = serving.content_release {
+        profile.target.dependencies.registry = cms.release(id)?.artifacts.get("registry").copied();
+    }
+    let previous_draft = tx
+        .get(DRAFTS, &(network_id, lobby.template_id))?
+        .map(|row| row.value);
+    if let Some(id) = previous_draft
+        && !matches!(
+            cms.draft(id)?.status,
+            DraftStatus::Published(_) | DraftStatus::Discarded
+        )
+    {
+        return Err(conflict("Publish or discard the current lobby draft first"));
+    }
+    Ok(Target {
+        network: network_id,
+        lobby: lobby.id,
+        template: lobby.template_id,
+        previous_revision: lobby.revision,
+        previous_draft,
+        destination: arena.id,
+        release,
+        queue_revision: queue.revision,
+        profile,
+    })
+}
+
+struct Staged {
+    target: Target,
+    world: PortableWorld,
+    time: Option<i64>,
+    settings: ContentId,
+    entries: Vec<Entry>,
+}
+
+fn stage(input: &LobbyInput, target: Target) -> Result<Staged, ApiError> {
+    let scratch = tempfile::tempdir()
+        .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot prepare the lobby map"))?;
+    let maps = MapStore::new(Store::open(scratch.path())?);
+    let platform = match input.template {
+        LobbyTemplate::GhostHouse => manor::forecourt(target.profile.seed),
+    };
+    target.profile.check_metadata(&platform.metadata)?;
+    let world = maps.portable(&maps.stage_lobby(&platform)?)?;
+    let time = match platform.metadata.fields.get("lobby_time") {
+        Some(GameField::Integer(ticks)) => Some(*ticks),
+        _ => None,
+    };
+    let (settings, entries) = content::entries(&target, world.id(), &platform.metadata)?;
+    Ok(Staged {
+        target,
+        world,
+        time,
+        settings,
+        entries,
+    })
+}
+
+type Rows = BTreeMap<ContentId, (RevisionMetadata, Value)>;
+
+impl Staged {
+    fn install(&self, tx: &impl ReadTransaction, batch: &DraftBatch) -> Result<bool, ApiError> {
+        for entry in &self.entries {
+            match batch.schema(tx, entry.schema, entry.version) {
+                Ok(_) => {}
+                Err(error) if error.code == ErrorCode::NotFound => return Ok(true),
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(false)
+    }
+
+    fn propose(&self, tx: &impl ReadTransaction, batch: &DraftBatch) -> Result<Rows, ApiError> {
+        let mut rows = Rows::new();
+        for entry in &self.entries {
+            let schema = batch.schema(tx, entry.schema, entry.version)?;
+            let row = batch.propose(tx, entry.id, entry.key.clone(), &schema, &entry.payload)?;
+            rows.insert(entry.id, (row, entry.payload.clone()));
+        }
+        let overlay = rows
+            .iter()
+            .map(|(&id, (row, _))| (id, row.clone()))
+            .collect();
+        for (row, _) in rows.values() {
+            batch.check(tx, row, &overlay)?;
+        }
+        Ok(rows)
+    }
+}
+
+struct Scaffold;
+
+// The registry checks a saved receipt after prepare. A retry of a successful
+// apply must still return it, even though its draft now occupies the lobby.
+struct Preparation(Result<Arc<Staged>, ApiError>);
+
+impl Preparation {
+    fn get(&self) -> Result<&Staged, ApiError> {
+        self.0.as_deref().map_err(Clone::clone)
+    }
+}
+
+impl Operation for Scaffold {
+    type Input = LobbyInput;
+    type Output = LobbyDraft;
+    const NAME: &'static str = "lobby.scaffold";
+    const SUMMARY: &'static str = "Make a lobby for an open game";
+    const DESCRIPTION: &'static str = "Bake and approve the map and prepare a dev draft with the route, caretaker, signs, sounds and scenes. The lobby follows the release after review and publication.";
+    const CAPABILITY: &'static str = EDIT;
+    const RISK: Risk = Risk::Write;
+    const IDEMPOTENT: bool = false;
+}
+
+impl Mutation for Scaffold {
+    fn normalized_input(input: &LobbyInput, _: &Value) -> Result<Value, ApiError> {
+        crate::encode(input)
+    }
+
+    fn related_grants(_: &LobbyInput, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
+        Ok([
+            READ,
+            "network.read",
+            "network.write",
+            "maps.read",
+            "maps.write",
+            "maps.release",
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect())
+    }
+
+    fn prepare(&self, ctx: &Context, input: &LobbyInput) -> Result<Context, ApiError> {
+        let store = &ctx.service::<WriteServices>()?.store;
+        let resolved = store.read(|tx| {
+            for grant in Self::related_grants(input, tx)? {
+                ctx.principal.authorize_related(&grant, None)?;
+            }
+            Ok(target(ctx, input, tx)?)
+        });
+        let staged = resolved
+            .map_err(ApiError::from)
+            .and_then(|t| stage(input, t))
+            .map(Arc::new);
+        Ok(ctx.clone().with_service(Preparation(staged)))
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &LobbyInput,
+        tx: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let resolved = target(ctx, input, tx)?;
+        let fresh;
+        let staged = if let Ok(preparation) = ctx.service::<Preparation>() {
+            let staged = preparation.get()?;
+            if staged.target != resolved {
+                return Err(conflict("The lobby or game changed. Plan again."));
+            }
+            staged
+        } else {
+            fresh = stage(input, resolved)?;
+            &fresh
+        };
+        let cms = kraken::service(ctx)?;
+        let batch = DraftBatch::load(tx, &cms, None)?;
+        let install = staged.install(tx, &batch)?;
+        if install {
+            ctx.principal.authorize("cms.review", None)?;
+            let actor = kraken::actor(ctx)?;
+            InstallInteractionSchemas {}.preview(tx, &cms, actor)?;
+            InstallPackSchemas {}.preview(tx, &cms, actor)?;
+            InstallGameplaySchemas {}.preview(tx, &cms, actor)?;
+        } else {
+            staged.propose(tx, &batch)?;
+        }
+        let mut previous = BTreeMap::new();
+        for entry in &staged.entries {
+            if let Some(row) = batch.lookup(tx, &entry.key)? {
+                previous.insert(row.key.to_string(), (row.revision, row.digest));
+            }
+        }
+        let t = &staged.target;
+        let entries = staged
+            .entries
+            .iter()
+            .map(|entry| entry.key.as_str())
+            .collect::<Vec<_>>();
+        let mut warnings = Vec::new();
+        if !previous.is_empty() {
+            warnings.push(
+                "The proposal replaces the listed entries, including their translations.".into(),
+            );
+        }
+        Ok(Preview {
+            observed: json!({"target":hash(t)?, "world":staged.world.id(), "entries":hash(&staged.entries)?,
+                "previous":hash(&previous)?, "draft":batch.observed()?, "install":install}),
+            impact: Impact {
+                resources: vec![t.lobby.to_string(), t.destination.to_string()],
+                changes: json!({
+                    "template":input.template, "key":input.key, "lobby":t.lobby, "destination":t.destination,
+                    "game_release":t.release, "previous_revision":t.previous_revision, "seed":t.profile.seed,
+                    "map_release":{"world":staged.world.id(), "approve":true, "time":staged.time,
+                        "lighting":"Bake sky and block light once off the servers. The lobby reads the saved light."},
+                    "entries":entries, "replace":previous, "install_schemas":install, "environment":"dev"
+                }),
+                approvals: consent(ctx),
+                warnings,
+                affected_players: Some(0),
+                recovery: vec![format!(
+                    "Discard this draft or roll the lobby back to revision {} after publication.",
+                    t.previous_revision
+                )],
+                ..Impact::default()
+            },
+        })
+    }
+
+    fn apply(
+        &self,
+        ctx: &Context,
+        _: LobbyInput,
+        tx: &mut WriteTx,
+    ) -> Result<LobbyDraft, ApiError> {
+        crate::support::person_applies(ctx)?;
+        let staged = ctx.service::<Preparation>()?.get()?;
+        let t = &staged.target;
+        let cms = kraken::service(ctx)?;
+        let who = operations::attribution(ctx)?;
+        if staged.install(tx, &DraftBatch::load(tx, &cms, None)?)? {
+            let actor = kraken::actor(ctx)?;
+            InstallInteractionSchemas {}
+                .preview(tx, &cms, actor)?
+                .commit_audited(tx, &cms, Self::NAME, who.clone())?;
+            InstallPackSchemas {}
+                .preview(tx, &cms, actor)?
+                .commit_audited(tx, &cms, Self::NAME, who.clone())?;
+            InstallGameplaySchemas {}
+                .preview(tx, &cms, actor)?
+                .commit_audited(tx, &cms, Self::NAME, who.clone())?;
+        }
+        let batch = DraftBatch::load(tx, &cms, None)?;
+        let rows = staged.propose(tx, &batch)?;
+        let (settings, _) = rows
+            .get(&staged.settings)
+            .ok_or_else(|| conflict("Missing lobby settings"))?;
+        let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+        let release = if let Some(source) = lobby_map(tx, t.network, t.template, settings)? {
+            let principal = &ctx.principal;
+            source.authorize(
+                &maps,
+                tx,
+                &principal.scope,
+                &principal.id,
+                MapAction::Release,
+            )?;
+            let MapSelector::Release(id) = source.selector else {
+                return Err(conflict("Select an immutable lobby map"));
+            };
+            let approved = maps.map_release(tx, &principal.scope, &principal.id, source.map, id)?;
+            if approved.candidate.revision != staged.world.id()
+                || approved.profile.profile != t.profile
+            {
+                return Err(conflict("The approved map does not match this lobby"));
+            }
+            approved
+        } else {
+            let world = maps.keep(tx, &staged.world)?;
+            let release = operations::publish_world(
+                tx,
+                &maps,
+                ctx,
+                None,
+                "Manor forecourt",
+                &world,
+                &t.profile,
+            )?;
+            bind_lobby_map(tx, t.network, t.template, settings, &release)?;
+            release
+        };
+        let draft = batch.save(tx, &cms, who, rows)?;
+        tx.put(DRAFTS, &(t.network, t.template), &draft.id, None)?;
+        Ok(LobbyDraft {
+            draft_id: draft.id,
+            edit_version: draft.edit_version,
+            lobby: t.lobby,
+            previous_revision: t.previous_revision,
+            destination: t.destination,
+            map: release.candidate.map,
+            map_release: release.id,
+        })
+    }
+}
+
+pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_mutation(Scaffold)?;
+    registry.set_budget(Scaffold::NAME, Duration::from_secs(60));
+    Ok(())
+}

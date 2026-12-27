@@ -162,7 +162,7 @@ fn tested_release(
     Ok((id, game))
 }
 
-fn lobby(groups: &[Group], selected: Option<GroupId>) -> Result<&Group, ApiError> {
+pub(super) fn lobby(groups: &[Group], selected: Option<GroupId>) -> Result<&Group, ApiError> {
     let mut lobbies = groups.iter().filter(|g| g.kind == GroupKind::Lobby);
     let configured = match selected {
         Some(id) => lobbies.find(|g| g.id == id),

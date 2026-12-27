@@ -409,3 +409,139 @@ async fn stale_or_failed_launch_leaves_neither_a_template_nor_a_room() {
     assert_eq!(f.read("template.list", network).await, before);
     assert_eq!(f.groups().await.as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
+    const SCAFFOLD: &str = "lobby.scaffold";
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let network = f.network();
+    let lobby = &f.groups().await[0];
+    let input = json!({"template":"ghost-house","key":"manor"});
+    let game = json!({"template":"ghost-house","key":"manor","name":"Manor","seed":17});
+    f.change("game.scaffold", game.clone()).await;
+    assert_eq!(
+        f.refused(SCAFFOLD, input.clone()).await.code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(f.test("manor").await["passed"], true);
+    let publication = f.change("game.publish", json!({"key":"manor"})).await;
+    let pack = json!({"release":publication["release_id"]});
+    f.change("pack.build", pack.clone()).await;
+    f.change("pack.publish", pack).await;
+    let live = f.change(LAUNCH, json!({"key":"manor","replicas":0})).await;
+    assert!(
+        f.refused(SCAFFOLD, input.clone())
+            .await
+            .message
+            .contains("follow")
+    );
+    f.change(
+        "group.content.set",
+        json!({
+            "network_id":network,"group_id":lobby["id"],"follow":"dev"
+        }),
+    )
+    .await;
+
+    // The author has moved on. Use the seed that is open to players.
+    let mut next = game;
+    next["seed"] = json!(91);
+    f.change("game.scaffold", next).await;
+    let plan = f.call(SCAFFOLD, Mode::DryRun, &input).await.unwrap();
+    let changes = &plan["changes"];
+    assert_eq!(changes["seed"], 17);
+    assert_eq!(changes["map_release"]["time"], 18000);
+    assert_eq!(changes["destination"], live["group_id"]);
+    assert!(
+        !f.stored(
+            changes["map_release"]["world"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap()
+        )
+    );
+    let proposed = f.change(SCAFFOLD, input.clone()).await;
+    assert_eq!(proposed["previous_revision"], 1);
+    assert_eq!(proposed["destination"], live["group_id"]);
+    assert_eq!(
+        f.refused(SCAFFOLD, input.clone()).await.code,
+        ErrorCode::Conflict
+    );
+    let draft = &proposed["draft_id"];
+    let state = f.read("kraken.draft.get", json!({"draft_id":draft})).await;
+    assert_eq!(state["edit_version"], proposed["edit_version"]);
+    let mut entries = std::collections::BTreeMap::new();
+    let diff = f
+        .read("kraken.draft.diff", json!({"draft_id":draft,"limit":32}))
+        .await;
+    assert!(diff["next_cursor"].is_null());
+    for item in diff["items"].as_array().unwrap() {
+        let row = f.entry(draft, &item["id"]).await;
+        let key = row["key"].as_str().unwrap().split_once('/').unwrap().1;
+        entries.insert(key.to_owned(), row["payload"].clone());
+    }
+    assert_eq!(entries["grave_3"]["view_range"], 4);
+    assert!(
+        entries["grave_3"]["lines"][0]["packaged"]
+            .as_str()
+            .unwrap()
+            .contains("NOBODY FOUND HIM")
+    );
+    assert_eq!(
+        entries["wind"]["sound"]["event"],
+        "minecraft:ambient.soul_sand_valley.loop"
+    );
+    let action = &entries["caretaker"]["dialogue"][0]["choices"][0]["action"];
+    assert_eq!(action["kind"], "transfer");
+    assert_eq!(action["route"], entries["gate"]["destination"]["route"]);
+    assert_eq!(
+        entries["settings"]["routes"][action["route"].as_str().unwrap()],
+        live["group_id"]
+    );
+    let templates = f.read("template.list", json!({"network_id":network})).await;
+    let hub = templates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["id"] == lobby["template_id"])
+        .unwrap();
+    assert_eq!(hub["revisions"].as_object().unwrap().len(), 1);
+    let original = &hub["revisions"]["1"];
+    let mut manifest = original.clone();
+    let selection = |revision: &Value| {
+        json!({
+            "network_id":network,"template_id":hub["id"],"revision":revision
+        })
+    };
+    let template = |m: &Value| json!({"network_id":network,"template_id":hub["id"],"manifest":m});
+    // A release of the game alone still resolves to the platform.
+    manifest["content_release"] = publication["release_id"].clone();
+    let old = f.change("template.publish", template(&manifest)).await;
+    let old_pin = selection(&old["revision"]);
+    assert!(
+        f.call("map.template.get", Mode::default(), &old_pin)
+            .await
+            .is_err()
+    );
+    let published = f
+        .change("kraken.release.publish", f.submit(draft).await)
+        .await;
+    manifest["content_release"] = published["release_id"].clone();
+    let revision = f.change("template.publish", template(&manifest)).await;
+    let selected = f
+        .read("map.template.resolve", selection(&revision["revision"]))
+        .await;
+    assert_eq!(selected["revision"], changes["map_release"]["world"]);
+    assert_eq!(selected["map"], proposed["map"]);
+    assert_eq!(selected["release"], proposed["map_release"]);
+    assert!(
+        f.call("map.template.get", Mode::default(), &old_pin)
+            .await
+            .is_err()
+    );
+    let repeated = f.change(SCAFFOLD, input).await;
+    assert_eq!(repeated["map_release"], proposed["map_release"]);
+}
