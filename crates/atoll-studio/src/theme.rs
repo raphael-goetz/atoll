@@ -53,14 +53,23 @@ fn choose(preference: ThemePreference) {
     }
 }
 
+pub(super) fn apply(mut preference: Signal<ThemePreference>, choice: ThemePreference) {
+    #[cfg(target_arch = "wasm32")]
+    choose(choice);
+    preference.set(choice);
+}
+
 #[component]
 pub(super) fn Palette() -> Element {
-    let mut preference = use_context::<Signal<ThemePreference>>();
+    let preference = use_context::<Signal<ThemePreference>>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     rsx! {
         ThemePicker { preference: preference(), on_change: move |choice| {
-            #[cfg(target_arch = "wasm32")]
-            choose(choice);
-            preference.set(choice);
+            let previous = preference();
+            if previous != choice {
+                apply(preference, choice);
+                if let Some(feedback) = feedback { feedback.theme(previous, choice); }
+            }
         } }
     }
 }
