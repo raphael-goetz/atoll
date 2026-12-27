@@ -247,14 +247,16 @@ pub(crate) fn FilePanel(
     };
     rsx! {
         div { class: "ui-stack server-files",
-            nav { class: "ui-row", aria_label: "Workspace path",
-                for (index, (name, link)) in crumbs.into_iter().enumerate() {
-                    if index == last {
-                        span { key: "{index}", aria_current: "page", strong { "{name}" } }
-                    } else {
-                        span { key: "{index}", class: "ui-row",
-                            Button { label: name, variant: ButtonVariant::Quiet, shell_link: true, href: link }
-                            span { aria_hidden: "true", "/" }
+            if last > 0 {
+                nav { class: "ui-row", aria_label: "Workspace path",
+                    for (index, (name, link)) in crumbs.into_iter().enumerate() {
+                        if index == last {
+                            span { key: "{index}", aria_current: "page", strong { "{name}" } }
+                        } else {
+                            span { key: "{index}", class: "ui-row",
+                                Button { label: name, variant: ButtonVariant::Quiet, shell_link: true, href: link }
+                                span { aria_hidden: "true", "/" }
+                            }
                         }
                     }
                 }

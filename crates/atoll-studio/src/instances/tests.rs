@@ -392,6 +392,11 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
             FilePanel { network, group_id: group, instance_id: instance, path: "world", listing: ReadState::Ready(listing), file, content }
         })
     };
+    let root = render(rsx! {
+        FilePanel { network, group_id: group, instance_id: instance, path: "",
+            listing: ReadState::Ready(FileListing { path:String::new(),..listing.clone() }), file:None, content:None }
+    });
+    assert!(root.contains("region/") && !root.contains("Workspace"));
     let list = html(None, None);
     assert!(!list.contains("Files in world"));
     let folder = list
