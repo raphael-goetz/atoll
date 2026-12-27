@@ -74,11 +74,15 @@ struct ServerGroup {
     name: String,
 }
 
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Deserialize)]
+struct Game {
+    key: String,
+    name: String,
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct Server {
     pub id: atoll_types::InstanceId,
-    pub group_id: GroupId,
-    #[serde(skip)]
     pub name: String,
 }
 
@@ -211,27 +215,57 @@ async fn servers(
     let client = (workspace.client)();
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
-    let mut servers: Vec<Server> = control::list(&client, "instance.list", input).await?;
-    let mut copies = BTreeMap::<GroupId, usize>::new();
-    servers.sort_by_key(|s| (s.group_id, s.id));
-    servers.retain_mut(|server| {
-        let Some(group) = groups.iter().find(|g| g.id == server.group_id) else {
-            return false;
+    let instances = control::list(&client, "instance.list", input).await?;
+    let games = if offers(&workspace.catalog.read(), "game.list") {
+        control::list(&client, "game.list", json!({}))
+            .await
+            .unwrap_or_default()
+    } else {
+        Vec::new()
+    };
+    Ok(server_names(groups, instances, &games))
+}
+
+fn server_names(
+    groups: Vec<ServerGroup>,
+    instances: Vec<control::Instance>,
+    games: &[Game],
+) -> Vec<Server> {
+    let mut running = BTreeMap::<GroupId, Vec<_>>::new();
+    for instance in instances.into_iter().filter(control::Instance::running) {
+        running
+            .entry(instance.group_id)
+            .or_default()
+            .push(instance.id);
+    }
+    let mut servers = Vec::new();
+    for group in groups {
+        let Some(mut instances) = running.remove(&group.id) else {
+            continue;
         };
-        let number = copies.entry(group.id).or_default();
-        *number += 1;
-        server.name = crate::words::copy(&group.name, *number);
-        true
-    });
-    for server in &mut servers {
-        if copies.get(&server.group_id) == Some(&1)
-            && let Some(group) = groups.iter().find(|g| g.id == server.group_id)
-        {
-            server.name.clone_from(&group.name);
+        let name = group
+            .name
+            .strip_prefix("play-")
+            .or_else(|| group.name.strip_prefix("game-"))
+            .map_or(group.name.as_str(), |key| {
+                games
+                    .iter()
+                    .find(|game| game.key == key)
+                    .map_or("Game", |game| game.name.as_str())
+            });
+        instances.sort();
+        let single = instances.len() == 1;
+        for (index, id) in instances.into_iter().enumerate() {
+            let name = if single {
+                name.to_owned()
+            } else {
+                crate::words::copy(name, index + 1)
+            };
+            servers.push(Server { id, name });
         }
     }
     servers.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(servers)
+    servers
 }
 
 fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
@@ -514,5 +548,56 @@ fn Search() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::control::{Instance, Intent, Phase};
+    use atoll_types::InstanceId;
+
+    #[test]
+    fn only_running_copies_are_numbered_and_games_use_their_names() {
+        let game = GroupId::generate();
+        let lobby = GroupId::generate();
+        let instance = |group_id, intent, phase| Instance {
+            group_id,
+            intent,
+            phase,
+            id: InstanceId::generate(),
+            runtime: None,
+            runtime_at: None,
+        };
+        let names = server_names(
+            vec![
+                ServerGroup {
+                    id: game,
+                    name: "play-manor".into(),
+                },
+                ServerGroup {
+                    id: lobby,
+                    name: "lobby".into(),
+                },
+            ],
+            vec![
+                instance(game, Intent::Run, Phase::Ready),
+                instance(game, Intent::Stop, Phase::Stopped),
+                instance(lobby, Intent::Run, Phase::Allocated),
+                instance(lobby, Intent::Drain, Phase::Ready),
+                instance(lobby, Intent::Run, Phase::Ready),
+            ],
+            &[Game {
+                key: "manor".into(),
+                name: "Ghost House".into(),
+            }],
+        );
+        assert_eq!(
+            names
+                .into_iter()
+                .map(|server| server.name)
+                .collect::<Vec<_>>(),
+            ["Ghost House", "lobby 1", "lobby 2"]
+        );
     }
 }
