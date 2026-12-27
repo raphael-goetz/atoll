@@ -15,6 +15,14 @@ pub(crate) struct Publish {
     pub(crate) host: Host,
 }
 
+impl Publish {
+    /// Path from the host root, including the final slash, even on a project site.
+    pub(crate) fn site_path(&self) -> Result<String, url::ParseError> {
+        let address = Url::parse(&self.address)?;
+        Ok(format!("{}/", address.path().trim_end_matches('/')))
+    }
+}
+
 pub(crate) struct Join {
     pub(crate) label: String,
     pub(crate) link: String,

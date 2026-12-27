@@ -17,7 +17,7 @@ use crate::{
     page::{Page, escape},
 };
 
-pub(crate) fn add(files: &mut Files, config: &Publish, pages: &[Page]) {
+pub(crate) fn add(files: &mut Files, config: &Publish, pages: &[Page]) -> Result<()> {
     let mut sitemap = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
@@ -37,10 +37,14 @@ pub(crate) fn add(files: &mut Files, config: &Publish, pages: &[Page]) {
         )
         .into_bytes(),
     );
-    files.insert("_headers".into(), headers(files).into_bytes());
+    files.insert(
+        "_headers".into(),
+        headers(files, &config.site_path()?).into_bytes(),
+    );
+    Ok(())
 }
 
-fn headers(files: &Files) -> String {
+fn headers(files: &Files, root: &str) -> String {
     let mut hashes = BTreeSet::new();
     for (name, bytes) in files {
         if !name.ends_with(".svg") {
@@ -63,7 +67,7 @@ fn headers(files: &Files) -> String {
     // exactly one rule. Include extensionless versions used by static hosts.
     let mut cache = |path: &str, seconds| {
         text.push_str(&format!(
-            "\n/{path}\n  Cache-Control: public, max-age={seconds}\n"
+            "\n{root}{path}\n  Cache-Control: public, max-age={seconds}\n"
         ))
     };
     cache("", 300);

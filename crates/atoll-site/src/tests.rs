@@ -448,6 +448,18 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         assert!(headers.contains(needle), "{needle}");
     }
     assert!(!headers.contains("unsafe-inline"));
+    for (path, seconds) in [
+        ("", 300),
+        ("press", 300),
+        ("press.html", 300),
+        ("fonts/*", 604800),
+        ("network.svg", 604800),
+        ("studio-new-game.webp", 604800),
+    ] {
+        assert!(headers.contains(&format!(
+            "\n/atoll/{path}\n  Cache-Control: public, max-age={seconds}\n"
+        )));
+    }
     Ok(())
 }
 
@@ -472,6 +484,9 @@ country = "Test Islands"
     export::publish(root(), &source, &target)?;
     let dir = target.join("publish");
     assert!(!dir.join("imprint.html").exists());
+    let headers = fs::read_to_string(dir.join("_headers"))?;
+    assert!(headers.contains("\n/network.svg\n  Cache-Control: public, max-age=604800\n"));
+    assert!(!headers.contains("/atoll/"));
     let home = fs::read_to_string(dir.join("index.html"))?;
     assert!(!home.contains("imprint.html") && !home.contains("Join the test"));
     assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));

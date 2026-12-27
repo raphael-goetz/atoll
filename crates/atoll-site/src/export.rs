@@ -103,7 +103,7 @@ pub(crate) fn build(
         );
     }
     if let Some(config) = config {
-        hosting::add(&mut files, config, &pages);
+        hosting::add(&mut files, config, &pages)?;
     }
     audit::inspect(&files, config, &mut issues);
     check(issues)?;

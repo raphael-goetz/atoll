@@ -3,7 +3,6 @@
 use anyhow::{Result, bail};
 use atoll_ui::{AtollWordmark, Glyph, Icon, IslandMark};
 use dioxus::prelude::*;
-use url::Url;
 
 use crate::{
     art::{Picture, STOPS},
@@ -69,10 +68,7 @@ pub(crate) fn render(
     let single = inline.is_some();
     // A host can serve the error page at any depth, including on project sites.
     let prefix = match (page, publish) {
-        (Page::Missing, Some(config)) => {
-            let base = Url::parse(&config.address)?;
-            format!("{}/", base.path().trim_end_matches('/'))
-        }
+        (Page::Missing, Some(config)) => config.site_path()?,
         _ => String::new(),
     };
     let content = match (page, publish) {
