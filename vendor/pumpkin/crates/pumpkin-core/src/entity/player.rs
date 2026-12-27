@@ -10078,6 +10078,14 @@ impl EntityBase for Player {
         if Arc::ptr_eq(&world, &self.world()) {
             // Same world
             let (position, yaw, pitch) = self.fire_teleport_event(position, yaw, pitch, cause)?;
+            if cause == TeleportCause::EnderPearl
+                && world.player_policy.get().is_some()
+                && !world
+                    .get_player_by_uuid(self.gameprofile.id)
+                    .is_some_and(|p| std::ptr::eq(p.as_ref(), self) && world.respawn_member(&p))
+            {
+                return None;
+            }
             // Vanilla `ServerPlayer.teleportTo`.
             if self.is_sleeping() {
                 self.stop_sleep_in_bed(true, true);
@@ -10101,6 +10109,8 @@ impl EntityBase for Player {
                 ),
             );
             Some(entity.pos.load())
+        } else if cause == TeleportCause::EnderPearl && world.player_policy.get().is_some() {
+            None
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             // No task on a closed connection, so the player stays where it is.
             self.spawn_task(async move {

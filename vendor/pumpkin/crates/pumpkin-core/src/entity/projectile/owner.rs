@@ -111,6 +111,8 @@ impl EntityReference {
 #[derive(Default)]
 pub struct ProjectileOwner {
     owner: EntityReference,
+    /// Arena player shots never follow a UUID across worlds or connections.
+    arena: Option<(Uuid, i32)>,
     left_owner: AtomicBool,
     has_been_shot: AtomicBool,
     /// Not saved, so a reload can deflect off the same entity again.
@@ -122,6 +124,7 @@ impl ProjectileOwner {
     pub const fn none() -> Self {
         Self {
             owner: EntityReference::none(),
+            arena: None,
             left_owner: AtomicBool::new(false),
             has_been_shot: AtomicBool::new(false),
             last_deflected_by: AtomicCell::new(None),
@@ -132,17 +135,49 @@ impl ProjectileOwner {
     pub fn new(owner: Option<&Entity>) -> Self {
         Self {
             owner: EntityReference::new(owner),
+            arena: owner.and_then(|entity| {
+                let world = entity.world.load();
+                (entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER
+                    && world.player_policy.get().is_some())
+                .then_some((world.uuid, entity.entity_id))
+            }),
             left_owner: AtomicBool::new(false),
             has_been_shot: AtomicBool::new(false),
             last_deflected_by: AtomicCell::new(None),
         }
     }
 
+    #[must_use]
+    pub fn get_player(&self, world: &World) -> Option<Arc<Player>> {
+        let Some((origin, id)) = self.arena else {
+            return self.owner.get_player(world);
+        };
+        if origin != world.uuid {
+            return None;
+        }
+        world
+            .get_player_by_uuid(self.uuid()?)
+            .filter(|player| player.entity_id() == id && world.respawn_member(player))
+    }
+
+    #[must_use]
+    pub fn get(&self, world: &World) -> Option<Arc<dyn EntityBase>> {
+        if self.arena.is_some() {
+            return Some(self.get_player(world)?);
+        }
+        self.owner.get(world)
+    }
+
+    #[must_use]
+    pub(crate) fn orphaned(&self, world: &World) -> bool {
+        self.arena.is_some() && self.get_player(world).is_none()
+    }
+
     /// Start of every projectile tick: announces the shot once, then checks the owner.
     pub fn tick(&self, projectile: &Entity) {
         if !self.has_been_shot.swap(true, Relaxed) {
             let world = projectile.world.load();
-            let owner = self.owner.get(&world);
+            let owner = self.get(&world);
             world.emit_game_event_with_context(
                 GameEvent::ProjectileShoot.name(),
                 projectile.pos.load(),
@@ -167,7 +202,6 @@ impl ProjectileOwner {
             return;
         }
         let outside = self
-            .owner
             .get(&projectile.world.load())
             .is_none_or(|owner| Self::outside_owner_collision_range(projectile, &*owner));
         self.left_owner.store(outside, Relaxed);
@@ -203,6 +237,9 @@ impl ProjectileOwner {
 
     /// Also used to recheck an attached hook after a policy change.
     pub(super) fn permitted(&self, world: &World, entity: &Entity) -> bool {
+        if self.orphaned(world) {
+            return false;
+        }
         if entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER
             && let Some(policy) = world.player_policy.get()
             && let Some(target) = world.get_player_by_uuid(entity.entity_uuid)
@@ -220,7 +257,6 @@ impl ProjectileOwner {
         }
         self.left_owner.load(Relaxed)
             || self
-                .owner
                 .get(world)
                 .is_none_or(|owner| !owner.get_entity().is_passenger_of_same_vehicle(entity))
     }

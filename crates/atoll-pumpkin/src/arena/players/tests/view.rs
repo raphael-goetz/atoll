@@ -362,6 +362,28 @@ async fn thrown_items_skip_hidden_players_and_a_hook_rechecks_before_pulling() -
     f.apply(permit(true));
     assert_eq!(hook.reel_in(&owner.player, &rod), 5);
     assert_ne!(body.velocity.load(), before);
+    // Keep the old Arc alive, as a transfer does. Neither a cached owner
+    // nor server-wide lookup may restore the shooter's rights.
+    assert!(f.world.remove_player(&owner.player, false).await.is_some());
+    let other =
+        f.server
+            .try_create_world_with_seed("other".into(), f.world.dimension.clone(), None)?;
+    other.players.store(Arc::new(vec![owner.player.clone()]));
+    assert!(other.get_player_by_uuid(owner.id()).is_some());
+    for shot in shots {
+        assert!(shot.get_player(&other).is_none());
+        assert!(shot.get(&f.world).is_none());
+        assert!(!shot.can_hit(&f.world, body));
+    }
+    let before = owner.player.position();
+    let health = owner.player.living_entity.health.load();
+    pearl.on_hit(pumpkin_core::entity::projectile::ProjectileHit::Entity {
+        entity: target.player.clone(),
+        hit_pos: target.player.position(),
+        normal: Vector3::default(),
+    });
+    assert_eq!(owner.player.position(), before);
+    assert_eq!(owner.player.living_entity.health.load(), health);
     Ok(())
 }
 

@@ -239,6 +239,13 @@ pub fn hit_target_or_deflect_self(
     server: &Server,
 ) -> HitOutcome {
     let world = projectile.get_entity().world.load();
+    if projectile
+        .get_projectile_owner()
+        .is_some_and(|owner| owner.orphaned(&world))
+    {
+        projectile.get_entity().remove();
+        return HitOutcome::Ignored;
+    }
     match &hit {
         ProjectileHit::Entity { entity, .. } => {
             let deflection = entity.deflection(projectile);
