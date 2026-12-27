@@ -47,7 +47,7 @@ fn PlaceCard(place: Place, alternate: bool) -> Element {
                     if !place.detail.is_empty() {
                         span { class: "ui-page-detail", "{place.detail}" }
                     }
-                    if let Some(round) = place.round {
+                    if let Some(round) = &place.round {
                         span { class: "ui-sr-only", "{round}" }
                     }
                 },

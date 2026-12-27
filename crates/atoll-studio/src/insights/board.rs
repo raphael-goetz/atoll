@@ -123,8 +123,9 @@ fn players(data: &Activity, period: Period) -> Element {
         };
     }
     let unit = if hourly { "Hourly" } else { "Daily" };
+    let solo_line = series.len() == 1 && timestamps.len() > 1;
     rsx! {
-        div { "data-solo-line": series.len() == 1 && timestamps.len() > 1,
+        div { "data-solo-line": solo_line,
             Chart { title: "When do people play?", period: "{unit} for {period.label}",
                 unit: "players", time_zone, timestamps, series }
         }

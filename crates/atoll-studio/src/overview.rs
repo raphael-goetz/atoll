@@ -27,7 +27,7 @@ use crate::{
 
 #[allow(unused_imports, reason = "The Settings page mounts this component")]
 pub(crate) use about::AboutInstallation;
-pub(crate) use about::{duration, reading};
+pub(crate) use about::reading;
 use data::{Access, Facts};
 use model::{Home, Need};
 use places::OpenPlaces;
