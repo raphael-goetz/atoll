@@ -386,8 +386,9 @@ impl MatchActions<'_> {
     /// Advance once at the game boundary. Only deliver observations captured
     /// for the same (round, build generation). None disables capture.
     pub fn tick(&self, owner: Option<(u32, u32)>) -> Vec<atoll_types::play::MatchInput> {
+        let inputs = self.players.tick(&self.world, owner);
         self.presentation.tick(&self.world);
-        self.players.tick(&self.world, owner)
+        inputs
     }
 
     /// Drain inputs with the connection identities recorded by their hooks.
@@ -395,15 +396,18 @@ impl MatchActions<'_> {
         &self,
         owner: Option<(u32, u32)>,
     ) -> (Vec<atoll_types::play::MatchInput>, BTreeMap<Uuid, i32>) {
+        let captured = self.players.capture(&self.world, owner, true);
+        // Presentation pairs late viewers and closes this boundary's budget
+        // after any pending respawn equipment and teleports were delivered.
         self.presentation.tick(&self.world);
-        self.players.capture(&self.world, owner, true)
+        captured
     }
 
     /// Advance the same clocks without draining another batch. Observations
     /// stay with the same round and build until the guest catches up.
     pub fn tick_deferred(&self, owner: Option<(u32, u32)>) {
-        self.presentation.tick(&self.world);
         self.players.poll(&self.world, owner, false);
+        self.presentation.tick(&self.world);
     }
 
     /// Connections still immobilised by an intercepted death. A real death
@@ -414,7 +418,7 @@ impl MatchActions<'_> {
 
     /// Position a participant, including one still completing a real respawn.
     pub fn teleport(&self, player: Uuid, at: [f64; 3]) -> bool {
-        self.presentation.reserve(1) && self.players.teleport(self.audience(), player, at)
+        self.players.teleport(self.audience(), player, at)
     }
 
     pub(crate) fn equip(
@@ -422,7 +426,7 @@ impl MatchActions<'_> {
         player: Uuid,
         kit: Vec<(usize, pumpkin_data::item_stack::ItemStack)>,
     ) -> bool {
-        self.presentation.reserve(1) && self.players.equip(self.audience(), player, kit)
+        self.players.equip(self.audience(), player, kit)
     }
 
     /// Apply a player change or update the damage table synchronously.

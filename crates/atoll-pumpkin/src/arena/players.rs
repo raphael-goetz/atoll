@@ -69,10 +69,10 @@ struct Pending<T> {
 }
 
 impl<T> Pending<T> {
-    fn current(self) -> Option<T> {
+    fn current(&self) -> bool {
         self.delivery
+            .as_ref()
             .is_none_or(|lease| lease.strong_count() != 0)
-            .then_some(self.value)
     }
 }
 
@@ -85,12 +85,6 @@ fn equip_now(player: &Player, kit: Kit) {
     if crate::scenes::connected(player) {
         player.sync_inventory_to_client();
     }
-}
-
-fn awaiting_spawn(player: &Player) -> bool {
-    player.living_entity.is_dead_or_dying()
-        || player.is_respawning()
-        || (!player.has_client_loaded() && player.is_awaiting_teleport())
 }
 
 impl Actor {
@@ -513,11 +507,23 @@ impl GamePlayers {
                     .get_mut(player)
                     .map(|actor| (actor.kit.take(), actor.start.take()))
                     .unwrap_or_default();
-                if let Some(kit) = kit.and_then(Pending::current) {
-                    equip_now(player, kit);
+                let kit = kit.filter(Pending::current);
+                let start = start.filter(Pending::current);
+                let cost = usize::from(kit.is_some()) + usize::from(start.is_some());
+                if cost != 0 && !self.reserve_delivery(cost) {
+                    // The client is ready, but the boundary is full. Keep
+                    // both leases and try again before the next prop catch-up.
+                    if let Some(actor) = self.state().get_mut(player) {
+                        actor.kit = kit;
+                        actor.start = start;
+                    }
+                    continue;
                 }
-                if let Some(at) = start.and_then(Pending::current) {
-                    player.request_teleport(at, 0., 0.);
+                if let Some(kit) = kit {
+                    equip_now(player, kit.value);
+                }
+                if let Some(at) = start {
+                    player.request_teleport(at.value, 0., 0.);
                 }
             }
         }
@@ -550,6 +556,20 @@ impl GamePlayers {
         }
     }
 
+    fn reserve_delivery(&self, cost: usize) -> bool {
+        self.presentation.get().is_some_and(|p| p.reserve(cost))
+    }
+
+    fn awaiting_spawn(&self, player: &Player) -> bool {
+        player.living_entity.is_dead_or_dying()
+            || player.is_respawning()
+            || (!player.has_client_loaded() && player.is_awaiting_teleport())
+            || self
+                .state()
+                .get(player)
+                .is_some_and(|a| a.kit.is_some() || a.start.is_some())
+    }
+
     // The actor is owned by a single connection and round. Releasing it
     // discards both commands even if no input subscription was installed.
     pub(super) fn equip<'a>(
@@ -566,17 +586,16 @@ impl GamePlayers {
         if *retired {
             return false;
         }
-        if awaiting_spawn(&player) {
+        if self.awaiting_spawn(&player) {
             self.state().actor(&player).kit = Some(Pending {
                 value: kit,
                 delivery: world.delivery.cloned(),
             });
             player.request_respawn();
-        } else {
-            if let Some(actor) = self.state().get_mut(&player) {
-                actor.kit = None;
-            }
+        } else if self.reserve_delivery(1) {
             equip_now(&player, kit);
+        } else {
+            return false;
         }
         true
     }
@@ -599,17 +618,16 @@ impl GamePlayers {
         }
         let [x, y, z] = at;
         let at = Vector3::new(x, y, z);
-        if awaiting_spawn(&player) {
+        if self.awaiting_spawn(&player) {
             self.state().actor(&player).start = Some(Pending {
                 value: at,
                 delivery: world.delivery.cloned(),
             });
             player.request_respawn();
-        } else {
-            if let Some(actor) = self.state().get_mut(&player) {
-                actor.start = None;
-            }
+        } else if self.reserve_delivery(1) {
             player.request_teleport(at, 0., 0.);
+        } else {
+            return false;
         }
         true
     }
@@ -677,7 +695,7 @@ impl GamePlayers {
             A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
             _ => 1,
         };
-        let charged = self.presentation.get().is_some_and(|p| p.reserve(work));
+        let charged = self.reserve_delivery(work);
         let retired = lock(&self.retired);
         if *retired {
             return false;

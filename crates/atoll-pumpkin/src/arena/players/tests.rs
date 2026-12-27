@@ -645,6 +645,43 @@ async fn leaving_in_the_respawn_event_does_not_retrack_the_dead_body() -> Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn deferred_kit_and_move_pay_together_when_the_client_is_ready() -> Result {
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::Inventory as _;
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    let presentation = f.game.presentation.get().ok_or("presentation")?;
+    let owner = Some((1, 0));
+    bot.player.set_client_loaded(false);
+    bot.player
+        .request_teleport(Vector3::new(4.5, 65., 4.5), 0., 0.);
+    assert!(f.game.equip(
+        &f.world,
+        bot.id(),
+        vec![(2, ItemStack::new(1, &Item::STICK))]
+    ));
+    assert!(f.game.teleport(&f.world, bot.id(), [8., 65., 8.]));
+    assert!(presentation.reserve(1023));
+    bot.ack_respawn(&f.server).await?;
+    f.game.tick(&f.world, owner);
+    assert!(bot.player.inventory.get_stack(2).is_empty());
+    assert_eq!(bot.player.position(), Vector3::new(4.5, 65., 4.5));
+    presentation.tick(&f.world);
+    // A newer kit supersedes the queued one, even after the handshake.
+    assert!(f.game.equip(
+        &f.world,
+        bot.id(),
+        vec![(2, ItemStack::new(1, &Item::TORCH))]
+    ));
+    f.game.tick(&f.world, owner);
+    assert_eq!(bot.player.inventory.get_stack(2).item, &Item::TORCH);
+    assert_eq!(bot.player.position(), Vector3::new(8., 65., 8.));
+    assert!(presentation.reserve(1022));
+    assert!(!presentation.reserve(1));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn ending_a_round_cancels_the_waiting_kit_and_move_before_cleanup() -> Result {
     use pumpkin_data::item::Item;
     use pumpkin_inventory::inventory::Inventory as _;
