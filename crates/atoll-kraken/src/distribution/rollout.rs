@@ -9,7 +9,7 @@ use crate::{
     Candidate, DraftId, Kraken, ReleaseManifest, Result, draft,
     history::{self, Attribution},
     publish,
-    release::{GENERATIONS, conflict, environment, release},
+    release::{AUDIT, GENERATIONS, conflict, environment, release},
     schema::{invalid, valid_id},
 };
 
@@ -510,7 +510,63 @@ pub(crate) fn projected_release(
     ))
 }
 
+/// Whether an immutable publication can still be selected for an explicit pin.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReleaseTrial {
+    /// Published without a gate, or delivered after its trial.
+    Available,
+    /// Published under a gate that has not decided yet.
+    OnTrial,
+    /// Delivery stopped or the gate restored its baseline.
+    Withdrawn,
+}
+
+impl ReleaseTrial {
+    /// Check the exact release in the caller's transaction. The gate can be
+    /// cleared or reused, but the next generation's audit survives collection
+    /// and records a recovery even when the baseline bytes never changed.
+    pub fn read(tx: &impl ReadTransaction, network: NetworkId, id: ReleaseId) -> Result<Self> {
+        let audit = tx
+            .get(AUDIT, &(network, id))?
+            .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown content release"))?
+            .value;
+        let scope = (network, audit.environment);
+        let policy = Policy::load(tx, &scope)?;
+        if let Some(gate) = policy
+            .rollout
+            .filter(|g| g.plan.generation == audit.generation)
+        {
+            return Ok(if gate.halted() {
+                ReleaseTrial::Withdrawn
+            } else {
+                ReleaseTrial::OnTrial
+            });
+        }
+        let head = environment(tx, scope.0, &scope.1)?;
+        if audit.generation < head.generation {
+            let incomplete = || conflict("Cannot verify this release's rollout history");
+            let next = tx
+                .get(GENERATIONS, &(scope.0, scope.1, audit.generation + 1))?
+                .ok_or_else(incomplete)?
+                .value;
+            let next = tx
+                .get(AUDIT, &(network, next))?
+                .ok_or_else(incomplete)?
+                .value;
+            if next.guard_recovery || next.replaced_halted {
+                return Ok(ReleaseTrial::Withdrawn);
+            }
+        }
+        Ok(ReleaseTrial::Available)
+    }
+}
+
 impl<S: Storage> Kraken<S> {
+    /// Check the trial of a publication in this network.
+    pub fn release_trial(&self, tx: &impl ReadTransaction, id: ReleaseId) -> Result<ReleaseTrial> {
+        ReleaseTrial::read(tx, self.network, id)
+    }
+
     /// The release that servers following this environment should run. While a
     /// gate holds back its candidate, that is the gate's baseline. A server is
     /// never part of a canary. It gets the candidate once the gate has ended by

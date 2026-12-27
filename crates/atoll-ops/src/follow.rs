@@ -283,6 +283,7 @@ fn prepare(
     // only load in part is blocked here, before anything is built or pinned.
     let cms = Kraken::new(store.clone(), step.network_id);
     project(&cms, "preview", &cms.release(step.release)?)?;
+    store.read(|tx| Ok(step.check_lobby_map(tx, store)?))?;
     if needs_pack(store, step.network_id, step.release)? {
         crate::packs::publish_followed(store, audit, step.network_id, step.release)?;
     }
@@ -318,7 +319,7 @@ async fn advance(
         None => {
             let published = change(
                 registry,
-                ctx,
+                &ctx.clone().with_service(step.clone()),
                 "template.publish",
                 json!({"network_id": step.network_id, "template_id": step.template_id, "manifest": step.manifest}),
             )
@@ -513,6 +514,9 @@ mod tests {
         let version = |schema: &str| match schema {
             MENU => atoll_kraken::builtin::INTERACTION_VERSION,
             NPC => atoll_kraken::builtin::NPC_VERSION,
+            HOLOGRAM => atoll_kraken::builtin::HOLOGRAM_VERSION,
+            SOUND_EMITTER => atoll_kraken::builtin::SOUND_EMITTER_VERSION,
+            SCENE => atoll_kraken::builtin::SCENE_VERSION,
             FURNITURE => atoll_kraken::builtin::FURNITURE_VERSION,
             _ => 1,
         };
@@ -774,7 +778,8 @@ mod tests {
             json!({"type":"object"}),
         ))
         .unwrap();
-        let mut future = atoll_kraken::Schema::new(SCENE, 2, json!({"type":"object"}));
+        let version = atoll_kraken::builtin::SCENE_VERSION + 1;
+        let mut future = atoll_kraken::Schema::new(SCENE, version, json!({"type":"object"}));
         future.references.insert("/effect".into(), custom.into());
         cms.register_schema(future).unwrap();
         let effect = cms
@@ -784,7 +789,7 @@ mod tests {
             .create(
                 "demo:scene".parse().unwrap(),
                 SCENE,
-                2,
+                version,
                 json!({"effect":effect.id}),
             )
             .unwrap();

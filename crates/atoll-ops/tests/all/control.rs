@@ -112,30 +112,34 @@ impl Host {
     }
 
     fn login(&self, network: NetworkId, name: &str) -> Member {
-        let auth = Authenticator::new(self.store.clone());
-        let raw: u128 = OperationId::generate().into_ulid().into();
-        let player = format!("{raw:032x}").parse().unwrap();
-        let proxy = InstanceId::generate();
-        let session = auth
-            .player_login(
-                Subject { network, player },
-                Profile {
-                    name: name.into(),
-                    skin: None,
-                },
-                Destination {
-                    proxy,
-                    backend: proxy,
-                    world: "atoll:holding".into(),
-                },
-            )
-            .unwrap();
-        let subject = &auth.player_context(&session).unwrap().principal.id;
-        Member {
-            player,
-            reference: Some(subject.parse().unwrap()),
-            epoch: session.session().epoch,
-        }
+        holding_player(&self.store, network, name)
+    }
+}
+
+pub(super) fn holding_player(store: &Store, network: NetworkId, name: &str) -> Member {
+    let auth = Authenticator::new(store.clone());
+    let raw: u128 = OperationId::generate().into_ulid().into();
+    let player = format!("{raw:032x}").parse().unwrap();
+    let proxy = InstanceId::generate();
+    let session = auth
+        .player_login(
+            Subject { network, player },
+            Profile {
+                name: name.into(),
+                skin: None,
+            },
+            Destination {
+                proxy,
+                backend: proxy,
+                world: "atoll:holding".into(),
+            },
+        )
+        .unwrap();
+    let subject = &auth.player_context(&session).unwrap().principal.id;
+    Member {
+        player,
+        reference: Some(subject.parse().unwrap()),
+        epoch: session.session().epoch,
     }
 }
 
@@ -402,7 +406,7 @@ impl Fixture {
             "network_id":network,"template_id":template["id"],
             "manifest":{
                 "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
-                "configuration":host.store.blobs().put(b"config").unwrap(),
+                "configuration":host.store.blobs().put(b"[server]").unwrap(),
                 "content_release":release(&host.store, network),
                 "protocol":779,"distro":distro,"game":game,"game_manifest":named,"capacity":capacity,
                 "resources":{

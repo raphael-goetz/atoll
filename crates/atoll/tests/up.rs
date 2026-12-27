@@ -15,6 +15,8 @@ mod ghost_house;
 mod hot_reload;
 #[path = "up/live.rs"]
 mod live;
+#[path = "up/live_games.rs"]
+mod live_games;
 #[path = "up/recovery.rs"]
 mod recovery;
 #[path = "up/redaction.rs"]
@@ -2570,8 +2572,12 @@ async fn publish_entries(
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
         let version = match *schema {
-            "atoll.menu" | "atoll.furniture" => 2,
-            "atoll.npc" => 3,
+            "atoll.menu"
+            | "atoll.furniture"
+            | "atoll.scene"
+            | "atoll.sound_emitter"
+            | "atoll.hologram" => 2,
+            "atoll.npc" => 4,
             _ => 1,
         };
         let added = change(
@@ -5149,17 +5155,15 @@ async fn game_check_replays_item_block_and_hit_with_private_feedback() -> Result
     Ok(())
 }
 
-// GM-041, GM-043, AI-018, AI-043: a fresh installation makes, tests, plays,
-// publishes and rolls back a game. No model is configured and nothing is
-// compiled on the host.
-#[allow(clippy::too_many_lines)]
-#[tokio::test]
-async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Result<()> {
-    let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
-        .map_err(anyhow::Error::msg)?;
+/// Keep the returned Studio fixture alongside the network until shutdown.
+async fn game_network(
+    data: &Path,
+    home: &Path,
+    ports: std::ops::Range<u16>,
+    guests: &atoll_game_host::testing::Fixtures,
+) -> Result<(Network, Ready, Option<tempfile::TempDir>)> {
     // A build from source reads its templates from the working directory.
-    let home = tempfile::tempdir()?;
-    let games = home.path().join("target/games");
+    let games = home.join("target/games");
     fs::create_dir_all(&games)?;
     for (name, from) in [
         ("capture", &guests.capture),
@@ -5170,17 +5174,31 @@ async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Res
         let digest = blake3::hash(&fs::read(from)?).to_hex().to_string();
         fs::write(games.join(format!("{name}.blake3")), digest)?;
     }
-    let dir = tempfile::tempdir()?;
-    let password = bootstrap(dir.path(), true).await?;
-    let range = free_ports(23_200..23_290)?;
-    let (mut command, fixture) = up(dir.path(), true, true)?;
+    let range = free_ports(ports)?;
+    let (mut command, fixture) = up(data, true, true)?;
     if fixture.is_none() && !cfg!(feature = "embed-studio") {
         let bundle = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/studio");
         command.arg("--studio-dir").arg(bundle);
     }
-    command.current_dir(home.path());
+    command.current_dir(home);
     let (network, ready) =
         Network::launch(command, true, &["--game-ports", &range], Stdio::inherit()).await?;
+    Ok((network, ready, fixture))
+}
+
+// GM-041, GM-043, AI-018, AI-043: a fresh installation makes, tests, plays,
+// publishes and rolls back a game. No model is configured and nothing is
+// compiled on the host.
+#[allow(clippy::too_many_lines)]
+#[tokio::test]
+async fn a_fresh_installation_makes_a_game_from_a_template_and_plays_it() -> Result<()> {
+    let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
+        .map_err(anyhow::Error::msg)?;
+    let home = tempfile::tempdir()?;
+    let dir = tempfile::tempdir()?;
+    let password = bootstrap(dir.path(), true).await?;
+    let (network, ready, _fixture) =
+        game_network(dir.path(), home.path(), 23_200..23_290, &guests).await?;
     let scope = Scope::Network(ready.network_id);
     let owner = ready.studio(&password).await?;
     let staff = owner.clone().with_scope(scope.clone());

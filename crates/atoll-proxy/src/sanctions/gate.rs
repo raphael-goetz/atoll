@@ -67,6 +67,37 @@ fn failed(failure: Failure) -> ProxyError {
     }
 }
 
+// Drop runs even if the outer Java login deadline interrupts the HTTP call.
+// The authority serializes cancellation with consumption of this proposal.
+struct Opening<'a> {
+    edge: &'a Edge,
+    seats: &'a crate::seats::Seats,
+    player: PlayerId,
+    pending: Option<SessionEpoch>,
+}
+
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        let Some(attempt) = self.pending.take() else {
+            return;
+        };
+        let player = self.player;
+        let remote = self.edge.shared.remote.clone();
+        let network = self.seats.network.clone();
+        tokio::spawn(async move {
+            if let Some(network) = network {
+                network.cancel_login(player, attempt).await;
+            } else if remote
+                .request::<()>(Request::CancelLogin { player, attempt })
+                .await
+                .is_err()
+            {
+                tracing::debug!("Could not cancel an incomplete proxy login");
+            }
+        });
+    }
+}
+
 impl Edge {
     pub(crate) async fn login(
         &self,
@@ -80,35 +111,55 @@ impl Edge {
         let addresses = policy::address_tokens(&shared.key, shared.network, ip);
         let player = PlayerId(profile.id);
         let previous = shared.known.lock().await.get(&profile.id).cloned();
-        let result = if let Some(cookie) = cookie {
-            if !transfer || !self.shared_seats {
-                return Err(unavailable());
-            }
-            shared
-                .remote
-                .request::<(Binding, String)>(Request::Migrate {
-                    player,
-                    name: profile.name.clone(),
-                    addresses: addresses.clone(),
-                    cookie: cookie.0,
-                })
-                .await
-                .map(|(binding, host)| (binding, Some(host)))
-        } else {
-            shared
-                .remote
-                .request::<Binding>(Request::Login {
+        if cookie.is_some() && (!transfer || !self.shared_seats) {
+            return Err(unavailable());
+        }
+        let mut opening = Opening {
+            edge: self,
+            seats,
+            player,
+            pending: None,
+        };
+        let proposal = shared
+            .remote
+            .request::<SessionEpoch>(Request::BeginLogin { player })
+            .await;
+        let result = if let Ok(attempt) = proposal {
+            opening.pending = Some(attempt);
+            if let Some(cookie) = cookie {
+                shared
+                    .remote
+                    .request::<(Binding, String)>(Request::Migrate {
+                        attempt,
+                        player,
+                        name: profile.name.clone(),
+                        addresses: addresses.clone(),
+                        cookie: cookie.0,
+                    })
+                    .await
+                    .map(|(binding, host)| (binding, Some(host)))
+            } else {
+                let login = || Request::Login {
+                    attempt,
                     shared: self.shared_seats,
                     player,
                     name: profile.name.clone(),
                     addresses: addresses.clone(),
-                })
-                .await
-                .map(|binding| (binding, None))
+                };
+                let answer = shared.remote.request::<Binding>(login()).await;
+                let answer = match answer {
+                    Err(Failure::Unavailable) => shared.remote.request::<Binding>(login()).await,
+                    other => other,
+                };
+                answer.map(|binding| (binding, None))
+            }
+        } else {
+            Err(Failure::Unavailable)
         };
         let ((subject, epoch, holding), host) = match result {
-            Ok(binding) => binding,
-            Err(_) => {
+            Ok(binding) if opening.pending == Some(binding.0.1) => binding,
+            _ => {
+                drop(opening);
                 if let Some((subject, holding, locale)) = previous {
                     let mut context = CheckContext::new(subject, Check::Reconnect);
                     context.addresses = addresses;
@@ -150,6 +201,8 @@ impl Edge {
             context,
             unanswered: BTreeMap::new(),
         };
+        opening.pending = None;
+        drop(opening);
         identity.remember().await;
         identity.checkpoint().await?;
         Ok((identity, host))

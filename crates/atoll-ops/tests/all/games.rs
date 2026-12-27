@@ -2,6 +2,8 @@
 //! to play. The lab of the host is tested in `crates/atoll`.
 #![cfg(test)]
 
+mod launch;
+
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -875,6 +877,8 @@ async fn editing_a_kit_item_keeps_its_id_and_requires_that_release_at_deploy() {
     assert!(unbuilt.message.contains("Java pack"), "{unbuilt}");
     f.change("pack.build", pack.clone()).await;
     let private = f.call("game.deploy", Mode::Plan, &game).await.unwrap_err();
+    assert!(private.message.contains("Java pack"), "{private}");
+    let private = f.call("game.launch", Mode::Plan, &game).await.unwrap_err();
     assert!(private.message.contains("Java pack"), "{private}");
     f.change("pack.publish", pack).await;
     let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();

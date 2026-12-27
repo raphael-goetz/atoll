@@ -26,7 +26,9 @@ use crate::{
     repository::Snapshot,
 };
 
+mod arena;
 mod recovery;
+pub(crate) use arena::{ArenaLaunch, rollback_blocker, unavailable_arena};
 pub(crate) mod reload;
 mod worlds;
 
@@ -296,6 +298,14 @@ pub struct Rollout {
 }
 
 impl Rollout {
+    /// Automatic arena recovery stopped because no approved release remains.
+    /// An owner can replace the surviving replicas with a fresh game launch.
+    pub fn needs_game_launch(&self) -> bool {
+        self.strategy == Strategy::Surge
+            && self.status == RolloutStatus::Halted
+            && self.restoration.is_none()
+    }
+
     /// Whether batches are still in progress.
     pub fn running(&self) -> bool {
         matches!(
@@ -350,8 +360,10 @@ pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
     group.rollout.as_ref().is_some_and(|r| {
         r.replacement(a)
             || r.restoring(a)
+            || r.needs_game_launch()
             || (r.status == RolloutStatus::RollingBack
-                && (a.revision == r.to
+                && (group.kind == GroupKind::Arena
+                    || a.revision == r.to
                     || r.restoration
                         .as_ref()
                         .is_some_and(|p| p.lifetime.matches(a))))
@@ -869,12 +881,16 @@ fn exited(s: &Snapshot, lifetime: Lifetime) -> bool {
 /// Restore the previous revision. A late failure may need a reverse surge
 /// before all target lifetimes can leave admission.
 pub(crate) fn roll_back(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     group_id: GroupId,
     gate: GateFailure,
     lifetime: Option<Lifetime>,
     now: Timestamp,
 ) -> Result<Value, ApiError> {
+    // Neither the room nor the scale target has changed while the old
+    // revision served. Discard its proposed replacement with the failed build.
+    s.desired.arena_launches.remove(&group_id);
     let group = group_mut(s, group_id)?;
     let mut rollout = group
         .rollout
@@ -894,7 +910,15 @@ pub(crate) fn roll_back(
     if rollout.status == RolloutStatus::Completed {
         worlds::check_owners(s, group_id, &mut rollout)?;
     }
-    let mut recovering = false;
+    // Even a failed first canary must not turn scaling back on for a
+    // withdrawn baseline. The next recovery step selects a safe revision.
+    let mut recovering =
+        if let Some(reason) = arena::unavailable(tx, &s.desired, group_id, rollout.from)? {
+            rollout.recovery = Some(format!("{reason} Checking earlier arena revisions."));
+            true
+        } else {
+            false
+        };
     let mut withdrawn = Vec::new();
     for slot in &mut rollout.slots {
         let Some(new) = slot.new else {
@@ -961,6 +985,7 @@ pub(crate) fn roll_back(
 /// Halt and roll back on the first gate breach of a ready replacement, in the
 /// same transaction as the authenticated observation.
 pub(crate) fn check_heartbeat(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     heartbeat: &Heartbeat,
     now: Timestamp,
@@ -975,7 +1000,7 @@ pub(crate) fn check_heartbeat(
         };
         let group_id = a.group_id;
         let lifetime = Lifetime::of(a);
-        if let Some(summary) = reload::observe(s, health, heartbeat.generation, now)? {
+        if let Some(summary) = reload::observe(tx, s, health, heartbeat.generation, now)? {
             rolled_back.push(summary);
             continue;
         }
@@ -994,7 +1019,14 @@ pub(crate) fn check_heartbeat(
         if health.ready
             && let Some(failure) = failure
         {
-            rolled_back.push(roll_back(s, group_id, failure.into(), Some(lifetime), now)?);
+            rolled_back.push(roll_back(
+                tx,
+                s,
+                group_id,
+                failure.into(),
+                Some(lifetime),
+                now,
+            )?);
         }
     }
     Ok(rolled_back)
@@ -1002,6 +1034,7 @@ pub(crate) fn check_heartbeat(
 
 /// Roll back when a replacement lifetime fails or exits.
 pub(crate) fn check_report(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     a: &Assignment,
     phase: Phase,
@@ -1045,7 +1078,7 @@ pub(crate) fn check_report(
         } else {
             GateFailure::Exited
         };
-        return roll_back(s, a.group_id, gate, Some(Lifetime::of(a)), now).map(Some);
+        return roll_back(tx, s, a.group_id, gate, Some(Lifetime::of(a)), now).map(Some);
     }
     Ok(None)
 }
@@ -1077,6 +1110,10 @@ pub struct BeginRollout {
 
 impl Change for BeginRollout {
     type Output = Group;
+
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
 
     fn secret_grants(
         &self,
@@ -1160,18 +1197,86 @@ impl BeginRollout {
         now: Timestamp,
         verified: &VerifiedRollout,
     ) -> Result<Prepared<Group>, ApiError> {
+        self.begin(tx, store, scope, now, verified, None)
+    }
+
+    /// Keep the reviewed room and replica target with the proposed build.
+    /// They become active together when the serving revision changes.
+    pub fn preview_arena(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        policy: Option<crate::Policy>,
+        change: Option<&crate::queues::SetQueueSettings>,
+    ) -> Result<Prepared<Group>, ApiError> {
+        let inputs = self.verify_inputs(tx, store, scope, |_, _| Ok(false))?;
+        let room = if let Some(change) = change {
+            if change.network_id != self.network_id {
+                return Err(crate::forbidden());
+            }
+            change.preview(tx, store, scope, now)?;
+            Some(
+                change
+                    .policy
+                    .rooms
+                    .iter()
+                    .find(|r| r.group == self.group_id)
+                    .ok_or_else(|| conflict("The launch needs a waiting room for this arena"))?
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        self.begin(
+            tx,
+            store,
+            scope,
+            now,
+            &inputs,
+            Some(ArenaLaunch { room, policy }),
+        )
+    }
+
+    fn begin(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        verified: &VerifiedRollout,
+        launch: Option<ArenaLaunch>,
+    ) -> Result<Prepared<Group>, ApiError> {
         scope.network(self.network_id)?;
         self.settings.validate()?;
         let mut s = Snapshot::load(tx, self.network_id)?;
         let group = s.desired.group(self.group_id)?.clone();
+        if let Some(launch) = &launch {
+            if group.kind != GroupKind::Arena
+                || (launch.policy.is_some() && group.counter.is_some())
+            {
+                return Err(conflict(
+                    "Set the replica count on a plain arena or keep its scaling policy",
+                ));
+            }
+            if let Some(policy) = launch.policy {
+                policy.validate()?;
+            }
+        }
         if matches!(group.kind, GroupKind::Proxy | GroupKind::Limbo) {
             return Err(invalid(
                 "group_id",
                 "Replace proxies with a planned listener replacement",
             ));
         }
+        let reopening = launch.is_some()
+            && group
+                .rollout
+                .as_ref()
+                .is_some_and(Rollout::needs_game_launch);
         if group.canary.is_some()
-            || group.rollout.as_ref().is_some_and(Rollout::pauses_scaling)
+            || (!reopening && group.rollout.as_ref().is_some_and(Rollout::pauses_scaling))
             || group.manual.is_some_and(|m| m.expires_at > now)
         {
             return Err(conflict(
@@ -1226,14 +1331,25 @@ impl BeginRollout {
                 "The rollout inputs changed. Prepare the update again",
             ));
         }
-        if let Some(environment) = &self.following
-            && atoll_kraken::Kraken::new(store.clone(), self.network_id)
-                .followed_release(environment)?
-                != after.content_release
-        {
-            return Err(conflict(
-                "The followed release changed while preparing this update",
-            ));
+        if let Some(environment) = &self.following {
+            let cms = atoll_kraken::Kraken::new(store.clone(), self.network_id);
+            if cms.followed_release(environment)? != after.content_release {
+                return Err(conflict(
+                    "The followed release changed while preparing this update",
+                ));
+            }
+            if group.kind == GroupKind::Lobby
+                && let Some(release) = after.content_release
+            {
+                let _ = crate::maps::checked_following_binding(
+                    tx,
+                    &cms,
+                    self.network_id,
+                    &group,
+                    release,
+                    Some(self.revision),
+                )?;
+            }
         }
         let mut observed = instances(tx, &s, self.group_id, now)?;
         let withdrawn_world = observed
@@ -1258,7 +1374,7 @@ impl BeginRollout {
         if observed.values().any(|i| {
             !i.phase.terminal()
                 && (i.assignment.intent != Intent::Run
-                    || i.assignment.revision != group.revision
+                    || (!reopening && i.assignment.revision != group.revision)
                     || !i.routing_replica(now).ready)
         }) {
             return Err(conflict(
@@ -1309,10 +1425,16 @@ impl BeginRollout {
         let mut effects = Effects::new(&s, &group)?;
         start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         effects.reserve_maps(&mut s, &env)?;
+        if let Some(launch) = launch {
+            arena::remember(&mut s, &env, &group)?;
+            s.desired.arena_launches.insert(self.group_id, launch);
+        }
+        let mut queues = None;
         if rollout.batches.is_empty() {
             // Nothing runs, so the next start uses the new revision directly.
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = self.revision;
+            queues = arena::activate(&mut s, &env, self.group_id, &mut effects)?;
         }
         let mut unfollowed = None;
         let output = {
@@ -1329,6 +1451,9 @@ impl BeginRollout {
         };
         s.dirty = true;
         let mut impact = effects.finish(output.rollout.as_ref());
+        if group.policy != output.policy {
+            impact.changes["policy"] = json!({"before": group.policy, "after": output.policy});
+        }
         if let Some(policy) = unfollowed {
             impact.changes["content"] = json!({"before": policy.follow, "after": null});
             impact.warnings.push(format!(
@@ -1352,7 +1477,9 @@ impl BeginRollout {
         impact
             .recovery
             .push("Plan group.rollout.rollback to return to the previous revision".into());
-        Ok(s.prepare(output, impact))
+        let mut prepared = s.prepare(output, impact);
+        prepared.queues = queues;
+        Ok(prepared)
     }
 }
 
@@ -1586,6 +1713,10 @@ pub fn pending_rollouts(
 impl Change for AdvanceRollout {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -1615,11 +1746,19 @@ impl Change for AdvanceRollout {
         if rollout.status == RolloutStatus::RollingBack {
             recovery::advance(&mut s, &env, &group, &observed, &mut rollout, &mut effects)?;
             effects.reserve_maps(&mut s, &env)?;
+            let mut queues = None;
+            if rollout.status == RolloutStatus::RolledBack {
+                group_mut(&mut s, self.group_id)?.revision = rollout.from;
+                queues = arena::activate(&mut s, &env, self.group_id, &mut effects)?;
+            }
             let g = group_mut(&mut s, self.group_id)?;
             g.rollout = Some(rollout);
             let output = g.clone();
             s.dirty |= output != group;
-            return Ok(s.prepare(output.clone(), effects.finish(output.rollout.as_ref())));
+            let impact = effects.finish(output.rollout.as_ref());
+            let mut prepared = s.prepare(output, impact);
+            prepared.queues = queues;
+            return Ok(prepared);
         }
         // A previous batch still serving traffic must remain healthy. Check
         // every lifetime before staging any drain, even while a peer boots.
@@ -1677,7 +1816,7 @@ impl Change for AdvanceRollout {
             // Discard this step's partial effects. Only the rollback commits.
             let mut s = Snapshot::load(tx, self.network_id)?;
             let mut effects = Effects::new(&s, &group)?;
-            let summary = roll_back(&mut s, self.group_id, gate, lifetime, now)?;
+            let summary = roll_back(tx, &mut s, self.group_id, gate, lifetime, now)?;
             effects.events.push(json!({"rollback": summary}));
             let output = s.desired.group(self.group_id)?.clone();
             let mut impact = effects.finish(output.rollout.as_ref());
@@ -1711,9 +1850,11 @@ impl Change for AdvanceRollout {
             start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         }
         effects.reserve_maps(&mut s, &env)?;
+        let mut queues = None;
         if rollout.batch as usize >= rollout.batches.len() {
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = rollout.to;
+            queues = arena::activate(&mut s, &env, self.group_id, &mut effects)?;
             effects.events.push(json!({"completed": rollout.to}));
             effects.impact.recovery.push(if rollout.completed_irreversible() {
                 "Plan group.rollout.rollback to stop the writers before restoring their checkpoints".into()
@@ -1732,7 +1873,9 @@ impl Change for AdvanceRollout {
             s.dirty = true;
         }
         let impact = effects.finish(output.rollout.as_ref());
-        Ok(s.prepare(output, impact))
+        let mut prepared = s.prepare(output, impact);
+        prepared.queues = queues;
+        Ok(prepared)
     }
 }
 
@@ -1848,6 +1991,10 @@ pub struct RollbackRollout {
 impl Change for RollbackRollout {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,
@@ -1875,7 +2022,8 @@ impl Change for RollbackRollout {
                 if r.needs_restore() {
                     require_writer_secrets(&mut s, self.group_id, r.from)?;
                 }
-                let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None, now)?;
+                let summary =
+                    roll_back(tx, &mut s, self.group_id, GateFailure::Requested, None, now)?;
                 effects.events.push(json!({"rollback": summary}));
             }
             Some(mut r) if r.status == RolloutStatus::Halted && r.restoration.is_some() => {
@@ -1885,6 +2033,11 @@ impl Change for RollbackRollout {
                     .push(json!({"retry_restoration":r.restoration.take()}));
                 group_mut(&mut s, self.group_id)?.rollout = Some(r);
                 s.dirty = true;
+            }
+            Some(r) if r.needs_game_launch() => {
+                return Err(conflict(
+                    "Run game.launch with a different published release",
+                ));
             }
             Some(r) if r.status == RolloutStatus::Halted => {
                 worlds::restore(&mut s, &Env { tx, store, now }, &group, r, &mut effects)?;

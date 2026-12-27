@@ -116,6 +116,84 @@ fn names(commands: &[SoundCommand]) -> Vec<String> {
 }
 
 #[test]
+fn vanilla_events_wait_a_fresh_interval_and_stop_on_exit() {
+    let mut storm = region(TRACK, "weather", 0.0, 10.0);
+    storm["sound"] =
+        json!({"event":"minecraft:entity.lightning_bolt.thunder","duration_ticks":160});
+    storm["interval_ticks"] = json!(20);
+    storm["max_interval_ticks"] = json!(40);
+    storm["delay_first"] = json!(true);
+    let schedule = |seed| {
+        let mut director = director(vec![storm.clone()], seed);
+        let listener = player(1);
+        let mut previous = 1;
+        let mut delays = Vec::new();
+        for tick in 1..=240 {
+            let out = director.advance(&[at(listener, 5.0), at(player(2), 15.0)]);
+            if !out.is_empty() {
+                assert_eq!(names(&out), ["+minecraft:entity.lightning_bolt.thunder"]);
+                assert_eq!(out[0].viewer(), listener);
+                delays.push(tick - previous);
+                previous = tick;
+            }
+        }
+        assert_eq!(
+            names(&director.advance(&[at(listener, 15.0)])),
+            ["-minecraft:entity.lightning_bolt.thunder"]
+        );
+        delays
+    };
+    let gaps = schedule(77);
+    assert!(gaps.len() >= 5);
+    assert!(gaps.iter().all(|gap| (20..=40).contains(gap)));
+    assert!(gaps.windows(2).any(|pair| pair[0] != pair[1]));
+    assert_eq!(gaps, schedule(77));
+    assert_ne!(gaps, schedule(78));
+}
+
+#[test]
+fn emitters_reject_unknown_events_and_invalid_durations_and_delays() {
+    let mut crow = region(TRACK, "ambient", 0.0, 10.0);
+    crow["sound"] = json!({"event":"minecraft:entity.parrot.imitate.phantom","duration_ticks":60});
+    crow["interval_ticks"] = json!(500);
+    crow["max_interval_ticks"] = json!(1200);
+    assert!(content(vec![crow.clone()]).validate().is_empty());
+    for (field, wrong, problem) in [
+        (
+            "/sound/event",
+            json!("minecraft:no_such_bird"),
+            "/sound/event",
+        ),
+        (
+            "/sound/event",
+            json!("demo:entity.parrot.imitate.phantom"),
+            "/sound/event",
+        ),
+        ("/sound/duration_ticks", json!(0), "/sound/duration_ticks"),
+        (
+            "/sound/duration_ticks",
+            json!(12001),
+            "/sound/duration_ticks",
+        ),
+        ("/max_interval_ticks", json!(499), "/max_interval_ticks"),
+        (
+            "/max_interval_ticks",
+            json!(1_728_001),
+            "/max_interval_ticks",
+        ),
+        ("/interval_ticks", Value::Null, "/max_interval_ticks"),
+    ] {
+        let mut bad = crow.clone();
+        *bad.pointer_mut(field).unwrap() = wrong;
+        let errors = content(vec![bad]).validate();
+        assert!(
+            errors.iter().any(|e| e.path.ends_with(problem)),
+            "{errors:?}"
+        );
+    }
+}
+
+#[test]
 fn leaving_one_region_keeps_the_same_track_of_the_other() {
     let mut director = director(
         vec![

@@ -19,7 +19,8 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | What | Where | Purpose | Lifetime or cleanup | Handler |
 | --- | --- | --- | --- | --- |
 | Game UUID, name, prior names, profile, search indexes, bot logins | `players.profiles`, `names`, `references` | Identify a player within a network | Current profile, prior names for `history` | `players` |
-| Routes, connection times and epochs | `players.live`, `players.sessions`, proxy and server memory | Delivery, transfer and reconnect | Current route until disconnect or revocation, closed sessions for `history` | `players`, connection teardown |
+| First-visit scene IDs | `arrival_scenes` in `players.profiles` | Play each arrival scene once across the network | Exported and erased with the profile | `players` |
+| Routes, connection times and epochs | `players.live`, `players.sessions`, proxy and server memory | Delivery, transfer and reconnect | Current route until disconnect or revocation, previous epoch for the current move on the same proxy, closed sessions for `history` | `players`, connection teardown |
 | Verified external identities, including Discord and staff | `players.links`, `external`, `accounts`, `pending`, `linked_sessions`, `staff_codes`, `discord_codes` | Ownership and login | Links until unlink, offers, staff codes and assertions 5 minutes, Discord codes 10 minutes | `players`, legacy unverified links removed by migration |
 | Staff handles, names, roles, password hashes, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
 | Scoped automation credentials and last use | `auth.credentials`, `auth.inventory`, `auth.by_hash` | Act with an account's delegated authority | Credential deadline, revocation or account erasure | `delegations`, `accounts` |
@@ -38,7 +39,9 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Round files awaiting ingestion or refused | Instance `data/results/` and `data/refused/` | Reliable transfer to control | Until delivered or `game_results` from seal, file age for legacy rows | `world`, `game_results` on ingestion |
 | Commands, including item deliveries and rewards | `control.console`, generation `console/*.cmd`, server stdin | Deliver a command at most once per sequence | Command text for 60 seconds or until removed. Last 32 sequence records per instance retain rate and ordering data | `console`, node delivery |
 | Delivery acknowledgements | `item-deliveries-v1.json` | Deduplicate grants | Last 32 request IDs and statuses, no recipient or item text | Server delivery ring, `operations` for the request |
-| Menu, NPC and furniture clicks, live queue placeholders | Instance `data/clicks/`, `data/live.json`, control and node memory | Execute approved actions and show current positions | Clicks 10 seconds, also while one waits for the server's report on a new release. Snapshot 15 seconds, answers 60 seconds, action cooldown up to an hour | `world`, live exchange |
+| Menu, NPC and furniture clicks, first-visit requests, live queue placeholders | Instance `data/clicks/`, `data/live.json`, control and node memory | Execute approved actions, check first visits and show current positions | Clicks and requests 10 seconds, also while waiting for the server's report on a new release. Snapshot 15 seconds, answers 60 seconds, action cooldown up to an hour | `world`, live exchange |
+| Players who used `/pictures off` | Server memory | Skip automatic scenes, game pictures and lightning | Until `/pictures on` or server shutdown, including across reconnects | Server process |
+| Automatic scene timers and region membership | Server memory | Space out scenes for each viewer and detect crossings | Region membership lasts for the connection. The pause after playback lasts 200 ticks, including across reconnects to that server. | Server process |
 | Inventory, position, statistics and advancements | World `players/{data,stats,advancements}`, legacy `playerdata`, `stats`, `advancements`, save variants and checkpoints | Restore progress | Life of the save, delete the selected player's files on erasure | `world` |
 | World from before an upgrade, and the new digests of cleaned saves | Instance `data/rollout-checkpoint/`, `data/.tmp-rollout-v1-*`, `data/rollout-checkpoint.json` | Go back after an upgrade that changes the world format | Until the next such upgrade replaces the copy. Erasure removes the player from it, exports omit it. The digest list holds no player ID | `world` |
 | Furniture ownership and pending changes | World `atoll-furniture.json` and instance furniture pages | Placement rights and staff inspection | Until removal or erasure. Keep the piece and clear its owner | `world`, dedicated furniture listing |
@@ -328,6 +331,18 @@ other accounts, incoming and outgoing invitations and party membership. The
 same transaction updates leadership and the deadline index. The retention
 sweep applies the [invitation and reconnect deadlines](../../crates/atoll-social/README.md).
 Social outbox events contain no player references.
+
+## First-visit scenes
+
+For [scenes set to play once](../guide/publish-content.md#start-a-scene-automatically),
+the network records the scene ID before playback. The ID can appear even if
+the player skipped the scene or lost the connection. The `players` export
+lists up to 1,024 IDs in `players.profiles` under `arrival_scenes`. It omits
+this field when the list is empty. Erasing the profile clears the list in
+that network, so a returning player can see those scenes again.
+
+An embedded server playing unpublished scenes has no network profile for
+this purpose. It remembers the player and scene IDs in memory until shutdown.
 
 ## Game results
 

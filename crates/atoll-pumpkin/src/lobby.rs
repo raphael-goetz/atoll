@@ -2,12 +2,17 @@
 
 pub(crate) mod platform;
 
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{
+    Arc, OnceLock,
+    atomic::{AtomicUsize, Ordering},
+};
 
+use atoll_types::play::LobbyBorder;
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
     plugin::{
-        BoxFuture, EventPriority, EventRwHandler, server::server_tick_end::ServerTickEndEvent,
+        BoxFuture, EventPriority, EventRwHandler, player::player_join::PlayerJoinEvent,
+        server::server_tick_end::ServerTickEndEvent,
     },
     server::Server,
     world::chunker,
@@ -34,7 +39,7 @@ impl Default for LobbyConfig {
     fn default() -> Self {
         Self {
             spawn: [0, 64, 0],
-            border_diameter: 512,
+            border_diameter: LobbyBorder::DEFAULT_DIAMETER,
             time: 6000,
         }
     }
@@ -73,12 +78,7 @@ impl EngineConfig {
                 "lobby requires read-only storage, no generation or player data, locked time and weather, and all simulation and command capabilities off",
             ));
         }
-        let [x, y, z] = lobby.spawn;
-        let edge = |coord: i32| (2 * i64::from(coord) + 1).abs() + i64::from(lobby.border_diameter);
-        if !(-64..=318).contains(&y)
-            || lobby.border_diameter < 2
-            || edge(x).max(edge(z)) > 2 * 29_999_984
-        {
+        if LobbyBorder::new(lobby.spawn, lobby.border_diameter).is_none() {
             return Err(EngineError::InvalidConfig(
                 "lobby spawn or border outside overworld bounds",
             ));
@@ -92,27 +92,30 @@ impl EngineConfig {
     }
 }
 
-/// A player in the air this many blocks below the spawn has fallen off the map.
-const MAX_DEPTH: f64 = 32.0;
-
 /// Puts players who fall off the map back at the spawn. The engine itself does
 /// so only below the lowest layer of the world.
-struct Rescue(Vector3<f64>);
+pub(super) struct Rescue {
+    spawn: Vector3<f64>,
+    map_floor: OnceLock<f64>,
+}
 
-pub(crate) fn install_rescue(server: &Server, lobby: LobbyConfig) {
-    server.plugin_manager.register_blocking(
-        Arc::new(Rescue(lobby.for_level().spawn_position())),
-        EventPriority::Normal,
-        None,
-    );
+pub(super) fn install_rescue(server: &Server, lobby: LobbyConfig) -> Arc<Rescue> {
+    let rescue = Arc::new(Rescue {
+        spawn: lobby.for_level().spawn_position(),
+        map_floor: OnceLock::new(),
+    });
+    server
+        .plugin_manager
+        .register_blocking(Arc::clone(&rescue), EventPriority::Normal, None);
+    rescue
 }
 
 impl Rescue {
     fn check(&self, player: &Arc<Player>) {
+        // A lobby without authored starts retains its original fall limit.
+        let floor = self.map_floor.get().copied().unwrap_or(self.spawn.y - 32.0);
         // A joining player has no place in the world yet.
-        if !player.has_played_before.load(Ordering::Relaxed)
-            || player.position().y >= self.0.y - MAX_DEPTH
-        {
+        if !player.has_played_before.load(Ordering::Relaxed) || player.position().y >= floor {
             return;
         }
         let entity = player.get_entity();
@@ -131,7 +134,7 @@ impl Rescue {
         entity.fall_distance.store(0.0);
         // Also tells the players who see this one. Moves reach them as steps
         // from the last position they know.
-        player.teleport(self.0, Some(0.0), Some(0.0), player.world());
+        player.teleport(self.spawn, Some(0.0), Some(0.0), player.world());
         chunker::update_position(player);
     }
 }
@@ -143,6 +146,35 @@ impl EventRwHandler<ServerTickEndEvent> for Rescue {
         _: &'a mut ServerTickEndEvent,
     ) -> BoxFuture<'a, ()> {
         server.for_each_player(|player| self.check(player));
+        Box::pin(std::future::ready(()))
+    }
+}
+
+// The static world has one shared spawn for chunk delivery and rescue.
+// Once the client has that chunk, spread arrivals over the authored starts.
+struct Arrivals {
+    starts: Vec<([f64; 3], f32, f32)>,
+    next: AtomicUsize,
+}
+
+impl EventRwHandler<PlayerJoinEvent> for Arrivals {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerJoinEvent,
+    ) -> BoxFuture<'a, ()> {
+        let player = &event.player;
+        if !player.is_observing() {
+            let i = self.next.fetch_add(1, Ordering::Relaxed) % self.starts.len();
+            let ([x, y, z], yaw, pitch) = self.starts[i];
+            player.teleport(
+                Vector3::new(x, y, z),
+                Some(yaw),
+                Some(pitch),
+                player.world(),
+            );
+            chunker::update_position(player);
+        }
         Box::pin(std::future::ready(()))
     }
 }
@@ -178,6 +210,45 @@ pub struct SubsystemWork {
 }
 
 impl RunningEngine {
+    /// Rotate new lobby arrivals through verified map starts (position, yaw, pitch).
+    /// Install once before advertising the server for admission.
+    pub fn install_lobby_arrivals(
+        &self,
+        starts: Vec<([f64; 3], f32, f32)>,
+    ) -> Result<(), EngineError> {
+        let (Some(lobby), Some(rescue)) = (self.effective_settings().lobby, &self.rescue) else {
+            return Err(EngineError::InvalidConfig("arrival points require a lobby"));
+        };
+        let border = LobbyBorder::new(lobby.spawn, lobby.border_diameter).ok_or(
+            EngineError::InvalidConfig("lobby spawn or border outside overworld bounds"),
+        )?;
+        let Some(lowest) = starts.iter().map(|(xyz, ..)| xyz[1]).reduce(f64::min) else {
+            return Err(EngineError::InvalidConfig(
+                "choose at least one lobby start",
+            ));
+        };
+        if starts.iter().any(|(xyz, yaw, pitch)| {
+            !border.admits(*xyz) || !yaw.is_finite() || !(-90.0..=90.0).contains(pitch)
+        }) {
+            return Err(EngineError::InvalidConfig(
+                "choose lobby starts inside the border",
+            ));
+        }
+        rescue
+            .map_floor
+            .set(lowest - 40.0)
+            .map_err(|_| EngineError::InvalidConfig("lobby starts are already installed"))?;
+        self.server.plugin_manager.register_blocking(
+            Arc::new(Arrivals {
+                starts,
+                next: AtomicUsize::new(0),
+            }),
+            EventPriority::Normal,
+            None,
+        );
+        Ok(())
+    }
+
     /// Read actual work counters, independently of the configured capabilities.
     pub fn subsystem_work(&self) -> SubsystemWork {
         use std::sync::atomic::Ordering::Relaxed;
@@ -226,6 +297,92 @@ mod tests {
     use crate::{Engine, checkpoint::digest};
 
     type Result = std::result::Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lobby_arrivals_use_the_position_and_facing_of_successive_starts() -> Result {
+        let directory = tempfile::tempdir()?;
+        let engine = Engine::start(EngineConfig {
+            data_dir: directory.path().into(),
+            online_mode: false,
+            port: 0,
+            ..Distro::Lobby.settings()
+        })
+        .await?;
+        assert!(engine.install_lobby_arrivals(Vec::new()).is_err());
+        assert!(
+            engine
+                .install_lobby_arrivals(vec![([512.5, 64., 0.5], 0., 0.)])
+                .is_err()
+        );
+        engine.install_lobby_arrivals(vec![
+            ([1.5, 64., 0.5], 90., 5.),
+            ([-1.5, 64., 0.5], 45., 0.),
+        ])?;
+        let world = Arc::clone(&engine.server.worlds.load()[0]);
+        for (name, x, rotation) in [
+            ("First", 1.5, (90., 5.)),
+            ("Second", -1.5, (45., 0.)),
+            ("Third", 1.5, (90., 5.)),
+        ] {
+            let visitor = engine
+                .server
+                .spawn_simulated_player(
+                    &world,
+                    name,
+                    Vector3::new(0.5, 64., 0.5),
+                    GameMode::Adventure,
+                )
+                .await?;
+            assert_eq!(visitor.player().position().x, x);
+            assert_eq!(visitor.player().rotation(), rotation);
+        }
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn rescue_starts_forty_blocks_below_the_lowest_map_arrival() -> Result {
+        for lowest in [64., 24.] {
+            let directory = tempfile::tempdir()?;
+            let engine = Engine::start(EngineConfig {
+                data_dir: directory.path().into(),
+                online_mode: false,
+                port: 0,
+                ..Distro::Lobby.settings()
+            })
+            .await?;
+            let mut starts = vec![([0.5, 64., 0.5], 0., 0.)];
+            if lowest < 64. {
+                starts.push(([3.5, lowest, 0.5], 0., 0.));
+            }
+            engine.install_lobby_arrivals(starts)?;
+            let world = Arc::clone(&engine.server.worlds.load()[0]);
+            let spawn = Vector3::new(0.5, 64., 0.5);
+            let simulated = engine
+                .server
+                .spawn_simulated_player(&world, "Jumper", spawn, GameMode::Adventure)
+                .await?;
+            let player = simulated.player();
+            for drop in [-1., 40., 40.1] {
+                let at = Vector3::new(3.5, lowest - drop, 0.5);
+                let jumper = Arc::clone(player);
+                engine
+                    .commands()
+                    .try_enqueue(move |_| {
+                        let entity = jumper.get_entity();
+                        entity.on_ground.store(false, Ordering::Relaxed);
+                        entity.set_pos(at);
+                    })?
+                    .wait()
+                    .await?;
+                // The next command runs after the tick-end rescue handler.
+                engine.commands().try_enqueue(|_| ())?.wait().await?;
+                assert_eq!(player.position(), if drop > 40. { spawn } else { at });
+            }
+            engine.shutdown().await?;
+        }
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn only_a_lobby_returns_a_player_from_far_below_the_spawn() -> Result {

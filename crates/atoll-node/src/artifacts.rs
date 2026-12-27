@@ -80,7 +80,7 @@ pub(crate) fn prepare(
         for_pin(&objects, manifest.runtime_digest, pin).verify(pin)?;
     }
     if manifest.map.is_some()
-        && (!matches!(manifest.distro.as_str(), "arena" | "dev")
+        && (!matches!(manifest.distro.as_str(), "lobby" | "arena" | "dev")
             || !crate::arena_map::staged(directory))
     {
         // A direct pin alone does not provide a complete world tree.

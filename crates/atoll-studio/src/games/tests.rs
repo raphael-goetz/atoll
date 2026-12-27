@@ -2,15 +2,101 @@ use std::rc::Rc;
 
 use atoll_api::Limits;
 use atoll_store::Store;
-use atoll_types::NetworkId;
+use atoll_types::{GroupId, Impact, NetworkId, Plan, PlanId, Timestamp};
 use dioxus::prelude::*;
 use dioxus_history::{History, MemoryHistory};
 use serde_json::json;
 
+use super::{Deployment, LaunchReview, Same, deployment};
 use crate::{
     App, Route,
     route_tests::{change, interact, open, serve_raw, settle},
 };
+
+#[component]
+fn LaunchFixture(connected: bool, permitted: bool) -> Element {
+    let plan = Plan {
+        plan_id: PlanId::generate(),
+        digest: "reviewed".into(),
+        expires_at: Timestamp::now(),
+        impact: Impact {
+            changes: json!({
+                "game": "hill", "environment": "prod", "group": "play-hill",
+                "release_id": "published", "previous_release": "earlier",
+                "room": {"host": "play-hill.localhost", "minimum": 2, "capacity": 6},
+                "requested_secrets": ["scores"], "secrets": [],
+            }),
+            approvals: vec!["ops.production".into()],
+            warnings: vec!["Needs a free port.".into()],
+            recovery: vec!["Launch the previous release.".into()],
+            ..Impact::default()
+        },
+    };
+    rsx! {
+        LaunchReview { network: "reef", plan: Same(plan), connected, permitted,
+            on_confirm: |_| {}, on_dismiss: |_| {} }
+    }
+}
+
+#[test]
+fn opening_a_release_shows_the_production_plan_before_confirmation() {
+    let render = |connected, permitted| {
+        dioxus::ssr::render_element(rsx! { LaunchFixture { connected, permitted } })
+    };
+    let html = render(true, true);
+    for text in [
+        "Open to players?",
+        "reef",
+        "prod",
+        "published",
+        "earlier",
+        "play-hill.localhost",
+        "Room › Minimum",
+        "ops.production",
+        "scores",
+        "grants no service secrets",
+        "Needs a free port.",
+        "Launch the previous release.",
+    ] {
+        assert!(html.contains(text), "{text} missing in {html}");
+    }
+    let offline = render(false, true);
+    assert!(offline.contains("Reconnect before confirming") && offline.contains("disabled"));
+    let denied = render(true, false);
+    assert!(denied.contains("no longer have permission") && denied.contains("disabled"));
+}
+
+#[component]
+fn DeploymentFixture(network: NetworkId, group_id: GroupId) -> Element {
+    let live: Deployment = serde_json::from_value(json!({
+        "group_id": group_id, "environment": "prod", "revision": 3,
+        "release_id": "serving", "state": "rolling_out", "host": "play-hill.localhost",
+    }))
+    .unwrap();
+    rsx! {
+        {deployment("Development", None, Some(network))}
+        {deployment("Live", Some(&live), Some(network))}
+    }
+}
+
+#[test]
+fn a_live_group_has_its_own_release_state_and_route_without_a_dev_group() {
+    let network = NetworkId::generate();
+    let group_id = GroupId::generate();
+    let html = dioxus::ssr::render_element(rsx! { DeploymentFixture { network, group_id } });
+    for text in [
+        "Development",
+        "No group yet.",
+        "Live",
+        "rolling out",
+        "serving",
+        "play-hill.localhost",
+    ] {
+        assert!(html.contains(text), "{text} missing in {html}");
+    }
+    assert!(html.contains(&format!("<dd>{group_id}</dd>")));
+    assert!(html.contains(&Route::group(Some(network), group_id).to_string()));
+}
 
 #[tokio::test]
 async fn the_form_shows_the_template_and_leads_to_a_field_that_needs_repair() {

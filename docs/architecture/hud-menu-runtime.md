@@ -103,10 +103,10 @@ implementation.
 | A click that tells the running game something | Works while the player is in a match whose build is the one the release names. |
 | Show the player's name, players on this server, the time | Works. An open page updates by itself, at most once a second. |
 | Show players in the whole network or in a group, the server's or group's name | Works. The numbers are about two to four seconds old. A dash means that the value is not known. |
-| Show the player's place in a queue | Shows a dash until players can queue from a server. Today they wait in the proxy, before they reach a server with a menu. |
+| Show the player's place in a queue | The proxy shows the position in limbo. The lobby menu closes when the player leaves the server. |
 | Show whether maintenance is planned for now | Works, from the network settings in the same release. |
 | Show the player's rank | Shows a dash until ranks have a source. Atoll has no ranks for players. |
-| Send a player to another group with a click | Works with `atoll up`; a proxy in its own process does not move players yet. |
+| Send a player to another group with a click | Works with `atoll up`, including groups with a waiting room. |
 | Run an Atoll operation with a click | Works after an operator approved the operation, see [Operations](#operations). |
 | Give a kit with a click | Works. The kit's items are in the same release. A waiting time starts again with the server and does not follow the player to another server. |
 | Give a reward with a click | Refused until a stored grant exists that can be written only once, see [Not done yet](#not-done-yet). |
@@ -220,8 +220,8 @@ each server. It is one hour at most and only a brake against repeated clicks.
 ### Clicks for the control plane
 
 A server has no connection to the control plane. For `transfer` and
-`run_operation` it writes one small file that names the player, the menu, the
-page and the slot. The node that runs the server hands it over with
+`run_operation` it writes one small file that names the player, their visit,
+the menu, the page and the slot. The node that runs the server hands it over with
 `node.live` (`crates/atoll-node/src/live.rs`) and deletes it after the answer.
 The control plane does not take the action from the server: it reads it from
 the immutable release that the server's assignment names
@@ -230,25 +230,42 @@ the immutable release that the server's assignment names
 - Each click has a number that is used once per server process. A repeated
   number is the same click and never runs twice.
 - The clicks of one player run one after the other.
-- A click counts for ten seconds. It does nothing if the player is no longer
-  on that server, the server runs another release, or the control plane
-  started after the click.
+- A click counts for ten seconds. The managed server keeps the epoch from the
+  authenticated reservation on the exact Java connection. A menu, figure,
+  dialogue or furniture event carries that epoch when it leaves the engine.
+  The control plane checks it against the previous epoch recorded on entry,
+  both when the node delivers the click and when work starts. A missing or
+  older epoch expires the click, even after a return to the same process.
+  A changed release or a control plane restart also expires it.
 - Clicks and their results are in memory only, for one minute after their end.
   A control plane that restarts loses them. A click that was being carried out
   is not repeated, and the player reads that it did not work.
 - If the control plane did not answer in the last 15 seconds, the server
   refuses the click at once.
 
-For `transfer` the proxy that holds the connection asks for its moves and uses
-the same path as every other move to a group. A full or missing destination
-leaves the player where they are. The control plane refuses a move to a group
-of another environment than the clicked server, and to the kinds `build`,
-`dev`, `proxy` and `limbo` and canaries. `survival` is allowed. A group with a
-waiting room is refused with its own text, because players enter that queue
-only when they join. Saving a network settings entry and planning its release
-name the kind and environment of the group behind each route. The clicks are shared inside one process, so
-this works where the proxy and the control plane run together, as in
-`atoll up`. A proxy that runs as its own process gets no moves from menus yet.
+For `transfer`, the control plane checks the source session and resolves the
+route to a group in the same environment. It refuses `build`, `dev`, `proxy`
+and `limbo` groups. Routing excludes canaries. The proxy that holds the
+connection requests each move once and checks the source epoch again before
+switching. A full or missing direct destination leaves the player in place.
+
+For a waiting room, the proxy first moves the player to limbo with the usual
+session handoff. Only the new epoch can join the line. The queue writer
+resolves the group to its current room and applies the same sanctions, party
+checks, rating, latency, limits, priority and arrival order as an address
+join. A ticket creates demand even if the group has no running server. Its
+room host is used for placement. Reconnecting at the lobby address during
+grace reattaches to the same ticket. A late renewal during grace keeps the
+original ticket and its place when the same visit still owns it.
+
+`/cancel`, a full or locked room, a lost ticket or a refused game sends a
+menu entrant back through normal lobby admission with a reason. Cancellation
+still counts during a switch until the destination seat is confirmed. The proxy
+keeps limbo alive until a lobby has space. A transient lack of game capacity
+keeps the ticket in line. Withdrawing a member invalidates the party's
+unconfirmed seats. A finished match uses the usual return to a lobby. See
+`crates/atoll-proxy/src/session/rooms.rs` and
+`crates/atoll-control/src/admission/queues.rs`.
 
 ### Operations
 
@@ -323,7 +340,7 @@ furniture of the network.
 | `group_online` | Players on all servers of this server's group |
 | `group` | Name of the group |
 | `server` | Name of the group and the server's number in it, such as `lobby-1` |
-| `queue_position` | A dash until players can queue from a server |
+| `queue_position` | Last known position, or a dash. A waiting player normally sees the proxy's status in limbo. |
 | `maintenance` | Whether the maintenance window of the release's network settings is open |
 | `rank` | A dash until ranks have a source |
 
@@ -378,7 +395,8 @@ part `crates/atoll-server/src/menus/cast.rs`.
   look, and the skin as soon as the pack is there.
 - **Hologram.** A text display. Each viewer gets the lines in their language.
   With `on_click` an interaction entity covers the text. Its size is estimated
-  from the widest translation.
+  from the widest translation. A [destination sign](../development/kraken-interactions.md#hologram)
+  gets the player count for the group named by its published route.
 - **Text.** Names, lines and dialogues take the same [bindings](#bound-text) as
   menus. The server looks once a second and sends only what changed.
 - **Dialogue.** The client's dialog screen, with a button for each reply. A
@@ -432,7 +450,7 @@ so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
 in the content explorer of Kraken CMS installs all types. Repeating it changes
 nothing. A differing registered version is a conflict. `atoll.menu` is at
-version 2, `atoll.npc` at version 3 and `atoll.hologram` at version 1. A host
+version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
 valid. To use
 the new actions in one of them, move it with the `version` field of
@@ -449,8 +467,7 @@ button installs them. A menu with `emit_event`,
 - The `give_reward` action. Atoll stores match results and statistics per
   player, but no reward that a player owns. What is missing is a stored grant
   per player and claim that can be written only once, and its delivery.
-- Transfers from a menu when the proxy runs in another process than the
-  control plane.
+- Transfers from a menu on a standalone proxy without a control plane.
 - Custom items a player already holds keep their model without the pack. Only
   menus fall back to the plain material. Items are not handed out without the
   pack.

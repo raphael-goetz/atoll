@@ -92,6 +92,34 @@ fn catalog(pack: &CompiledPack, namespace: &str) -> Value {
 }
 
 #[test]
+fn a_vanilla_emitter_survives_publication_without_shipping_audio() {
+    let event = "minecraft:ambient.soul_sand_valley.loop";
+    let wind = entry(
+        1,
+        "harbor:wind",
+        "sound_emitter",
+        json!({
+            "sound":{"event":event,"duration_ticks":400},
+            "area":{"kind":"everywhere"}, "place":{"kind":"map","map":"harbor"}
+        }),
+    );
+    let content = serde_json::from_value(json!({"entries":[wind]})).unwrap();
+    let pack = build(&content, &HashMap::new());
+    pack.verify().unwrap();
+    assert!(
+        pack.manifest
+            .files
+            .keys()
+            .all(|path| !path.ends_with(".ogg") && !path.ends_with("sounds.json"))
+    );
+    let sounds = release_sound_registry(&pack.registry).unwrap().unwrap();
+    assert!(!sounds.is_empty());
+    let emitter = sounds.emitters().next().unwrap();
+    assert_eq!(emitter.event.as_str(), event);
+    assert_eq!((emitter.duration, emitter.interval), (400, 400));
+}
+
+#[test]
 fn every_authored_option_reaches_the_catalog_of_its_namespace() {
     let (content, blobs) = release(&resealed(1, 16_000));
     let pack = build(&content, &blobs);

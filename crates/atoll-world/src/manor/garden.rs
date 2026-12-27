@@ -181,7 +181,7 @@ fn orchard(b: &mut Build) {
     }
 }
 
-fn snag(b: &mut Build, x: i32, z: i32) {
+pub(super) fn snag(b: &mut Build, x: i32, z: i32) {
     // Each fork grows horizontally before turning up. Leave the low limb
     // bare on one side and hang a web from the taller fork on the other.
     let root = [x, 64, z];

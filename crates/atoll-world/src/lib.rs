@@ -74,6 +74,9 @@ pub enum WorldError {
     /// Stale head, occupied lease, invalid generation or concurrent edit.
     #[error("map state changed or workspace is in use")]
     Conflict,
+    /// The selected source needs an offline bake before the writer can use it.
+    #[error("lobby lighting needs preparation")]
+    LightingRequired,
     /// A build session holds the branch. Only that session may change it.
     #[error("branch \"{branch}\" is open in a build session")]
     InUse {
@@ -221,6 +224,10 @@ impl From<WorldError> for ApiError {
             WorldError::Conflict => {
                 Self::new(ErrorCode::Conflict, "Map changed or workspace is in use")
             }
+            WorldError::LightingRequired => Self::new(
+                ErrorCode::Conflict,
+                "Lobby lighting needs preparation. Retry the operation.",
+            ),
             WorldError::InUse { branch } => {
                 let mut error = Self::new(
                     ErrorCode::Conflict,

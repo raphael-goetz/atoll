@@ -9,7 +9,7 @@ use crate::{
 
 const OVERWORLD: &str = "minecraft:overworld";
 
-fn position([x, y, z]: Point) -> Position {
+pub(super) fn position([x, y, z]: Point) -> Position {
     Position {
         dimension: OVERWORLD.into(),
         xyz: [f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5],
@@ -44,12 +44,16 @@ impl Build {
         );
     }
 
-    fn spawn(&mut self, id: String, p: Point) {
+    pub(super) fn spawn(&mut self, id: String, p: Point) {
+        self.oriented_spawn(id, p, 180.0);
+    }
+
+    pub(super) fn oriented_spawn(&mut self, id: String, p: Point, yaw: f32) {
         self.metadata.spawns.insert(
             id,
             Spawn {
                 position: position(p),
-                yaw: 180.0,
+                yaw,
                 pitch: 0.0,
                 purpose: "start".into(),
                 team: None,

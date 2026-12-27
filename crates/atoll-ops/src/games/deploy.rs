@@ -18,7 +18,7 @@ use atoll_pack::{
     compiler::{PackManifest, Target},
     host::{HostError, PackHost},
 };
-use atoll_store::{BlobId, ReadTransaction, Storage, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId, Timestamp};
 use atoll_world::{MapSelector, MapSource, Roster};
 use schemars::JsonSchema;
@@ -63,7 +63,7 @@ secret_file = "forwarding.secret"
 trusted_proxies = ["localhost"]
 "#;
 
-fn settings() -> RolloutSettings {
+pub(super) fn settings() -> RolloutSettings {
     RolloutSettings {
         canary: 1,
         batch: 1,
@@ -143,12 +143,21 @@ pub(super) fn content(
             return Err(missing(*item));
         }
     }
+    verified_pack(ctx, tx, now, id)
+}
+
+pub(super) fn verified_pack(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    now: &Definition,
+    id: ReleaseId,
+) -> Result<Option<ReleaseId>, ApiError> {
     let build = match PackHost::inspect(tx, &ctx.principal.scope, id, Target::Java26_4_1) {
         Ok((build, true)) => build,
         Ok((_, false)) | Err(HostError::NotFound) if now.items.is_empty() => return Ok(None),
         Ok((_, false)) | Err(HostError::NotFound) => {
             return Err(
-                conflict("The kit needs the Java pack of the dev release").with_guidance(
+                conflict("The kit needs the Java pack of this release").with_guidance(
                     "Run pack.build and pack.publish for the release, then deploy again.",
                 ),
             );
@@ -165,7 +174,12 @@ pub(super) fn content(
         .map_err(|_| invalid())?;
     for item in now.items.keys() {
         if registry.get(*item).is_none() {
-            return Err(missing(*item));
+            return Err(conflict(format!(
+                "The published Java pack for release {id} is missing kit item {item}"
+            ))
+            .with_guidance(
+                "Build and publish a Java pack that includes this item, then try again.",
+            ));
         }
     }
     Ok(Some(id))
@@ -179,12 +193,21 @@ pub(super) fn for_release(
     key: &str,
     known: &Record,
 ) -> Result<Definition, ApiError> {
-    let p = &ctx.principal;
-    p.authorize("maps.release", None)?;
+    ctx.principal.authorize("maps.release", None)?;
     let definition = now(ctx, tx, key, known)?;
-    let maps = atoll_world::MapStore::new(ctx.service::<WriteServices>()?.store.clone());
-    source(&definition)?.authorize(&maps, tx, &p.scope, &p.id, atoll_world::MapAction::Release)?;
+    authorize_map(ctx, tx, &definition)?;
     Ok(definition)
+}
+
+pub(super) fn authorize_map(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    definition: &Definition,
+) -> Result<(), ApiError> {
+    let p = &ctx.principal;
+    let maps = atoll_world::MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+    source(definition)?.authorize(&maps, tx, &p.scope, &p.id, atoll_world::MapAction::Release)?;
+    Ok(())
 }
 
 /// Whether a test started the build that the game has. A component from
@@ -213,6 +236,39 @@ struct DeployInput {
 }
 
 struct Deploy;
+
+pub(super) fn deployment_grants(secrets: &[String]) -> Vec<String> {
+    let mut grants = vec![READ.into(), "maps.read".into(), "maps.release".into()];
+    if !secrets.is_empty() {
+        grants.push("secrets.manage".into());
+    }
+    grants
+}
+
+pub(super) fn authorize_secrets(ctx: &Context, secrets: &[String]) -> Result<(), ApiError> {
+    if !secrets.is_empty() && !ctx.principal.allows("secrets.manage") {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Granting credentials to a game requires secrets.manage",
+        ));
+    }
+    Ok(())
+}
+
+pub(super) fn check_secrets(secrets: &[String], now: &Definition) -> Result<(), ApiError> {
+    let mut grants = BTreeSet::new();
+    if secrets.len() > now.guest.secrets.len()
+        || secrets
+            .iter()
+            .any(|name| !now.guest.secrets.contains(name) || !grants.insert(name))
+    {
+        return Err(ApiError::new(
+            ErrorCode::InvalidInput,
+            "Grant only names requested by this game and name each once",
+        ));
+    }
+    Ok(())
+}
 
 struct FirstRoom {
     current: QueueSettings,
@@ -299,11 +355,7 @@ impl Mutation for Deploy {
         input: &DeployInput,
         _: &impl ReadTransaction,
     ) -> Result<Vec<String>, ApiError> {
-        let mut grants = vec![READ.into(), "maps.read".into(), "maps.release".into()];
-        if !input.secrets.is_empty() {
-            grants.push("secrets.manage".into());
-        }
-        Ok(grants)
+        Ok(deployment_grants(&input.secrets))
     }
 
     fn preview(
@@ -312,29 +364,13 @@ impl Mutation for Deploy {
         input: &DeployInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        if !input.secrets.is_empty() && !ctx.principal.allows("secrets.manage") {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "Granting credentials to a game requires secrets.manage",
-            ));
-        }
+        authorize_secrets(ctx, &input.secrets)?;
         let network = super::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         let release = content(ctx, tx, &now)?;
         started(&known, &now)?;
-        let mut grants = BTreeSet::new();
-        if input.secrets.len() > now.guest.secrets.len()
-            || input
-                .secrets
-                .iter()
-                .any(|name| !now.guest.secrets.contains(name) || !grants.insert(name))
-        {
-            return Err(ApiError::new(
-                ErrorCode::InvalidInput,
-                "Grant only names requested by this game and name each once",
-            ));
-        }
+        check_secrets(&input.secrets, &now)?;
         let group = dev_group(ctx, tx, &known)?;
         let room = first_room(ctx, tx, &input.key, &known, &now)?;
         let mut resources = vec![format!("game:{}", input.key)];
@@ -422,9 +458,6 @@ impl Mutation for Deploy {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let scope = boundary(ctx)?;
         let time = Timestamp::now();
-        let pin = |bytes: &[u8]| -> Result<BlobId, ApiError> {
-            Ok(store.blobs().put(bytes).map_err(atoll_store::Error::from)?)
-        };
         let guest = guest_bytes(&input.key, &now)?;
         let legacy =
             dev_group(ctx, tx, &known)?.is_some_and(|group| group.kind == GroupKind::Arena);
@@ -441,46 +474,19 @@ impl Mutation for Deploy {
                 .id
             }
         };
-        let resources = |cpu_millis, memory_mib| Resources {
-            cpu_millis,
-            memory_mib,
-        };
-        let revision = publication(
-            network,
-            template_id,
-            Manifest {
-                runtime_digest: now.candidate.runtime,
-                protocol: atoll_control::JAVA_PROTOCOL,
-                distro: if legacy { "arena" } else { "dev" }.into(),
-                configuration: pin(CONFIG.as_bytes())?,
-                content_release: release,
-                game: Some(now.candidate.component),
-                game_manifest: Some(pin(&guest)?),
-                secrets: input.secrets.clone(),
-                pack: None,
-                map: None,
-                world: WorldPolicy::ReadOnly,
-                required_capabilities: if now.dynamic_light {
-                    [atoll_control::DYNAMIC_LIGHT_CAPABILITY.into()].into()
-                } else {
-                    Default::default()
-                },
-                resources: ResourceProfile {
-                    steady: resources(500, 512),
-                    startup: resources(1_000, 1_024),
-                },
-                capacity: Capacity {
-                    players: CONNECTIONS,
-                    matches: 1,
-                    ..Capacity::default()
-                },
-            },
+        let manifest = server_manifest(
+            &store,
             &now,
-        )?
-        .preview(tx, &store, scope, time)?
-        .commit(tx)?
-        .template
-        .revision;
+            if legacy { "arena" } else { "dev" },
+            &guest,
+            release,
+            &input.secrets,
+        )?;
+        let revision = publication(network, template_id, manifest, &now)?
+            .preview(tx, &store, scope, time)?
+            .commit(tx)?
+            .template
+            .revision;
         let group_id = match known.servers {
             Some(servers) => {
                 roll(ctx, tx, servers.group_id, revision)?;
@@ -539,8 +545,92 @@ pub(super) fn guest_bytes(key: &str, now: &Definition) -> Result<Vec<u8>, ApiErr
         game: dev_name(key),
         ..now.guest.clone()
     };
-    serde_json::to_vec(&guest)
+    encode_guest(&guest)
+}
+
+pub(super) fn encode_guest(guest: &GuestManifest) -> Result<Vec<u8>, ApiError> {
+    serde_json::to_vec(guest)
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a game manifest"))
+}
+
+pub(super) fn server_manifest(
+    store: &Store,
+    now: &Definition,
+    distro: &str,
+    guest: &[u8],
+    content_release: Option<ReleaseId>,
+    secrets: &[String],
+) -> Result<Manifest, ApiError> {
+    let pin = |bytes: &[u8]| -> Result<BlobId, ApiError> {
+        Ok(store.blobs().put(bytes).map_err(atoll_store::Error::from)?)
+    };
+    Ok(manifest(
+        now,
+        distro,
+        pin(CONFIG.as_bytes())?,
+        pin(guest)?,
+        content_release,
+        secrets,
+    ))
+}
+
+/// Identical immutable inputs for placement, without storing plan artifacts.
+pub(super) fn planned_manifest(
+    now: &Definition,
+    distro: &str,
+    guest: &[u8],
+    content_release: Option<ReleaseId>,
+    secrets: &[String],
+) -> Manifest {
+    manifest(
+        now,
+        distro,
+        BlobId::digest(CONFIG.as_bytes()),
+        BlobId::digest(guest),
+        content_release,
+        secrets,
+    )
+}
+
+fn manifest(
+    now: &Definition,
+    distro: &str,
+    configuration: BlobId,
+    guest: BlobId,
+    content_release: Option<ReleaseId>,
+    secrets: &[String],
+) -> Manifest {
+    let resources = |cpu_millis, memory_mib| Resources {
+        cpu_millis,
+        memory_mib,
+    };
+    Manifest {
+        runtime_digest: now.candidate.runtime,
+        protocol: atoll_control::JAVA_PROTOCOL,
+        distro: distro.into(),
+        configuration,
+        content_release,
+        game: Some(now.candidate.component),
+        game_manifest: Some(guest),
+        secrets: secrets.to_vec(),
+        pack: None,
+        map: None,
+        world: WorldPolicy::ReadOnly,
+        required_capabilities: if now.dynamic_light {
+            [atoll_control::DYNAMIC_LIGHT_CAPABILITY.into()].into()
+        } else {
+            Default::default()
+        },
+        resources: ResourceProfile {
+            steady: resources(500, 512),
+            startup: resources(1_000, 1_024),
+        },
+        capacity: Capacity {
+            players: CONNECTIONS,
+            matches: 1,
+            ..Capacity::default()
+        },
+    }
 }
 
 // Map selection checks the roster before the server sees the manifest.
@@ -780,7 +870,7 @@ struct PublishOutput {
 
 struct Publish;
 
-fn input<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
+pub(super) fn input<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value)
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot prepare the release"))
 }

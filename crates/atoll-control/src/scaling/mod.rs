@@ -228,6 +228,10 @@ pub struct SetScalingPolicy {
 impl Change for SetScalingPolicy {
     type Output = Group;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        self.prepare_maps(store, scope);
+    }
+
     fn preview(
         &self,
         tx: &impl ReadTransaction,

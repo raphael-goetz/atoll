@@ -149,8 +149,8 @@ struct Use {
     pitch: f32,
     chance: f32,
     duration: u64,
-    /// Time between two starts, or none to start once.
-    interval: Option<u64>,
+    /// Inclusive delay range between starts, or none to start once.
+    interval: Option<(u64, u64)>,
     /// Tick of the next start.
     next: Option<u64>,
     /// First tick at which the last instance is silent.
@@ -158,8 +158,12 @@ struct Use {
 }
 
 impl Use {
-    fn emitter(source: &RegisteredEmitter, tick: u64) -> Self {
+    fn emitter(source: &RegisteredEmitter, clock: &Clock) -> Self {
         let emitter = &source.emitter;
+        let interval = (
+            u64::from(source.interval),
+            u64::from(emitter.max_interval_ticks.unwrap_or(source.interval)),
+        );
         Self {
             event: source.event.clone(),
             channel: emitter.channel,
@@ -171,8 +175,12 @@ impl Use {
             pitch: emitter.pitch,
             chance: emitter.chance,
             duration: source.duration.into(),
-            interval: emitter.repeat.then(|| source.interval.into()),
-            next: Some(tick),
+            interval: emitter.repeat.then_some(interval),
+            next: Some(if emitter.delay_first {
+                clock.after(Owner::Emitter(source.id), interval)
+            } else {
+                clock.tick
+            }),
             until: 0,
         }
     }
@@ -378,6 +386,11 @@ impl SoundDirector {
             .filter(|owner| matches!(owner, Owner::Emitter(id) if !wanted.contains_key(id)))
             .copied()
             .collect();
+        let clock = Clock {
+            seed: self.seed,
+            tick,
+            viewer,
+        };
         for (id, source) in wanted {
             let owner = Owner::Emitter(id);
             state.uses.entry(owner).or_insert_with(|| {
@@ -385,17 +398,12 @@ impl SoundDirector {
                     .orphans
                     .remove(&owner)
                     .filter(|ended| ended.until > tick)
-                    .unwrap_or_else(|| Use::emitter(source, tick))
+                    .unwrap_or_else(|| Use::emitter(source, &clock))
             });
         }
         // A track that continues in the next region is joined before the old
         // region ends, so it plays on. A positioned sound with the same event
         // starts after the stop, which would silence it too.
-        let clock = Clock {
-            seed: self.seed,
-            tick,
-            viewer,
-        };
         let mut budget = MAX_SOUND_STARTS;
         self.work.due += clock.start(state, true, &left, &mut budget, out);
         for owner in &left {
@@ -471,7 +479,7 @@ impl SoundDirector {
             pitch: request.pitch,
             chance: 1.0,
             duration: duration.into(),
-            interval: request.repeat.then_some(interval),
+            interval: request.repeat.then_some((interval, interval)),
             next: request.repeat.then_some(self.tick + interval),
             until: self.tick + u64::from(duration),
         };
@@ -644,7 +652,7 @@ impl Clock {
             }
             handled += 1;
             let before = (own.until, own.next, *owner);
-            own.next = own.interval.map(|interval| self.tick + interval);
+            own.next = own.interval.map(|interval| self.after(*owner, interval));
             if plays {
                 if let Some((until, next)) = other {
                     own.until = until;
@@ -666,6 +674,15 @@ impl Clock {
             }
         }
         handled
+    }
+
+    fn after(&self, owner: Owner, (min, max): (u64, u64)) -> u64 {
+        let extra = if max == min {
+            0
+        } else {
+            self.draw(owner, 2) % (max - min + 1)
+        };
+        self.tick.saturating_add(min + extra)
     }
 
     fn unit(&self, owner: Owner) -> f64 {

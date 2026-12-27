@@ -74,7 +74,9 @@ pub(super) fn register(
     discord::register(registry)?;
     menus::register(registry)
 }
-pub use sessions::{PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session};
+pub use sessions::{
+    LoginAttempt, PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session,
+};
 
 /// Storage identity. A native Minecraft UUID is unique within one network.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -90,10 +92,23 @@ struct PlayerRecord {
     reference: PlayerRef,
     profile: Profile,
     history: IdentityHistory,
+    /// First visits belong to this player, across restarts and replicas.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
+    arrival_scenes: std::collections::BTreeSet<atoll_types::ContentId>,
     /// An erased player came back under the reference a restriction had held.
     /// Older text may use names that this record no longer has.
     #[serde(default)]
     resumed: bool,
+}
+
+// Keep the receipt on the open row only. Earlier installations stored a bare
+// Session here, and a login (even on the same proxy) carries no receipt.
+#[derive(Clone, Serialize, Deserialize)]
+struct LiveSession {
+    #[serde(flatten)]
+    session: Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transferred_from: Option<atoll_types::players::SessionEpoch>,
 }
 
 // Declare every player table here. The privacy inventory is generated from
@@ -113,7 +128,7 @@ player_tables! {
     PROFILES: Subject => PlayerRecord = "profiles";
     NAMES: (NetworkId, String) => PlayerId = "names";
     REFERENCES: (NetworkId, PlayerRef) => PlayerId = "references";
-    LIVE: Subject => Session = "live";
+    LIVE: Subject => LiveSession = "live";
     SESSIONS: Subject => Vec<Session> = "sessions";
     LINKS: Subject => Vec<AccountLink> = "links";
     EXTERNAL: (NetworkId, ExternalAccount) => PlayerId = "external";
@@ -280,6 +295,7 @@ fn upsert(
             reference,
             profile: profile.clone(),
             history: IdentityHistory::default(),
+            arrival_scenes: Default::default(),
             resumed: held.is_some(),
         }
     };

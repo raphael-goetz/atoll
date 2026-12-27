@@ -13,6 +13,9 @@ use atoll_world::{ARENA_MAP_BYTES, ARENA_MAP_OBJECTS, MapId, MapStore, Placement
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 
 const DELIVERY: &str = "arena-map.json";
+// One reserved directory in the generation, never in the shared data
+// directory. Backups already ignore staging names beginning with .tmp.
+const PRIVATE: &str = ".tmp-atoll-map";
 // Include per-object base64 padding, JSON quotes and delimiters.
 const MAX_ENCODED: usize = ARENA_MAP_BYTES.div_ceil(3) * 4 + ARENA_MAP_OBJECTS * 8 + 2;
 
@@ -33,6 +36,28 @@ pub(super) fn staged(directory: &Path) -> bool {
         .is_ok_and(|m| m.is_file() && m.len() <= MAX_ENCODED as u64)
 }
 
+/// Only called for a confirmed exit. Keep logs, receipts, and unrelated
+/// temporary files intact. An interrupted cleanup can safely run again.
+pub(super) fn retire(directory: &Path) -> io::Result<()> {
+    if !directory.symlink_metadata()?.is_dir()
+        || directory.parent().is_some_and(|parent| parent.is_symlink())
+    {
+        return Err(io::Error::other("invalid map generation directory"));
+    }
+    let private = directory.join(PRIVATE);
+    let restored = match private.symlink_metadata() {
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(private),
+        Ok(_) => Err(io::Error::other("invalid private map directory")),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    let packed = match fs::remove_file(directory.join(DELIVERY)) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    };
+    restored.and(packed)
+}
+
 /// A private world tree that remains alive until the server has closed every
 /// match. The name and location cannot be selected by an operator command.
 pub struct ArenaMap {
@@ -44,6 +69,10 @@ pub struct ArenaMap {
     pub revision: BlobId,
     /// Published entry points, in block coordinates.
     pub spawns: Vec<[i32; 3]>,
+    /// Neutral starts with their precise position and facing, in map key order.
+    pub arrivals: Vec<atoll_world::Spawn>,
+    /// Map settings for the assigned server profile.
+    pub fields: atoll_world::GameFields,
     /// Named points from the same revision, including private game markers.
     pub markers: BTreeMap<String, atoll_world::Marker>,
     /// Models placed in the map, by their permanent name.
@@ -78,7 +107,17 @@ impl ArenaMap {
             .into_iter()
             .map(|value| STANDARD.decode(value).map_err(|_| invalid()))
             .collect::<io::Result<Vec<_>>>()?;
-        let directory = tempfile::tempdir_in(root)?;
+        let private = root.join(PRIVATE);
+        match fs::create_dir(&private) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                if !private.symlink_metadata()?.is_dir() {
+                    return Err(invalid());
+                }
+            }
+            Err(error) => return Err(error),
+        }
+        let directory = tempfile::tempdir_in(private)?;
         let (spawns, metadata) =
             MapStore::restore_arena_metadata(revision, bytes, &directory.path().join("world"))
                 .map_err(|error| {
@@ -95,6 +134,12 @@ impl ArenaMap {
             id,
             revision,
             spawns,
+            arrivals: metadata
+                .spawns
+                .into_values()
+                .filter(atoll_world::Spawn::is_lobby_start)
+                .collect(),
+            fields: metadata.fields,
             markers: metadata.markers,
             placements: metadata.placements,
             regions: metadata.regions,
@@ -180,6 +225,28 @@ mod tests {
         stage(root.path(), encoded)?;
         let arena = ArenaMap::load(root.path(), id, None)?;
         assert_eq!(arena.markers, platform.metadata.markers);
+        assert_eq!(arena.arrivals, [platform.metadata.spawns["start"].clone()]);
+        let restored = arena.snapshot();
+        assert!(restored.is_dir());
+        // Simulate an abrupt exit without running the TempDir destructor.
+        let abandoned = arena.directory.keep();
+        retire(root.path())?;
+        assert!(!abandoned.exists());
+        assert!(!staged(root.path()));
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn private_map_cleanup_never_enters_a_linked_directory() -> io::Result<()> {
+        let root = tempfile::tempdir()?;
+        let other = tempfile::tempdir()?;
+        fs::write(other.path().join("keep"), [])?;
+        fs::write(root.path().join(DELIVERY), "[]")?;
+        std::os::unix::fs::symlink(other.path(), root.path().join(PRIVATE))?;
+        assert!(retire(root.path()).is_err());
+        assert!(!staged(root.path()));
+        assert!(other.path().join("keep").exists());
         Ok(())
     }
 

@@ -1,3 +1,4 @@
+mod lobby;
 pub(crate) mod matching;
 use std::{
     cmp::Reverse,
@@ -13,7 +14,9 @@ use atoll_store::{
 use atoll_types::{GroupId, NetworkId, PlayerId, Timestamp, players::SessionEpoch};
 use serde::{Deserialize, Serialize};
 
-use super::{Attachment, Countdown, MatchFailure, Position, QueuePolicy, QueueView, TicketView};
+use super::{
+    Attachment, Countdown, Entrance, MatchFailure, Position, QueuePolicy, QueueView, TicketView,
+};
 
 const LEASE_SECONDS: u32 = 30;
 const ROSTER_SECONDS: u32 = 60;
@@ -37,6 +40,10 @@ struct Ticket {
     arrived: Timestamp,
     priority: u8,
     room: Option<GroupId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    menu: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    game_refused: bool,
     live_until: Timestamp,
     expires: Timestamp,
     ready: bool,
@@ -97,6 +104,16 @@ pub(crate) struct Book {
 }
 
 impl Book {
+    // Keep ticket order and age, but discard the previous build's countdown
+    // and matchmaking decisions before applying its successor's thresholds.
+    pub(crate) fn reset_room(&mut self, group: GroupId) {
+        self.rooms.remove(&group);
+        self.failures.remove(&group);
+        for ticket in self.entries.values_mut().filter(|t| t.room == Some(group)) {
+            ticket.reason = None;
+        }
+    }
+
     // A ticket survives retries, reattachments and failed holds. Only its
     // removal closes a wait. The original ID distinguishes expiry followed
     // by a new arrival from a reconnect under the same player key.
@@ -143,6 +160,70 @@ impl Book {
         !self.leases.is_empty() || self.entries.values().any(|ticket| ticket.expires > now)
     }
 
+    /// Resolve under the queue writer before checking sanctions or parties.
+    /// A player reconnecting at the lobby address still owns their menu
+    /// ticket until grace expires. An empty address always asks for a lobby.
+    pub(crate) fn address<'a>(
+        &self,
+        policy: &'a QueuePolicy,
+        now: Timestamp,
+        player: PlayerId,
+        entrance: &'a Entrance,
+    ) -> Result<&'a str, SeatError> {
+        let group = match entrance {
+            Entrance::Menu { group } => *group,
+            Entrance::Resume { ticket } => self
+                .entries
+                .get(&player)
+                .filter(|t| {
+                    ticket.player == player
+                        && ticket.owner == t.owner
+                        && t.menu
+                        && t.expires > now
+                        && !self.started(t.id)
+                })
+                .and_then(|t| t.room)
+                .ok_or(SeatError::Expired)?,
+            Entrance::Fallback {} => {
+                // A failed handoff keeps the original ticket. Once play
+                // began the ticket is spent, even if its lease has closed.
+                let Some(group) = self
+                    .entries
+                    .get(&player)
+                    .filter(|t| t.expires > now && !self.started(t.id))
+                    .and_then(|t| t.room)
+                else {
+                    return Ok("");
+                };
+                group
+            }
+            Entrance::Address(host) => {
+                if host.is_empty() || policy.room(host).is_some() {
+                    return Ok(host);
+                }
+                let Some(group) = self
+                    .entries
+                    .get(&player)
+                    .filter(|t| t.menu && t.expires > now)
+                    .and_then(|t| t.room)
+                else {
+                    return Ok(host);
+                };
+                group
+            }
+        };
+        let room = policy
+            .rooms
+            .iter()
+            .find(|r| r.group == group)
+            .ok_or(SeatError::Ineligible)?;
+        // A host with a trailing dot can normalize to another virtual host.
+        if policy.room(&room.host).is_none_or(|r| r.group != group) {
+            return Err(SeatError::Ineligible);
+        }
+        Ok(&room.host)
+    }
+
     pub(crate) fn join(
         &mut self,
         policy: &QueuePolicy,
@@ -166,11 +247,18 @@ impl Book {
             if self.entries.len() >= 65536 {
                 return Err(SeatError::GlobalFull);
             }
-            let capacity = room.map_or(policy.capacity, |r| r.capacity);
+            let capacity = room.map_or(policy.capacity, super::RoomPolicy::queue_depth);
+            // A frozen managed roster cannot grow. A new ticket waits for
+            // the next selection, including a partner needed by this one.
+            let locked = room.is_some_and(|rule| {
+                rule.matchmaking.is_none()
+                    && self
+                        .rooms
+                        .get(&rule.group)
+                        .is_some_and(|r| !r.locked.is_empty())
+            });
             if self.entries.values().filter(|t| t.room == group).count() >= capacity as usize
-                || group
-                    .and_then(|id| self.rooms.get(&id))
-                    .is_some_and(|r| !r.locked.is_empty())
+                || locked
             {
                 // Only a mode refusal can fall back to the network queue.
                 return Err(if room.is_some() {
@@ -195,6 +283,8 @@ impl Book {
             priority: 0,
             arrived: now,
             room: group,
+            menu: false,
+            game_refused: false,
             ready: false,
             rank: None,
             live_until: now,
@@ -254,6 +344,46 @@ impl Book {
             .get_mut(&key.player)
             .filter(|t| t.owner == key.owner)
             .ok_or(SeatError::Stale)
+    }
+
+    pub(crate) fn mark_menu(&mut self, key: Attachment) -> Result<(), SeatError> {
+        self.ticket(key)?.menu = true;
+        Ok(())
+    }
+
+    /// Keep the attachment itself stable. A lost renewal reply can then be
+    /// retried without losing the ticket or orphaning a replacement.
+    pub(crate) fn resume_menu(
+        &mut self,
+        key: Attachment,
+        member: Member,
+        policy: &QueuePolicy,
+        now: Timestamp,
+    ) -> Result<Attachment, SeatError> {
+        let ticket = self.ticket(key)?;
+        if key.player != member.player
+            || ticket.epoch != member.epoch
+            || ticket.reference != member.reference
+            || !ticket.menu
+            || ticket.expires <= now
+        {
+            return Err(SeatError::Expired);
+        }
+        if ticket.live_until <= now {
+            ticket.ready = false;
+            ticket.connecting = None;
+            ticket.offer = None;
+            ticket.renew(policy, now);
+        }
+        Ok(key)
+    }
+
+    pub(crate) fn abandon_previous_menu(&mut self, member: Member) {
+        if self.entries.get(&member.player).is_some_and(|ticket| {
+            ticket.menu && ticket.reference == member.reference && ticket.epoch != member.epoch
+        }) {
+            self.entries.remove(&member.player);
+        }
     }
 
     pub(crate) fn leave(
@@ -404,10 +534,6 @@ impl Book {
                 .rooms
                 .get(&group)
                 .is_some_and(|r| r.locked == [ticket.id] && r.deadline.is_some_and(|end| now < end))
-            && !self
-                .entries
-                .values()
-                .any(|t| t.room.is_none() && t.waiting(now))
     }
 
     /// The last ranking of everyone who still waits.
@@ -428,7 +554,9 @@ impl Book {
             if let Ok(ticket) = self.ticket(key)
                 && ticket.live_until > now
             {
-                ticket.ready |= ready;
+                // A late keepalive cannot enroll a refused player in a
+                // second round before the proxy reads the first result.
+                ticket.ready |= ready && !ticket.game_refused;
                 if ticket.live_until <= after(now, LEASE_SECONDS / 2) {
                     ticket.renew(policy, now);
                 }
@@ -462,6 +590,14 @@ impl Book {
         }
         let room = ticket.room.and_then(|group| self.rooms.get(&group));
         Ok(Position {
+            game_refused: ticket.game_refused,
+            menu_host: ticket.room.filter(|_| ticket.menu).and_then(|group| {
+                policy
+                    .rooms
+                    .iter()
+                    .find(|r| r.group == group)
+                    .map(|r| r.host.clone())
+            }),
             deferred: ticket.reason,
             offer: ticket
                 .offer

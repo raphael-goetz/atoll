@@ -137,6 +137,15 @@ impl<S: Storage> Kraken<S> {
             let row = &graph[&id];
             let known = match row.schema.as_str() {
                 NPC => row.schema_version,
+                SOUND_EMITTER
+                    if (super::VERSION..=super::SOUND_EMITTER_VERSION)
+                        .contains(&row.schema_version) =>
+                {
+                    row.schema_version
+                }
+                SCENE if (super::VERSION..=super::SCENE_VERSION).contains(&row.schema_version) => {
+                    row.schema_version
+                }
                 FURNITURE => FURNITURE_VERSION,
                 _ => SCHEMA_VERSION,
             };

@@ -72,19 +72,26 @@ pub(super) fn advance(
         }) {
             slot.state = SlotState::Retiring;
             effects.events.push(json!({"retiring": slot.new}));
-        } else if !pending {
+        } else if !pending && arena::recovery_allowed(s, env, group, observed, rollout, effects)? {
             rollout.status = RolloutStatus::RolledBack;
             effects.events.push(json!({"restored": rollout.from}));
         }
         return Ok(());
     }
-    if observed
-        .values()
-        .any(|i| !i.phase.terminal() && i.assignment.intent != Intent::Run)
-    {
+    if s.desired.assignments.values().any(|a| {
+        a.group_id == group.id && !a.phase(&s.observed).terminal() && a.intent != Intent::Run
+    }) {
         return Ok(());
     }
-    if let Some(slot) = rollout.slots.iter().find(|slot| slot.new.is_some()) {
+    if !arena::recovery_allowed(s, env, group, observed, rollout, effects)? {
+        return Ok(());
+    }
+    if let Some(slot) = rollout
+        .slots
+        .iter()
+        .find(|slot| slot.new.is_some())
+        .or_else(|| rollout.slots.first())
+    {
         let mut restore = slot.clone();
         restore.old = slot.new.unwrap_or(slot.old);
         restore.new = None;

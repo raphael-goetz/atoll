@@ -1,3 +1,4 @@
+mod forecourt;
 mod garden;
 mod registry;
 mod walk;
@@ -14,7 +15,8 @@ fn position(p: &Position) -> Point {
 
 // Reconstruct the consumer's volume, including omissions in run encoding.
 fn volume(seed: u64, map: &Platform) -> Build {
-    let mut b = Build::new(seed);
+    let front = map.blocks.iter().map(|c| c.max[2]).max().unwrap();
+    let mut b = Build::through(seed, front);
     b.metadata = map.metadata.clone();
     for c in &map.blocks {
         b.fill(c.min, c.max, c.block);
@@ -22,11 +24,11 @@ fn volume(seed: u64, map: &Platform) -> Build {
     b
 }
 
-fn coordinates(i: usize) -> Point {
+fn coordinates(b: &Build, i: usize) -> Point {
     [
         MIN[0] + (i % SIDE) as i32,
-        MIN[1] + (i / (SIDE * SIDE)) as i32,
-        MIN[2] + (i / SIDE % SIDE) as i32,
+        MIN[1] + (i / (SIDE * b.depth)) as i32,
+        MIN[2] + (i / SIDE % b.depth) as i32,
     ]
 }
 
@@ -34,7 +36,8 @@ fn coordinates(i: usize) -> Point {
 // roof trim and suspended lights.
 fn supported(b: &Build) -> usize {
     let mut seen = vec![false; b.grid.len()];
-    let mut stack = vec![0usize];
+    let mut stack = vec![b.index([MIN[0], 63, MIN[2]])];
+    let layer = SIDE * b.depth;
     let mut count = 0;
     while let Some(i) = stack.pop() {
         if seen[i] || b.grid[i] == AIR {
@@ -54,17 +57,17 @@ fn supported(b: &Build) -> usize {
         if i % SIDE != SIDE - 1 {
             visit(i + 1);
         }
-        if !row.is_multiple_of(SIDE) {
+        if !row.is_multiple_of(b.depth) {
             visit(i - SIDE);
         }
-        if row % SIDE != SIDE - 1 {
+        if row % b.depth != b.depth - 1 {
             visit(i + SIDE);
         }
-        if i >= SIDE * SIDE {
-            visit(i - SIDE * SIDE);
+        if i >= layer {
+            visit(i - layer);
         }
-        if i + SIDE * SIDE < b.grid.len() {
-            visit(i + SIDE * SIDE);
+        if i + layer < b.grid.len() {
+            visit(i + layer);
         }
     }
     if let Some((i, block)) = b
@@ -73,7 +76,11 @@ fn supported(b: &Build) -> usize {
         .enumerate()
         .find(|&(i, &block)| block != AIR && !seen[i])
     {
-        panic!("seed {}: floating {block} at {:?}", b.seed, coordinates(i));
+        panic!(
+            "seed {}: floating {block} at {:?}",
+            b.seed,
+            coordinates(b, i)
+        );
     }
     count
 }
@@ -162,16 +169,16 @@ fn fixtures(b: &Build) {
         }
         if state.contains("_door[") {
             assert!(
-                doors.contains(&coordinates(i)),
+                doors.contains(&coordinates(b, i)),
                 "unmarked door at {:?}",
-                coordinates(i)
+                coordinates(b, i)
             );
         }
         if state.contains("candle[") || state.contains("lantern[") || state.contains("lamp[") {
             assert!(
-                targets.contains(&coordinates(i)),
+                targets.contains(&coordinates(b, i)),
                 "unmarked {state} at {:?}",
-                coordinates(i)
+                coordinates(b, i)
             );
         }
     }

@@ -166,7 +166,10 @@ mod privacy;
 
 // Keep Java NBT intact inside the same frames used by generated platforms.
 // The arena mounts these directly, without running a converter on a release.
-fn native_frame(nbt: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn native_frame(nbt: &[u8]) -> Result<Vec<u8>> {
+    if nbt.len() > MAX_NBT_BYTES {
+        return Err(invalid("chunk", "chunk exceeds the size limit"));
+    }
     let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
     frame.extend(xxh64(nbt, 0).to_be_bytes());
     frame.extend(zrip::compress(nbt, 1).map_err(|_| invalid("chunk", "cannot compress a chunk"))?);

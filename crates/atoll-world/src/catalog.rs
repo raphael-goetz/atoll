@@ -364,6 +364,12 @@ impl MapStore {
         Ok(self.store.read(|tx| Ok(record(tx, scope, map)?.value))?)
     }
 
+    /// Check the catalog in the same snapshot as a proposed reuse of an
+    /// authorized publication. Archiving leaves the release itself intact.
+    pub fn is_archived(&self, tx: &impl ReadTransaction, scope: &str, map: MapId) -> Result<bool> {
+        Ok(record(tx, scope, map)?.value.archived)
+    }
+
     /// Pin a pack, compiled registry and capabilities to a new child revision.
     pub fn update_dependencies(
         &self,

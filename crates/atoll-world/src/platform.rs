@@ -1,14 +1,14 @@
 //! Small authored worlds made of block cuboids, for example the arena of a
 //! game template. The same input always stages the same revision.
 
-mod daylight;
+pub(crate) mod daylight;
 mod light;
+pub(crate) mod lobby;
 
 use std::{collections::BTreeMap, io::Write};
 
 use atoll_store::Storage as _;
 use flate2::{Compression, GzBuilder};
-use xxhash_rust::xxh64::xxh64;
 
 use crate::{
     ChunkObject, DATA_VERSION, GAME_VERSION, Generator, MapMetadata, MapStore, Prepared,
@@ -57,12 +57,12 @@ fn text(out: &mut Vec<u8>, value: &str) {
     out.extend(value.as_bytes());
 }
 
-fn named(out: &mut Vec<u8>, tag: u8, name: &str) {
+pub(crate) fn named(out: &mut Vec<u8>, tag: u8, name: &str) {
     out.push(tag);
     text(out, name);
 }
 
-fn int(out: &mut Vec<u8>, name: &str, value: i32) {
+pub(crate) fn int(out: &mut Vec<u8>, name: &str, value: i32) {
     named(out, 3, name);
     out.extend(value.to_be_bytes());
 }
@@ -239,6 +239,11 @@ fn section(out: &mut Vec<u8>, y: i32, blocks: &[u8], states: &[BlockState], ligh
         }
     }
     out.push(0);
+    light_arrays(out, y, light);
+    out.push(0);
+}
+
+pub(crate) fn light_arrays(out: &mut Vec<u8>, y: i32, light: &ChunkLight) {
     for (name, arrays) in [("BlockLight", &light.block), ("SkyLight", &light.sky)] {
         if let Some(levels) = arrays.get(&y) {
             named(out, 7, name);
@@ -246,7 +251,6 @@ fn section(out: &mut Vec<u8>, y: i32, blocks: &[u8], states: &[BlockState], ligh
             out.extend(levels.iter());
         }
     }
-    out.push(0);
 }
 
 fn chunk(
@@ -270,9 +274,12 @@ fn chunk(
         .flatten()
         .map(|(y, section)| (*y, Some(section)))
         .collect();
-    // Players stand in the section above the highest block.
+    // Keep an explicit air palette for players above the highest block.
+    // The native reader also uses the last Y to size the whole column,
+    // including restored open sky. Even void chunks need all 24 sections.
     let above = all.keys().next_back().map_or(0, |y| (y + 1).min(19));
     all.entry(above).or_insert(None);
+    all.entry(19).or_insert(None);
     for &y in light.block.keys().chain(light.sky.keys()) {
         all.entry(y).or_insert(None);
     }
@@ -298,6 +305,17 @@ impl MapStore {
     /// up to 16 properties and its complete literal must fit in 256 bytes.
     /// Includes sky and block light for the authored states.
     pub fn stage_platform(&self, platform: &Platform) -> Result<Prepared> {
+        self.stage_generated(platform, MARGIN)
+    }
+
+    /// Stage a static, fully lit world without a margin of saved empty chunks.
+    /// The Lobby distro supplies void outside the built area, with no generator.
+    /// The same limits and bake as [Self::stage_platform] apply.
+    pub fn stage_lobby(&self, platform: &Platform) -> Result<Prepared> {
+        self.stage_generated(platform, 0)
+    }
+
+    fn stage_generated(&self, platform: &Platform, margin: i32) -> Result<Prepared> {
         let mut low = [i32::MAX; 2];
         let mut high = [i32::MIN; 2];
         let mut names = BTreeMap::from([("minecraft:air", 0u8)]);
@@ -361,8 +379,8 @@ impl MapStore {
         let lights = light::bake(&chunks, &states);
         let open = ChunkLight::open();
         let mut regions: BTreeMap<[i32; 2], RegionIndex> = BTreeMap::new();
-        for x in low[0] - MARGIN..=high[0] + MARGIN {
-            for z in low[1] - MARGIN..=high[1] + MARGIN {
+        for x in low[0] - margin..=high[0] + margin {
+            for z in low[1] - margin..=high[1] + margin {
                 let nbt = chunk(
                     x,
                     z,
@@ -370,12 +388,7 @@ impl MapStore {
                     &states,
                     lights.get(&[x, z]).unwrap_or(&open),
                 );
-                let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
-                frame.extend(xxh64(&nbt, 0).to_be_bytes());
-                frame.extend(
-                    zrip::compress(&nbt, 1)
-                        .map_err(|_| invalid("blocks", "cannot compress a chunk"))?,
-                );
+                let frame = crate::region::native_frame(&nbt)?;
                 let region = [x.div_euclid(32), z.div_euclid(32)];
                 let slot = (x.rem_euclid(32) + 32 * z.rem_euclid(32)) as u16;
                 regions
@@ -416,7 +429,9 @@ impl MapStore {
             crate::tree::GENERATOR_SETTINGS.into(),
             self.store.blobs().put(&void_settings()?)?,
         );
-        self.finish(manifest)
+        let world = self.finish(manifest)?;
+        lobby::remember_lit(world.id(), None);
+        Ok(world)
     }
 }
 
@@ -424,6 +439,33 @@ impl MapStore {
 mod tests {
     use super::*;
     use crate::{Position, Spawn, chunk::Chunk};
+
+    #[test]
+    fn generated_columns_cover_the_overworld_with_or_without_a_void_margin()
+    -> std::result::Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(dir.path())?);
+        let platform = Platform {
+            blocks: vec![Cuboid {
+                min: [0, 63, 0],
+                max: [0, 63, 0],
+                block: "minecraft:stone",
+            }],
+            metadata: MapMetadata::default(),
+            spawn: [0, 64, 0],
+        };
+        let lobby = maps.stage_lobby(&platform)?.id();
+        let arena = maps.stage_platform(&platform)?.id();
+        let chunk = |revision, x| maps.chunk(revision, DIMENSION, ChunkKind::Terrain, x, 0);
+        assert_eq!(chunk(lobby, 0)?, chunk(arena, 0)?);
+        assert_eq!(chunk(lobby, 1)?, Chunk::Absent);
+        for x in [0, 1, MARGIN] {
+            let column = chunk(arena, x)?.into_data()?;
+            assert_eq!(column.sections.keys().next_back(), Some(&19));
+            assert!(column.sections.values().any(|s| s.sky_light.is_some()));
+        }
+        Ok(())
+    }
 
     #[test]
     fn a_plain_template_keeps_its_four_bit_encoding() -> std::result::Result<(), &'static str> {

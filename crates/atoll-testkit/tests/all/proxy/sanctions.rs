@@ -69,6 +69,7 @@ struct Control {
     listeners: Vec<InstanceId>,
     cluster: Option<ClusterHandle>,
     partition: Arc<AtomicBool>,
+    lost_logins: Arc<AtomicU64>,
     registry: Registry,
     staff: Context,
     shutdown: oneshot::Sender<()>,
@@ -84,6 +85,17 @@ impl Control {
     async fn open<const N: usize>(
         root: &Path,
         shared: Option<Arc<dyn atoll_proxy::BackendDirectory>>,
+    ) -> Result<(Self, [EdgeConfig; N])> {
+        Self::open_with(root, shared, |_, _| {
+            atoll_control::admission::Authority::standalone()
+        })
+        .await
+    }
+
+    async fn open_with<const N: usize>(
+        root: &Path,
+        shared: Option<Arc<dyn atoll_proxy::BackendDirectory>>,
+        seats: impl FnOnce(Store, NetworkId) -> atoll_control::admission::Authority,
     ) -> Result<(Self, [EdgeConfig; N])> {
         let network = NetworkId::generate();
         let store = Store::open(root.join("control"))?;
@@ -148,40 +160,53 @@ impl Control {
         let cursor = first_cursor.clone();
         let (router, cluster) = match shared {
             Some(directory) => {
-                let (router, cluster) = cluster_authority(
-                    store,
-                    network,
-                    bindings,
-                    atoll_control::admission::Authority::standalone(),
-                    directory,
-                )?;
+                let seats = seats(store.clone(), network);
+                let (router, cluster) =
+                    cluster_authority(auth, store, network, bindings, seats, directory)?;
                 (router, Some(cluster))
             }
             None => (authority(store, network, bindings), None),
         };
         let partition = Arc::new(AtomicBool::new(false));
         let lost = partition.clone();
+        let lost_logins = Arc::new(AtomicU64::new(0));
+        let losses = lost_logins.clone();
         let router = router.layer(from_fn(move |request: Request, next: Next| {
             let cursor = cursor.clone();
+            let losses = losses.clone();
             let unavailable = lost.load(SeqCst);
             async move {
                 if unavailable {
                     return StatusCode::SERVICE_UNAVAILABLE.into_response();
                 }
-                if cursor.load(SeqCst) != u64::MAX || request.uri().path() != "/sanctions" {
+                if (cursor.load(SeqCst) != u64::MAX && losses.load(SeqCst) == 0)
+                    || request.uri().path() != "/sanctions"
+                {
                     return next.run(request).await;
                 }
                 let (parts, body) = request.into_parts();
                 let Ok(bytes) = to_bytes(body, 65536).await else {
                     return StatusCode::BAD_REQUEST.into_response();
                 };
-                if let Ok(input) = serde_json::from_slice::<Value>(&bytes)
-                    && let Some(after) = input["read"]["after"].as_u64()
-                {
-                    let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
+                let mut login = false;
+                if let Ok(input) = serde_json::from_slice::<Value>(&bytes) {
+                    if let Some(after) = input["read"]["after"].as_u64() {
+                        let _ = cursor.compare_exchange(u64::MAX, after, SeqCst, SeqCst);
+                    }
+                    login = input["login"].is_object();
                 }
-                next.run(Request::from_parts(parts, Body::from(bytes)))
-                    .await
+                let response = next
+                    .run(Request::from_parts(parts, Body::from(bytes)))
+                    .await;
+                if login
+                    && response.status().is_success()
+                    && losses
+                        .fetch_update(SeqCst, SeqCst, |n| n.checked_sub(1))
+                        .is_ok()
+                {
+                    return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                }
+                response
             }
         }));
         let (shutdown, stop) = oneshot::channel();
@@ -198,6 +223,7 @@ impl Control {
                 listeners,
                 cluster,
                 partition,
+                lost_logins,
                 registry,
                 staff,
                 shutdown,
@@ -1234,6 +1260,92 @@ async fn cross_proxy_commands_deliver_an_exact_offer_and_follow_a_confirmed_move
     control.stop().await?;
     first.shutdown().await?;
     second.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn two_idle_proxies_reconcile_after_a_store_failure_without_a_first_login() -> Result {
+    use atoll_control::admission::Authority;
+    use atoll_store::{Table, WriteTransaction};
+
+    const ROW: Table<NetworkId, Value> = Table::new("control.seats", 1);
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let routes = StaticDirectory::new(Vec::new())?;
+    let mut ledger = None;
+    let (control, [a, b]) =
+        Control::open_with::<2>(dir.path(), Some(Arc::new(routes)), |store, network| {
+            let seats = Authority::managed(store, network);
+            ledger = Some(seats.clone());
+            seats
+        })
+        .await?;
+    let network = a.network;
+    let ledger = ledger.ok_or("missing managed ledger")?;
+    let a = Gateway::open(a, &key, vec![], None, true).await?;
+    let b = Gateway::open(b, &key, vec![], None, true).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    assert_eq!(cluster.counts()?.total(), 0);
+
+    // Let an ordinary idle survey encounter an unreadable ledger row.
+    // No listener has an occupant who could trigger a nonempty renewal.
+    control.store.write(|tx| {
+        tx.put(ROW, &network, &Value::Null, None)?;
+        Ok(())
+    })?;
+    let wait = async |failed| {
+        timeout(Duration::from_secs(30), async {
+            while ledger.needs_reconciliation() != failed {
+                sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+    };
+    wait(true).await?;
+    assert!(ledger.available().is_err());
+    control.store.write(|tx| {
+        tx.delete(ROW, &network, None)?;
+        Ok(())
+    })?;
+    wait(false).await?;
+    ledger.available()?;
+    assert_eq!(cluster.counts()?.total(), 0);
+    a.stop().await;
+    b.stop().await;
+    control.stop().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn two_proxies_recover_and_cancel_lost_login_answers() -> Result {
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let lobby =
+        forwarded_engine(&dir.path().join("lobby"), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let routes = StaticDirectory::new(vec![route("first", &lobby)])?;
+    let (control, [a, b]) = Control::open::<2>(dir.path(), Some(Arc::new(routes))).await?;
+    let cluster = control.cluster.as_ref().ok_or("missing cluster")?;
+    let a = Gateway::open(a, &key, vec![], None, true).await?;
+    let b = Gateway::open(b, &key, vec![], None, true).await?;
+
+    // Only the HTTP answer disappears. Registration has already committed.
+    control.lost_logins.store(1, SeqCst);
+    let visitor = a.connect("Visitor").await?;
+    assert_eq!(control.lost_logins.load(SeqCst), 0);
+    wait_for_players(cluster, 1).await?;
+    control.lost_logins.store(2, SeqCst);
+    assert!(b.connect("Guest").await.is_err());
+    assert_eq!(control.lost_logins.load(SeqCst), 0);
+    wait_for_players(cluster, 1).await?;
+    let guest = a.connect("Guest").await?;
+    let friend = b.connect("Friend").await?;
+    wait_for_players(cluster, 3).await?;
+    drop((visitor, guest, friend));
+    wait_for_players(cluster, 0).await?;
+    a.stop().await;
+    b.stop().await;
+    control.stop().await?;
+    lobby.shutdown().await?;
     Ok(())
 }
 

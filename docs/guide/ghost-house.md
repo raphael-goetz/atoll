@@ -7,6 +7,9 @@ also play together against the house.
 
 ## Start a game
 
+To let visitors walk up to the caretaker and join from the network lobby,
+[open the Ghost House gate](lobby.md) after publishing the game and pack.
+
 1. In Studio, open **Games**, choose **Ghost House**, and give it a key such
    as `manor`. Leave the seed at 1 for a first game. From a source checkout,
    run `cargo xtask games` before starting Atoll.

@@ -9,7 +9,9 @@ use atoll_store::{Storage, WriteTx};
 use atoll_types::{NetworkId, PlayerId, Timestamp};
 
 use super::{Authority, Context, ResultSeat, Source};
-use crate::queues::{self, Attachment, Book, Position, QueuePolicy, QueuePulse, QueueView};
+use crate::queues::{
+    self, Attachment, Book, Entrance, Position, QueuePolicy, QueuePulse, QueueView,
+};
 
 // Keep the queue change staged until the seat writer accepts the transition.
 // Storage errors here must abort the queue, seat and insights writes together.
@@ -100,7 +102,7 @@ impl Authority {
 
     fn queue_change<T>(
         &self,
-        arrival: Option<(Member, &str, Facts)>,
+        arrival: Option<(Member, &Entrance, Facts)>,
         action: impl FnOnce(&QueuePolicy, &mut Book, Timestamp, &str) -> ResultSeat<T>,
     ) -> ResultSeat<T> {
         self.connected()?;
@@ -115,27 +117,45 @@ impl Authority {
                 if inputs.queue.connecting() {
                     inputs.queue.reconcile(ledger, now);
                 }
-                action(
-                    &inputs.queue_policy,
-                    &mut inputs.queue,
-                    now,
-                    arrival.map_or("", |a| a.1),
-                )
+                let host = match arrival {
+                    Some((member, entrance, _)) => {
+                        inputs
+                            .queue
+                            .address(&inputs.queue_policy, now, member.player, entrance)?
+                    }
+                    None => "",
+                };
+                action(&inputs.queue_policy, &mut inputs.queue, now, host)
             }
             Source::Managed(store, network) => store
                 .write(|tx| {
                     let now = (self.clock)();
                     let settings = queues::settings(&*tx, *network)?;
                     let mut book = queues::load(&*tx, *network)?;
-                    let mut host = arrival.map_or("", |a| a.1);
+                    let mut host = "";
                     let mut party = None;
-                    if let Some((member, _, _)) = arrival {
+                    if let Some((member, entrance, _)) = arrival {
                         let Some(player) = member.reference else {
                             return Ok(Err(SeatError::Stale));
                         };
                         let ledger = super::load(tx, *network)?;
                         if let Err(error) = ledger.available() {
                             return Ok(Err(error));
+                        }
+                        host = match book.address(&settings.policy, now, member.player, entrance) {
+                            Ok(host) => host,
+                            Err(error) => return Ok(Err(error)),
+                        };
+                        if let Entrance::Menu { group } = entrance {
+                            let state = crate::repository::Snapshot::load(tx, *network)?;
+                            if !crate::live::menu_entry_open(
+                                tx,
+                                &state.desired,
+                                *group,
+                                settings.policy.room(host),
+                            )? {
+                                return Ok(Err(SeatError::Ineligible));
+                            }
                         }
                         // If reclaim expired or routing refused it, a player
                         // with no live attachment can still wait for a lobby.
@@ -192,6 +212,14 @@ impl Authority {
                     if book.connecting() {
                         book.reconcile(&super::load(tx, *network)?, now);
                     }
+                    // A reconnect may no longer be allowed into its game.
+                    // Only the verified replacement session may give up the
+                    // old ticket when it explicitly asks for a lobby instead.
+                    if let Some((member, Entrance::Address(address), _)) = arrival
+                        && address.is_empty()
+                    {
+                        book.abandon_previous_menu(member);
+                    }
                     let result = action(&settings.policy, &mut book, now, host);
                     if result.is_ok()
                         && let Some((member, _, facts)) = arrival
@@ -235,14 +263,42 @@ impl Authority {
         permissions: &[String],
         facts: Facts,
     ) -> ResultSeat<(Attachment, Position)> {
-        self.queue_change(Some((member, host, facts)), |policy, book, now, host| {
-            let key = book.join(policy, now, member, host, permissions)?;
-            let position = book
-                .poll(policy, now, &[(key, false)])
-                .pop()
-                .ok_or(SeatError::Unavailable)??;
-            Ok((key, position))
-        })
+        self.enqueue_at(member, &Entrance::Address(host.into()), permissions, facts)
+    }
+
+    /// Join from a virtual host or a verified menu transfer. Both use the
+    /// same epoch, policy, rank, roster and reconnect checks.
+    pub fn enqueue_at(
+        &self,
+        member: Member,
+        entrance: &Entrance,
+        permissions: &[String],
+        facts: Facts,
+    ) -> ResultSeat<(Attachment, Position)> {
+        self.queue_change(
+            Some((member, entrance, facts)),
+            |policy, book, now, host| {
+                if matches!(entrance, Entrance::Menu { .. } | Entrance::Resume { .. })
+                    && host.is_empty()
+                {
+                    return Err(SeatError::Ineligible);
+                }
+                let key = match entrance {
+                    Entrance::Resume { ticket } => {
+                        book.resume_menu(*ticket, member, policy, now)?
+                    }
+                    _ => book.join(policy, now, member, host, permissions)?,
+                };
+                if matches!(entrance, Entrance::Menu { .. }) {
+                    book.mark_menu(key)?;
+                }
+                let position = book
+                    .poll(policy, now, &[(key, false)])
+                    .pop()
+                    .ok_or(SeatError::Unavailable)??;
+                Ok((key, position))
+            },
+        )
     }
 
     /// Verify the exact waiting attachment and source session without

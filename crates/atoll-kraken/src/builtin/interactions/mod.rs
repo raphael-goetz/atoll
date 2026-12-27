@@ -24,8 +24,9 @@ pub use action::*;
 #[cfg(not(target_arch = "wasm32"))]
 pub(super) use figure::check_places;
 pub use figure::{
-    Caption, HOLOGRAM, Hologram, MAX_CAPTION_BYTES, MAX_DIALOGUE_DEPTH, MAX_FIGURES,
-    MAX_FIGURES_PER_PLACE, MAX_HOLOGRAM_LINES, MAX_PLACEMENTS, Placement, RenderedNode,
+    Caption, DESTINATION_ONLINE, DestinationCount, HOLOGRAM, Hologram, MAX_CAPTION_BYTES,
+    MAX_DIALOGUE_DEPTH, MAX_FIGURES, MAX_FIGURES_PER_PLACE, MAX_HOLOGRAM_LINES, MAX_PLACEMENTS,
+    Placement, RenderedNode,
 };
 
 /// Paginated inventory menu.
@@ -166,6 +167,9 @@ pub struct Npc {
     /// The skin has slim arms.
     #[serde(default)]
     pub slim: bool,
+    /// Turn towards each nearby viewer. Otherwise keep the placed facing.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub follow_viewer: bool,
     /// Distance in blocks up to which a player sees the NPC.
     #[serde(default = "figure::npc_view_range")]
     #[schemars(range(min = 4, max = 128))]

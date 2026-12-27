@@ -5,7 +5,7 @@ mod allocation;
 mod privacy;
 mod roster;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_routing::{
     CompiledPolicy, Replica,
@@ -13,10 +13,10 @@ use atoll_routing::{
     seats::{Claim, Ledger, Member, PartyRevision, RequestId, ReservationId, Status},
 };
 use atoll_store::{BlobId, Storage, Store, WriteTransaction, WriteTx};
-use atoll_types::{ApiError, GroupId, NetworkId, Timestamp};
+use atoll_types::{ApiError, GroupId, NetworkId, PlayerId, Timestamp};
 use serde::{Deserialize, Serialize};
 
-use super::{Book, after};
+use super::{Book, Ticket, after};
 use crate::{
     ArenaAction, Boundary, GetRoutingPolicy, Instance, ListInstances, Query, admission,
     queues::{self, MatchFailure, MatchPhase, MatchView, RoomPolicy},
@@ -57,6 +57,20 @@ pub(super) struct Lease {
 }
 
 impl Lease {
+    // Both a positive Start acknowledgement and the round's final result
+    // prove the handoff succeeded. Only consume this roster's own tickets.
+    fn consume_tickets(&self, entries: &mut BTreeMap<PlayerId, Ticket>) {
+        for participant in &self.roster {
+            let player = participant.member.player;
+            if entries
+                .get(&player)
+                .is_some_and(|t| t.id == participant.ticket)
+            {
+                entries.remove(&player);
+            }
+        }
+    }
+
     fn arena(&self) -> bool {
         self.sequence.is_some()
     }
@@ -71,6 +85,14 @@ impl Lease {
 }
 
 impl Book {
+    fn has_menu_ticket(&self, roster: &[Participant]) -> bool {
+        roster.iter().any(|p| {
+            self.entries
+                .get(&p.member.player)
+                .is_some_and(|ticket| ticket.id == p.ticket && ticket.menu)
+        })
+    }
+
     pub(crate) fn returning(&self, player: atoll_types::PlayerId, group: GroupId) -> bool {
         self.leases.values().any(|lease| {
             lease.view.phase == MatchPhase::Running
@@ -98,10 +120,12 @@ impl Book {
         }) else {
             return false;
         };
-        lease.finished = true;
-        if lease.view.phase == MatchPhase::Running {
-            lease.view.phase = MatchPhase::Closing;
+        if lease.view.phase == MatchPhase::Starting {
+            lease.consume_tickets(&mut self.entries);
+            self.failures.remove(&lease.view.group);
         }
+        lease.finished = true;
+        lease.view.phase = MatchPhase::Closing;
         true
     }
 
@@ -208,12 +232,29 @@ impl Book {
         let Some(lease) = self.leases.get(&placement.lease) else {
             return false;
         };
-        lease.view.deadline > now
+        !lease.finished
+            && lease.view.deadline > now
             && lease.view.instance.to_string() == claim.target.replica
             && lease.view.generation == claim.target.generation
             && lease.view.slot == placement.slot
             && match lease.view.phase {
                 MatchPhase::Transferring => {
+                    // A withdrawal may race a seat offer between two pulses.
+                    // Recheck the concrete release before redeeming that offer.
+                    if self.has_menu_ticket(&lease.roster)
+                        && !Snapshot::load(tx, network)
+                            .and_then(|state| {
+                                crate::live::menu_game_open(
+                                    tx,
+                                    &state.desired,
+                                    lease.view.group,
+                                    Some(lease.revision),
+                                )
+                            })
+                            .unwrap_or(false)
+                    {
+                        return false;
+                    }
                     self.intact(tx, network, now, lease, &lease.charges(ledger, now))
                 }
                 MatchPhase::Starting | MatchPhase::Running => lease
@@ -227,6 +268,8 @@ impl Book {
 
 struct Round<'a> {
     network: NetworkId,
+    desired: &'a crate::Desired,
+    lobby: Option<GroupId>,
     now: Timestamp,
     instances: &'a [Instance],
     replicas: &'a [Replica],
@@ -267,6 +310,12 @@ impl Round<'_> {
             {
                 ticket.offer = None;
                 ticket.reason = Some(Deferred::Preparation);
+                // A game refusal ends only this roster's menu visits. A
+                // missing participant or a lost slot is still retryable.
+                if ticket.menu && lease.view.reason.is_some() {
+                    ticket.game_refused = true;
+                    ticket.ready = false;
+                }
                 if !ticket.ready && ticket.live_until <= self.now {
                     ticket.expires = after(self.now, self.grace);
                 }
@@ -292,6 +341,12 @@ impl Round<'_> {
         ledger: &mut Ledger,
         lease: &mut Lease,
     ) -> Result<bool, ApiError> {
+        // Older coordinators kept an early result in Starting until a
+        // heartbeat arrived. The score already settled its tickets.
+        if lease.finished && lease.view.phase == MatchPhase::Starting {
+            lease.consume_tickets(&mut book.entries);
+            lease.view.phase = MatchPhase::Closing;
+        }
         let Some(instance) = self.instance(lease) else {
             self.abort(book, ledger, lease);
             return Ok(false);
@@ -333,6 +388,20 @@ impl Round<'_> {
             lease.view.slot = Some(slot);
         }
         let current = arena.and_then(|a| a.matches.iter().find(|m| Some(m.id) == lease.view.slot));
+        if matches!(
+            lease.view.phase,
+            MatchPhase::Preparing | MatchPhase::Transferring
+        ) && book.has_menu_ticket(&lease.roster)
+            && !crate::live::menu_game_open(
+                tx,
+                self.desired,
+                self.room.group,
+                Some(lease.revision),
+            )?
+        {
+            self.unplayable(book, lease, "Kraken withdrew this game's release".into());
+            self.abort(book, ledger, lease);
+        }
         let expired = self.now >= lease.view.deadline;
         if expired
             && lease.view.phase == MatchPhase::Preparing
@@ -358,7 +427,7 @@ impl Round<'_> {
         }
         // Run the template's game in the created match before seating anyone.
         // A refused assignment (unknown build, no game host) closes the
-        // match; the tickets show `Preparation` and are offered again.
+        // match. Address arrivals keep their place for another attempt.
         // Without an answer the lease ends at its preparation deadline.
         if lease.view.phase == MatchPhase::Preparing
             && let (Some(build), Some(match_id)) = (lease.game, lease.view.slot)
@@ -481,15 +550,7 @@ impl Round<'_> {
             MatchPhase::Closing => {}
         }
         if previous != MatchPhase::Running && lease.view.phase == MatchPhase::Running {
-            for p in &lease.roster {
-                if book
-                    .entries
-                    .get(&p.member.player)
-                    .is_some_and(|t| t.id == p.ticket)
-                {
-                    book.entries.remove(&p.member.player);
-                }
-            }
+            lease.consume_tickets(&mut book.entries);
         }
         if lease.view.phase == MatchPhase::Running
             && (lease.finished || lease.charges(ledger, self.now).is_empty())
@@ -524,6 +585,23 @@ impl Round<'_> {
     }
 
     fn tick(&self, tx: &mut WriteTx, book: &mut Book, ledger: &mut Ledger) -> Result<(), ApiError> {
+        // A sleeping group has no slot to refuse a game. Return its menu
+        // visitors even when the withdrawal happened during the countdown.
+        let mut waiting = book
+            .entries
+            .values_mut()
+            .filter(|t| {
+                t.room == Some(self.room.group) && t.menu && !t.game_refused && t.waiting(self.now)
+            })
+            .peekable();
+        if waiting.peek().is_some()
+            && !crate::live::menu_game_open(tx, self.desired, self.room.group, None)?
+        {
+            for ticket in waiting {
+                ticket.game_refused = true;
+                ticket.ready = false;
+            }
+        }
         let ids: Vec<_> = book
             .leases
             .iter()
@@ -627,17 +705,12 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
         }
         .query(tx, Boundary::Network(network))?
         .compile()?;
+        let snapshot = Snapshot::load(tx, network)?;
         let instances = ListInstances {
             network_id: network,
             group_id: None,
         }
-        .project_snapshot(
-            tx,
-            &Snapshot::load(tx, network)?,
-            now,
-            false,
-            std::convert::identity,
-        )?;
+        .project_snapshot(tx, &snapshot, now, false, std::convert::identity)?;
         let replicas: Vec<_> = instances
             .iter()
             .map(|instance| instance.routing_replica(now))
@@ -648,6 +721,8 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             };
             let round = Round {
                 network,
+                desired: &snapshot.desired,
+                lobby: policy.lobby,
                 now,
                 instances: &instances,
                 replicas: &replicas,

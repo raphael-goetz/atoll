@@ -141,8 +141,10 @@ pub(crate) fn plan_view(planned: &Value, step: Step, schema: &Value) -> Assistan
             .as_array()
             .is_some_and(|actions| actions.iter().any(|action| action["action"] == "start"))
     };
-    let server_change = matches!(operation.as_str(), "game.deploy" | "game.rollback")
-        || starts(changes)
+    let server_change = matches!(
+        operation.as_str(),
+        "game.deploy" | "game.launch" | "game.rollback"
+    ) || starts(changes)
         || changes["plans"]
             .as_array()
             .is_some_and(|plans| plans.iter().any(starts))
@@ -1040,6 +1042,7 @@ mod tests {
     fn tern_explains_server_starts_and_preserves_grant_names() {
         for (operation, changes) in [
             ("game.deploy", json!({"secrets":["database"]})),
+            ("game.launch", json!({"secrets":["database"]})),
             ("game.rollback", json!({"secrets":["database"]})),
             ("group.scale", json!({"actions":[{"action":"start"}]})),
             (

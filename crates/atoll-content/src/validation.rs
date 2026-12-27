@@ -301,7 +301,18 @@ impl ContentSet {
         definitions.retain(|id, _| !self.retired.contains(id));
 
         let mut graph = DependencyGraph::default();
+        let mut automatic = 0;
         for (i, entry) in self.entries.iter().enumerate() {
+            if matches!(&entry.definition, Definition::Scene(scene) if scene.starts.is_some()) {
+                automatic += 1;
+                if automatic > crate::MAX_AUTOMATIC_SCENES {
+                    diagnostics.push(Diagnostic::error(
+                        DiagnosticCode::InvalidRange,
+                        format!("/entries/{i}/definition/data/starts"),
+                        "A release can have up to 32 automatic scenes",
+                    ));
+                }
+            }
             entry.definition.inspect(&mut Inspect {
                 path: format!("/entries/{i}/definition/data"),
                 definitions: &definitions,

@@ -539,6 +539,7 @@ fn launch(work: &Work, executable: PathBuf, config: &Config) -> Launch {
         instance: a.id,
         template: Some(a.template_id),
         map: work.map_id,
+        reviewed_map: work.reviewed_map,
         generation: a.generation,
         port: a.port,
         requirements: Some(requirements),

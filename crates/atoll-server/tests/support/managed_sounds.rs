@@ -5,7 +5,7 @@
 
 use atoll_kraken::{
     DraftEdit, Kraken,
-    builtin::{BindingCatalog, SOUND, SOUND_EMITTER, VERSION},
+    builtin::{BindingCatalog, SOUND, SOUND_EMITTER, SOUND_EMITTER_VERSION, VERSION},
 };
 use atoll_pack::host::PackHost;
 use atoll_pumpkin::{Engine, EngineConfig, WorldKind};
@@ -47,7 +47,7 @@ async fn publish(host: &Host, shore: &Value, hill: &Value, map: MapId) -> Result
         let emitter = cms.create(
             format!("harbor:at_{name}").parse()?,
             SOUND_EMITTER,
-            VERSION,
+            SOUND_EMITTER_VERSION,
             json!({"sound":sound.id, "place":place, "area":{"kind":"everywhere"},
                 "interval_ticks":20}),
         )?;

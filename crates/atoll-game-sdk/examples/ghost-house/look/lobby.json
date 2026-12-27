@@ -1,0 +1,37 @@
+{
+  "name": "The caretaker",
+  "welcome": "Back so soon? No? Then you are new. They are always new.",
+  "enter": "Open the gate",
+  "questions": [
+    {
+      "id": "house",
+      "ask": "What is this place?",
+      "answer": "A house that locks from the inside. Everybody gets a key. Every key has its own lock, and something in there would like you to stay."
+    },
+    {
+      "id": "out",
+      "ask": "How do I get out?",
+      "answer": "Find the lock in your colour, use the key and stand still until it has turned. When enough locks are open, the lamps come on and the gate opens. Then run."
+    },
+    {
+      "id": "ghost",
+      "ask": "And the ghost?",
+      "answer": "It hears running. It does not hear sneaking. When your heart is louder than your steps, it is too late for running."
+    },
+    {
+      "id": "wait",
+      "ask": "I am not ready",
+      "answer": "Nobody is."
+    }
+  ],
+  "graves": [
+    ["HERE LIES THE FASTEST OF US.", "<italic>It heard every step.</italic>"],
+    ["SHE LET GO OF THE KEY TOO SOON.", "<italic>Three seconds are long.</italic>"],
+    ["HE HID SO WELL THAT NOBODY FOUND HIM.", "<italic>Neither did the door.</italic>"],
+    ["THEY RAN TOGETHER.", "<italic>They lie together.</italic>"],
+    ["<italic>Your name goes here.</italic>"]
+  ],
+  "title": "GHOST HOUSE",
+  "occupied": "In the house: <destination_online:int>",
+  "empty": "The house is empty. It does not like that."
+}

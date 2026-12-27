@@ -354,6 +354,10 @@ pub struct Work {
     /// without a published map.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map_id: Option<atoll_world::MapId>,
+    /// Reviewed scene map when the server loads a private lighting copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(with = "Option<String>", regex(pattern = "^[0-9a-f]{64}$"))]
+    pub reviewed_map: Option<BlobId>,
     /// Exact inputs to verify before launch.
     pub manifest: Manifest,
     /// Deployment boundary for local storage isolation.
@@ -410,6 +414,7 @@ impl Query for Poll {
                     if world_change.is_some() && !self.world_recovery {
                         continue;
                     }
+                    let (map_id, reviewed_map) = crate::maps::assigned_map(tx, a)?;
                     assignments.push(Work {
                         withdrawal: crate::rollout::reload::withdrawal(&s.desired, a)?,
                         world_change,
@@ -419,7 +424,8 @@ impl Query for Poll {
                         observed_at: s.observed.get(&a.id).ok_or_else(forbidden)?.at,
                         manifest: crate::maps::assigned_manifest(tx, &s.desired, &instruction)?,
                         assignment: instruction,
-                        map_id: crate::maps::assigned_map(tx, a)?,
+                        map_id,
+                        reviewed_map,
                         environment: group.environment.clone(),
                     });
                 }
@@ -516,8 +522,10 @@ impl FetchArtifact {
                 })
                 .ok_or_else(forbidden)?;
             let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
-            if !matches!(manifest.check_profile()?, GroupKind::Arena | GroupKind::Dev)
-                || manifest.map != Some(self.digest)
+            if !matches!(
+                manifest.check_profile()?,
+                GroupKind::Lobby | GroupKind::Arena | GroupKind::Dev
+            ) || manifest.map != Some(self.digest)
             {
                 return Err(forbidden().into());
             }
@@ -566,12 +574,35 @@ impl FetchArtifact {
 
     /// Read an already authorized pin. The store verifies its digest on read.
     pub fn read_blob(&self, store: &Store) -> Result<Vec<u8>, ApiError> {
-        store.blobs().get(self.digest).map_err(|error| match error {
-            BlobError::Corrupt => crate::missing("Assigned artifact failed verification"),
-            BlobError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                crate::missing("Assigned artifact is unavailable")
+        match store.blobs().get(self.digest) {
+            Ok(bytes) => Ok(bytes),
+            Err(BlobError::Corrupt) => Err(crate::missing("Assigned artifact failed verification")),
+            Err(BlobError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A node fetches the map root as a direct pin before asking
+                // for its world tree. A private lighting copy lives only in
+                // that tree. Verify the generation and graph off the reader.
+                let derived = store.read(|tx| {
+                    Ok(
+                        atoll_world::MapStore::instance_pin(tx, self.instance_id, self.generation)?
+                            .is_some_and(|pin| {
+                                pin.revision == self.digest && pin.source() != self.digest
+                            }),
+                    )
+                })?;
+                if derived {
+                    let maps = atoll_world::MapStore::new(store.clone());
+                    let objects =
+                        maps.arena_objects(self.instance_id, self.generation, self.digest)?;
+                    if let Some(root) = objects
+                        .into_iter()
+                        .find(|bytes| BlobId::digest(bytes) == self.digest)
+                    {
+                        return Ok(root);
+                    }
+                }
+                Err(crate::missing("Assigned artifact is unavailable"))
             }
-            other => atoll_store::Error::from(other).into(),
-        })
+            Err(other) => Err(atoll_store::Error::from(other).into()),
+        }
     }
 }

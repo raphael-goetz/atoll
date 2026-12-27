@@ -599,7 +599,7 @@ after the save. A provider at a public address keeps working.
 This concerns networks that installed the menu and NPC schemas with an earlier
 version. In Studio, choose **Install built-in types** in the content
 explorer of Kraken CMS, or run `kraken.schema.install_interactions`. It
-adds version 2 of `atoll.menu` and version 3 of `atoll.npc` next to the
+adds version 2 of `atoll.menu` and version 4 of `atoll.npc` next to the
 earlier versions, and the new schema `atoll.hologram`. Entries of earlier
 versions stay valid, menus of version 1 keep working, and Tern can draft menus
 again.
@@ -610,7 +610,7 @@ version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
 edits or with `"edits": []`, then submit and publish the draft. The fields stay
 the same.
 
-Bringing a menu to version 2 or an NPC to version 3 has two consequences,
+Bringing a menu to version 2 or an NPC to version 4 has two consequences,
 because a release that is brought back must keep every entry's schema version:
 
 - `kraken.release.restore` refuses a whole earlier release that holds the
@@ -624,12 +624,14 @@ because a release that is brought back must keep every entry's schema version:
 
 ### After the upgrade: add NPCs with a place and holograms
 
-A network of `atoll up` gets version 3 of `atoll.npc` and the new schema
+A network of `atoll up` gets version 4 of `atoll.npc` and the new schema
 `atoll.hologram` at the next start. In another network, install the built-in
-types again, as above. NPCs of earlier versions stay
-valid and are not shown, because they have no place. To show one, bring it to
-version 3 with `kraken.draft.patch` and add `placements`. The two consequences
-above hold for this step as well. In version 3 a skin must be 64 by 64 pixels.
+types again, as above. NPCs of versions 1 and 2 have no place. To show one,
+bring it to version 4 with `kraken.draft.patch` and add `placements`. The two
+consequences above hold for this step as well. Version 3 keeps its placements
+and skins. A skin must be 64 by 64 pixels. Version 4 adds the option
+`"follow_viewer": true` to turn the NPC's head towards nearby players. All
+existing NPCs keep their placed facing.
 
 An operation approved with `menu.actions.approve` can now be started from a
 menu slot, an NPC, a reply in its dialogue and a hologram. This includes the

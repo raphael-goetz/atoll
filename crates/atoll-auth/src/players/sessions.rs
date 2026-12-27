@@ -9,7 +9,9 @@ use atoll_types::{
     social::{Activity, SessionEvent},
 };
 
-use super::{LIVE, PENDING, SESSIONS, Subject, operations::network, record, resolve, upsert};
+use super::{
+    LIVE, LiveSession, PENDING, SESSIONS, Subject, operations::network, record, resolve, upsert,
+};
 use crate::{Authenticator, conflict, invalid};
 
 /// Proof held by the proxy after an authenticated login or transfer.
@@ -17,7 +19,23 @@ use crate::{Authenticator, conflict, invalid};
 #[derive(Clone)]
 pub struct PlayerSession {
     subject: Subject,
-    session: Session,
+    live: LiveSession,
+}
+
+/// One fresh epoch reserved for a proxy login. Only the issuer holds the
+/// single-use value. The listener may refer to it by ID before registration.
+pub struct LoginAttempt(SessionEpoch);
+
+impl LoginAttempt {
+    /// Reserve an identifier without opening a session or claiming a seat.
+    pub fn issue() -> Self {
+        Self(SessionEpoch::generate())
+    }
+
+    /// Identifier of this attempt, also the first epoch if it commits.
+    pub fn id(&self) -> SessionEpoch {
+        self.0
+    }
 }
 
 impl PlayerSession {
@@ -28,7 +46,13 @@ impl PlayerSession {
 
     /// Route and epoch confirmed when this handle was issued.
     pub fn session(&self) -> &Session {
-        &self.session
+        &self.live.session
+    }
+
+    /// Immediate predecessor of a move on this proxy. The coordinator can
+    /// settle a lost transfer answer even after recovering the live handle.
+    pub fn transferred_from(&self) -> Option<SessionEpoch> {
+        self.live.transferred_from
     }
 }
 
@@ -46,7 +70,7 @@ pub fn recover_edge_sessions(
                 if subject.network == network {
                     sessions.push(PlayerSession {
                         subject,
-                        session: row.value,
+                        live: row.value,
                     });
                 }
                 Ok(())
@@ -84,7 +108,7 @@ pub(super) fn history(
 ) -> Result<Vec<Session>, ApiError> {
     let mut sessions = closed(tx, subject)?;
     if let Some(live) = tx.get(LIVE, &subject)? {
-        sessions.push(live.value);
+        sessions.push(live.value.session);
     }
     Ok(sessions)
 }
@@ -94,9 +118,17 @@ pub(super) fn current(
     subject: Subject,
     epoch: SessionEpoch,
 ) -> Result<Session, ApiError> {
+    Ok(live(tx, subject, epoch)?.session)
+}
+
+fn live(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    epoch: SessionEpoch,
+) -> Result<LiveSession, ApiError> {
     tx.get(LIVE, &subject)?
         .map(|row| row.value)
-        .filter(|session| session.epoch == epoch)
+        .filter(|row| row.session.epoch == epoch)
         .ok_or_else(stale)
 }
 
@@ -137,6 +169,8 @@ fn start(
     tx: &mut WriteTx,
     subject: Subject,
     previous: Option<Session>,
+    transferred_from: Option<SessionEpoch>,
+    epoch: SessionEpoch,
     destination: Destination,
     now: Timestamp,
 ) -> Result<PlayerSession, ApiError> {
@@ -145,7 +179,7 @@ fn start(
         return Err(invalid("Invalid world identifier"));
     }
     let session = Session {
-        epoch: SessionEpoch::generate(),
+        epoch,
         destination,
         proxy_confirmed_at: now,
         backend_confirmed_at: now,
@@ -157,7 +191,6 @@ fn start(
     if let Some(previous) = previous {
         archive(tx, subject, previous, now)?;
     }
-    tx.put(LIVE, &subject, &session, None)?;
     social(
         tx,
         subject,
@@ -167,7 +200,12 @@ fn start(
         },
         now,
     )?;
-    Ok(PlayerSession { subject, session })
+    let live = LiveSession {
+        session,
+        transferred_from,
+    };
+    tx.put(LIVE, &subject, &live, None)?;
+    Ok(PlayerSession { subject, live })
 }
 
 fn social(
@@ -185,6 +223,24 @@ fn social(
 }
 
 impl Authenticator {
+    /// Validate the profile of a proxy retry against the initial registration.
+    pub fn check_login_attempt(&self, session: &PlayerSession, name: &str) -> Result<(), ApiError> {
+        self.store
+            .read(|tx| {
+                let active = live(tx, session.subject, session.session().epoch)?;
+                if active.transferred_from.is_some()
+                    || active.session.destination.backend != active.session.destination.proxy
+                    || tx
+                        .get(super::PROFILES, &session.subject)?
+                        .is_none_or(|row| row.value.profile.name != name)
+                {
+                    return Err(stale().into());
+                }
+                Ok(())
+            })
+            .map_err(Into::into)
+    }
+
     /// Register a proxy-authenticated login at a confirmed destination.
     /// A reconnect supersedes any previous session in this network.
     pub fn player_login(
@@ -193,13 +249,25 @@ impl Authenticator {
         profile: Profile,
         destination: Destination,
     ) -> Result<PlayerSession, ApiError> {
+        self.player_login_attempt(subject, profile, destination, LoginAttempt::issue())
+    }
+
+    /// Commit the login under its reserved epoch. A delayed request cannot
+    /// mint a second session from an ID supplied by the listener.
+    pub fn player_login_attempt(
+        &self,
+        subject: Subject,
+        profile: Profile,
+        destination: Destination,
+        attempt: LoginAttempt,
+    ) -> Result<PlayerSession, ApiError> {
         self.store
             .write(|tx| {
                 let now = Timestamp::now();
                 upsert(tx, subject, profile, now)?;
-                let previous = tx.get(LIVE, &subject)?.map(|row| row.value);
+                let previous = tx.get(LIVE, &subject)?.map(|row| row.value.session);
                 let server = destination.backend;
-                let session = start(tx, subject, previous, destination, now)?;
+                let session = start(tx, subject, previous, None, attempt.id(), destination, now)?;
                 super::console::arrived(tx, subject, server, true)?;
                 record(tx, subject, "player.login")?;
                 Ok(session)
@@ -237,12 +305,21 @@ impl Authenticator {
         let subject = previous.subject;
         self.store
             .write(|tx| {
-                let active = current(tx, subject, previous.session.epoch)?;
+                let active = current(tx, subject, previous.session().epoch)?;
                 if let Some(request) = follow {
                     super::game::check_follow(tx, previous, request, destination.backend)?;
                 }
                 let server = destination.backend;
-                let session = start(tx, subject, Some(active), destination, Timestamp::now())?;
+                let from = (active.destination.proxy == destination.proxy).then_some(active.epoch);
+                let session = start(
+                    tx,
+                    subject,
+                    Some(active),
+                    from,
+                    SessionEpoch::generate(),
+                    destination,
+                    Timestamp::now(),
+                )?;
                 super::console::arrived(tx, subject, server, false)?;
                 record(tx, subject, "player.transfer")?;
                 Ok(session)
@@ -253,9 +330,34 @@ impl Authenticator {
     /// Close only the reporting proxy's epoch. A delayed disconnect cannot
     /// evict a player who has already reconnected or moved.
     pub fn player_disconnect(&self, subject: Subject, epoch: SessionEpoch) -> Result<(), ApiError> {
+        self.disconnect(subject, epoch, false)
+    }
+
+    /// Retire the authority's exact handle. Erasure may already have removed
+    /// this visit. Never recreate erased history or close a replacement.
+    pub fn retire_player_session(&self, session: &PlayerSession) -> Result<(), ApiError> {
+        self.disconnect(session.subject(), session.session().epoch, true)
+    }
+
+    fn disconnect(
+        &self,
+        subject: Subject,
+        epoch: SessionEpoch,
+        already_closed_ok: bool,
+    ) -> Result<(), ApiError> {
         self.store
             .write(|tx| {
-                let active = current(tx, subject, epoch)?;
+                let Some(active) = tx
+                    .get(LIVE, &subject)?
+                    .map(|row| row.value.session)
+                    .filter(|s| s.epoch == epoch)
+                else {
+                    return if already_closed_ok {
+                        Ok(())
+                    } else {
+                        Err(stale().into())
+                    };
+                };
                 let now = Timestamp::now();
                 super::insights::transition(tx, subject, Some(&active), None, now)?;
                 archive(tx, subject, active, now)?;
@@ -279,7 +381,7 @@ impl Authenticator {
         group: Option<GroupId>,
     ) -> Result<(), ApiError> {
         let subject = session.subject;
-        let epoch = session.session.epoch;
+        let epoch = session.session().epoch;
         self.store
             .write(|tx| {
                 current(tx, subject, epoch)?;
@@ -305,7 +407,7 @@ impl Authenticator {
         selectors: std::collections::BTreeSet<atoll_types::moderation::AddressRange>,
     ) -> Result<(), ApiError> {
         let subject = session.subject;
-        let epoch = session.session.epoch;
+        let epoch = session.session().epoch;
         self.store
             .write(|tx| {
                 current(tx, subject, epoch)?;
@@ -332,7 +434,8 @@ impl Authenticator {
     ) -> Result<Session, ApiError> {
         self.store
             .write(|tx| {
-                let mut session = current(tx, subject, epoch)?;
+                let mut live = live(tx, subject, epoch)?;
+                let session = &mut live.session;
                 if session.destination != *destination {
                     return Err(stale().into());
                 }
@@ -342,9 +445,9 @@ impl Authenticator {
                     PresenceComponent::World => &mut session.world_confirmed_at,
                 };
                 *confirmed_at = Timestamp::now().max(*confirmed_at);
-                tx.put(LIVE, &subject, &session, None)?;
+                tx.put(LIVE, &subject, &live, None)?;
                 record(tx, subject, "player.presence")?;
-                Ok(session)
+                Ok(live.session)
             })
             .map_err(Into::into)
     }
@@ -378,6 +481,61 @@ mod tests {
             },
         )
         .unwrap()
+    }
+
+    #[test]
+    fn only_a_same_proxy_move_leaves_a_recoverable_receipt() {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let subject = subject();
+        let first = login(&auth, subject);
+        let legacy = serde_json::to_value(first.session()).unwrap();
+        let live: LiveSession = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(live.transferred_from, None);
+        assert_eq!(serde_json::to_value(live).unwrap(), legacy);
+
+        let recover = || {
+            let mut sessions = recover_edge_sessions(&auth.store, subject.network).unwrap();
+            assert_eq!(sessions.len(), 1);
+            sessions.remove(0)
+        };
+        let mut route = first.session().destination.clone();
+        route.backend = route.proxy;
+        let waiting = auth.player_transfer(&first, route.clone()).unwrap();
+        auth.confirm_presence(
+            subject,
+            waiting.session().epoch,
+            &route,
+            PresenceComponent::Proxy,
+        )
+        .unwrap();
+        let restored = recover();
+        assert_eq!(restored.transferred_from(), Some(first.session().epoch));
+        assert_eq!(restored.session().epoch, waiting.session().epoch);
+        let next = auth.player_transfer(&restored, route.clone()).unwrap();
+        assert_eq!(recover().transferred_from(), Some(waiting.session().epoch));
+        let login = auth
+            .player_login(
+                subject,
+                Profile {
+                    name: "Synthetic".into(),
+                    skin: None,
+                },
+                route.clone(),
+            )
+            .unwrap();
+        assert_ne!(login.session().epoch, next.session().epoch);
+        assert_eq!(recover().transferred_from(), None);
+        route.proxy = InstanceId::generate();
+        let other = auth.player_transfer(&login, route).unwrap();
+        assert_eq!(recover().transferred_from(), None);
+        auth.player_disconnect(subject, other.session().epoch)
+            .unwrap();
+        assert!(
+            recover_edge_sessions(&auth.store, subject.network)
+                .unwrap()
+                .is_empty()
+        );
     }
 
     #[test]

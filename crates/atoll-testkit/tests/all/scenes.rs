@@ -62,7 +62,11 @@ fn content(sounds: &Sounds, huds: &Huds) -> Result<SceneContent> {
     })
 }
 
-async fn present(server: &RunningEngine, player: Uuid, instance: InstanceId) -> Result<Snapshot> {
+pub(super) async fn present(
+    server: &RunningEngine,
+    player: Uuid,
+    instance: InstanceId,
+) -> Result<Snapshot> {
     timeout(WAIT, async {
         loop {
             let check = server
@@ -181,6 +185,105 @@ async fn released(
             .is_some_and(|text| text.contains(expected_title)),
         "{titles:?}"
     );
+    Ok(())
+}
+
+pub(super) fn flight(starts: serde_json::Value) -> Result<atoll_content::Scene> {
+    Ok(serde_json::from_value(json!({
+        "duration_ticks":400, "cancellation":"skippable", "starts":starts,
+        "tracks":[
+            {"kind":"camera","cues":[{"tick":0,"value":{"position":[0,2,0],"yaw":90,"pitch":0}}]},
+            {"kind":"text","cues":[{"tick":0,"value":[{"text":"Over the gate"}]}]},
+            {"kind":"display","cues":[{"tick":0,"value":[{
+                "kind":"block","block":"minecraft:black_concrete","position":[2,1,1],
+                "scale":[1,3,0.02],"brightness":0
+            }]}]}
+        ]
+    }))?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_flight_yields_to_sneak_and_does_not_repeat_on_return() -> Result {
+    let dir = tempfile::tempdir()?;
+    let (server, _huds) = hud::start(dir.path(), None, true).await?;
+    let flight = flight(json!({"arrival":"once"}))?;
+    // This marker can play only after the join edge, on an idle viewer.
+    let marker = serde_json::from_value(json!({
+        "duration_ticks":3, "cancellation":"skippable",
+        "starts":{"interval":{"min_ticks":10,"max_ticks":10}},
+        "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"On the road"}]}]}]
+    }))?;
+    server.install_scenes(SceneContent {
+        scenes: [
+            (id(INTRO), ("demo:flight".parse()?, flight)),
+            (id(NEXT), ("demo:road".parse()?, marker)),
+        ]
+        .into(),
+        ..Default::default()
+    })?;
+    let mut viewer = Bot::connect_embedded(&server, BotOptions::named("Viewer")).await?;
+    let (own, player) = (viewer.entity_id(), viewer.uuid());
+    let (mut attached, mut shutter) = (false, None);
+    viewer
+        .wait_for(
+            |event| {
+                match event {
+                    BotEvent::Camera(id) if *id != own => attached = true,
+                    BotEvent::OtherSpawned {
+                        entity_id,
+                        kind: "block_display",
+                    } => shutter = Some(*entity_id),
+                    _ => {}
+                }
+                attached && shutter.is_some()
+            },
+            WAIT,
+        )
+        .await?;
+    viewer.input(atoll_wire::serverbound::SNEAK).await?;
+    viewer.input(0).await?;
+    let (mut home, mut clear) = (false, false);
+    viewer
+        .wait_for(
+            |event| {
+                match event {
+                    BotEvent::Camera(id) if *id == own => home = true,
+                    BotEvent::EntitiesRemoved(ids)
+                        if shutter.is_some_and(|id| ids.contains(&id)) =>
+                    {
+                        clear = true
+                    }
+                    _ => {}
+                }
+                home && clear
+            },
+            WAIT,
+        )
+        .await?;
+    viewer.disconnect().await?;
+    timeout(WAIT, async {
+        while !server.online_players().is_empty() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let mut returning = Bot::connect_embedded(&server, BotOptions::named("Viewer")).await?;
+    assert_eq!(returning.uuid(), player);
+    let own = returning.entity_id();
+    returning
+        .wait_for(
+            |event| {
+                assert!(
+                    !matches!(event, BotEvent::Camera(id) if *id != own),
+                    "flight repeated"
+                );
+                matches!(event, BotEvent::Hud(HudPacket::Title(text)) if text == "On the road")
+            },
+            WAIT,
+        )
+        .await?;
+    returning.disconnect().await?;
+    server.shutdown().await?;
     Ok(())
 }
 

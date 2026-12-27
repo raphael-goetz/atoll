@@ -120,7 +120,9 @@ pub(crate) fn validate_snapshot(
                 z + (index / REGION_SIZE) as i32,
             );
             let bytes = PumpFile::decode_chunk(frame).map_err(setup_error)?;
-            let chunk = ChunkData::internal_from_pump_bytes(&bytes, pos).map_err(setup_error)?;
+            // Use the live loader's decoder. Native regions can hold either
+            // a PCHK payload or current Java NBT from a generated map.
+            let chunk = ChunkData::internal_from_bytes(&bytes, pos).map_err(setup_error)?;
             // Generation saves unfinished neighbours. A stored-only worker
             // refuses those tickets before publishing any terrain.
             if chunk.status == ChunkStatus::Full {
@@ -326,6 +328,111 @@ pub(crate) mod fixture {
             file.stage_chunk(index, PumpFile::encode_chunk(payload, &())?);
         }
         file.flush(true)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lobby_bake_matches_an_independent_arena_light_pass()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use atoll_world::{Cuboid, MapStore, Platform, chunk::ChunkKind};
+
+        let directory = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(directory.path().join("maps"))?);
+        let cuboid = |min, max, block| Cuboid { min, max, block };
+        // Two torch shafts meet the chunk seam. Only the matching slabs
+        // admit light. The window also lights the section above the lamp.
+        let bottom = "minecraft:oak_slab[type=bottom,waterlogged=false]";
+        let top = "minecraft:oak_slab[type=top,waterlogged=false]";
+        let mut blocks = vec![
+            cuboid([0, 63, 0], [31, 63, 15], "minecraft:stone"),
+            cuboid([13, 64, 6], [17, 68, 10], "minecraft:stone"),
+            cuboid([15, 79, 4], [15, 79, 4], "minecraft:glowstone"),
+            cuboid([16, 79, 4], [16, 79, 4], "minecraft:glass"),
+        ];
+        for (z, slab) in [(7, bottom), (9, top)] {
+            blocks.extend([
+                cuboid([14, 65, z], [14, 68, z], "minecraft:air"),
+                cuboid([14, 64, z], [14, 64, z], "minecraft:torch"),
+                cuboid([15, 64, z], [15, 64, z], bottom),
+                cuboid([16, 64, z], [16, 64, z], slab),
+            ]);
+        }
+        let revision = maps
+            .stage_lobby(&Platform {
+                blocks,
+                metadata: Default::default(),
+                spawn: [8, 64, 8],
+            })?
+            .id();
+        let mut baked = Vec::new();
+        let mut unlit = Vec::new();
+        for x in 0..2 {
+            let data = maps
+                .chunk(revision, "minecraft:overworld", ChunkKind::Terrain, x, 0)?
+                .into_data()?;
+            let mut chunk = ChunkData::internal_from_bytes(&data.nbt, ChunkPos::new(x, 0))?;
+            validate_chunk(&chunk)?;
+            // Leave no baked samples for the match to reuse.
+            let light = chunk
+                .light_engine
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            baked.push(light.clone());
+            light.sky_light.fill(LightContainer::Empty(0));
+            light.block_light.fill(LightContainer::Empty(0));
+            chunk.light_populated.store(false, Ordering::Relaxed);
+            unlit.push(chunk);
+        }
+        let source = directory.path().join("unlit");
+        write_row(&source, &[&unlit[0], &unlit[1]])?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let id = server
+            .create_match(crate::MatchTemplate {
+                map: "unlit".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: Some(source),
+            })
+            .await?
+            .id;
+        let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+        assert_eq!(server.subsystem_work().stored_relights, 2);
+        for (x, expected) in baked.iter().enumerate() {
+            let actual = world
+                .level
+                .read_chunk_sync(&ChunkPos::new(x as i32, 0), |chunk| {
+                    chunk
+                        .light_engine
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .clone()
+                })
+                .ok_or("missing match chunk")?;
+            for (layer, saved, fresh) in [
+                ("sky", &expected.sky_light, &actual.sky_light),
+                ("block", &expected.block_light, &actual.block_light),
+            ] {
+                assert_eq!(saved.len(), fresh.len());
+                for (section, (a, b)) in saved.iter().zip(fresh.iter()).enumerate() {
+                    for i in 0..4096 {
+                        let at = |s: &LightContainer| s.get(i % 16, i / 256, i / 16 % 16);
+                        assert_eq!(
+                            at(a),
+                            at(b),
+                            "{layer} chunk {x}, section {section}, cell {i}"
+                        );
+                    }
+                }
+            }
+        }
+        server.close_match(id).await?;
+        server.shutdown().await?;
         Ok(())
     }
 

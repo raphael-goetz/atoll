@@ -226,6 +226,10 @@ pub struct ReleaseAudit {
     /// authorized the guard before distribution, or cancelled it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub guard_recovery: bool,
+    /// Staff replaced a halted trial instead of the guard restoring its
+    /// baseline. Its previous generation must stay withdrawn after the gate ends.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub replaced_halted: bool,
     /// Distinct rejecting consumers that led to a guard recovery. Absent if
     /// there was no rejection or a person cancelled it.
     #[serde(default, skip_serializing_if = "Option::is_none")]

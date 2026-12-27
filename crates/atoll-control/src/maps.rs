@@ -7,7 +7,9 @@ use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, Write
 use atoll_types::{
     ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
 };
-use atoll_world::{ChannelChange, MapId, MapSelector, MapSource, MapStore, ResolvedMap, Roster};
+use atoll_world::{
+    ChannelChange, MapId, MapSelector, MapSource, MapStore, ReleaseRuntime, ResolvedMap, Roster,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -21,6 +23,12 @@ use crate::{
 type Key = (NetworkId, TemplateId, u64);
 type Lifetime = (InstanceId, u64);
 const BINDINGS: Table<Key, Binding> = Table::new("control.map_bindings", 1);
+
+mod lobby;
+pub use lobby::{bind_lobby_map, lobby_map};
+pub(crate) use lobby::{
+    checked_following_binding, followed_revision, following_binding, published_lobby,
+};
 
 /// Check the sparse revision index before allocating a lit match. No chunk
 /// payloads need to be decoded or materialized to determine the footprint.
@@ -44,9 +52,23 @@ pub fn check_lit_match(store: &Store, revision: BlobId) -> Result<(), ApiError> 
 
 // Map releases are verified by MapStore, not the raw artifact store. Check
 // the same profile the node will see, including the resolved requirements.
-fn check_selection(store: &Store, manifest: &Manifest, map: &ResolvedMap) -> Result<(), ApiError> {
+fn select(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    manifest: &Manifest,
+    scope: &str,
+    sources: &[MapSource],
+    roster: &Roster,
+    runtime: ReleaseRuntime,
+) -> Result<ResolvedMap, ApiError> {
+    let maps = MapStore::new(store.clone());
+    let map = if manifest.check_profile()? == GroupKind::Lobby {
+        maps.resolve_lobby(tx, scope, sources, roster, runtime, manifest.configuration)?
+    } else {
+        maps.resolve_arena(tx, scope, sources, roster, runtime)?
+    };
     let mut resolved = manifest.clone();
-    resolved.map = Some(map.revision);
+    resolved.map = Some(map.delivery_revision());
     resolved
         .required_capabilities
         .extend(map.capabilities.clone());
@@ -60,16 +82,25 @@ fn check_selection(store: &Store, manifest: &Manifest, map: &ResolvedMap) -> Res
     {
         check_lit_match(store, map.revision)?;
     }
-    Ok(())
+    Ok(map)
+}
+
+fn lighting(map: &ResolvedMap) -> serde_json::Value {
+    let action = if map.revision == map.delivery_revision() {
+        "Reuse the complete sky and block light saved in this map."
+    } else {
+        "Bake sky and block light off the servers for a private copy. Keep the approved map unchanged."
+    };
+    json!({"action":action,"reviewed":map.revision,"delivery":map.delivery_revision()})
 }
 
 fn map_distro(distro: GroupKind) -> Result<(), ApiError> {
-    if matches!(distro, GroupKind::Arena | GroupKind::Dev) {
+    if matches!(distro, GroupKind::Lobby | GroupKind::Arena | GroupKind::Dev) {
         return Ok(());
     }
     Err(invalid(
         "template.manifest.distro",
-        "Choose arena or dev for a published map",
+        "Choose lobby, arena or dev for a published map",
     ))
 }
 
@@ -84,7 +115,7 @@ pub(crate) fn reject_raw_map(manifest: &Manifest) -> Result<(), ApiError> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Binding {
+pub(crate) struct Binding {
     scope: String,
     sources: Vec<MapSource>,
     roster: Roster,
@@ -94,6 +125,27 @@ struct Binding {
 }
 
 impl Binding {
+    pub(crate) fn publication(
+        self,
+        template: PublishTemplate,
+    ) -> Result<(PublishMapTemplate, Boundary), ApiError> {
+        let scope = if self.scope == "local" {
+            Boundary::Installation
+        } else if self.scope == format!("network:{}", template.network_id) {
+            Boundary::Network(template.network_id)
+        } else {
+            return Err(forbidden());
+        };
+        Ok((
+            PublishMapTemplate {
+                template,
+                sources: self.sources,
+                roster: self.roster,
+            },
+            scope,
+        ))
+    }
+
     fn preview_change(&mut self, change: &ChannelChange) -> bool {
         let mut affected = false;
         for source in &mut self.sources {
@@ -144,6 +196,12 @@ pub struct MapTemplate {
 impl Change for PublishMapTemplate {
     type Output = MapTemplate;
 
+    fn prepare_apply(&self, store: &Store, scope: Boundary) {
+        if self.template.manifest.distro == "lobby" {
+            self.prepare_maps(store, scope);
+        }
+    }
+
     fn component(&self) -> bool {
         self.template.component()
     }
@@ -184,14 +242,15 @@ impl Change for PublishMapTemplate {
         distro.check_capabilities(&self.roster.capabilities, "roster.capabilities")?;
         let (mut state, template, runtime) = self.template.publication(tx, store, scope)?;
         let registry = runtime.registry;
-        let selected = MapStore::new(store.clone()).resolve_arena(
+        let selected = select(
+            store,
             tx,
+            manifest,
             &project,
             &self.sources,
             &self.roster,
             runtime,
         )?;
-        check_selection(store, manifest, &selected)?;
         let key = (network, template.template_id, template.revision);
         state.maps.binding = Some((
             key,
@@ -207,11 +266,14 @@ impl Change for PublishMapTemplate {
             sources: self.sources.clone(),
             roster: self.roster.clone(),
         };
-        let impact = Impact {
+        let mut impact = Impact {
             resources: vec![key.1.to_string(), selected.map.to_string()],
             changes: json!({"revision": output, "current_selection": selected}),
             ..Impact::default()
         };
+        if distro == GroupKind::Lobby {
+            impact.changes["lighting"] = lighting(&selected);
+        }
         Ok(state.prepare(output, impact))
     }
 }
@@ -258,15 +320,15 @@ impl MapTemplateRef {
         scope: Boundary,
     ) -> Result<ResolvedMap, ApiError> {
         let (binding, manifest) = self.load(tx, scope)?;
-        let selected = MapStore::new(store.clone()).resolve_arena(
+        select(
+            store,
             tx,
+            &manifest,
             &binding.scope,
             &binding.sources,
             &binding.roster,
             manifest.release_runtime(binding.registry),
-        )?;
-        check_selection(store, &manifest, &selected)?;
-        Ok(selected)
+        )
     }
 }
 
@@ -300,7 +362,6 @@ pub fn affected_groups(
     let Some(networks) = tx.get(NETWORKS, &())? else {
         return Ok(groups);
     };
-    let maps = MapStore::new(store.clone());
     for network in networks.value.into_keys() {
         if scope != "local" && scope != format!("network:{network}") {
             continue;
@@ -319,14 +380,15 @@ pub fn affected_groups(
                 continue;
             }
             let manifest = state.desired.manifest(key.1, key.2)?;
-            let selected = maps.resolve_arena(
+            select(
+                store,
                 tx,
+                manifest,
                 scope,
                 &binding.sources,
                 &binding.roster,
                 manifest.release_runtime(binding.registry),
             )?;
-            check_selection(store, manifest, &selected)?;
             for group in consumers {
                 let environment = state
                     .desired
@@ -349,9 +411,54 @@ pub(crate) struct MapChanges {
     start: Option<(ResolvedMap, Vec<Lifetime>)>,
     retire: Option<Lifetime>,
     ready: Option<(Lifetime, BlobId)>,
+    automatic: Option<Automatic>,
+}
+
+struct Automatic {
+    key: Key,
+    lobby: Option<ResolvedMap>,
 }
 
 impl MapChanges {
+    // A cold lobby bake can take much longer than placement. Retain only
+    // the selection, never the reader's proposed lifetimes or reservations.
+    pub(crate) fn for_scaling(
+        tx: &impl ReadTransaction,
+        store: &Store,
+        desired: &Desired,
+        group: &crate::Group,
+        actions: &[crate::Action],
+    ) -> Result<Self, ApiError> {
+        let mut maps = Self::default();
+        if group.kind == GroupKind::Lobby
+            && let Some(first) = actions
+                .iter()
+                .find(|a| matches!(a, crate::Action::Start(_)))
+        {
+            maps.reserve(tx, store, desired, std::iter::once(first.assignment()))?;
+        }
+        maps.automatic = Some(Automatic {
+            key: (desired.network.id, group.template_id, group.revision),
+            lobby: maps.start.take().map(|(map, _)| map),
+        });
+        Ok(maps)
+    }
+
+    pub(crate) fn selection_current(&self, tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+        let Some(map) = self
+            .automatic
+            .as_ref()
+            .and_then(|staged| staged.lobby.as_ref())
+        else {
+            return Ok(true);
+        };
+        match map.recheck(tx) {
+            Ok(()) => Ok(true),
+            Err(atoll_world::WorldError::Conflict) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(crate) fn reserve<'a>(
         &mut self,
         tx: &impl ReadTransaction,
@@ -366,16 +473,31 @@ impl MapChanges {
         let manifest = desired.manifest(first.template_id, first.revision)?;
         reject_raw_map(manifest)?;
         let runtime = manifest.validate_runtime(store, key.0)?;
-        if let Some(binding) = tx.get(BINDINGS, &key)? {
+        let binding = tx.get(BINDINGS, &key)?;
+        let resolved = if let Some(staged) = self.automatic.take()
+            && manifest.check_profile()? == GroupKind::Lobby
+        {
+            // A binding is immutable for this key. pin_instances checks the
+            // selected map, source revision and every channel head on commit.
+            if staged.key != key || staged.lobby.is_some() != binding.is_some() {
+                return Err(conflict("The lobby map changed while preparing its light"));
+            }
+            staged.lobby
+        } else if let Some(binding) = binding {
             let binding = binding.value;
-            let resolved = MapStore::new(store.clone()).resolve_arena(
+            Some(select(
+                store,
                 tx,
+                manifest,
                 &binding.scope,
                 &binding.sources,
                 &binding.roster,
                 runtime,
-            )?;
-            check_selection(store, manifest, &resolved)?;
+            )?)
+        } else {
+            None
+        };
+        if let Some(resolved) = resolved {
             let lifetimes = std::iter::once(first)
                 .chain(starts)
                 .map(|a| (a.id, a.generation))
@@ -448,6 +570,9 @@ impl MapChanges {
     pub(crate) fn describe(&self, impact: &mut Impact) {
         if let Some((selected, _)) = &self.start {
             impact.changes["map"] = json!(selected);
+            if selected.revision != selected.delivery_revision() {
+                impact.changes["lighting"] = lighting(selected);
+            }
             impact.resources.push(selected.map.to_string());
         }
     }
@@ -495,12 +620,17 @@ pub(crate) fn has_binding(
     Ok(tx.get(BINDINGS, &(network, template, revision))?.is_some())
 }
 
-/// The map of this lifetime, whichever revision it pins.
+/// The permanent map ID and, only for a relit delivery, the reviewed
+/// revision that scenes target. Only the delivery is a fetchable artifact.
 pub(crate) fn assigned_map(
     tx: &impl ReadTransaction,
     a: &Assignment,
-) -> Result<Option<MapId>, ApiError> {
-    Ok(MapStore::instance_pin(tx, a.id, a.generation)?.map(|pin| pin.map))
+) -> Result<(Option<MapId>, Option<BlobId>), ApiError> {
+    let Some(pin) = MapStore::instance_pin(tx, a.id, a.generation)? else {
+        return Ok((None, None));
+    };
+    let source = pin.source();
+    Ok((Some(pin.map), (source != pin.revision).then_some(source)))
 }
 
 pub(crate) fn assigned_manifest(

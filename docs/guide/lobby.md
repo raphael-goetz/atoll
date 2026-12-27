@@ -1,0 +1,101 @@
+# Open the Ghost House gate
+
+Give players a night road to the manor when they join the proxy. The
+caretaker sends them to your game's waiting room. The five gravestones
+teach the rules to anyone who comes within four blocks.
+
+## Make the forecourt
+
+1. [Make, test and publish Ghost House](ghost-house.md#start-a-game).
+   Build and publish its Java pack. Open the game with
+   [`game.launch`](make-a-game.md) and wait for its rollout to finish.
+   The example below uses the game key `manor`.
+2. Use the same network and a staff session. Its selected lobby must be
+   read-only and follow a Kraken environment (`dev` with `atoll up`).
+   Leave a port and enough memory for a replacement lobby.
+   If necessary, launch the game with `"replicas":0` to start the arena
+   on demand.
+3. Review the plan and apply it.
+
+   ```sh
+   atoll ops call lobby.scaffold --review --scope '{"network":"<id>"}' \
+     --input '{"template":"ghost-house","key":"manor"}'
+   ```
+
+   Check the destination, the game's seed and the map. Under `groups`, check
+   which Kraken environment each lobby on this template follows.
+   Save each group ID and its `previous_revision` for rollback. If the plan says
+   `on_trial: true`, Kraken is still testing the game release. You cannot
+   scaffold a lobby for a withdrawn release.
+
+   Applying publishes the map with its baked light and opens a separate
+   Kraken draft. The same network reuses an existing map release for the
+   same world and validation profile. Save the returned `map` and `draft_id`.
+   Players still see the current lobby.
+
+4. In Kraken, open the returned `draft_id`. Translate the caretaker and signs
+   in their `translations` fields. Keep the route in the settings, gate and
+   caretaker together. You can add other routes.
+   [Request review and publish](publish-content.md) with the latest
+   `edit_version`. Each approved lobby gets the map and gate when the release
+   reaches its environment, including after promotion to `production`.
+   Check `group.get` for rollout progress.
+
+## Visit the forecourt
+
+Join the proxy at its usual address and accept the pack. The first visit
+starts a seven-second flight to the lit window. Sneak to end it early.
+The window goes dark every minute or two, then a figure looks out.
+The shutter covers the glass while the surrounding light stays baked.
+Use `/pictures off` to skip [automatic scenes](publish-content.md#start-a-scene-automatically)
+on this server.
+
+Right-click the caretaker. Choose **Open the gate** to join the waiting
+room. With two or more players, you have eight seconds to
+[choose a side](ghost-house.md#haunt-or-be-haunted) or leave it to the draw.
+Solo players and groups facing only the house skip this choice. The sign
+counts players in the game group. A dash means the count is unavailable.
+After the round, you return to the road.
+
+If Kraken withdraws the game release, the gate closes. Players who used
+the gate and are still in the waiting room return to a lobby. Rounds in
+progress can finish.
+Use `game.launch` with an available release to reopen the same gate.
+
+## Change the lobby
+
+Later content releases keep the map and its arrival points. If a release
+doesn't fit the map, the lobby keeps its working release. Check
+`content.blocked` in `group.get` for the reason. After correcting the
+problem, publish a new release or call `group.content.set` to retry.
+
+For a new destination or house seed, launch the game and run
+`lobby.scaffold` again. Also run it to approve a new lobby group. It reuses
+your editable draft or opens a new one after publication or discard. It
+adds missing entries, updates unchanged gate and map references, and keeps
+your edits. Check `differences` in the plan, especially if you changed the
+gate route or the caretaker's dialogue.
+If the content is already published and only the group list changed,
+retry the release with `group.content.set` after approving the groups.
+
+## Restore a lobby or archive a map
+
+After publication, [roll each affected group back](publish-content.md#roll-back)
+to its saved `previous_revision` with `group.rollout.begin`. This restores
+its former map. A rollback to a different release stops following. Use
+`group.content.set` to follow the group's original Kraken environment again.
+
+Before publication, use `kraken.draft.discard` with `draft_id` and the
+current `edit_version` as `expected`. **Discarding the draft leaves the
+published map in the catalog.** To remove an unused map from the usual
+listing, archive it.
+
+```sh
+atoll ops call map.archive --review --scope '{"network":"<id>"}' \
+  --input '{"map":"<map>","archived":true}'
+```
+
+Archiving keeps all releases. Atoll has no permanent map deletion command.
+Find archived maps with `map.list` and `{"include_archived":true}`. To
+scaffold the same map again, first restore it with `map.archive` and
+`"archived":false`.

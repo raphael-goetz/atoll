@@ -1,11 +1,12 @@
 //! Figures that a server shows at authored places: NPCs and holograms.
 
-use std::collections::BTreeSet;
+use std::{borrow::Cow, collections::BTreeSet};
 
 use atoll_content::{
     Key, SoundPlacement,
-    rich_text::{Value, Values},
+    rich_text::{Kind, Value, Values},
 };
+use atoll_types::ContentId;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value as Json, json};
@@ -18,6 +19,8 @@ use crate::{
 
 /// Text display with an optional click action.
 pub const HOLOGRAM: &str = "atoll.hologram";
+/// A hologram's count of players at its pinned route.
+pub const DESTINATION_ONLINE: &str = "destination_online";
 /// Most places of one NPC or hologram.
 pub const MAX_PLACEMENTS: usize = 16;
 /// Most NPCs and holograms together on one map or server template, counted
@@ -74,6 +77,29 @@ fn yes() -> bool {
     true
 }
 
+/// Bind `<destination_online:int>` to the group behind a published route.
+/// A missing or stale count renders as a dash, never as an empty group.
+#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct DestinationCount {
+    /// Network settings defining the route.
+    pub network: ContentId,
+    /// Logical route within those settings, as for a transfer.
+    pub route: String,
+    /// Replace the last line with this text when nobody is there.
+    pub empty: Localized,
+}
+
+impl DestinationCount {
+    // Apply the same authoring policy and pin checks as a route button.
+    fn binding(&self) -> Action {
+        Action::Transfer {
+            network: self.network,
+            route: self.route.clone(),
+        }
+    }
+}
+
 /// Localized lines that float at a point.
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -83,6 +109,9 @@ pub struct Hologram {
     /// Lines from top to bottom, each shown in the viewer's language.
     #[schemars(length(min = 1, max = 16))]
     pub lines: Vec<Localized>,
+    /// Show the number of players at a destination of this release.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub destination: Option<DestinationCount>,
     /// Pixels after which the client wraps a line.
     #[serde(default = "default_line_width")]
     #[schemars(range(min = 16, max = 1024))]
@@ -192,6 +221,14 @@ pub(in crate::builtin) fn check_places(
 }
 
 impl Hologram {
+    fn bindings<'a>(&self, viewer: &'a Types) -> Cow<'a, Types> {
+        let mut types = Cow::Borrowed(viewer);
+        if self.destination.is_some() {
+            types.to_mut().insert(DESTINATION_ONLINE.into(), Kind::Int);
+        }
+        types
+    }
+
     pub(in crate::builtin) fn validate(
         &self,
         actions: &ActionCatalog,
@@ -199,10 +236,11 @@ impl Hologram {
         allows: &dyn Fn(&str) -> bool,
     ) -> Result<Vec<Dependency>, Problem> {
         self.locales.validate()?;
+        let types = self.bindings(viewer);
         let mut check = Check {
             locales: &self.locales,
             actions,
-            viewer,
+            viewer: &types,
             allows,
             edges: Vec::new(),
         };
@@ -211,6 +249,10 @@ impl Hologram {
         }
         for (i, line) in self.lines.iter().enumerate() {
             check.text(line, &format!("/lines/{i}"), LINE)?;
+        }
+        if let Some(destination) = &self.destination {
+            check.action(&destination.binding(), "/destination")?;
+            check.text(&destination.empty, "/destination/empty", LINE)?;
         }
         // Checks the size over all lines.
         self.caption(viewer)?;
@@ -226,6 +268,11 @@ impl Hologram {
     }
 
     pub(in crate::builtin) fn check_resolved(&self, targets: &Targets) -> Result<(), Problem> {
+        if let Some(destination) = &self.destination {
+            destination
+                .binding()
+                .check_resolved(targets, "/destination")?;
+        }
         match &self.on_click {
             Some(action) => action.check_resolved(targets, "/on_click"),
             None => Ok(()),
@@ -234,7 +281,14 @@ impl Hologram {
 
     /// Parse all lines once for repeated reads.
     pub fn caption(&self, types: &Types) -> Result<Caption, Problem> {
-        Caption::new(&self.locales, &self.lines, types, "/lines", LINE)
+        Caption::new(
+            &self.locales,
+            &self.lines,
+            &self.bindings(types),
+            "/lines",
+            LINE,
+            self.destination.as_ref().map(|d| &d.empty),
+        )
     }
 }
 
@@ -242,7 +296,7 @@ impl Npc {
     /// Parse the nameplate once for repeated reads.
     pub fn caption(&self, types: &Types) -> Result<Caption, Problem> {
         let name = std::slice::from_ref(&self.name);
-        Caption::new(&self.locales, name, types, "/name", LABEL)
+        Caption::new(&self.locales, name, types, "/name", LABEL, None)
     }
 
     /// Render one dialogue node in the viewer's locale: the speech and the
@@ -309,6 +363,7 @@ pub struct RenderedNode {
 pub struct Caption {
     locales: LocalePolicy,
     lines: Vec<CompiledText>,
+    empty: Option<CompiledText>,
     uses: BTreeSet<String>,
     pixels: Vec<usize>,
     path: String,
@@ -343,6 +398,7 @@ impl Caption {
         types: &Types,
         path: &str,
         limits: Limits,
+        empty: Option<&Localized>,
     ) -> Result<Self, Problem> {
         let lines: Vec<_> = lines
             .iter()
@@ -352,19 +408,36 @@ impl Caption {
             .iter()
             .map(|(name, kind)| (name.clone(), Value::Unknown(*kind)))
             .collect();
-        let pixels = lines.iter().map(|line| line.pixels(&sample)).collect();
+        let mut pixels: Vec<_> = lines.iter().map(|line| line.pixels(&sample)).collect();
         // Each line in its longest translation, because a viewer can get
         // another language for each line.
         let longest = lines.iter().map(|line| line.longest(&sample));
         check_size(join(longest).to_string().len(), path)?;
-        let uses = lines
+        let empty = empty
+            .map(|line| line.compile(locales, types, "/destination/empty", limits))
+            .transpose()?;
+        let mut uses: BTreeSet<_> = lines
             .iter()
+            .chain(&empty)
             .flat_map(CompiledText::placeholders)
             .map(str::to_owned)
             .collect();
+        if let Some(alternate) = &empty {
+            let Some((last, heading)) = pixels.split_last_mut() else {
+                return Err(Problem::new(path, "provide a line to replace"));
+            };
+            *last = (*last).max(alternate.pixels(&sample));
+            let longest = lines[..heading.len()]
+                .iter()
+                .chain([alternate])
+                .map(|line| line.longest(&sample));
+            check_size(join(longest).to_string().len(), "/destination/empty")?;
+            uses.insert(DESTINATION_ONLINE.into());
+        }
         Ok(Self {
             locales: locales.clone(),
             lines,
+            empty,
             uses,
             pixels,
             path: path.to_owned(),
@@ -388,9 +461,15 @@ impl Caption {
     /// Render for one viewer as a single JSON text component of at most
     /// [`MAX_CAPTION_BYTES`].
     pub fn render(&self, locale: &str, values: &Values) -> Result<Json, Problem> {
+        let empty = self
+            .empty
+            .as_ref()
+            .filter(|_| matches!(values.get(DESTINATION_ONLINE), Some(Value::Int(0))));
         let lines: Vec<_> = self
             .lines
             .iter()
+            .take(self.lines.len() - usize::from(empty.is_some()))
+            .chain(empty)
             .map(|line| Ok(line.render(&self.locales, locale, values)?.component))
             .collect::<Result<_, Problem>>()?;
         let text = join(lines);

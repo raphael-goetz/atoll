@@ -2,7 +2,9 @@
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
-use atoll_control::{ListInstances, Query};
+use atoll_control::{
+    Group, GroupRef, Instance, ListInstances, Phase, Policy, Query, RolloutStatus,
+};
 use atoll_kraken::{
     DraftId, DraftStatus, Kraken, RevisionMetadata,
     builtin::{FONT, GAME, HUD, ITEM, KIT, MAP, REWARD, SOUND, VERSION},
@@ -383,7 +385,7 @@ fn planned_release(
 
 /// The map release of this world and component: the recorded one if both are
 /// the same, else a new one, on the game's map if that can take the world.
-fn publish_world(
+pub(super) fn publish_world(
     tx: &mut WriteTx,
     maps: &MapStore,
     ctx: &Context,
@@ -763,6 +765,7 @@ impl Mutation for Scaffold {
                     .unwrap_or_default(),
                 builds: known.as_ref().map(|k| k.builds.clone()).unwrap_or_default(),
                 servers: known.as_ref().and_then(|k| k.servers),
+                live: known.as_ref().and_then(|k| k.live),
                 published: known.map(|k| k.published).unwrap_or_default(),
             },
         )?;
@@ -1195,6 +1198,53 @@ struct ServerView {
     component: Option<BlobId>,
 }
 
+/// The group's current revision, including when it has no running processes.
+#[derive(Debug, Serialize, JsonSchema)]
+struct Deployment {
+    group_id: atoll_types::GroupId,
+    environment: String,
+    revision: u64,
+    /// Content pinned to this revision. A development server can run without a release.
+    release_id: Option<atoll_types::ReleaseId>,
+    /// Rollout progress or the state of the group's servers.
+    state: &'static str,
+    /// Address of the group's waiting room, if configured.
+    host: Option<String>,
+}
+
+fn deployment_state(group: &Group, instances: &[Instance]) -> &'static str {
+    if let Some(rollout) = &group.rollout {
+        match rollout.status {
+            RolloutStatus::Running => return "rolling_out",
+            RolloutStatus::RollingBack | RolloutStatus::Restoring => return "rolling_back",
+            RolloutStatus::Halted | RolloutStatus::RestoreFailed => return "halted",
+            RolloutStatus::Completed | RolloutStatus::RolledBack => {}
+        }
+    }
+    let has = |phase| instances.iter().any(|server| server.phase == phase);
+    if has(Phase::Ready) {
+        "ready"
+    } else if has(Phase::Allocated) {
+        "playing"
+    } else if has(Phase::Assigned)
+        || has(Phase::Preparing)
+        || has(Phase::Starting)
+        || has(Phase::Pending)
+    {
+        "starting"
+    } else if has(Phase::Draining) || has(Phase::Saving) {
+        "draining"
+    } else if has(Phase::Failed) {
+        "failed"
+    } else {
+        match group.policy {
+            Policy::ReadyBuffer { ready: 0, max: 1.. } => "waiting",
+            Policy::Fixed { replicas: 0 } | Policy::ReadyBuffer { max: 0, .. } => "stopped",
+            _ => "starting",
+        }
+    }
+}
+
 /// A game and what is known about it.
 #[derive(Debug, Serialize, JsonSchema)]
 struct GameView {
@@ -1232,6 +1282,10 @@ struct GameView {
     servers: Vec<ServerView>,
     /// Release of the last publication.
     release_id: Option<atoll_types::ReleaseId>,
+    /// Development group and its current content pin. Requires network.read.
+    development: Option<Deployment>,
+    /// Live arena and its current content pin. Requires network.read.
+    live: Option<Deployment>,
 }
 
 struct Get;
@@ -1241,13 +1295,21 @@ impl Operation for Get {
     type Output = GameView;
     const NAME: &'static str = "game.get";
     const SUMMARY: &'static str = "Inspect a game: problems by field, reports, builds and servers";
-    const DESCRIPTION: &'static str = "Shows which build each development server runs, and whether the newest report still belongs to the game as it is now.";
+    const DESCRIPTION: &'static str = "Shows the state and release of the development and live groups, each development server's build, and whether the newest report still matches the game.";
     const CAPABILITY: &'static str = READ;
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for Get {
+    fn read_grants(output: &GameView) -> &'static [&'static str] {
+        if output.development.is_some() || output.live.is_some() {
+            &["network.read"]
+        } else {
+            &[]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, input: GameRef) -> Result<GameView, ApiError> {
         let ctx = ctx.clone();
         tokio::task::spawn_blocking(move || {
@@ -1273,13 +1335,58 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
             .map(|error| error.message),
         Err(_) => Some("Repair the problems of the definition".into()),
     };
-    let servers = match known.servers {
-        // A caller without a view of servers still sees its game.
-        Some(servers) if ctx.principal.allows("network.read") => ListInstances {
-            network_id: network,
-            group_id: Some(servers.group_id),
-        }
-        .query(tx, crate::control::boundary(ctx)?)?
+    // A caller without a view of servers still sees the game. Read the
+    // group's pin even when it is asleep or a canary is starting beside it.
+    let (development, live, instances) = if ctx.principal.allows("network.read")
+        && (known.servers.is_some() || known.live.is_some())
+    {
+        let scope = crate::control::boundary(ctx)?;
+        let network_id = network;
+        let templates = atoll_control::ListTemplates { network_id }.query(tx, scope)?;
+        let queues = atoll_control::queues::GetQueueSettings { network_id }.query(tx, scope)?;
+        let inspect = |place: Option<super::Servers>| -> Result<_, ApiError> {
+            let Some(place) = place else {
+                return Ok((None, Vec::new()));
+            };
+            let group_id = place.group_id;
+            let group = GroupRef {
+                network_id,
+                group_id,
+            }
+            .query(tx, scope)?;
+            let instances = ListInstances {
+                network_id,
+                group_id: Some(group_id),
+            }
+            .query(tx, scope)?;
+            let release_id = templates
+                .iter()
+                .find(|t| t.id == group.template_id)
+                .and_then(|t| t.revisions.get(&group.revision))
+                .and_then(|m| m.content_release);
+            let host = queues
+                .policy
+                .rooms
+                .iter()
+                .find(|room| room.group == group_id)
+                .map(|r| r.host.clone());
+            let deployment = Deployment {
+                group_id,
+                release_id,
+                host,
+                revision: group.revision,
+                state: deployment_state(&group, &instances),
+                environment: group.environment,
+            };
+            Ok((Some(deployment), instances))
+        };
+        let (development, instances) = inspect(known.servers)?;
+        let (live, _) = inspect(known.live)?;
+        (development, live, instances)
+    } else {
+        (None, None, Vec::new())
+    };
+    let servers = instances
         .into_iter()
         .map(|instance| ServerView {
             instance: instance.assignment.id,
@@ -1298,9 +1405,7 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
                         .map(|build| build.component)
                 }),
         })
-        .collect(),
-        _ => Vec::new(),
-    };
+        .collect();
     let entries = rows
         .iter()
         .map(|(id, row)| EntryRef {
@@ -1337,6 +1442,8 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
         group_id: known.servers.map(|s| s.group_id),
         servers,
         release_id: known.published.first().map(|p| p.release_id),
+        development,
+        live,
     })
 }
 

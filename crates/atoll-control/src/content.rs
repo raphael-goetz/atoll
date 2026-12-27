@@ -271,12 +271,79 @@ pub struct FollowStep {
     pub template_id: atoll_types::TemplateId,
     /// Revision the group serves now.
     pub expected_revision: u64,
-    /// An existing revision with exactly this manifest, if any.
+    /// An existing revision with exactly this manifest and map selection, if any.
     pub revision: Option<u64>,
     /// The serving manifest with the followed release pinned.
     pub manifest: Manifest,
     /// The release the environment points to.
     pub release: ReleaseId,
+}
+
+impl FollowStep {
+    fn publication(&self) -> crate::PublishTemplate {
+        crate::PublishTemplate {
+            network_id: self.network_id,
+            template_id: self.template_id,
+            manifest: self.manifest.clone(),
+        }
+    }
+
+    pub(crate) fn map_publication(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        input: &crate::PublishTemplate,
+    ) -> Result<Option<(crate::PublishMapTemplate, Boundary)>, ApiError> {
+        if self.manifest.distro != "lobby" {
+            return Ok(None);
+        }
+        let state = Snapshot::load(tx, self.network_id)?;
+        let group = state.desired.group(self.group_id)?;
+        let cms = Kraken::new(store.clone(), self.network_id);
+        let serving = state.desired.manifest(group.template_id, group.revision)?;
+        if group.revision != self.expected_revision
+            || group.template_id != self.template_id
+            || input.network_id != self.network_id
+            || input.template_id != self.template_id
+            || group.content.as_ref().map(|p| &p.follow) != Some(&self.follow)
+            || input.manifest != self.manifest
+            || self.manifest != follow(&cms, serving, self.release)?
+        {
+            return Err(crate::conflict("The lobby changed before publication"));
+        }
+        let binding = crate::maps::checked_following_binding(
+            tx,
+            &cms,
+            self.network_id,
+            group,
+            self.release,
+            self.revision,
+        )?;
+        binding
+            .map(|binding| binding.publication(self.publication()))
+            .transpose()
+    }
+
+    /// Validate the next release against the selected map outside the writer,
+    /// even when the process revision already exists. Its channels can move.
+    pub fn check_lobby_map(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+    ) -> Result<(), ApiError> {
+        if let Some((publication, scope)) = self.map_publication(tx, store, &self.publication())? {
+            publication
+                .preview(tx, store, scope, Timestamp::now())
+                .map_err(|mut error| {
+                    error.message = format!(
+                        "Cannot use this content release with the lobby map. {}",
+                        error.message
+                    );
+                    error
+                })?;
+        }
+        Ok(())
+    }
 }
 
 /// Why a pass did not begin the rollout of a followed release.
@@ -453,7 +520,7 @@ pub fn pending_follows(
             let key = (network_id, group.id);
             let retry = tx.get(RETRIES, &key)?.and_then(|row| row.value.at);
             let paused = retry.is_some_and(|at| at > now);
-            match next(&s, &cms, group, policy, (paused, now)) {
+            match next(tx, &s, &cms, group, policy, (paused, now)) {
                 Next::Step(step) => follows.steps.push(*step),
                 Next::Settled => follows.settled.push(key),
                 Next::Blocked(blocked) => follows.blocked.push((key, blocked)),
@@ -465,6 +532,7 @@ pub fn pending_follows(
 }
 
 fn next(
+    tx: &impl ReadTransaction,
     s: &Snapshot,
     cms: &Kraken,
     group: &Group,
@@ -542,12 +610,27 @@ fn next(
         Ok(manifest) => manifest,
         Err(error) => return blocked(Some(release), error),
     };
-    let revision = s.desired.templates.get(&group.template_id).and_then(|t| {
-        t.revisions
-            .iter()
-            .find(|(_, m)| **m == manifest)
-            .map(|(revision, _)| *revision)
-    });
+    let network = s.desired.network.id;
+    let template = group.template_id;
+    let mut candidates = s
+        .desired
+        .templates
+        .get(&template)
+        .into_iter()
+        .flat_map(|t| &t.revisions)
+        .filter_map(|(&revision, m)| (m == &manifest).then_some(revision));
+    let revision = if manifest.distro == "lobby" {
+        let expected = match crate::maps::following_binding(tx, cms, network, group, release) {
+            Ok(source) => source,
+            Err(error) => return blocked(Some(release), error),
+        };
+        match crate::maps::followed_revision(tx, network, template, candidates, expected.as_ref()) {
+            Ok(revision) => revision,
+            Err(error) => return blocked(Some(release), error),
+        }
+    } else {
+        candidates.next()
+    };
     // A rollout to this pin that rolled back stays the last word until the
     // environment moves again or an operator sets the policy again. One that
     // only a shutdown interrupted starts again.
@@ -606,23 +689,26 @@ fn same_content(cms: &Kraken, serving: ReleaseId, release: ReleaseId) -> bool {
             if a.digest == b.digest && a.environment == b.environment)
 }
 
-// Pin the release and the pack it declares. A pack that only the previous
-// release declared leaves with it; any other template pack stays.
+impl Manifest {
+    /// The template's own pack survives a content change. A pack declared by
+    /// the current release leaves with that release unless the next pins it.
+    pub fn independent_pack(&self, cms: &Kraken) -> Option<atoll_store::BlobId> {
+        let current = self
+            .content_release
+            .and_then(|id| cms.release(id).ok())
+            .and_then(|r| r.artifacts.get("pack").copied());
+        self.pack.filter(|&pin| Some(pin) != current)
+    }
+}
+
 fn follow(cms: &Kraken, serving: &Manifest, release: ReleaseId) -> Result<Manifest, ApiError> {
     let mut manifest = serving.clone();
     let next = cms.release(release)?;
-    let previous = match serving.content_release {
-        Some(id) => cms
-            .release(id)
-            .ok()
-            .and_then(|r| r.artifacts.get("pack").copied()),
-        None => None,
-    };
-    manifest.pack = match next.artifacts.get("pack") {
-        Some(pack) => Some(*pack),
-        None if previous.is_some() && previous == serving.pack => None,
-        None => serving.pack,
-    };
+    manifest.pack = next
+        .artifacts
+        .get("pack")
+        .copied()
+        .or_else(|| serving.independent_pack(cms));
     manifest.content_release = Some(release);
     Ok(manifest)
 }

@@ -1,9 +1,9 @@
 //! Placed sounds of a release and the schedule that plays them per viewer.
 //!
 //! A [`SoundEmitter`] belongs to one map or one server template. There it
-//! places one [`Sound`](crate::Sound) at a point, in a region, in a biome or
-//! everywhere. [`SoundRegistry`] joins the emitters of a release with the
-//! measured recordings and indexes them by chunk.
+//! plays a released [`Sound`](crate::Sound) or a vanilla event at a point,
+//! in a region, in a biome or everywhere. [`SoundRegistry`] joins the emitters
+//! of a release with the measured recordings and indexes them by chunk.
 //! [`SoundDirector`] owns what each viewer hears. It has no clock of its own:
 //! the caller advances it tick by tick, and a seed decides every random choice.
 
@@ -206,13 +206,54 @@ impl SoundArea {
     }
 }
 
-/// A placed sound with its own schedule per viewer. It starts when a viewer
-/// enters the area and stops when they leave.
+/// A released recording or an event built into the Java client.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum EmitterSound {
+    /// Permanent ID of a sound in this release.
+    Released(ContentId),
+    /// Play by name without shipping a recording.
+    Vanilla {
+        /// A `minecraft:` event known to the pinned Java client.
+        event: Key,
+        /// Estimated length at the selected pitch, for scheduling and stops.
+        #[schemars(range(min = 1, max = 12_000))]
+        duration_ticks: u32,
+    },
+}
+
+impl EmitterSound {
+    /// A vanilla event needs no recording from the release.
+    pub fn content_id(&self) -> Option<ContentId> {
+        match self {
+            Self::Released(id) => Some(*id),
+            Self::Vanilla { .. } => None,
+        }
+    }
+}
+
+fn vanilla_event(event: &Key) -> bool {
+    use std::{collections::BTreeSet, sync::LazyLock};
+
+    // The pinned registry contains event names only. Recordings stay on the client.
+    static EVENTS: LazyLock<serde_json::Result<BTreeSet<&'static str>>> = LazyLock::new(|| {
+        serde_json::from_str(include_str!(
+            "../../../../vendor/pumpkin/assets/sounds.json"
+        ))
+    });
+    event.namespace() == "minecraft"
+        && EVENTS
+            .as_ref()
+            .is_ok_and(|names| names.contains(event.path()))
+}
+
+/// A placed sound with its own schedule per viewer. The schedule starts when
+/// a viewer enters the area and stops when they leave.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SoundEmitter {
     /// Sound to play.
-    pub sound: ContentId,
+    pub sound: EmitterSound,
     /// Volume slider. On `music` only the emitter with the highest priority
     /// plays for a viewer.
     #[serde(default)]
@@ -230,6 +271,13 @@ pub struct SoundEmitter {
     /// Ticks between two starts. Defaults to the length of the recording.
     #[schemars(range(min = 10, max = 1_728_000))]
     pub interval_ticks: Option<u32>,
+    /// If present, draw a fresh delay between `interval_ticks` and this value, inclusive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 10, max = 1_728_000))]
+    pub max_interval_ticks: Option<u32>,
+    /// Wait one interval before the first start on entry.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delay_first: bool,
     /// Probability of each start.
     #[serde(default = "unity")]
     #[schemars(extend("exclusiveMinimum" = 0, "maximum" = 1))]
@@ -269,7 +317,20 @@ pub(crate) fn valid_position(position: &[f64; 3]) -> bool {
 
 impl SoundEmitter {
     pub(crate) fn inspect(&self, cx: &mut Inspect<'_>) {
-        cx.reference("/sound", self.sound, Kind::Sound);
+        match &self.sound {
+            EmitterSound::Released(id) => cx.reference("/sound", *id, Kind::Sound),
+            EmitterSound::Vanilla {
+                event,
+                duration_ticks,
+            } => {
+                if !vanilla_event(event) {
+                    cx.invalid("/sound/event", "Choose a known Minecraft sound event");
+                }
+                if !(1..=12_000).contains(duration_ticks) {
+                    cx.invalid("/sound/duration_ticks", "Use a length of 1 to 12000 ticks");
+                }
+            }
+        }
         if !self.place.valid() {
             cx.invalid(
                 "/place/map",
@@ -313,6 +374,16 @@ impl SoundEmitter {
             cx.invalid(
                 "/interval_ticks",
                 "Interval must be between 10 and 1728000 ticks",
+            );
+        }
+        if let Some(max) = self.max_interval_ticks
+            && self
+                .interval_ticks
+                .is_none_or(|min| !(min..=MAX_SOUND_INTERVAL).contains(&max))
+        {
+            cx.invalid(
+                "/max_interval_ticks",
+                "Set interval_ticks first and choose a maximum between it and 1728000 ticks",
             );
         }
         if !(self.chance > 0.0 && self.chance <= 1.0) {

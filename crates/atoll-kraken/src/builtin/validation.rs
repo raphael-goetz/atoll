@@ -146,6 +146,9 @@ fn newest(schema: &str) -> u32 {
     match schema {
         MENU => INTERACTION_VERSION,
         NPC => NPC_VERSION,
+        HOLOGRAM => super::HOLOGRAM_VERSION,
+        super::SOUND_EMITTER => super::SOUND_EMITTER_VERSION,
+        super::SCENE => super::SCENE_VERSION,
         FURNITURE => FURNITURE_VERSION,
         _ => VERSION,
     }
@@ -227,6 +230,35 @@ mod native {
         rows: &BTreeMap<ContentId, ContentRevision<P>>,
         mut load: impl FnMut(&ContentRevision<P>) -> crate::Result<Json>,
     ) -> crate::Result<()> {
+        // Scenes are not gameplay definitions. Check their frozen revisions
+        // here too, including inherited pins and changes made before the cap.
+        let mut automatic = 0;
+        for row in rows
+            .values()
+            .filter(|row| row.schema == crate::builtin::SCENE && !row.tombstone)
+        {
+            let payload = load(row)?;
+            if payload["starts"].is_null() {
+                continue;
+            }
+            automatic += 1;
+            if automatic > atoll_content::MAX_AUTOMATIC_SCENES {
+                return Err(Problem::new(
+                    "/starts",
+                    "A release can have up to 32 automatic scenes",
+                )
+                .api(row.id));
+            }
+            let scene = decode::<atoll_content::Scene>(&payload).map_err(|p| p.api(row.id))?;
+            if let Some(issue) = scene
+                .analyze()
+                .1
+                .into_iter()
+                .find(|d| d.severity == atoll_content::Severity::Error)
+            {
+                return Err(Problem::new(issue.path, issue.message).api(row.id));
+            }
+        }
         let mut targets = Targets::new();
         let checked = || {
             rows.values()

@@ -27,6 +27,41 @@ mod tests {
     use crate::platform::parse_state;
 
     #[test]
+    fn two_slabs_can_seal_both_light_layers_together() {
+        let states = [
+            "minecraft:air",
+            "minecraft:stone",
+            "minecraft:torch",
+            "minecraft:oak_slab[type=bottom]",
+            "minecraft:oak_slab[type=top]",
+        ]
+        .map(|s| parse_state(s).unwrap());
+        // Two tunnels. A torch and an opening in the roof at the west
+        // end of each feed the light that tries to cross the seam.
+        let mut west = Box::new([1; 4096]);
+        let mut east = Box::new([1; 4096]);
+        for (z, slab) in [(7, 3), (9, 4)] {
+            for y in 8..16 {
+                west[y * 256 + z * 16 + 14] = 0;
+            }
+            west[8 * 256 + z * 16 + 14] = 2;
+            west[8 * 256 + z * 16 + 15] = 3;
+            east[8 * 256 + z * 16] = slab;
+        }
+        let chunks = BTreeMap::from([
+            ([-1, 0], BTreeMap::from([(3, west)])),
+            ([0, 0], BTreeMap::from([(3, east)])),
+        ]);
+        let lights = bake(&chunks, &states);
+        let east = &lights[&[0, 0]];
+        let at = |z: usize| (8 * 256 + z * 16) / 2;
+        assert_eq!(east.sky[&3][at(7)], 13);
+        assert_eq!(east.block[&3][at(7)], 12);
+        assert_eq!(east.sky[&3][at(9)], 0);
+        assert_eq!(east.block[&3][at(9)], 0);
+    }
+
+    #[test]
     fn light_crosses_a_seam_and_glass_but_stops_at_stone() {
         let states = [
             "minecraft:air",

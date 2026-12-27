@@ -86,7 +86,9 @@ pub use menus::{
     MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
 };
 pub use packs::PackGate;
-pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent};
+pub use scenes::{
+    PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent, SceneVisit, SceneVisitDecision,
+};
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds, game_sound};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode, copy_build_world};
@@ -286,9 +288,7 @@ impl Engine {
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
         let items = items::install(&server);
-        if let Some(policy) = lobby {
-            lobby::install_rescue(&server, policy);
-        }
+        let rescue = lobby.map(|policy| lobby::install_rescue(&server, policy));
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }
@@ -330,6 +330,8 @@ impl Engine {
         let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
+        let visits = Arc::new(transport::Visits::default());
+        let managed_visits = Arc::clone(&visits);
         let task = tokio::spawn(async move {
             let startup = match pumpkin.start_ticker(hooks) {
                 Ok(first_tick) => first_tick.wait().await,
@@ -350,6 +352,7 @@ impl Engine {
                     gate,
                     arena,
                     Arc::clone(&local_clients),
+                    managed_visits,
                 )));
             }
             pumpkin
@@ -373,11 +376,13 @@ impl Engine {
         });
         let mut engine = RunningEngine {
             applied,
+            rescue,
             overlays: (config.distro == Some(Distro::Dev)).then(dev::Overlays::default),
             chat,
             address,
             server,
             next_local_client,
+            visits,
             ticks,
             storage: active_storage,
             blocks,
@@ -422,11 +427,13 @@ pub struct OnlinePlayer {
 #[must_use = "keep the handle and await shutdown to finish saving the world"]
 pub struct RunningEngine {
     applied: Arc<std::sync::Mutex<settings::Applied>>,
+    rescue: Option<Arc<lobby::Rescue>>,
     overlays: Option<dev::Overlays>,
     chat: Option<Arc<chat::Chat>>,
     address: SocketAddr,
     server: Arc<Server>,
     next_local_client: Arc<AtomicU64>,
+    visits: Arc<transport::Visits>,
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,

@@ -396,6 +396,21 @@ impl JobOperation for Test {
         let mut known = record(tx, network, &input.key)?;
         // Nobody else can save while this transaction holds the writer.
         let report = finished.settle(drafted_now(ctx, input, &known)?);
+        // A later failure must still veto a launch after this report ages
+        // out of the recent list. A pass never certifies a different build.
+        if let Some(candidate) = &report.candidate {
+            for published in &mut known.published {
+                if published.definition == candidate.definition
+                    && published.seed.is_none_or(|seed| seed == candidate.seed)
+                {
+                    if report.releasable() {
+                        published.verified = Some(report.digest);
+                    } else if published.verified == Some(report.digest) {
+                        published.verified = None;
+                    }
+                }
+            }
+        }
         known.reports.insert(0, report);
         known.reports.truncate(MAX_REPORTS);
         save(tx, network, &input.key, known)?;

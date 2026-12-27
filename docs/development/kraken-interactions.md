@@ -134,8 +134,12 @@ holds world coordinates in blocks, and `yaw` the facing in degrees: 0 south, 90
 west, 180 north, -90 east. `world` names another dimension than the server's
 default one. `view_range` limits how far players see the NPC, from 4 to 128
 blocks, 48 by default. An NPC without a placement is not shown.
+By default the character keeps the placed facing. With `"follow_viewer": true`,
+each viewer within eight blocks sees the character turn its head towards
+them, up to 75 degrees either side of that facing.
 
-Skins from the pack, `placements` and `view_range` need version 3 of the schema.
+Skins from the pack, `placements` and `view_range` need schema version 3 or
+later. `follow_viewer` needs version 4.
 
 ## Hologram
 
@@ -172,6 +176,24 @@ a line after `line_width` pixels, from 16 to 1024 and 200 by default. The text
 turns to each viewer unless `follow_viewer` is false. Then it keeps the `yaw`
 of its place. The position is the middle of the lowest line. Placements and
 `view_range` work as for an NPC.
+
+Version 2 can show how many players are at a
+[transfer destination](../guide/menu-actions.md#join-a-waiting-room).
+Add a `destination` like this one to the sign. Use the same network settings
+entry and route as the transfer button.
+
+```json
+{
+  "network": "cnt_01J00000000000000000000010",
+  "route": "duel",
+  "empty": {"translations": {"en": "Be the first to play"}, "packaged": "Be the first to play"}
+}
+```
+
+Put `<destination_online:int>` in the last line and its translations. The
+server replaces that line with `empty` when the count reaches zero. A dash
+means the count is missing or stale. Adding a count leaves the sign's
+click action unchanged.
 
 ## Shown by a game
 

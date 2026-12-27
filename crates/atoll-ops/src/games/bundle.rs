@@ -64,14 +64,20 @@ pub(super) fn available(template: Template) -> bool {
     file(template, "entries.json").is_some()
 }
 
+/// Read author-supplied data from the same package as the game assets.
+pub(super) fn data<T: serde::de::DeserializeOwned>(
+    template: Template,
+    name: &str,
+) -> Result<T, ApiError> {
+    serde_json::from_slice(file(template, name).ok_or_else(|| invalid(name))?)
+        .map_err(|_| invalid(name))
+}
+
 pub(super) fn load(template: Template) -> Result<Bundle, ApiError> {
     let Some(entries) = file(template, "entries.json") else {
         return Ok(Bundle::default());
     };
-    let assets: BTreeMap<String, BlobId> = serde_json::from_slice(
-        file(template, "assets.json").ok_or_else(|| invalid("assets.json"))?,
-    )
-    .map_err(|_| invalid("assets.json"))?;
+    let assets: BTreeMap<String, BlobId> = data(template, "assets.json")?;
     let mut bundle = Bundle::default();
     for (key, digest) in assets {
         let (_, path) = key.split_once(':').ok_or_else(|| invalid(&key))?;

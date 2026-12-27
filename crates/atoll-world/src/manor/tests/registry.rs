@@ -79,8 +79,8 @@ impl Registry {
         }
     }
 
-    /// Returns whether the pinned collision shape is the solid unit cube.
-    pub(super) fn verify(&self, block: &str) -> bool {
+    /// Base name, light emission and whether the collision shape is a unit cube.
+    pub(super) fn inspect(&self, block: &str) -> (&str, u8, bool) {
         let mut state = parse_state(block).unwrap_or_else(|| panic!("Invalid state {block}"));
         let model = self
             .blocks
@@ -110,14 +110,20 @@ impl Registry {
         }
         assert!(state.properties.is_empty(), "Unknown property in {block}");
         assert_eq!(stride, model.states.len(), "Bad registry entry for {block}");
-        let light = model.states[index].luminance;
+        let state = &model.states[index];
+        (&model.name, state.luminance, state.collision_shapes == [0])
+    }
+
+    /// The playable manor keeps every room dim, including its brightest flame.
+    pub(super) fn verify(&self, block: &str) -> bool {
+        let (name, light, solid) = self.inspect(block);
         assert!(light <= 12, "{block} emits light level {light}");
-        if model.name == "redstone_lamp" {
+        if name == "redstone_lamp" {
             assert_eq!(light, 0, "Lamp starts on at {block}");
         }
-        if model.name == "candle" || model.name.ends_with("_candle") {
+        if name == "candle" || name.ends_with("_candle") {
             assert!(light > 0, "Unlit candle at {block}");
         }
-        model.states[index].collision_shapes == [0]
+        solid
     }
 }

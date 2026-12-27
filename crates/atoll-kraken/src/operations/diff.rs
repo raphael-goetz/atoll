@@ -681,17 +681,19 @@ fn activation(schema: &mut Schema) -> Option<Value> {
         .remove("x-atoll-activation");
     match (schema.id.as_str(), schema.version) {
         (
-            MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST | NETWORK_SETTINGS | HOLOGRAM,
+            MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST | NETWORK_SETTINGS,
             builtin::VERSION,
         ) => Some(json!("live")),
         (MENU, builtin::VERSION..=builtin::INTERACTION_VERSION)
+        | (HOLOGRAM, builtin::VERSION..=builtin::HOLOGRAM_VERSION)
         | (NPC, builtin::VERSION..=builtin::NPC_VERSION) => Some(json!("live")),
         (GAME | MAP | KIT | REWARD, builtin::VERSION) => Some(json!("next_match")),
-        (
-            ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER | SCENE,
-            atoll_content::SCHEMA_VERSION,
-        ) => Some(json!("pack_ready")),
-        (FURNITURE, builtin::FURNITURE_VERSION) => Some(json!("pack_ready")),
+        (ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND, atoll_content::SCHEMA_VERSION) => {
+            Some(json!("pack_ready"))
+        }
+        (FURNITURE, builtin::FURNITURE_VERSION)
+        | (SOUND_EMITTER, builtin::VERSION..=builtin::SOUND_EMITTER_VERSION)
+        | (SCENE, builtin::VERSION..=builtin::SCENE_VERSION) => Some(json!("pack_ready")),
         _ => declared,
     }
 }

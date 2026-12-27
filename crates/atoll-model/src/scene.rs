@@ -10,7 +10,7 @@ use std::{cmp::Reverse, collections::BinaryHeap, sync::Arc};
 
 use atoll_content::{
     CameraPose, CancellationPolicy, ContentId, Cue, Fade, ParticleCue, RichText, Scene, SceneActor,
-    Track,
+    SceneDisplay, Track,
 };
 
 /// One indivisible unit of work for the viewer's runtime.
@@ -47,6 +47,8 @@ pub enum Action {
     Sound(ContentId),
     /// Emit one burst.
     Particle(ParticleCue),
+    /// Replace this viewer's private scene displays.
+    Display(Vec<SceneDisplay>),
     /// Show a title.
     Text(RichText),
     /// Cover and uncover this viewer's screen.
@@ -188,6 +190,7 @@ impl Head {
             Track::Actor { cues, .. } | Track::Event { cues } => cues.get(key)?.tick,
             Track::Sound { cues } => cues.get(key)?.tick,
             Track::Particle { cues } => cues.get(key)?.tick,
+            Track::Display { cues } => cues.get(key)?.tick,
             Track::Text { cues } => cues.get(key)?.tick,
             Track::Fade { cues } => cues.get(key)?.tick,
         };
@@ -206,6 +209,7 @@ impl Head {
             },
             Track::Sound { cues } => Action::Sound(cues[key].value),
             Track::Particle { cues } => Action::Particle(cues[key].value.clone()),
+            Track::Display { cues } => Action::Display(cues[key].value.clone()),
             Track::Text { cues } => Action::Text(cues[key].value.clone()),
             Track::Fade { cues } => Action::Fade(cues[key].value),
             Track::Event { cues } => Action::Event(cues[key].value.clone()),

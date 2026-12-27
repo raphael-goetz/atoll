@@ -64,9 +64,12 @@ pub const VERSION: u32 = 1;
 /// Version of the menu and NPC schemas. Version 1 could not name an operation
 /// and needed grants that no built-in role holds. Its entries stay valid.
 pub const INTERACTION_VERSION: u32 = 2;
-/// Version of the NPC schema. Version 3 adds places, a view range and slim
-/// arms, and makes the skin optional. Entries of the first two stay valid.
-pub const NPC_VERSION: u32 = 3;
+/// Version 3 adds places, a view range and slim arms, and makes the skin optional.
+pub const NPC_PACK_VERSION: u32 = 3;
+/// Version 4 lets a character turn its head towards nearby viewers.
+pub const NPC_VERSION: u32 = 4;
+/// Version 2 adds an optional count of players at a route's destination.
+pub const HOLOGRAM_VERSION: u32 = 2;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -79,14 +82,18 @@ pub const HUD: &str = "atoll.hud";
 pub const SOUND: &str = "atoll.sound";
 /// Placed sound with an area and a schedule.
 pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
+/// Vanilla events and optional delays between starts. Released IDs still play as before.
+pub const SOUND_EMITTER_VERSION: u32 = 2;
 /// A private, cancellable timeline with references to released actors and sounds.
 pub const SCENE: &str = "atoll.scene";
+/// A fixed world origin and automatic starts. Older timelines remain manual.
+pub const SCENE_VERSION: u32 = 2;
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
 /// Animated Blockbench model that mobs refer to by permanent ID.
 pub const RIG: &str = "atoll.rig";
 /// Schemas whose definitions become part of a Java pack. See [in_pack] for
-/// NPCs and furniture, which only join it since [NPC_VERSION] and
+/// NPCs and furniture, which only join it since [NPC_PACK_VERSION] and
 /// [FURNITURE_VERSION].
 pub const PACK_SCHEMAS: [&str; 9] = [
     FONT,
@@ -103,7 +110,7 @@ pub const PACK_SCHEMAS: [&str; 9] = [
 /// A release without any of them needs no pack.
 pub fn in_pack(schema: &str, version: u32) -> bool {
     PACK_SCHEMAS.contains(&schema)
-        || schema == NPC && version >= NPC_VERSION
+        || schema == NPC && version >= NPC_PACK_VERSION
         || schema == FURNITURE && version >= FURNITURE_VERSION
 }
 
@@ -275,7 +282,10 @@ impl BindingCatalog {
         for (mut schema, version) in [
             (definition::<Menu>(MENU, "Menu"), INTERACTION_VERSION),
             (definition::<Npc>(NPC, "NPC"), NPC_VERSION),
-            (definition::<Hologram>(HOLOGRAM, "Hologram"), VERSION),
+            (
+                definition::<Hologram>(HOLOGRAM, "Hologram"),
+                HOLOGRAM_VERSION,
+            ),
         ] {
             schema.version = version;
             schema.migrations = (VERSION..version)
@@ -368,11 +378,17 @@ fn sound_schema() -> Schema {
 }
 
 fn sound_emitter_schema() -> Schema {
-    definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound")
+    let mut schema = definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound");
+    schema.version = SOUND_EMITTER_VERSION;
+    schema.migrations.insert(VERSION, "unchanged".into());
+    schema
 }
 
 fn scene_schema() -> Schema {
-    definition::<atoll_content::Scene>(SCENE, "Scene")
+    let mut schema = definition::<atoll_content::Scene>(SCENE, "Scene");
+    schema.version = SCENE_VERSION;
+    schema.migrations.insert(VERSION, "unchanged".into());
+    schema
 }
 
 /// Does a stored built-in schema have the fields this build installs? A
@@ -615,6 +631,15 @@ pub(crate) fn validate(
     if validation::supported(&schema.id, schema.version) {
         return validation::local(schema, payload, allows).map_err(|e| e.api(id));
     }
+    if schema.id == SOUND_EMITTER && (VERSION..=SOUND_EMITTER_VERSION).contains(&schema.version) {
+        return sound::emitter_dependencies(id, payload);
+    }
+    if schema.id == SCENE && (VERSION..=SCENE_VERSION).contains(&schema.version) {
+        let scene = atoll_content::Scene::deserialize(payload).map_err(|_| {
+            crate::schema::field_error(id, "", "use the fields in the scene schema")
+        })?;
+        return content::dependencies(id, scene.analyze());
+    }
     if schema.version == atoll_content::SCHEMA_VERSION {
         match schema.id.as_str() {
             ITEM => return item::dependencies(id, payload),
@@ -624,13 +649,6 @@ pub(crate) fn validate(
             RIG => return mob::rig_dependencies(id, payload),
             MOB => return mob::mob_dependencies(id, payload),
             SOUND => return sound::dependencies(id, payload),
-            SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
-            SCENE => {
-                let scene = atoll_content::Scene::deserialize(payload).map_err(|_| {
-                    crate::schema::field_error(id, "", "use the fields in the scene schema")
-                })?;
-                return content::dependencies(id, scene.analyze());
-            }
             _ => {}
         }
     }

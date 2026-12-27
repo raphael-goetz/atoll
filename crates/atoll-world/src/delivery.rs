@@ -58,13 +58,17 @@ impl MapStore {
         generation: u64,
         revision: BlobId,
     ) -> Result<Vec<Vec<u8>>> {
-        let profile = self.pinned_profile(instance, generation, revision)?;
-        let objects = self.arena_tree(revision).and_then(|objects| {
-            self.validate_published(revision, &profile)?;
-            Ok(objects)
+        let (source, profile) = self.pinned_profile(instance, generation, revision)?;
+        let objects = self.arena_tree(source).and_then(|objects| {
+            self.validate_published(source, &profile)?;
+            if source == revision {
+                Ok(objects)
+            } else {
+                self.lobby_tree(source, revision)
+            }
         });
         if objects.is_err() {
-            deliverable().remove(&self.delivery_key(revision));
+            deliverable().remove(&self.delivery_key(source));
         }
         let objects = objects?;
         // The API pages a long list and compares its digest between pages.
@@ -74,16 +78,22 @@ impl MapStore {
     }
 
     pub(crate) fn arena_tree(&self, revision: BlobId) -> Result<HashMap<BlobId, Vec<u8>>> {
-        self.arena_graph(revision, false)
+        self.arena_graph(revision, false, None)
     }
 
     /// Refuse to release a map that no match could load, because it has too
     /// much in it. An import may still be in the Anvil format at this point.
     pub(crate) fn check_arena_size(&self, revision: BlobId) -> Result<()> {
-        self.arena_graph(revision, true).map(drop)
+        self.arena_graph(revision, true, None).map(drop)
     }
 
-    fn arena_graph(&self, revision: BlobId, anvil: bool) -> Result<HashMap<BlobId, Vec<u8>>> {
+    pub(crate) fn arena_graph(
+        &self,
+        revision: BlobId,
+        anvil: bool,
+        changes: Option<&HashMap<BlobId, Vec<u8>>>,
+    ) -> Result<HashMap<BlobId, Vec<u8>>> {
+        let changed = |id: BlobId| changes.and_then(|objects| objects.get(&id));
         let mut objects = HashMap::new();
         let mut remaining = ARENA_MAP_BYTES;
         let mut count = 0;
@@ -95,24 +105,33 @@ impl MapStore {
                     "a match can load at most 4,096 saved chunks and files of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world",
                 ));
             }
-            let bytes = self
-                .store
-                .blobs()
-                .clone()
-                .with_max_bytes(remaining as u64)
-                .get(id)
-                .map_err(|error| match error {
-                    BlobError::TooLarge { .. } => {
-                        invalid("map", "a match can load at most 8 MiB of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world")
-                    }
+            let bytes = if let Some(bytes) = changed(id) {
+                if bytes.len() > remaining {
+                    return Err(invalid(
+                        "map",
+                        "the lit lobby exceeds the 8 MiB delivery limit",
+                    ));
+                }
+                bytes.clone()
+            } else {
+                let store = self.store.blobs().clone().with_max_bytes(remaining as u64);
+                store.get(id).map_err(|error| match error {
+                    BlobError::TooLarge { .. } => invalid(
+                        "map",
+                        "a match can load at most 8 MiB of a map. In a void map, a new save in Build drops the empty chunks. Otherwise import a smaller part of the world",
+                    ),
                     other => other.into(),
-                })?;
+                })?
+            };
             remaining -= bytes.len();
             objects.insert(id, bytes);
             Ok(())
         };
         include(revision)?;
-        let manifest = self.manifest(revision)?;
+        let manifest = match changed(revision) {
+            Some(bytes) => serde_json::from_slice(bytes)?,
+            None => self.manifest(revision)?,
+        };
         if !manifest.files.contains_key("level.dat") {
             return Err(invalid("map", "arena map is missing level.dat"));
         }
@@ -128,7 +147,10 @@ impl MapStore {
         }
         for (path, &id) in &manifest.regions {
             include(id)?;
-            let index = self.index(id)?;
+            let index = match changed(id) {
+                Some(bytes) => serde_json::from_slice(bytes)?,
+                None => self.index(id)?,
+            };
             tree::check_index(&manifest, path, &index)?;
             if !anvil && !index.native && index.kind != ChunkKind::Poi {
                 return Err(invalid(

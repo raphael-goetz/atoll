@@ -7,8 +7,8 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    MAX_SOUND_CHUNKS, MAX_SOUNDS_PER_CHUNK, MIN_SOUND_INTERVAL, SoundArea, SoundEmitter,
-    SoundPlacement,
+    EmitterSound, MAX_SOUND_CHUNKS, MAX_SOUNDS_PER_CHUNK, MIN_SOUND_INTERVAL, SoundArea,
+    SoundEmitter, SoundPlacement,
 };
 use crate::{AssetHash, ContentSet, Definition, Key, Severity, Sound, SoundSource};
 
@@ -103,7 +103,7 @@ pub struct RegisteredEmitter {
     pub event: Key,
     /// Length of the sound at the emitter's pitch, in ticks.
     pub duration: u32,
-    /// Ticks between two starts.
+    /// Minimum ticks between two starts.
     pub interval: u32,
 }
 
@@ -293,11 +293,16 @@ impl SoundRegistry {
             let Definition::SoundEmitter(emitter) = &entry.definition else {
                 continue;
             };
-            let sound = registry
-                .sounds
-                .get(&emitter.sound)
-                .ok_or(SoundError::Unknown)?;
-            let duration = sound.ticks(emitter.pitch);
+            let (event, duration) = match &emitter.sound {
+                EmitterSound::Released(id) => {
+                    let sound = registry.sounds.get(id).ok_or(SoundError::Unknown)?;
+                    (sound.key.clone(), sound.ticks(emitter.pitch))
+                }
+                EmitterSound::Vanilla {
+                    event,
+                    duration_ticks,
+                } => (event.clone(), *duration_ticks),
+            };
             let site = registry.sites.entry(emitter.place.clone()).or_default();
             let index = match &emitter.world {
                 Some(world) => site
@@ -311,7 +316,7 @@ impl SoundRegistry {
                 id: entry.id,
                 key: entry.key.clone(),
                 emitter: emitter.clone(),
-                event: sound.key.clone(),
+                event,
                 duration,
                 interval: emitter
                     .interval_ticks
@@ -338,7 +343,7 @@ impl SoundRegistry {
 
     /// Whether the release has neither sounds nor emitters.
     pub fn is_empty(&self) -> bool {
-        self.sounds.is_empty()
+        self.sounds.is_empty() && self.emitters.is_empty()
     }
 
     /// Whether any emitter needs the biome of its listeners.

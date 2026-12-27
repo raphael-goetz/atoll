@@ -27,9 +27,13 @@ Release archives carry all four components. From source, run
    listed with a button that leads to its field.
 4. **Test with bots**. The result has five levels and a timeline of what
    happened.
-5. **Deploy to development** starts the server group `game-hill`. The page
-   shows which build each server runs.
-6. **Publish** releases the game with its map, kits and rewards.
+5. To try the game yourself, **Deploy to development** starts the server
+   group `game-hill`. You can skip this step.
+6. **Publish** releases the game with its map, kits and rewards. If Kraken
+   asks for a review, finish that review first.
+7. **Open to players** shows the published release, environment, group and
+   waiting room. Check the plan and confirm. Use the group ID in a
+   [lobby menu](menu-actions.md#set-it-up).
 
 A test counts only for exactly what it tested. After any change to a kit, a
 rule, the map or the component, publishing is refused until a new test passes.
@@ -72,16 +76,16 @@ atoll ops call game.deploy --review --input '{"key":"hill"}' \
   --scope '{"network":"<id>"}'
 atoll ops call game.publish --review --input '{"key":"hill"}' \
   --scope '{"network":"<id>"}'
-atoll ops call game.rollback --review --input '{"key":"hill"}' \
+atoll ops call game.launch --review --input '{"key":"hill"}' \
   --scope '{"network":"<id>"}'
 ```
 
 Values you leave out are the template's own, also when you scaffold the same
 key again. `game.get` shows the values, problems, reports, builds and servers.
 With an agent or API token, `game.scaffold`, `game.build.push`, `game.deploy`,
-`game.reload` and `game.rollback` stop at the plan until a staff session confirms it with
-`plan.approve`. A draft made with a token also needs the approval of a person
-before it is published.
+`game.launch`, `game.reload` and `game.rollback` stop at the plan until a
+staff session confirms it with `plan.approve`. A draft made with a token also
+needs the approval of a person before it is published.
 
 To restore an older release, or to change a kit or an item of a game in another
 Kraken draft, test the game with `"draft_id"` set to that draft. After an
@@ -89,12 +93,85 @@ update of Atoll, a game needs a new test before its next change is published.
 
 ## Let players in
 
-The first [Ghost House](ghost-house.md) deployment includes a waiting room
-in its plan. For other templates, map a host name to the group with
-`queue.settings.set` as described in
-[From a queue](../architecture/game-host.md#delivery-and-durable-results).
-`game.get` shows the `group_id`. With a single matchmaking team, set
-`minimum` to 1 to admit a lone player. The game must support that roster.
+`game.launch` opens the newest publication of the game that Kraken has not
+withdrawn. Newer edits stay in the draft. The published build, map, light
+setting and content must still match a passing test on this version of
+Atoll. If a kit uses custom items, build and publish the Java pack for
+that release first.
+
+Check the release ID in the plan. The plan warns you when it skips a
+withdrawn publication. You can open a release that is **still on trial**.
+The plan shows `on_trial: true` and explains the risk. If Kraken withdraws
+the release, the lobby stops sending players to it, but the game's own
+address still leads to servers running that release. Launch another release
+to replace it. If the trial ends before you apply the plan, make a new plan.
+
+For `hill`, the first launch creates the arena group `play-hill` in the
+lobby's environment. With several lobbies, choose one in `queue.settings.set`.
+Launch uses the configured lobby or the group named `lobby`, then falls back
+to the one environment shared by all lobbies.
+
+The answer gives you a **group ID** and a waiting room host. Put the ID in
+the network settings entry behind a [transfer action](menu-actions.md#set-it-up).
+Players can click in the lobby, wait, play and click again after the round.
+For a direct connection, point a host at the proxy and set that host in
+`queue.settings.set`. The default `play-hill.localhost` is for local play.
+
+The room uses the game's minimum and maximum player counts. The countdown
+lasts two seconds and a full room starts immediately. Choose a smaller
+roster within the published limits or a different countdown like this.
+
+```sh
+atoll ops call game.launch --review --scope '{"network":"<id>"}' \
+  --input '{"key":"hill","room":{"minimum":2,"capacity":4,"countdown_seconds":10},"replicas":2}'
+```
+
+Managed rooms take up to 16 players per round. The plan shows the separate
+line limit as `queue_depth`. A launch leaves room for four rounds or 32
+players, whichever is larger. Each party member joins the line separately.
+The bundled proxy supplies neither ratings nor latency measurements, so
+remove filters that require them before saving a room.
+
+Each arena server runs one round at a time. The first launch starts one
+server by default. Set `replicas` to 0 to start one on demand. Check
+`placement.blocked` in the plan and `blocked` in the answer. A sleeping
+group can keep its address even when no node can start a server for the
+first players.
+
+Later launches keep the room host and, if you omit `replicas`, the group's
+scaling policy. Supply custom room
+sizes and countdowns again on each launch. To change the room rules, wait
+for that room's tickets to clear.
+
+Matches already running can finish on the previous build. Its room and
+scaling policy stay in effect until the replacement passes its checks.
+If replacement fails, automatic recovery skips withdrawn releases. If no
+eligible earlier arena can start, recovery stops and tells you to use
+`game.launch`.
+
+Launch needs the same grants as deployment. Setting `replicas` also needs
+`network.scale`, even when you set it to zero. Include `secrets` on each
+launch that needs them. In Studio, use **Operations** to supply these names. Production
+requires confirmation with `ops.production`. Changing shared queue settings
+also requires it when any environment in the network is marked production.
+
+With `network.read`, `game.get` shows the current revision, content release
+and state under `development` and `live`. A development build can run without
+a content release. The top-level `release_id` is the latest publication, so it
+can differ from `live.release_id`. To go back, run `game.launch` with
+`{"key":"hill","release":"<earlier release ID>"}`. You cannot open a withdrawn
+release by naming it, even to go back. If all the recorded publications were
+withdrawn, test and publish again. The same group and lobby route stay in
+use. Atoll remembers the last 20 published game definitions.
+For versions published before this feature, the matching test report must
+still be available.
+
+### Try a development build
+
+`game.rollback` rolls back development only. The first
+[Ghost House](ghost-house.md) development deployment includes a test room.
+For other templates you can set up a [test room by hand](../architecture/game-host.md#delivery-and-durable-results)
+using the top-level `group_id` from `game.get`.
 
 New development groups run the `dev` distro. Players in a match are in Survival
 there, as on an `arena` server, and nothing spawns unless the game does it.

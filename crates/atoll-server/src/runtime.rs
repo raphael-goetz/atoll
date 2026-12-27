@@ -120,6 +120,26 @@ fn resolve_disposable_world(config: &mut EngineConfig, required: &RuntimeRequire
     }
 }
 
+// Map fields belong to the immutable revision. Omission keeps the group's
+// clock. A malformed override must never silently turn night into day.
+fn mount_lobby(server: &mut EngineConfig, map: &ArenaMap) -> Result<()> {
+    let lobby = server.lobby.as_mut().context("missing lobby profile")?;
+    let first = map
+        .arrivals
+        .first()
+        .context("the lobby needs a neutral player start")?;
+    lobby.spawn = first.position.xyz.map(|value| value.floor() as i32);
+    if let Some(time) = atoll_world::lobby_time(&map.fields)? {
+        lobby.time = time;
+    }
+    server.storage.source = Some(map.snapshot());
+    // The map release checked ground and headroom at every start. Outside
+    // the authored footprint clients may still request empty view chunks.
+    server.storage.missing_chunks = MissingChunkPolicy::Empty;
+    server.validate()?;
+    Ok(())
+}
+
 // The optional content store opens before the engine. Resolve the already
 // provisioned cache before allowing it to open a writable database.
 fn check_content_location(server: &EngineConfig, data: &Path) -> Result<()> {
@@ -217,20 +237,24 @@ async fn serve(
     let map_id = link.map();
     let map = if let Some(revision) = revision {
         ensure!(
-            server.arena.is_some() && !writable,
-            "published snapshots require a disposable arena"
+            (server.arena.is_some() || server.lobby.is_some()) && !writable,
+            "published snapshots require a lobby or disposable arena"
         );
         Some(
             preparing(link, report, async move {
                 tokio::task::spawn_blocking(move || ArenaMap::restore(revision, map_id))
                     .await?
-                    .context("restoring assigned arena")
+                    .context("restoring assigned map")
             })
             .await?,
         )
     } else {
         None
     };
+    let lobby_map = map.as_ref().filter(|_| server.lobby.is_some());
+    if let Some(map) = lobby_map {
+        mount_lobby(&mut server, map)?;
+    }
     // Cache recovery can outlast the launch instruction. Recheck before
     // acquiring a writer or binding the Java endpoint.
     link.report(report).await?;
@@ -276,6 +300,7 @@ async fn serve(
                 Box::pin(async move {
                     let pending = staff.accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
+                        epoch: pending.claim().member.epoch,
                         slot: pending
                             .claim()
                             .placement
@@ -293,6 +318,17 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
+    crate::scenes::bind_map(&engine, map.as_ref(), link.reviewed_map())?;
+    if let Some(map) = lobby_map {
+        engine.install_lobby_arrivals(
+            map.arrivals
+                .iter()
+                .map(|spawn| (spawn.position.xyz, spawn.yaw, spawn.pitch))
+                .collect(),
+        )?;
+        // Opening the static world verified the bake of the delivered map.
+        report.map = Some(map.revision);
+    }
     let staged = prepared.as_ref().map(items::Prepared::source);
     let locale = prepared
         .as_ref()
@@ -494,7 +530,9 @@ async fn supervise(
         reload,
     } = services;
     let games = games.as_ref();
-    if let Some(map) = map {
+    if let Some(map) = map
+        && report.map.is_none()
+    {
         let template = match_template(Some(map), 0);
         preparing(link, report, async {
             engine
@@ -875,6 +913,9 @@ mod tests {
                 team: None,
             },
         );
+        metadata
+            .fields
+            .insert("lobby_time".into(), atoll_world::GameField::Integer(18_000));
         let metadata = serde_json::to_vec(&metadata)?;
         // Restoring copies this file without reading it.
         let level = b"level".to_vec();
@@ -893,7 +934,15 @@ mod tests {
 
         let id = MapId::generate();
         for id in [Some(id), None] {
-            let map = ArenaMap::load(root.path(), revision, id)?;
+            let mut map = ArenaMap::load(root.path(), revision, id)?;
+            let mut lobby = Distro::Lobby.settings();
+            mount_lobby(&mut lobby, &map)?;
+            assert_eq!(lobby.storage.source, Some(map.snapshot()));
+            let settings = lobby.lobby.context("missing lobby settings")?;
+            assert_eq!((settings.spawn, settings.time), ([3, 64, 3], 18_000));
+            map.fields
+                .insert("lobby_time".into(), atoll_world::GameField::Integer(24_000));
+            assert!(mount_lobby(&mut lobby, &map).is_err());
             let template = match_template(Some(&map), 3);
             assert_eq!(template.map_id, id.map(|id| id.to_string()));
             assert_eq!(template.map, revision.to_string());

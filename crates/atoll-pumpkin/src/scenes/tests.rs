@@ -133,6 +133,7 @@ impl Fixture {
         })?;
         let runtime = Arc::new(Runtime {
             actors: Actors::new(&mut Default::default())?,
+            services: Default::default(),
             arena: None,
             state: Mutex::new(State {
                 catalog: Some(Arc::new(catalog)),
@@ -152,6 +153,19 @@ impl Fixture {
 
     fn id(&self) -> Uuid {
         self.player.gameprofile.id
+    }
+
+    fn schedule(&self, starts: serde_json::Value) -> Result {
+        let data = serde_json::from_value(json!({
+            "duration_ticks": 12, "cancellation": "skippable",
+            "starts": starts, "origin": [10, 64, 0],
+            "tracks": [{"kind":"text","cues":[{"tick":0,"value":[{"text":"Look up"}]}]}]
+        }))?;
+        self.runtime.state().catalog = Some(Arc::new(Catalog::new(SceneContent {
+            scenes: [(self.scene, ("port:gate".parse()?, data))].into(),
+            ..Default::default()
+        })?));
+        Ok(())
     }
 
     fn start(&self) -> Result<Uuid> {
@@ -178,6 +192,312 @@ impl Fixture {
             pumpkin_util::math::vector3::Vector3::new(14., 65., 1.)
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_arrival_waits_for_loading_and_sneak_ends_it_once() -> Result {
+    use pumpkin_core::plugin::player::player_input::PlayerInputEvent;
+    use pumpkin_protocol::java::server::play::SPlayerInput;
+
+    let f = Fixture::new().await?;
+    f.schedule(json!({"arrival":"always"}))?;
+    f.player.set_client_loaded(false);
+    f.runtime.tick(&f.server);
+    f.clean();
+    f.player.set_client_loaded(true);
+    f.runtime.tick(&f.server);
+    f.runtime.tick(&f.server);
+    assert_eq!(f.runtime.state().playing[&f.id()].origin, [10., 64., 0.]);
+    assert!(f.player.title_owner.lock().unwrap().is_some());
+    let input = PlayerInputEvent::new(f.player.clone(), format!("{:b}", SPlayerInput::SNEAK));
+    assert!(
+        f.server
+            .plugin_manager
+            .fire(&f.server, input)
+            .await
+            .cancelled
+    );
+    f.runtime.tick(&f.server);
+    f.clean();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_regions_sample_each_name_once_per_block_even_while_busy() -> Result {
+    use atoll_content::{MAX_AUTOMATIC_SCENES, SceneStarts};
+    use pumpkin_util::math::vector3::Vector3;
+
+    let f = Fixture::new().await?;
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = calls.clone();
+    let mut scheduler = starts::Scheduler::default();
+    scheduler.bind("ab".repeat(32).parse()?, move |name, dimension, [x, ..]| {
+        assert_eq!(dimension, "minecraft:overworld");
+        counted.fetch_add(1, Relaxed);
+        name == "gate" && x < 0.
+    });
+    let mut starts = BTreeMap::new();
+    for _ in 0..MAX_AUTOMATIC_SCENES {
+        starts.insert(
+            ContentId::generate(),
+            SceneStarts {
+                enter: Some("gate".into()),
+                ..Default::default()
+            },
+        );
+    }
+    let winner = *starts.keys().next().unwrap();
+    starts.values_mut().next_back().unwrap().enter = Some("window".into());
+    let sample = |s: &mut starts::Scheduler, x, available| {
+        f.player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 65., 1.));
+        s.sample(&f.player, &starts, &Default::default(), available, None)
+    };
+    assert_eq!(sample(&mut scheduler, 0.1, true), None);
+    assert_eq!(sample(&mut scheduler, 0.9, true), None);
+    assert_eq!(sample(&mut scheduler, 0.9, false), None);
+    assert_eq!(calls.load(Relaxed), 2);
+    // Busy viewers consume a crossing and cannot replay it by standing still.
+    assert_eq!(sample(&mut scheduler, -0.1, false), None);
+    assert_eq!(sample(&mut scheduler, -0.9, true), None);
+    assert_eq!(calls.load(Relaxed), 4);
+    assert_eq!(sample(&mut scheduler, 0.1, true), None);
+    assert_eq!(sample(&mut scheduler, -0.1, true), Some(winner));
+    assert_eq!(calls.load(Relaxed), 8);
+    scheduler.reloaded();
+    assert_eq!(sample(&mut scheduler, -0.1, true), None);
+    assert_eq!(calls.load(Relaxed), 10);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_regions_are_edges_and_picture_preferences_cancel_and_suppress() -> Result {
+    use pumpkin_core::plugin::player::player_command_preprocess::PlayerCommandPreprocessEvent;
+    use pumpkin_util::math::vector3::Vector3;
+
+    let f = Fixture::new().await?;
+    f.runtime.services.listen_for_preferences(&f.server);
+    let world = "ab".repeat(32);
+    f.runtime
+        .state()
+        .starts
+        .bind(world.parse()?, |name, dimension, [x, _, _]| {
+            name == "gate" && dimension == "minecraft:overworld" && x >= 15.
+        });
+    f.schedule(json!({"map_revision": world, "enter":"gate"}))?;
+    let walk = |x| {
+        f.player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 65., 1.));
+        f.runtime.tick(&f.server);
+    };
+    walk(14.);
+    f.clean();
+    walk(15.);
+    assert!(f.stop(SceneEnd::Skipped));
+    walk(15.);
+    assert!(f.runtime.state().playing.is_empty());
+    walk(14.);
+    walk(15.);
+    assert!(f.runtime.state().playing.is_empty());
+    f.runtime.state().tick += 200;
+    walk(15.); // A missed crossing is not queued.
+    assert!(f.runtime.state().playing.is_empty());
+    walk(14.);
+    walk(15.);
+    assert_eq!(f.runtime.state().playing.len(), 1);
+    let off = PlayerCommandPreprocessEvent::new(f.player.clone(), "pictures off".into());
+    assert!(f.server.plugin_manager.fire(&f.server, off).await.cancelled);
+    walk(14.);
+    f.clean();
+    walk(15.);
+    assert!(f.runtime.state().playing.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_scene_rest_is_per_player_and_survives_reload_and_skip() -> Result {
+    let mut f = Fixture::new().await?;
+    f.schedule(json!({"arrival":"always"}))?;
+    f.runtime.tick(&f.server);
+    assert!(f.stop(SceneEnd::Skipped));
+    let skipped = f.runtime.state().tick;
+    f.runtime.state().end_all(&f.runtime, SceneEnd::Reload);
+    f.scene = ContentId::generate();
+    f.schedule(json!({"arrival":"always","interval":{"min_ticks":1,"max_ticks":1}}))?;
+    let (other, _peer) = viewer(&f.server)?;
+    f.runtime.tick(&f.server);
+    assert!(
+        f.runtime
+            .state()
+            .playing
+            .contains_key(&other.gameprofile.id)
+    );
+    assert!(!f.runtime.state().playing.contains_key(&f.id()));
+    f.runtime.state().tick = skipped + 198;
+    f.runtime.tick(&f.server);
+    assert!(!f.runtime.state().playing.contains_key(&f.id()));
+    f.runtime.tick(&f.server);
+    assert!(f.runtime.state().playing.contains_key(&f.id()));
+
+    // Replacing a running catalog ends the scene too. The new interval
+    // cannot take the camera straight back.
+    f.runtime.state().end_all(&f.runtime, SceneEnd::Reload);
+    f.runtime.tick(&f.server);
+    f.runtime.tick(&f.server);
+    assert!(!f.runtime.state().playing.contains_key(&f.id()));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_intervals_are_shared_and_never_steal_a_manual_scene() -> Result {
+    let f = Fixture::new().await?;
+    let (other, _peer) = viewer(&f.server)?;
+    f.schedule(json!({"interval":{"min_ticks":3, "max_ticks":3}}))?;
+    f.runtime.tick(&f.server); // Draw the first deadline.
+    let manual = f.start()?;
+    f.runtime.tick(&f.server);
+    f.runtime.tick(&f.server);
+    assert_eq!(f.runtime.state().playing.len(), 1);
+    f.runtime.tick(&f.server);
+    let state = f.runtime.state();
+    assert_eq!(state.playing[&f.id()].owner, manual);
+    assert!(
+        state.playing[&other.gameprofile.id]
+            .automatic_until
+            .is_some()
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_scene_releases_a_camera_even_if_its_timeline_stalls() -> Result {
+    let f = Fixture::new().await?;
+    // Let the first camera cue attach, then lose the destination chunk.
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .mark_sent_out_of_band(NEXT);
+    let mut state = f.runtime.state();
+    state.begin(&f.runtime, &f.server, f.player.clone(), f.scene, true)?;
+    let owner = state.playing[&f.id()].owner;
+    drop(state);
+    while f.step(owner, 1) {}
+    assert!(f.player.camera_target_id.load().is_some());
+    f.player
+        .chunk_sender
+        .lock()
+        .unwrap()
+        .unload_chunk(&f.player.client, NEXT);
+    while f.step(owner, 9) {}
+    assert!(f.runtime.state().playing.contains_key(&f.id()));
+    assert!(!f.step(owner, 401));
+    f.clean();
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seen_managed_arrivals_yield_to_the_next_scene_but_failures_do_not() -> Result {
+    let f = Fixture::new().await?;
+    let mut ids = [f.scene, ContentId::generate(), ContentId::generate()];
+    ids.sort_unstable();
+    let [first, second, fallback] = ids;
+    let starts = [
+        (first, serde_json::from_value(json!({"arrival":"once"}))?),
+        (second, serde_json::from_value(json!({"arrival":"once"}))?),
+        (
+            fallback,
+            serde_json::from_value(json!({"arrival":"always"}))?,
+        ),
+    ]
+    .into();
+    let release = ReleaseId::generate();
+    for (answer, expected) in [
+        (Some(SceneVisitDecision::Seen), Some(fallback)),
+        (Some(SceneVisitDecision::First), Some(second)),
+        (None, None),
+    ] {
+        let mut scheduler = starts::Scheduler::default();
+        let mut visits = scheduler.visit_requests(Default::default());
+        let mut sample =
+            || scheduler.sample(&f.player, &starts, &Default::default(), true, Some(release));
+        assert_eq!(sample(), None);
+        let request = visits.try_recv()?;
+        assert_eq!(request.scene, first);
+        assert!(request.answer.send(SceneVisitDecision::Seen).is_ok());
+        assert_eq!(sample(), None);
+        let request = visits.try_recv()?;
+        assert_eq!(request.scene, second);
+        // Waiting for the second authority decision still blocks the fallback.
+        assert_eq!(sample(), None);
+        if let Some(decision) = answer {
+            assert!(request.answer.send(decision).is_ok());
+        } else {
+            drop(request);
+        }
+        assert_eq!(sample(), expected);
+        assert_eq!(sample(), None);
+        assert!(visits.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Result {
+    let f = Fixture::new().await?;
+    let mut scheduler = starts::Scheduler::default();
+    let mut visits = scheduler.visit_requests(Default::default());
+    let world = "aa".repeat(32);
+    let starts = [(
+        f.scene,
+        serde_json::from_value(json!({
+            "arrival":"once", "map_revision":world
+        }))?,
+    )]
+    .into();
+    let release = ReleaseId::generate();
+    let due = Default::default();
+    let sample =
+        |s: &mut starts::Scheduler, player| s.sample(player, &starts, &due, true, Some(release));
+    assert_eq!(sample(&mut scheduler, &f.player), None);
+    assert!(visits.try_recv().is_err());
+    scheduler.bind(world.parse()?, |_, _, _| false);
+    let (second, _peer) = viewer(&f.server)?;
+    assert_eq!(sample(&mut scheduler, &second), None);
+    let request = visits.try_recv()?;
+    assert_eq!(request.player, PlayerId(second.gameprofile.id));
+    assert_eq!((request.scene, request.release), (f.scene, release));
+    scheduler.reloaded();
+    assert!(request.answer.send(SceneVisitDecision::First).is_err());
+    assert_eq!(sample(&mut scheduler, &second), None);
+    let (third, _peer) = viewer(&f.server)?;
+    assert_eq!(sample(&mut scheduler, &third), None);
+    assert!(
+        visits
+            .try_recv()?
+            .answer
+            .send(SceneVisitDecision::First)
+            .is_ok()
+    );
+    assert_eq!(sample(&mut scheduler, &third), Some(f.scene));
+    assert_eq!(sample(&mut scheduler, &third), None);
+    assert!(visits.try_recv().is_err());
+
+    let (busy, _peer) = viewer(&f.server)?;
+    assert_eq!(sample(&mut scheduler, &busy), None);
+    let request = visits.try_recv()?;
+    assert_eq!(
+        scheduler.sample(&busy, &starts, &due, false, Some(release)),
+        None
+    );
+    assert!(request.answer.send(SceneVisitDecision::First).is_err());
+    assert_eq!(sample(&mut scheduler, &busy), None);
+    assert!(visits.try_recv().is_err());
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

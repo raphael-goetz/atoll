@@ -12,9 +12,10 @@ works inside is described in [HUD and menu runtime](../architecture/hud-menu-run
    schemas, the menu, NPC and hologram schemas, and the game, kit and network
    schemas.
 2. Create a network settings entry. Its `routes` give each destination a
-   name: `{"routes": {"arcade": "grp_…"}}`. The group ID is in the group
-   list. A draft can name a group that does not exist yet, but the review
-   request refuses it.
+   name, for example `{"routes": {"arcade": "grp_…"}}`. For a game,
+   [open it to players](make-a-game.md#let-players-in) and use the
+   `group_id` from `game.launch`, also shown as `live.group_id` in `game.get`.
+   The group must exist by the time you request review.
 3. Create an item for the icons and, if you want one, a kit that contains it.
    Set `cooldown_seconds` in the kit, up to one hour, to make players wait
    between two kits. The time starts again when the server restarts and does
@@ -37,12 +38,33 @@ The same actions work on an [NPC, a reply in its dialogue or a
 hologram](../development/kraken-interactions.md#npc). The approvals and limits
 below hold for all of them together.
 
-Moving players works with `atoll up`. A proxy in its own process does not move
-players yet. Players can be sent to groups of the same environment only, never
-to a `build` or `dev` group, and not past a waiting room.
+## Join a waiting room
 
-The values `rank` and `queue_position` show a dash. Ranks have no source yet,
-and players cannot queue from a server yet.
+With `atoll up`, a `transfer` to a game with a waiting room puts the player
+in the same line as players who use the room's address. The proxy shows their
+position and the countdown in limbo. Each party member must join the same
+room, using either the menu or the address. The group can start a server
+on demand.
+
+Players who clicked can type `/cancel` until the game confirms their seat.
+If the connection drops while they wait, reconnect at the lobby address
+within the queue's grace period to keep the place. After cancellation or a
+finished round, players return to a lobby and can click again. If no lobby
+has room, they wait in limbo for a lobby. Games can still start while the
+lobby is full. A player ready to enter a lobby has priority for the last
+shared network place.
+
+For a published arena game, keep the managed room created by `game.launch`.
+Removing it or switching off matchmaking closes the menu route. If Kraken
+withdraws the game's release, players who joined through a menu and are
+still waiting return to a lobby. Launch an available release to reopen the route.
+
+Transfers stay within the same environment and cannot lead to a `build` or
+`dev` group. A proxy without a connection to the control plane cannot take
+menu moves.
+
+The values `rank` and `queue_position` usually show a dash. Ranks have no
+source yet. Players see their place in limbo after the lobby menu closes.
 
 ## Approve an operation
 
@@ -80,7 +102,9 @@ clicked, because audit rows stay when a player's data is erased.
 | This action is not enabled on this network. | The operation is not approved, the menu asks for a value outside the approved limits, or the change needs a confirmation by staff. |
 | This destination is not available right now. | The group has no ready server, does not exist, is a `build` or `dev` group, or belongs to another environment. |
 | There is no free place right now. | All servers of the group are full. |
-| This game has a queue. Join it through its own server address. | The group has a waiting room. Players enter it only when they join the network. |
+| The game queue is full or locked. Returning to a lobby. | The line has reached its limit or a round is about to start. Try again after the room opens. |
+| The arena could not start this round. Returning to a lobby. | Inspect `failures` in `queue.inspect` for the cause. |
+| Your place in the game queue expired. Returning to a lobby. | The proxy lost the reservation. Click again to take a new place. |
 | Please wait a moment before you do that again. | The player's own waiting time for this operation has not ended. |
 | Too many players are doing this right now. | All players together reached the approval's runs per minute. |
 | That did not work. | The operation failed or took longer than three seconds. The log of the control plane names it. |

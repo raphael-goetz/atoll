@@ -1,27 +1,26 @@
-//! Sky and block light of an authored world, as the engine stores it. With
-//! complete light in every chunk nothing computes it again, neither in Build
-//! nor in a match, so one part of a map never looks different from the next.
-//! Two half faces that only close a gap together count as open here.
+//! Sky and block light of an authored world, as the engine stores it.
+//! Static lobbies serve these layers directly. Matches can check ambiguous
+//! dark layers for spill from a neighbour and retain an intact bake.
 
 use std::collections::BTreeMap;
 
 use crate::blocks::Light;
 
 /// Lowest section of the world.
-const BOTTOM: i32 = -4;
+pub(crate) const BOTTOM: i32 = -4;
 /// Highest section of the world.
-const TOP: i32 = 19;
+pub(crate) const TOP: i32 = 19;
 const OPEN_SKY: u8 = 15;
 
 type Array = Box<[u8; 2048]>;
 
 /// Light arrays of one chunk by section height.
 #[derive(Default)]
-pub(super) struct ChunkLight {
-    pub(super) block: BTreeMap<i32, Array>,
+pub(crate) struct ChunkLight {
+    pub(crate) block: BTreeMap<i32, Array>,
     /// Everything above the highest array is open sky. A missing one below it
     /// is dark.
-    pub(super) sky: BTreeMap<i32, Array>,
+    pub(crate) sky: BTreeMap<i32, Array>,
 }
 
 impl ChunkLight {
@@ -72,7 +71,7 @@ impl Grid {
 
     /// Whether the faces between two neighbors stop all light.
     fn closed(&self, from: usize, side: usize, to: usize) -> bool {
-        self.light(from).faces & (1 << side) != 0 || self.light(to).faces & (1 << (side ^ 1)) != 0
+        self.light(from).closed(side, self.light(to))
     }
 
     /// Let the light in `levels` spread, strongest first.
@@ -102,34 +101,46 @@ impl Grid {
         if self.kinds.iter().any(|kind| kind.luminance > 0) {
             for (at, level) in levels.iter_mut().enumerate() {
                 *level = self.light(at).luminance.min(15);
-                waves[usize::from(*level)].push(at);
+                if *level > 1 {
+                    waves[usize::from(*level)].push(at);
+                }
             }
         }
-        waves[0].clear();
         self.spread(&mut levels, waves);
         levels
     }
 
     fn sky_light(&self) -> Vec<u8> {
         let mut levels = vec![0; self.cells.len()];
+        let mut waves: [Vec<usize>; 16] = Default::default();
         let [height, depth, width] = self.size;
         // Straight down the light does not fade until something is in its way.
         for z in 0..depth {
             for x in 0..width {
-                let mut above = None;
+                let mut above = Light::default();
                 for y in (0..height).rev() {
                     let at = self.at(y, z, x);
-                    if self.light(at).opacity > 0
-                        || above.is_some_and(|above| self.closed(above, 0, at))
-                    {
+                    let cell = self.light(at);
+                    if above.closed(0, cell) {
+                        break;
+                    }
+                    if cell.opacity > 0 {
+                        // At the world ceiling no cell above is in the grid
+                        // to send attenuated sky through leaves or water.
+                        if y == height - 1 {
+                            let level = OPEN_SKY.saturating_sub(cell.opacity);
+                            levels[at] = level;
+                            if level > 1 {
+                                waves[usize::from(level)].push(at);
+                            }
+                        }
                         break;
                     }
                     levels[at] = OPEN_SKY;
-                    above = Some(at);
+                    above = cell;
                 }
             }
         }
-        let mut waves: [Vec<usize>; 16] = Default::default();
         for at in 0..levels.len() {
             let edge = |side| {
                 self.next(at, side)
@@ -240,7 +251,7 @@ mod tests {
     const STONE: Light = Light {
         opacity: 15,
         luminance: 0,
-        faces: 0,
+        faces: [0; 6],
     };
 
     /// Level at a block of the baked chunks, as the engine reads it back.
@@ -292,13 +303,36 @@ mod tests {
     }
 
     #[test]
+    fn sky_at_the_world_ceiling_respects_closed_faces_and_opacity() {
+        let slab = Light {
+            faces: [0, 1, 0, 0, 0, 0],
+            ..Light::default()
+        };
+        let leaf = Light {
+            opacity: 1,
+            ..Light::default()
+        };
+        let mut cells = vec![([0, 319, 0], slab)];
+        for x in 3..=7 {
+            for z in 3..=7 {
+                cells.push(([x, 319, z], leaf));
+            }
+        }
+        let baked = built(&cells);
+        assert_eq!(level(&baked, true, [0, 319, 0]), 14);
+        assert_eq!(level(&baked, true, [1, 319, 0]), 15);
+        assert_eq!(level(&baked, true, [5, 319, 5]), 14);
+        assert_eq!(level(&baked, true, [5, 318, 5]), 13);
+    }
+
+    #[test]
     fn a_lamp_fades_with_distance_and_stops_at_solid_blocks_and_closed_faces() {
         let lamp = Light {
             luminance: 14,
             ..Light::default()
         };
         let slab = Light {
-            faces: 1,
+            faces: [1, 0, 0, 0, 0, 0],
             ..Light::default()
         };
         let baked = built(&[

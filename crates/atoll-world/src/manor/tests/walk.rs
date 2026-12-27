@@ -100,7 +100,7 @@ pub(super) fn check(b: &Build) {
     let mut seen = vec![false; b.grid.len()];
     let mut stack = vec![start];
     while let Some(p) = stack.pop() {
-        if std::mem::replace(&mut seen[Build::index(p)], true) {
+        if std::mem::replace(&mut seen[b.index(p)], true) {
             continue;
         }
         stack.extend(DIRS.into_iter().filter_map(|d| walk(b, p, d)));
@@ -112,17 +112,14 @@ pub(super) fn check(b: &Build) {
         let p = position(&m.position);
         assert!(clear(b, p), "seed {}: blocked {id} at {p:?}", b.seed);
         assert!(
-            seen[Build::index(p)],
+            seen[b.index(p)],
             "seed {}: unreachable {id} at {p:?}",
             b.seed
         );
     }
     for (id, spawn) in &b.metadata.spawns {
         let p = position(&spawn.position);
-        assert!(
-            seen[Build::index(p)] && clear(b, p),
-            "inaccessible spawn {id}"
-        );
+        assert!(seen[b.index(p)] && clear(b, p), "inaccessible spawn {id}");
     }
     for (id, region) in &b.metadata.regions {
         let crate::RegionShape::Cuboid { bounds } = region.shape else {
@@ -132,21 +129,18 @@ pub(super) fn check(b: &Build) {
             for z in bounds.min[2]..=bounds.max[2] {
                 let p = [x, bounds.min[1], z];
                 assert!(
-                    seen[Build::index(p)] && clear(b, p),
+                    seen[b.index(p)] && clear(b, p),
                     "inaccessible {id} at {p:?}"
                 );
             }
         }
     }
     for &p in stairs.keys() {
-        assert!(seen[Build::index(p)], "unreachable stair at {p:?}");
+        assert!(seen[b.index(p)], "unreachable stair at {p:?}");
     }
     for z in (-36..=-24).step_by(3) {
         for x in (5..=32).step_by(3) {
-            assert!(
-                seen[Build::index([x, 64, z])],
-                "isolated hedge cell at {x},{z}"
-            );
+            assert!(seen[b.index([x, 64, z])], "isolated hedge cell at {x},{z}");
         }
     }
     for (room, bounds) in ROOMS {

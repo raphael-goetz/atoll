@@ -7,6 +7,8 @@
 mod bundle;
 mod definition;
 mod deploy;
+mod launch;
+mod lobby;
 mod operations;
 mod reload;
 mod scenario;
@@ -145,7 +147,7 @@ pub struct Build {
     pub deployed_at: Timestamp,
 }
 
-/// The dev group of a game.
+/// One managed group of a game.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 struct Servers {
     template_id: TemplateId,
@@ -161,6 +163,12 @@ struct Published {
     component: BlobId,
     /// What the author of that component stated, for a later restore.
     pushed: Option<Pushed>,
+    /// Old publications can still use their retained test report.
+    #[serde(default)]
+    seed: Option<u64>,
+    /// Keep a passing candidate digest beyond the five recent timelines.
+    #[serde(default)]
+    verified: Option<BlobId>,
 }
 
 /// What an author states about a pushed component.
@@ -214,11 +222,24 @@ struct Record {
     /// Newest first.
     builds: Vec<Build>,
     servers: Option<Servers>,
+    #[serde(default)]
+    live: Option<Servers>,
     /// Newest first.
     published: Vec<Published>,
 }
 
 impl Record {
+    /// Old publications kept their seed only in the corresponding test report.
+    fn published_seed(&self, published: &Published) -> Option<u64> {
+        published.seed.or_else(|| {
+            self.reports
+                .iter()
+                .filter_map(|r| r.candidate.as_ref())
+                .find(|c| c.definition == published.definition)
+                .map(|c| c.seed)
+        })
+    }
+
     /// What the author of a component stated, for the development build or an
     /// earlier published one. `None` for a component of the template.
     fn author(&self, component: BlobId) -> Option<&Pushed> {
@@ -297,5 +318,7 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     operations::register(registry)?;
     reload::register(registry)?;
     trial::register(registry)?;
-    deploy::register(registry)
+    deploy::register(registry)?;
+    launch::register(registry)?;
+    lobby::register(registry)
 }

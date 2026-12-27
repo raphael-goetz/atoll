@@ -6,6 +6,7 @@
 //! path are in the same gameplay document.
 
 mod floors;
+mod forecourt;
 mod foundation;
 mod furniture;
 mod garden;
@@ -19,6 +20,7 @@ mod wear;
 mod tests;
 
 use crate::{Cuboid, MapMetadata, Platform};
+pub use forecourt::forecourt;
 
 type Point = [i32; 3];
 type State = &'static str;
@@ -27,7 +29,6 @@ const AIR: State = "minecraft:air";
 const MIN: Point = [-40, 59, -40];
 const MAX: Point = [39, 99, 39];
 const SIDE: usize = 80;
-const VOLUME: usize = SIDE * SIDE * (MAX[1] - MIN[1] + 1) as usize;
 
 /// Build the same blocks, markers and spawn list for the same seed. No
 /// filesystem, registry, engine or resource pack is needed to draw the plan.
@@ -42,13 +43,14 @@ pub fn generate(seed: u64) -> Platform {
     wear::age(&mut b);
     lights::build(&mut b);
     markers::place(&mut b);
-    b.finish()
+    b.finish([0, 64, 13])
 }
 
 // Draw into one bounded volume. Later stages can cut openings in
 // earlier walls. Only the final non-air runs enter the snapshot.
 struct Build {
     seed: u64,
+    depth: usize,
     grid: Vec<State>,
     metadata: MapMetadata,
     fixtures: std::collections::BTreeMap<State, usize>,
@@ -56,30 +58,38 @@ struct Build {
 
 impl Build {
     fn new(seed: u64) -> Self {
+        Self::through(seed, MAX[2])
+    }
+
+    // The lobby continues beyond the south gate, in the same coordinates.
+    fn through(seed: u64, front: i32) -> Self {
+        let depth = (front - MIN[2] + 1) as usize;
         Self {
             seed,
-            grid: vec![AIR; VOLUME],
+            depth,
+            grid: vec![AIR; SIDE * depth * (MAX[1] - MIN[1] + 1) as usize],
             metadata: MapMetadata::default(),
             fixtures: Default::default(),
         }
     }
 
-    fn index([x, y, z]: Point) -> usize {
+    fn index(&self, [x, y, z]: Point) -> usize {
         assert!(
             (MIN[0]..=MAX[0]).contains(&x)
                 && (MIN[1]..=MAX[1]).contains(&y)
-                && (MIN[2]..=MAX[2]).contains(&z),
+                && ((z - MIN[2]) as usize) < self.depth,
             "outside the estate at {x},{y},{z}"
         );
-        ((y - MIN[1]) as usize * SIDE + (z - MIN[2]) as usize) * SIDE + (x - MIN[0]) as usize
+        ((y - MIN[1]) as usize * self.depth + (z - MIN[2]) as usize) * SIDE + (x - MIN[0]) as usize
     }
 
     fn get(&self, p: Point) -> State {
-        self.grid[Self::index(p)]
+        self.grid[self.index(p)]
     }
 
     fn set(&mut self, p: Point, block: State) {
-        self.grid[Self::index(p)] = block;
+        let i = self.index(p);
+        self.grid[i] = block;
     }
 
     fn fill(&mut self, min: Point, max: Point, block: State) {
@@ -87,7 +97,7 @@ impl Build {
         let [right, top, front] = max;
         for y in bottom..=top {
             for z in back..=front {
-                let row = Self::index([left, y, z])..=Self::index([right, y, z]);
+                let row = self.index([left, y, z])..=self.index([right, y, z]);
                 self.grid[row].fill(block);
             }
         }
@@ -101,11 +111,11 @@ impl Build {
         (hash % u64::from(count)) as u32
     }
 
-    fn finish(self) -> Platform {
+    fn finish(self, spawn: Point) -> Platform {
         let mut blocks = Vec::new();
         for (i, row) in self.grid.as_chunks::<SIDE>().0.iter().enumerate() {
-            let y = MIN[1] + (i / SIDE) as i32;
-            let z = MIN[2] + (i % SIDE) as i32;
+            let y = MIN[1] + (i / self.depth) as i32;
+            let z = MIN[2] + (i % self.depth) as i32;
             let mut x = MIN[0];
             for run in row.chunk_by(|a, b| a == b) {
                 let end = x + run.len() as i32;
@@ -122,7 +132,7 @@ impl Build {
         Platform {
             blocks,
             metadata: self.metadata,
-            spawn: [0, 64, 13],
+            spawn,
         }
     }
 }

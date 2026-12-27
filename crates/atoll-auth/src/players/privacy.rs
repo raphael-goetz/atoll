@@ -488,11 +488,15 @@ fn profiles() -> PrivacySource {
         },
         // Exclude lookup references and never join later owners of reused names.
         redact: |subject, row| {
-            Ok(json!({
+            let mut export = json!({
                 "player": subject.player,
                 "profile": row["profile"],
                 "history": row["history"],
-            }))
+            });
+            if let Some(scenes) = row.get("arrival_scenes") {
+                export["arrival_scenes"] = scenes.clone();
+            }
+            Ok(export)
         },
         erase: |tx, subject| {
             if let Some(row) = tx.get(PROFILES, &subject)? {
@@ -555,7 +559,7 @@ fn sessions() -> PrivacySource {
                 super::insights::transition(
                     tx,
                     subject,
-                    Some(&live.value),
+                    Some(&live.value.session),
                     None,
                     Timestamp::now(),
                 )?;
@@ -773,6 +777,62 @@ mod tests {
             name: name.into(),
             skin: Some(format!("synthetic-{name}")),
         }
+    }
+
+    #[test]
+    fn first_visit_scenes_are_exported_and_erased_with_the_network_profile() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let registry = PrivacyRegistry::default();
+        let subject = Subject {
+            network: NetworkId::generate(),
+            player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+        };
+        let elsewhere = Subject {
+            network: NetworkId::generate(),
+            ..subject
+        };
+        let scene = atoll_types::ContentId::generate();
+        let other = atoll_types::ContentId::generate();
+        let now = Timestamp::now();
+        store
+            .write(|tx| {
+                for (owner, id) in [(subject, scene), (elsewhere, other)] {
+                    upsert(tx, owner, profile("First"), now)?;
+                    let mut row = tx.get(PROFILES, &owner)?.unwrap();
+                    row.value.arrival_scenes.insert(id);
+                    tx.put(PROFILES, &owner, &row.value, Some(row.version))?;
+                }
+                // A rename and a history sweep must not restore a first visit.
+                upsert(tx, subject, profile("Next"), now)?;
+                registry.retain(tx, subject, now, now)?;
+                Ok(())
+            })
+            .unwrap();
+        store
+            .read(|tx| {
+                let data = registry.export_since(tx, subject, now, now)?;
+                assert_eq!(data[PROFILES.name]["arrival_scenes"], json!([scene]));
+                Ok(())
+            })
+            .unwrap();
+        store
+            .write(|tx| {
+                registry.erase(tx, subject)?;
+                assert!(tx.get(PROFILES, &subject)?.is_none());
+                upsert(tx, subject, profile("Next"), now)?;
+                Ok(())
+            })
+            .unwrap();
+        store
+            .read(|tx| {
+                let fresh = registry.export(tx, subject, now)?;
+                assert!(fresh[PROFILES.name].get("arrival_scenes").is_none());
+                let kept = registry.export(tx, elsewhere, now)?;
+                assert_eq!(kept[PROFILES.name]["arrival_scenes"], json!([other]));
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]
@@ -998,7 +1058,7 @@ mod tests {
                 assert_eq!(profile.history.skins.len(), 1);
                 assert!(profile.history.skins[0].valid_until.is_none());
                 assert!(tx.get(SESSIONS, &subject)?.is_none());
-                assert!(tx.get(LIVE, &subject)?.unwrap().value == *live.session());
+                assert!(tx.get(LIVE, &subject)?.unwrap().value.session == *live.session());
                 assert!(tx.get(LINKS, &subject)?.unwrap().value == [link]);
                 assert_eq!(
                     tx.get(EXTERNAL, &external_key)?.unwrap().value,

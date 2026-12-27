@@ -1,25 +1,31 @@
 //! Make a game: choose a template, fill its form, let bots test it, then
-//! deploy, publish or roll back. Every change shows its plan first.
+//! deploy, publish or open it to players. Every change shows its plan first.
 
 mod form;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor, PlanId};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Plan};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Card, Choice, DataTable, EmptyKind, EmptyState,
-    ReadState, Select, Spinner, TableCell, TableColumn, TableRow, Tag, TagTone, TextField,
-    TextKind,
+    KeyValue, Modal, ModalKind, ReadState, Select, Spinner, TableCell, TableColumn, TableRow, Tag,
+    TagTone, TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Route, instances::read, live, maps, workspace::Session};
+use crate::{
+    Route,
+    instances::{Same, read},
+    live, maps,
+    workspace::Session,
+};
 use form::{Form, Kind, Problem, Template};
 
 const SCAFFOLD: &str = "game.scaffold";
 const TEST: &str = "game.test";
+const LAUNCH: &str = "game.launch";
 
 pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
     ["game.list", "game.get", "game.template.list"]
@@ -67,6 +73,16 @@ struct Server {
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
+struct Deployment {
+    group_id: GroupId,
+    environment: String,
+    state: String,
+    revision: u64,
+    release_id: Option<String>,
+    host: Option<String>,
+}
+
+#[derive(Clone, Deserialize, PartialEq)]
 struct Game {
     key: String,
     name: String,
@@ -83,6 +99,8 @@ struct Game {
     builds: Vec<Build>,
     servers: Vec<Server>,
     release_id: Option<String>,
+    development: Option<Deployment>,
+    live: Option<Deployment>,
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
@@ -164,8 +182,12 @@ pub(super) fn GamesScreen(game: Option<String>) -> Element {
                 guidance: "Ask an administrator for access to content." }
         };
     }
-    // A selected game starts its own state.
-    let key = game.clone().unwrap_or_default();
+    // A plan belongs to one network, even if another has the same game key.
+    let key = format!(
+        "{}/{}",
+        session.scope().network,
+        game.as_deref().unwrap_or_default()
+    );
     rsx! { for game in [game] { Workbench { key: "{key}", game } } }
 }
 
@@ -267,17 +289,29 @@ enum Notice {
     Failed(String),
 }
 
+fn refusal(error: ApiError) -> Notice {
+    match error.guidance() {
+        Some(next) => Notice::Failed(format!("{} · {next}", error.message)),
+        None => Notice::Failed(error.message),
+    }
+}
+
 /// A planned change that waits for the person.
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 struct Review {
     operation: &'static str,
     title: &'static str,
     input: Value,
-    digest: String,
-    plan_id: PlanId,
-    changes: Value,
-    warnings: Vec<String>,
-    recovery: Vec<String>,
+    plan: Plan,
+}
+
+/// Keep the progress label on the button that started the request.
+type Pending = (&'static str, &'static str);
+
+fn progress(pending: Option<Pending>, operation: &str) -> Option<String> {
+    pending
+        .filter(|(name, _)| *name == operation)
+        .map(|(_, label)| label.to_owned())
 }
 
 /// The parts of a plan a person decides on, one line each.
@@ -314,6 +348,52 @@ fn lines(changes: &Value) -> Vec<String> {
     lines
 }
 
+/// Show the server's frozen release and destination, even when the editor
+/// already contains changes for a later release.
+#[component]
+fn LaunchReview(
+    network: String,
+    plan: Same<Plan>,
+    connected: bool,
+    permitted: bool,
+    on_confirm: EventHandler<()>,
+    on_dismiss: EventHandler<()>,
+) -> Element {
+    let plan = plan.0;
+    let impact = plan.impact;
+    let mut items = vec![("Network".to_owned(), network)];
+    items.extend(crate::assistant::fields(&impact.changes, &Value::Null));
+    let actions = rsx! {
+        Button { id: "game-apply", label: "Open to players", variant: ButtonVariant::Primary,
+            disabled: !connected || !permitted, on_press: on_confirm }
+    };
+    rsx! {
+        Modal { id: "game-review", title: "Open to players?", kind: ModalKind::Confirmation,
+            actions, on_dismiss,
+            div { class: "ui-stack",
+                if !permitted {
+                    p { role: "alert", "You no longer have permission to open this game." }
+                } else if !connected {
+                    p { role: "alert", "Reconnect before confirming." }
+                }
+                p { "The published release opens to players. Matches in progress finish on their current server." }
+                for grant in &impact.approvals {
+                    p { "Requires confirmation with " code { "{grant}" } }
+                }
+                for warning in &impact.warnings {
+                    Alert { title: "Review before opening", tone: AlertTone::Warning, body: warning.clone() }
+                }
+                if impact.changes["secrets"].as_array().is_some_and(Vec::is_empty) {
+                    p { "This launch grants no service secrets. To grant them, use game.launch in Operations." }
+                }
+                KeyValue { compact_terms: true, items }
+                for way in &impact.recovery { p { class: "ui-caption", "{way}" } }
+                p { class: "ui-caption", "Plan expires {plan.expires_at}" }
+            }
+        }
+    }
+}
+
 #[component]
 fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<String>) -> Element {
     let session = use_context::<Session>();
@@ -340,15 +420,15 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
         }
     });
     let mut problems = use_signal(Vec::<Problem>::new);
-    let mut busy = use_signal(|| None::<&'static str>);
+    let mut busy = use_signal(|| None::<Pending>);
     let mut review = use_signal(|| None::<Review>);
     let known = game.as_ref().map(|game| game.key.clone());
     let plan = use_callback(
         move |(operation, title, input): (&'static str, &'static str, Value)| {
-            if busy().is_some() {
+            if busy().is_some() || review.read().is_some() {
                 return;
             }
-            busy.set(Some("Checking"));
+            busy.set(Some((operation, "Checking")));
             notice.set(None);
             problems.set(Vec::new());
             spawn(async move {
@@ -359,15 +439,11 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                         operation,
                         title,
                         input,
-                        digest: plan.digest,
-                        plan_id: plan.plan_id,
-                        changes: plan.impact.changes,
-                        warnings: plan.impact.warnings,
-                        recovery: plan.impact.recovery,
+                        plan,
                     })),
                     Err(error) => {
                         problems.set(form::problems(&error));
-                        notice.set(Some(Notice::Failed(error.message)));
+                        notice.set(Some(refusal(error)));
                     }
                 }
             });
@@ -377,22 +453,24 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
         let Some(Review {
             operation,
             input,
-            digest,
-            plan_id,
+            plan,
             ..
         }) = review.take()
         else {
             return;
         };
-        busy.set(Some(if operation == TEST {
-            "Bots are playing"
-        } else {
-            "Applying"
-        }));
+        busy.set(Some((
+            operation,
+            if operation == TEST {
+                "Bots are playing"
+            } else {
+                "Applying"
+            },
+        )));
         spawn(async move {
             let result = client()
-                .confirm(&digest)
-                .apply::<Value>(operation, &input, plan_id, None)
+                .confirm(&plan.digest)
+                .apply::<Value>(operation, &input, plan.plan_id, None)
                 .await;
             let done = match result {
                 Ok(answer) if operation == TEST => finished(&client(), answer.output).await,
@@ -400,6 +478,12 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                     "game.publish" if answer.output["release_id"].is_null() => {
                         "Submitted. A reviewer has to approve it in Kraken CMS.".into()
                     }
+                    LAUNCH => match answer.output["group_id"].as_str() {
+                        Some(id) => {
+                            format!("Launch requested. Use {id} as the group ID for a lobby route.")
+                        }
+                        None => "Launch requested.".into(),
+                    },
                     _ => "Done.".into(),
                 }),
                 Err(error) => Err(error),
@@ -410,7 +494,7 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                     notice.set(Some(Notice::Done(text)));
                     on_changed.call(input["key"].as_str().unwrap_or_default().to_owned());
                 }
-                Err(error) => notice.set(Some(Notice::Failed(error.message))),
+                Err(error) => notice.set(Some(refusal(error))),
             }
         });
     };
@@ -446,18 +530,25 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                 None => rsx! {},
             }
             Problems { problems: problems(), form: current.clone() }
-            if let Some(Review { title, changes, warnings, recovery, .. }) = review() {
-                Card { title,
-                    div { id: "game-review", class: "ui-stack", role: "note",
-                        ul { for line in lines(&changes) { li { "{line}" } } }
-                        for warning in warnings { p { strong { "{warning}" } } }
-                        for way in recovery { p { class: "ui-caption", "{way}" } }
-                        p { class: "ui-caption", "Nothing changes until you apply." }
-                    }
-                    div { class: "ui-row",
-                        Button { id: "game-apply", label: "Apply", variant: ButtonVariant::Primary, on_press: confirm }
-                        Button { id: "game-cancel", label: "Cancel", variant: ButtonVariant::Ghost,
-                            on_press: move |_| review.set(None) }
+            if let Some(Review { operation, title, plan, .. }) = review() {
+                if operation == LAUNCH {
+                    LaunchReview { network: session.scope().network, plan: Same(plan),
+                        connected: session.connected(),
+                        permitted: session.catalog.read().iter().any(|op| op.name == LAUNCH),
+                        on_confirm: confirm, on_dismiss: move |_| review.set(None) }
+                } else {
+                    Card { title,
+                        div { id: "game-review", class: "ui-stack", role: "note",
+                            ul { for line in lines(&plan.impact.changes) { li { "{line}" } } }
+                            for warning in &plan.impact.warnings { p { strong { "{warning}" } } }
+                            for way in &plan.impact.recovery { p { class: "ui-caption", "{way}" } }
+                            p { class: "ui-caption", "Nothing changes until you apply." }
+                        }
+                        div { class: "ui-row",
+                            Button { id: "game-apply", label: "Apply", variant: ButtonVariant::Primary, on_press: confirm }
+                            Button { id: "game-cancel", label: "Cancel", variant: ButtonVariant::Ghost,
+                                on_press: move |_| review.set(None) }
+                        }
                     }
                 }
             }
@@ -528,7 +619,7 @@ fn Editor(page: Page, notice: Signal<Option<Notice>>, on_changed: EventHandler<S
                     div { class: "ui-row",
                         Button { id: "game-save", label: if existing { "Review changes" } else { "Review the new game" },
                             variant: ButtonVariant::Primary, disabled: blocked, on_press: save,
-                            pending: busy().map(str::to_owned) }
+                            pending: progress(busy(), SCAFFOLD) }
                     }
                 }
             }
@@ -583,12 +674,41 @@ fn short(digest: &str) -> String {
     digest.chars().take(12).collect()
 }
 
+fn deployment(title: &str, place: Option<&Deployment>, network: Option<NetworkId>) -> Element {
+    let Some(place) = place else {
+        return rsx! { section { h4 { "{title}" } p { class: "ui-caption", "No group yet." } } };
+    };
+    let mut items = vec![
+        ("State".to_owned(), place.state.replace('_', " ")),
+        ("Environment".into(), place.environment.clone()),
+        ("Group ID".into(), place.group_id.to_string()),
+        ("Revision".into(), place.revision.to_string()),
+        (
+            "Content release".into(),
+            place.release_id.clone().unwrap_or_else(|| "None".into()),
+        ),
+    ];
+    if let Some(host) = &place.host {
+        items.push(("Waiting room".into(), host.clone()));
+    }
+    rsx! {
+        section { class: "ui-stack",
+            h4 { "{title}" }
+            KeyValue { compact_terms: true, items }
+            div { class: "ui-row",
+                Button { label: "View {title} group", variant: ButtonVariant::Quiet,
+                    href: Route::group(network, place.group_id).to_string(), shell_link: true }
+            }
+        }
+    }
+}
+
 #[component]
 fn Lifecycle(
     game: Game,
     tested: Option<Tested>,
     blocked: bool,
-    pending: Option<&'static str>,
+    pending: Option<Pending>,
     plan: Callback<(&'static str, &'static str, Value)>,
 ) -> Element {
     let session = use_context::<Session>();
@@ -619,8 +739,10 @@ fn Lifecycle(
                 p { class: "ui-caption",
                     "Development build {short(&game.component)}"
                     if game.pushed { ", pushed by an author" } else { ", from the template" }
-                    if game.release_id.is_some() { " · published" }
                     if game.draft_id.is_some() { " · unpublished changes" }
+                }
+                if let Some(release) = &game.release_id {
+                    p { "Latest publication " code { "{release}" } }
                 }
                 if !game.problems.is_empty() {
                     ul { id: "game-entry-problems",
@@ -634,25 +756,51 @@ fn Lifecycle(
                         }
                     }
                 }
-                if let Some(why) = &game.blocked_by { p { id: "game-blocked", "{why}." } }
+                if let Some(why) = &game.blocked_by { p { id: "game-blocked", "Before publishing · {why}." } }
                 div { class: "ui-row",
                     if offered(TEST) {
                         Button { id: "game-test", label: "Test with bots", variant: ButtonVariant::Primary, disabled: blocked,
-                            pending: pending.map(str::to_owned), on_press: step(TEST, "Test with bots") }
+                            pending: progress(pending, TEST), on_press: step(TEST, "Test with bots") }
                     }
                     if offered("game.deploy") {
                         Button { id: "game-deploy", label: "Deploy to development", variant: ButtonVariant::Secondary,
+                            pending: progress(pending, "game.deploy"),
                             disabled: blocked, on_press: step("game.deploy", "Deploy to development") }
-                        Button { id: "game-rollback", label: "Roll back", variant: ButtonVariant::Secondary,
-                            disabled: blocked || game.builds.len() < 2, on_press: step("game.rollback", "Return to the build before") }
+                    }
+                    if offered("game.rollback") {
+                        Button { id: "game-rollback", label: "Roll back development", variant: ButtonVariant::Secondary,
+                            pending: progress(pending, "game.rollback"),
+                            disabled: blocked || game.builds.len() < 2, on_press: step("game.rollback", "Roll back development") }
                     }
                     if offered("game.publish") {
                         Button { id: "game-publish", label: "Publish", variant: ButtonVariant::Secondary,
+                            pending: progress(pending, "game.publish"),
                             disabled: blocked || !game.releasable || game.draft_id.is_none(),
                             on_press: step("game.publish", "Publish the game") }
                     }
+                    if offered(LAUNCH) {
+                        Button { id: "game-launch", label: "Open to players", variant: ButtonVariant::Secondary,
+                            pending: progress(pending, LAUNCH), described_by: "game-launch-hint",
+                            disabled: blocked || game.release_id.is_none(), on_press: step(LAUNCH, "Open to players") }
+                    }
+                }
+                if offered(LAUNCH) {
+                    p { id: "game-launch-hint", class: "ui-caption",
+                        if game.release_id.is_none() {
+                            "Publish a tested game before opening it to players."
+                        } else {
+                            "Open to players skips withdrawn releases. The plan warns you if the game is still on trial. Draft changes stay private."
+                        }
+                    }
+                }
+                if offered("group.get") && offered("instance.list") {
+                    div { class: "studio-metrics",
+                        {deployment("Development", game.development.as_ref(), session.network)}
+                        {deployment("Live", game.live.as_ref(), session.network)}
+                    }
                 }
                 if !game.servers.is_empty() {
+                    h4 { "Development servers" }
                     ul { id: "game-servers",
                         for server in &game.servers {
                             li { key: "{server.instance}",

@@ -7,12 +7,13 @@ use std::{
     time::{Duration, Instant},
 };
 
+use atoll_control::MenuTransfer;
 use atoll_routing::{
     Purpose, RouteRequest,
     seats::{Claim, Member, RequestId},
 };
 use atoll_types::{
-    InstanceId, PlayerId,
+    GroupId, InstanceId, PlayerId,
     moderation::Check,
     players::{PlayerRef, SessionEpoch},
     social::{MoveOutcome, MoveRequest, MoveTarget},
@@ -73,6 +74,7 @@ struct Guard {
     players: ResolvedPlayers,
     resolve: Arc<MoveResolver>,
     destination: Option<Arc<Claim>>,
+    room: Option<GroupId>,
 }
 
 #[derive(Clone, Copy)]
@@ -97,6 +99,11 @@ pub(crate) struct Request {
 }
 
 impl Request {
+    /// Only a menu move authorized for this exact group can select a room.
+    pub(crate) fn room(&self) -> Option<GroupId> {
+        self.guard.as_ref()?.room
+    }
+
     /// Keep the routing purpose and the sanction check tied to the same move.
     pub(crate) fn apply(&self, route: &mut RouteRequest) -> Check {
         route.instance.clone_from(&self.instance);
@@ -175,6 +182,11 @@ impl Request {
             .active
             .get(&players.player)
             .ok_or(SwitchError::Offline)?;
+        if guard.room.is_some()
+            && (!source.confirmed || source.destination.is_none() || source.identity.is_none())
+        {
+            return Err(SwitchError::Stale);
+        }
         if players != guard.players
             || source
                 .identity
@@ -261,7 +273,11 @@ impl SwitchHandle {
     }
 
     pub(crate) fn fence(&self, player: PlayerId, epoch: SessionEpoch) {
+        // A reply to a confirmed inventory can race the move that
+        // superseded it. The listener still has the old epoch until the
+        // transfer answer arrives. Let the move settle under its own checks.
         if let Some(entry) = self.sessions().active.get(&player.0)
+            && entry.confirmed
             && entry.identity.is_some_and(|(_, current)| current == epoch)
         {
             entry.fence.send_replace(true);
@@ -401,6 +417,22 @@ impl SwitchHandle {
         request: MoveRequest,
         resolve: Arc<MoveResolver>,
     ) -> MoveOutcome {
+        self.request_transfer(id, request, resolve, MenuTransfer::Direct)
+            .await
+    }
+
+    pub(crate) async fn request_transfer(
+        &self,
+        id: RequestId,
+        request: MoveRequest,
+        resolve: Arc<MoveResolver>,
+        transfer: MenuTransfer,
+    ) -> MoveOutcome {
+        let room = match (transfer, request.target) {
+            (MenuTransfer::Direct, _) => None,
+            (MenuTransfer::WaitingRoom, MoveTarget::Group(group)) => Some(group),
+            _ => return MoveOutcome::Unavailable,
+        };
         let Some(players) = resolve(request) else {
             return MoveOutcome::Unavailable;
         };
@@ -431,12 +463,14 @@ impl SwitchHandle {
             players,
             resolve,
             destination,
+            room,
         };
         let Ok(result) = self.enqueue(id, players.player, instance, group, action, Some(guard))
         else {
             return MoveOutcome::Unavailable;
         };
         match result.await {
+            Ok(Ok(())) if room.is_some() => MoveOutcome::Queued,
             Ok(Ok(())) => MoveOutcome::Arrived,
             Ok(Err(SwitchError::Full)) => MoveOutcome::Full,
             Ok(Err(SwitchError::Stale)) | Err(_) => MoveOutcome::Stale,
@@ -565,6 +599,9 @@ impl SwitchHandle {
         let (reply, result) = oneshot::channel();
         let sessions = self.sessions();
         let entry = sessions.active.get(&player).ok_or(SwitchError::Offline)?;
+        if guard.as_ref().is_some_and(|g| g.room.is_some()) && !entry.confirmed {
+            return Err(SwitchError::Busy);
+        }
         entry
             .send
             .try_send(Request {
@@ -789,6 +826,88 @@ mod tests {
     use super::*;
     use atoll_types::InstanceId;
     use atoll_types::social::{FollowRequest, PartyId};
+
+    #[test]
+    fn a_late_inventory_reply_cannot_end_a_move_waiting_for_its_epoch() -> anyhow::Result<()> {
+        let switches = SwitchHandle::default();
+        let mut session = switches.register(&Profile::offline("Visitor"))?;
+        let player = PlayerId(session.id);
+        let reference = PlayerRef::generate();
+        let before = SessionEpoch::generate();
+        let after = SessionEpoch::generate();
+        session.publish(reference, before);
+        session.confirm(None);
+        // A report left while still confirmed. The authority then committed
+        // the move and rejected that report before answering the transfer.
+        session.moving();
+        switches.fence(player, before);
+        assert!(!*session.stale.borrow());
+        session.publish(reference, after);
+        session.confirm(None);
+        switches.fence(player, before);
+        assert!(!*session.stale.borrow());
+        switches.fence(player, after);
+        assert!(*session.stale.borrow());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_menu_room_move_requires_the_confirmed_source_epoch_even_after_waiting_in_the_inbox()
+    -> anyhow::Result<()> {
+        let switches = SwitchHandle::default();
+        let mut session = switches.register(&Profile::offline("Visitor"))?;
+        let group = GroupId::generate();
+        let request = MoveRequest {
+            player: PlayerRef::generate(),
+            epoch: SessionEpoch::generate(),
+            target: MoveTarget::Group(group),
+        };
+        let player = session.id;
+        let resolve: Arc<MoveResolver> = Arc::new(move |_| {
+            Some(ResolvedPlayers {
+                player,
+                leader: None,
+            })
+        });
+        let click = || {
+            switches.request_transfer(
+                RequestId::generate(),
+                request,
+                resolve.clone(),
+                MenuTransfer::WaitingRoom,
+            )
+        };
+        let source = Claim {
+            placement: None,
+            reservation: atoll_routing::seats::ReservationId::generate(),
+            target: atoll_routing::Target {
+                replica: "lobby".into(),
+                generation: 1,
+            },
+            member: session.member()?,
+            role: atoll_routing::seats::Role::Participant,
+            expires_at: atoll_types::Timestamp::now(),
+        };
+        session.confirm(Some(&source));
+        session.publish(request.player, request.epoch);
+        let (outcome, ()) = tokio::join!(click(), async {
+            let directed = session.requests.recv().await.unwrap();
+            assert_eq!(directed.room(), Some(group));
+            assert_eq!(directed.check(&switches, None), Ok(()));
+            // A second move has taken the socket. A new click must not
+            // wait for it to finish and then act on the replacement.
+            session.moving();
+            assert_eq!(click().await, MoveOutcome::Unavailable);
+            assert!(session.requests.try_recv().is_err());
+            session.publish(request.player, SessionEpoch::generate());
+            session.confirm(Some(&source));
+            let result = directed.check(&switches, None);
+            assert_eq!(result, Err(SwitchError::Stale));
+            let _ = directed.reply.send(result);
+        });
+        assert_eq!(outcome, MoveOutcome::Stale);
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_replica_name_cannot_impersonate_a_different_managed_instance()

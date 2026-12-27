@@ -436,7 +436,7 @@ fn unplaced(renderer: &Renderer<'_>) -> Result<Vec<Diagnostic>, Diagnostic> {
             let Definition::SoundEmitter(emitter) = &entry.definition else {
                 return None;
             };
-            let sound = sounds.sound(emitter.sound)?;
+            let sound = sounds.sound(emitter.sound.content_id()?)?;
             let point = matches!(emitter.area, SoundArea::Point { .. });
             (point && sound.stereo).then(|| Diagnostic {
                 severity: Severity::Warning,
