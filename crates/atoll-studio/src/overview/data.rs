@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_client::Client;
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Scope, Timestamp,
+    AccountId, ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Scope, TicketId,
+    Timestamp,
     insights::{Activity, CaseRow},
 };
 use dioxus::prelude::*;
@@ -69,7 +70,7 @@ pub(super) struct Instance {
 }
 
 impl Instance {
-    pub fn assigned(&self) -> bool {
+    pub(super) fn assigned(&self) -> bool {
         !self.canary
             && !self.retiring
             && self.intent == "run"
@@ -79,7 +80,7 @@ impl Instance {
             )
     }
 
-    pub fn serving(&self) -> Option<&Runtime> {
+    pub(super) fn serving(&self) -> Option<&Runtime> {
         // instance.list omits expired runtime observations. The last accepted
         // controller phase alone is not evidence that a player can join.
         self.runtime.as_ref().filter(|runtime| {
@@ -145,6 +146,7 @@ pub(super) struct Player {
 
 #[derive(Deserialize)]
 pub(super) struct Ticket {
+    pub id: TicketId,
     pub player: String,
     pub waiting_since: Option<Timestamp>,
     pub unanswered: u32,
@@ -265,7 +267,7 @@ const ACTIONS: &[&str] = &[
 ];
 
 impl Access {
-    pub fn new(catalog: &[OperationDescriptor]) -> Self {
+    pub(super) fn new(catalog: &[OperationDescriptor]) -> Self {
         let mut access = Self::default();
         for op in catalog {
             if !op.supports_plan && READS.contains(&op.name.as_str()) {

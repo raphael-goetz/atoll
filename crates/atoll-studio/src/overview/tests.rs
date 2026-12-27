@@ -1,10 +1,10 @@
 use super::*;
-use atoll_types::{AccountId, GroupId, NetworkId};
+use atoll_types::{AccountId, GroupId, NetworkId, TicketId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
 fn parse<T: DeserializeOwned>(value: Value) -> T {
-    serde_json::from_value(value).unwrap()
+    serde_json::from_value(value).unwrap_or_else(|error| panic!("Invalid Home fixture: {error}"))
 }
 
 fn home(data: &Facts, network: NetworkId) -> Home {
@@ -47,8 +47,9 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     assert_eq!(home(&facts, network).title(), "Night road is slow");
     facts.backup = Some(parse(json!({"suspended":true,"unsatisfied":[]})));
     assert_eq!(home(&facts, network).title(), "2 things need you");
+    let ticket = TicketId::generate();
     facts.support = Some(parse(
-        json!([{"player":"unknown","waiting_since":Timestamp::now(),"unanswered":2}]),
+        json!([{"id":ticket,"player":"unknown","waiting_since":Timestamp::now(),"unanswered":2}]),
     ));
     facts.reviews = Some(parse(
         json!([{"draft_id":"draft","name":"Rules","environment":"live"}]),
@@ -64,6 +65,7 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     let html = dioxus::ssr::render_element(rsx! { Needs { items: page.needs } });
     assert!(html.contains("A player is waiting") && html.contains("2 unanswered messages"));
     assert!(html.contains("/support?network=") && html.contains("/settings?network="));
+    assert!(html.contains(&format!("case={ticket}")));
     assert!(!html.contains("unknown"));
     assert_eq!(html.matches("href=").count(), 4);
 }
@@ -181,7 +183,7 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
             .all(|step| step.done)
     );
     facts.support = Some(parse(
-        json!([{"player":"guest","waiting_since":Timestamp::now(),"unanswered":1}]),
+        json!([{"id":TicketId::generate(),"player":"guest","waiting_since":Timestamp::now(),"unanswered":1}]),
     ));
     assert!(steps::checklist(&facts, &home(&facts, network), network).is_none());
 }
@@ -351,4 +353,32 @@ fn an_unusable_game_key_leads_to_the_scoped_games_list() {
     let network = NetworkId::generate();
     let game: data::Game = parse(json!({"key":"two/parts","name":"Race","published":true}));
     assert_eq!(game.route(network), Route::games(Some(network), None));
+}
+
+#[test]
+fn each_unresolved_report_leads_to_its_own_case_oldest_first() {
+    let network = NetworkId::generate();
+    let older = atoll_types::CaseId::generate();
+    let newer = atoll_types::CaseId::generate();
+    let facts = Facts {
+        reports: Some(parse(json!([
+            {"id":newer, "opened":"2026-03-01T10:01:00Z", "claimed":false},
+            {"id":older, "opened":"2026-03-01T10:00:00Z", "claimed":true}
+        ]))),
+        ..Default::default()
+    };
+    let page = home(&facts, network);
+    assert_eq!(page.needs.len(), 2);
+    for (item, case) in page.needs.iter().zip([older, newer]) {
+        assert_eq!(
+            item.href,
+            Route::Support {
+                network: Some(network.to_string()),
+                case: Some(case.to_string())
+            }
+            .to_string()
+        );
+    }
+    assert!(page.needs[0].detail.contains("A moderator"));
+    assert!(page.needs[1].detail.contains("Nobody"));
 }

@@ -73,6 +73,10 @@ pub(crate) fn duration(seconds: u64) -> String {
 
 // The console omits operations that have their own controls. Count the same
 // catalog so both views agree, and name what the authorized total adds.
+#[allow(
+    dead_code,
+    reason = "The Settings worktree mounts AboutInstallation at integration"
+)]
 fn listing(catalog: &[OperationDescriptor]) -> Option<String> {
     if catalog.is_empty() {
         return None;
