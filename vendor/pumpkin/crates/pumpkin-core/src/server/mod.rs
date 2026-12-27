@@ -271,6 +271,14 @@ pub struct Server {
     world_info_writer: Arc<dyn WorldInfoWriter>,
 }
 
+/// What the host verified in the snapshot's overworld location tables.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum MatchTerrain {
+    Empty,
+    Stored,
+    Lit,
+}
+
 /// A match with active storage workers, outside the server's tick and
 /// admission lists until the host has finished preparing terrain.
 pub struct PreparingMatchWorld {
@@ -2192,6 +2200,11 @@ impl Server {
             .is_none_or(|select| select(player).is_some())
     }
 
+    pub fn match_needs_terrain_index(&self) -> bool {
+        self.level_options.capabilities.dynamic_light
+            || self.level_options.missing_chunks == MissingChunkPolicy::Reject
+    }
+
     /// Opens a private overworld for one match. Publish it only after
     /// applying the rules and preparing the pinned terrain and light.
     ///
@@ -2205,7 +2218,7 @@ impl Server {
         self: &Arc<Self>,
         root: PathBuf,
         base: Option<PathBuf>,
-        map_lighting: bool,
+        terrain: MatchTerrain,
     ) -> Result<PreparingMatchWorld, String> {
         if self.level_options.capabilities.chunk_saving || self.level_options.static_world.is_some()
         {
@@ -2215,8 +2228,8 @@ impl Server {
         options.storage = pumpkin_world::level::StoragePolicy::Managed { base: base.clone() };
         options.keep_changes = true;
         // Only a bounded, pinned map can keep light across chunk borders.
-        options.capabilities.dynamic_light &= base.is_some() && map_lighting;
-        if base.is_none() {
+        options.capabilities.dynamic_light &= base.is_some() && terrain == MatchTerrain::Lit;
+        if base.is_none() || terrain == MatchTerrain::Empty {
             options.missing_chunks = MissingChunkPolicy::Empty;
         }
         let info = match &base {
