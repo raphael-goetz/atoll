@@ -6,7 +6,7 @@ Studio gives game art room to stand out. A builder can scan a map for hours on a
 
 ## Principles
 
-- **Keep the target visible.** Show the network in the header. Check the environment, affected resource and network again in “What will happen”. Name the action on the confirmation button, for example “Restart lobby”.
+- **Keep the target clear.** Use the network name in the desktop header unless the only network is still called “default”. Check the environment, affected resource and network again in “What will happen”. Name the action on the confirmation button, for example “Restart lobby”.
 - **Establish hierarchy with type and space.** Give each page one question and one heading. Use at most one raised blue button. Write labels and actions in sentence case.
 - **Preserve the reading position.** Align digits and reserve space for changing values. Keep the current row, log position and draft through refreshes. Show “No sample” for missing values and the last update for stale ones.
 - **Use color with words.** Pair status with a symbol and a specific label. Distinguish a saved draft from a published change. Give failures a recovery action.
@@ -143,7 +143,9 @@ Use one 56px header row. Show a separate line only for a lost connection, a requ
 
 ## Shared interaction states
 
-Use the [shared button](components/controls.md) for actions and button-style links. Keep its label on one line. Let groups wrap between actions, and give the password reveal action its full width. If a long label needs an ellipsis, keep its complete accessible name and show the full text in a tooltip.
+Use the [shared button](components/controls.md) for actions and button-style links. Size an action to its label and keep that label on one line. Let groups wrap between actions, and give the password reveal action its full width. If a long label needs an ellipsis, keep its complete accessible name and show the full text in a tooltip.
+
+Stack toasts upward from the bottom right, above the workspace. Keep them clear of the focused control. Route changes move reading focus to the heading without a caret or outline. Preserve the focus ring on every interactive control.
 
 Use muted ink, canvas fill and a fine border for a disabled control. Preserve the label's opacity and explain why an action is unavailable. Use native `disabled` where possible. If a disabled action must remain discoverable by keyboard, set `aria-disabled` and block activation.
 
