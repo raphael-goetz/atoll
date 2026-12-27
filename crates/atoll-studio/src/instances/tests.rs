@@ -477,10 +477,16 @@ fn only_ready_buffers_need_an_expiring_scale_request() {
     assert_eq!(row.desired, 6);
 }
 
+// Allocate the retry handler in a mounted scope, just as Directory does.
+#[component]
+fn DirectoryFixture(network: NetworkId, rows: ReadState<Vec<GroupRow>>) -> Element {
+    rsx! { GroupsPanel { network, rows, on_retry: |_| {} } }
+}
+
 #[test]
 fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
     let network = NetworkId::generate();
-    let html = |rows| render(rsx! { GroupsPanel { network, rows, on_retry: |_| {} } });
+    let html = |rows| render(rsx! { DirectoryFixture { network, rows } });
     assert!(html(ReadState::Empty).contains("Add a server"));
     assert!(
         html(ReadState::Failed {
@@ -505,7 +511,9 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
         "Running",
         "8 of 40",
         "Smooth",
-        &Route::group(Some(network), id).to_string(),
+        &Route::group(Some(network), id)
+            .to_string()
+            .replace('&', "&#38;"),
     ] {
         assert!(ready.contains(cue), "{cue} in {ready}");
     }
