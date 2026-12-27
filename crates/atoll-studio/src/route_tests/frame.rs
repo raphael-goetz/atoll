@@ -7,6 +7,17 @@ fn the_asset_builder_includes_the_shared_studio_styles() {
 }
 
 #[test]
+fn game_and_operation_names_cannot_escape_their_path_segment() {
+    for name in ["", ".", "..", "a/b", "a?tab", "a#frag", "a\n"] {
+        assert!(name.parse::<RouteName>().is_err(), "{name:?}");
+    }
+    assert_eq!(
+        "island.v2".parse::<RouteName>().unwrap().to_string(),
+        "island.v2"
+    );
+}
+
+#[test]
 fn filling_an_omitted_network_keeps_the_record_and_tab() {
     let id = NetworkId::generate();
     for path in [
