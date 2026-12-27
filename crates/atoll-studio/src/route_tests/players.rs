@@ -280,8 +280,25 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     })
     .await;
     let address = history.current_route();
-    assert!(address.starts_with(&format!("{path}#player=pref_")) && !address.contains("Windward"));
-    let reference = address.split_once("#player=").unwrap().1.parse().unwrap();
+    assert!(!address.contains("Windward"));
+    let (page, selection) = address.split_once("#player=").unwrap();
+    // Optional route arguments can leave an empty query slot. Check the
+    // selected tab, network and typed reference independently of punctuation.
+    assert!(
+        matches!(page.parse::<crate::Route>().unwrap(), crate::Route::Support { network: Some(id), .. } if id == network.to_string())
+    );
+    let reference = selection.parse().unwrap();
+    let scoped = owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    assert_eq!(
+        scoped
+            .read::<atoll_types::players::PlayerRef>("player.lookup", &json!({"name":"Windward"}))
+            .await
+            .unwrap()
+            .output,
+        reference
+    );
     let direct = crate::player::permalink(network, reference);
     assert!(html.contains("Player link") && !direct.contains("Windward"));
     open(
