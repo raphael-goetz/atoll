@@ -267,7 +267,7 @@ fn Make() -> Element {
     rsx! {
         section { id: "make", class: "wrap make",
             h2 { "What you can make" }
-            ol {
+            ol { role: "list",
                 for (picture, heading, body) in steps {
                     li { key: "{heading}",
                         img { src: picture.file(), alt: picture.alt(), width: "96", height: "72", loading: "lazy" }

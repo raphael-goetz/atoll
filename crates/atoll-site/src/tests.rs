@@ -77,6 +77,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         assert!(home.contains("href=\"#status\""));
     }
     assert_eq!(home.matches("<details").count(), 8);
+    assert!(home.contains("<ol role=\"list\">"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
     assert!(home.contains(&format!("Studio: {STUDIO}")));
