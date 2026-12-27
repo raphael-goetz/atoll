@@ -275,11 +275,15 @@ impl State {
             return;
         };
         let due = self.starts.intervals(self.tick, &catalog.starts);
+        let arena = runtime.arena.as_ref().and_then(Weak::upgrade);
         server.for_each_player(|player| {
             let id = player.gameprofile.id;
             if !connected(player)
                 || !player.has_client_loaded()
                 || player.living_entity.is_dead_or_dying()
+                // A game owns its match world, including the time before
+                // the draw. Never claim a first visit for a player there.
+                || arena.as_ref().is_some_and(|a| a.match_of(player.world().uuid).is_some())
                 || !catalog.ready(server, player)
             {
                 if let Some(connection) = self.starts.connections.get_mut(&id)

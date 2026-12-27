@@ -854,6 +854,39 @@ async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_scenes_reach_staging_but_the_game_owns_its_match() -> Result {
+    let f = Fixture::new().await?;
+    let (inside, _peer) = viewer_in(&f.engine.server, &f.world)?;
+    let staging = Arc::clone(&f.engine.server.worlds.load()[0]);
+    let (outside, _other) = viewer_in(&f.engine.server, &staging)?;
+    let scene = ContentId::generate();
+    let data = serde_json::from_value(json!({
+        "duration_ticks":400,"cancellation":"skippable",
+        "starts":{"arrival":"always","interval":{"min_ticks":1,"max_ticks":1}},
+        "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Outside"}]}]}]
+    }))?;
+    f.engine.install_scenes(SceneContent {
+        scenes: [(scene, ("port:arrival".parse()?, data))].into(),
+        ..Default::default()
+    })?;
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while lock(&outside.title_owner).is_none() {
+            f.engine.commands().try_enqueue(|_| ())?.wait().await?;
+        }
+        Ok::<(), crate::CommandError>(())
+    })
+    .await??;
+    assert!(lock(&inside.title_owner).is_none());
+    assert!(!f.engine.stop_scene(inside.gameprofile.id));
+    f.engine.play_scene(inside.gameprofile.id, scene)?;
+    assert!(f.engine.stop_scene(inside.gameprofile.id));
+    inside.client.clear_player();
+    outside.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn scene_takeover_survives_game_expiry_and_cleanup() -> Result {
     let f = Fixture::new().await?;
     let (a, mut peer) = viewer_in(&f.engine.server, &f.world)?;
