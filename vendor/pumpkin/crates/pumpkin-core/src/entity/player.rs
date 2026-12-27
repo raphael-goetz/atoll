@@ -7327,7 +7327,9 @@ impl Player {
                     return;
                 }
             } else {
-                player.respawn().await;
+                // Match the Java client command outside arenas. The separate
+                // Player::respawn helper also resets mining and weapon stats.
+                world.respawn_player(&player, false).await;
             }
             if hardcore {
                 player.set_gamemode(GameMode::Spectator);

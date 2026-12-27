@@ -42,6 +42,13 @@ impl Drop for Bot {
 
 impl Fixture {
     async fn new() -> Result<Self> {
+        let fixture = Self::without_policy().await?;
+        fixture.game.install(&fixture.world, Arc::default());
+        assert!(fixture.game.tick(&fixture.world, Some((1, 0))).is_empty());
+        Ok(fixture)
+    }
+
+    async fn without_policy() -> Result<Self> {
         let dir = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: dir.path().join("arena").to_string_lossy().into_owned(),
@@ -76,8 +83,6 @@ impl Fixture {
             info
         });
         let game = Arc::new(GamePlayers::default());
-        game.install(&world, Arc::default());
-        assert!(game.tick(&world, Some((1, 0))).is_empty());
         Ok(Self {
             _dir: dir,
             server,
@@ -498,6 +503,18 @@ fn a_death_confirmed_after_delivery_does_not_repeat_the_hit_or_invent_a_totem_de
         }]
     );
     assert!(inputs.drain(owner).is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn client_respawn_outside_an_arena_keeps_the_original_mining_state() -> Result {
+    use std::sync::atomic::Ordering::Relaxed;
+    let f = Fixture::without_policy().await?;
+    let mut bot = f.bot(4.)?;
+    bot.player.kill();
+    bot.player.mining.store(true, Relaxed);
+    bot.click_respawn(&f.server).await?;
+    assert!(bot.player.mining.load(Relaxed));
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
