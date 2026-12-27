@@ -349,6 +349,13 @@ impl Lent {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CenterSend {
+    Current,
+    Superseded,
+    Unavailable,
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -1581,6 +1588,7 @@ impl World {
                 return;
             }
             pending.extend(serialized.into_iter().map(|(pos, _, nbt)| (pos, nbt)));
+            chunk.section.invalidate_packet();
             chunk
                 .block_entity_snapshot_revision
                 .fetch_add(1, Ordering::Release);
@@ -3282,46 +3290,99 @@ impl World {
     /// chunks is encoded later in the tick and already includes the updated arrays.
     #[cfg(feature = "dynamic-light")]
     fn flush_light_updates(&self, updates: pumpkin_world::lighting::runtime::LightUpdates) {
-        if updates.is_empty() {
-            return;
-        }
-        let players = self.players.load();
+        self.flush_light_updates_with(updates, || {});
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    fn flush_light_updates_with(
+        &self,
+        updates: pumpkin_world::lighting::runtime::LightUpdates,
+        mut before_enqueue: impl FnMut(),
+    ) {
         for (pos, changed) in updates {
-            let mut viewers = players
-                .iter()
-                .filter(|player| {
-                    player.world().uuid == self.uuid
-                        && player
-                            .watched_section
-                            .load()
-                            .is_within_distance(pos.x, pos.y)
-                        && player
-                            .chunk_sender
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .is_chunk_sent(&pos)
-                })
-                .peekable();
-            if viewers.peek().is_none() {
-                continue;
-            }
-            let Some(chunk) = self
-                .level
-                .loaded_chunks
-                .get(&pos)
-                .map(|c| c.value().clone())
-            else {
+            let Some(chunk) = self.level.read_chunk_sync(&pos, Arc::clone) else {
                 continue;
             };
-            match crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed) {
-                Ok(packet) => Self::broadcast_java_players(&packet, viewers),
-                Err(error) => warn!(?pos, %error, "Could not encode a chunk light update"),
-            }
+            self.broadcast_terrain_with(
+                pos,
+                || crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed),
+                &mut before_enqueue,
+            );
         }
     }
 
-    #[expect(clippy::too_many_lines)]
+    pub(crate) fn broadcast_terrain<P: ClientPacket>(&self, pos: Vector2<i32>, packet: P) {
+        self.broadcast_terrain_with(pos, || Ok(packet), || {});
+    }
+
+    /// Keep a transfer from crossing the serialization of a terrain update.
+    /// No section, light or sender lock is held during encoding.
+    fn broadcast_terrain_with<P: ClientPacket>(
+        &self,
+        pos: Vector2<i32>,
+        packet: impl FnOnce() -> Result<P, pumpkin_protocol::ser::WritingError>,
+        before_enqueue: impl FnOnce(),
+    ) {
+        let players = self.players.load();
+        let viewers: Vec<_> = players
+            .iter()
+            .filter_map(|player| {
+                let client = player.client.java()?;
+                if !player
+                    .watched_section
+                    .load()
+                    .is_within_distance(pos.x, pos.y)
+                {
+                    return None;
+                }
+                let sender = player.lock_chunk_sender();
+                let epoch = player.chunk_send_epoch.load(Relaxed);
+                (std::ptr::eq(player.world().as_ref(), self) && sender.is_chunk_sent(&pos))
+                    .then_some((player, client, epoch))
+            })
+            .collect();
+        if viewers.is_empty() {
+            return;
+        }
+        let encoded = packet().and_then(|packet| {
+            JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION)
+        });
+        let data = match encoded {
+            Ok(data) => data,
+            Err(error) => {
+                warn!(?pos, %error, "Could not encode a terrain update");
+                return;
+            }
+        };
+        before_enqueue();
+        let mut observers = crate::net::java::BroadcastObservers::default();
+        for (player, client, epoch) in viewers {
+            let mut sender = player.lock_chunk_sender();
+            if !std::ptr::eq(player.world().as_ref(), self)
+                || !sender.is_chunk_sent(&pos)
+                || !player
+                    .watched_section
+                    .load()
+                    .is_within_distance(pos.x, pos.y)
+            {
+                continue;
+            }
+            if player.chunk_send_epoch.load(Relaxed) != epoch {
+                // A same-world teleport may retain this chunk. Refresh the
+                // current copy instead of sending bytes from an earlier view.
+                sender.enqueue_chunk(pos);
+                continue;
+            }
+            client.enqueue_broadcast(data.clone(), &mut observers);
+        }
+    }
+
     pub fn flush_block_updates(&self) {
+        self.flush_block_updates_with(|| {});
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn flush_block_updates_with(&self, mut before_enqueue: impl FnMut()) {
         let mut block_state_updates_by_chunk_section: HashMap<
             Vector3<i32>,
             Vec<(BlockPos, BlockStateId)>,
@@ -3341,7 +3402,6 @@ impl World {
                 .push((position, block_state_id));
         }
 
-        // TODO: only send packet to players who have the chunks loaded
         for (chunk_section, updates) in block_state_updates_by_chunk_section {
             if updates.is_empty() {
                 continue;
@@ -3350,18 +3410,27 @@ impl World {
             if updates.len() == 1 {
                 let (block_pos, block_state_id) = updates[0];
                 let be_block_id = BlockState::to_be_network_id(block_state_id);
-                self.broadcast_to_chunk_editioned(
+                self.broadcast_terrain_with(
                     chunk_pos,
-                    &CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into()),
+                    || {
+                        Ok(CBlockUpdate::new(
+                            block_pos,
+                            i32::from(block_state_id.as_u16()).into(),
+                        ))
+                    },
+                    &mut before_enqueue,
+                );
+                self.broadcast_to_chunk_bedrock(
+                    chunk_pos,
                     &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
                 );
                 if let Some(block_entity) = self.get_block_entity(&block_pos)
                     && let Some(nbt) = block_entity.update_packet_nbt()
                 {
                     let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                    self.broadcast_to_chunk(
+                    self.broadcast_terrain(
                         chunk_pos,
-                        &CBlockEntityData::new(
+                        CBlockEntityData::new(
                             block_pos,
                             VarInt(block_entity.get_id() as i32),
                             bytes.as_ref().into(),
@@ -3376,7 +3445,6 @@ impl World {
                 }
             } else {
                 let players = self.players.load();
-                let mut java_recipients = Vec::new();
 
                 let recipients = players.iter().filter(|p| {
                     p.watched_section
@@ -3399,12 +3467,8 @@ impl World {
 
                 let mut bedrock_recipients = Vec::new();
                 for p in recipients {
-                    match p.client.as_ref() {
-                        ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                        ClientPlatform::Bedrock(be_client) => {
-                            bedrock_recipients.push(be_client);
-                        }
-                        ClientPlatform::SimulatedPlayer(_) => {}
+                    if let ClientPlatform::Bedrock(be_client) = p.client.as_ref() {
+                        bedrock_recipients.push(be_client);
                     }
                 }
 
@@ -3421,9 +3485,10 @@ impl World {
                     }
                 }
 
-                Self::broadcast_java_clients(
-                    &CMultiBlockUpdate::new(&updates),
-                    java_recipients.into_iter(),
+                self.broadcast_terrain_with(
+                    chunk_pos,
+                    || Ok(CMultiBlockUpdate::new(&updates)),
+                    &mut before_enqueue,
                 );
 
                 for (block_pos, _) in &updates {
@@ -3431,9 +3496,9 @@ impl World {
                         && let Some(nbt) = block_entity.update_packet_nbt()
                     {
                         let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                        self.broadcast_to_chunk(
+                        self.broadcast_terrain(
                             chunk_pos,
-                            &CBlockEntityData::new(
+                            CBlockEntityData::new(
                                 *block_pos,
                                 VarInt(block_entity.get_id() as i32),
                                 bytes.as_ref().into(),
@@ -5371,16 +5436,21 @@ impl World {
         };
 
         // Load chunks around the real spawn position before teleporting the client there.
-        player.living_entity.entity.set_pos(position);
-        player.living_entity.entity.set_rotation(yaw, pitch);
-        player.living_entity.entity.last_pos.store(position);
+        let Some(epoch) = player.begin_destination(self) else {
+            return;
+        };
+        if !player.position_destination(self, epoch, position, yaw, pitch) {
+            return;
+        }
         chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
+        if self.send_center_chunk(player, epoch).await != CenterSend::Current {
             return;
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
-        player.request_teleport(position, yaw, pitch);
+        if !player.finish_destination(self, epoch, position, yaw, pitch) {
+            return;
+        }
 
         // The client answers this position with "loaded", and nothing is read from it
         // before this function returns. From here on packets only join the queue:
@@ -5843,6 +5913,9 @@ impl World {
     #[allow(clippy::too_many_lines)]
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
         let arena = self.player_policy.get().is_some() && !alive;
+        let Some(mut epoch) = player.begin_destination(self) else {
+            return;
+        };
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5992,8 +6065,7 @@ impl World {
                             return;
                         }
                         player.unload_watched_chunks(self).await;
-                        player.change_world_chunks(&self.level, &destination);
-                        player.living_entity.entity.set_world(destination.clone());
+                        epoch = player.change_world_chunks(&self.level, &destination);
                         destination.players.rcu(|current_list| {
                             let mut new_list = (**current_list).clone();
                             new_list.push(player.clone());
@@ -6068,6 +6140,9 @@ impl World {
             return;
         }
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
+        if !player.owns_destination(&target_world, epoch) {
+            return;
+        }
         player
             .send_client_packet(&CRespawn::new(
                 PlayerSpawnData::new(
@@ -6143,9 +6218,9 @@ impl World {
                 }
             }
 
-            player.get_entity().set_pos(position);
-            player.get_entity().set_rotation(yaw, pitch);
-            player.get_entity().last_pos.store(position);
+            if !player.position_destination(&target_world, epoch, position, yaw, pitch) {
+                return;
+            }
             // Restore health last so pickups only resume at the respawn position.
             player.living_entity.reset_state();
 
@@ -6180,14 +6255,19 @@ impl World {
         }
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
-        if !target_world.send_center_chunk_with(player, pinned).await
+        if target_world
+            .send_center_chunk_with(player, epoch, pinned)
+            .await
+            != CenterSend::Current
             || (arena && !self.respawn_member(player))
         {
             return;
         }
 
         // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
+        if !player.finish_destination(&target_world, epoch, position, yaw, pitch) {
+            return;
+        }
 
         target_world.refresh_java_player_for_bedrock(player).await;
     }
@@ -6953,54 +7033,83 @@ impl World {
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
-    pub async fn send_center_chunk(&self, player: &Player) -> bool {
-        self.send_center_chunk_with(player, None).await
+    pub(crate) async fn send_center_chunk(&self, player: &Player, epoch: u32) -> CenterSend {
+        self.send_center_chunk_with(player, epoch, None).await
     }
 
+    /// Prefer the chunk published now. An arena respawn that has already
+    /// restored the player falls back to the copy it checked beforehand.
     async fn send_center_chunk_with(
         &self,
         player: &Player,
+        epoch: u32,
         pinned: Option<Arc<ChunkData>>,
-    ) -> bool {
-        let ClientPlatform::Java(java_client) = player.client.as_ref() else {
-            return true;
+    ) -> CenterSend {
+        let center_chunk = {
+            let _sender = player.lock_chunk_sender();
+            if !player.owns_destination(self, epoch) {
+                return CenterSend::Superseded;
+            }
+            player.get_entity().chunk_pos.load()
         };
-        let center_chunk = player.get_entity().chunk_pos.load();
-        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        let chunk = if let Some(chunk) = pinned {
-            chunk
-        } else if let Some(chunk) = self
-            .level
-            .try_get_or_fetch_chunk(center_chunk, Arc::clone)
-            .await
-        {
-            chunk
-        } else {
-            player.kick(
+        let ClientPlatform::Java(java_client) = player.client.as_ref() else {
+            return CenterSend::Current;
+        };
+        let chunk = tokio::select! {
+            biased;
+            () = java_client.await_close_interrupt() => {
+                // Dropping the fetch releases its ticket even on an offline region.
+                let _sender = player.lock_chunk_sender();
+                return if player.owns_destination(self, epoch) {
+                    CenterSend::Unavailable
+                } else {
+                    CenterSend::Superseded
+                };
+            }
+            chunk = self.level.try_get_or_fetch_chunk(center_chunk, Arc::clone) => chunk,
+        };
+        let Some(chunk) = chunk.or(pinned) else {
+            return if player.kick_if_current(
                 crate::net::DisconnectReason::Kicked,
                 &TextComponent::text("Could not load the destination chunk."),
-            );
-            return false;
+                Some((self, epoch)),
+            ) {
+                CenterSend::Unavailable
+            } else {
+                CenterSend::Superseded
+            };
         };
-        // A cancelled or deferred center send keeps the chunk pending. The batch path
-        // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
-        {
-            let mut sender = player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A world change resets the sender under this lock, after bumping the epoch,
-            // so the chunk of the old world is not recorded in the new world's sender
-            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
-                sender.mark_sent_out_of_band(center_chunk);
+        // The writer can stall after encoding. A block update can overtake
+        // that packet and a light update can skip this not-yet-held chunk.
+        // Replay both together, once immediately, then through normal batches
+        // if edits continue. Never wait for the writer under the sender lock.
+        for _ in 0..2 {
+            let revision = chunk.section.packet_revision();
+            let sent = java_client
+                .send_chunks_for(std::slice::from_ref(&chunk), Some((self, epoch)))
+                .await
+                .sent
+                .contains(&center_chunk);
+            let mut sender = player.lock_chunk_sender();
+            if !player.owns_destination(self, epoch) {
+                return CenterSend::Superseded;
             }
+            if !sent {
+                // A cancelled or deferred send stays pending for the batch path.
+                break;
+            }
+            if self.level.read_chunk_sync(&center_chunk, |live| {
+                Arc::ptr_eq(live, &chunk) && live.section.packet_revision() == revision
+            }) == Some(true)
+            {
+                sender.mark_sent_out_of_band(center_chunk);
+                break;
+            }
+            // Also covers a cancelled replay and an intervening ordinary batch
+            // that already removed this position from the pending set.
+            sender.enqueue_chunk(center_chunk);
         }
-        true
+        CenterSend::Current
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
@@ -7867,6 +7976,9 @@ impl World {
                                 return false;
                             }
                             let saved = pending.remove(position);
+                            if saved.is_some() {
+                                chunk.section.invalidate_packet();
+                            }
                             let removed =
                                 live.as_mut().and_then(|entities| entities.remove(position));
                             drop(live);
@@ -9709,6 +9821,7 @@ impl World {
                     } else {
                         tag.child_tags.remove("creaking");
                     }
+                    chunk.section.invalidate_packet();
                     chunk
                         .block_entity_snapshot_revision
                         .fetch_add(1, Ordering::Release);
@@ -9922,49 +10035,17 @@ impl World {
         }
         let block_pos = block_entity.get_position();
         let chunk_pos = block_pos.chunk_position();
-        let block_entity_nbt = block_entity.chunk_data_nbt();
-        let pending_nbt = Self::pending_block_entity_nbt(
-            block_entity.as_ref(),
-            block_pos,
-            block_entity_nbt.as_ref(),
-        );
-
-        if let Some(nbt) = block_entity.update_packet_nbt() {
-            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_to_chunk(
-                chunk_pos,
-                &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
-            );
-        }
-
-        let state = self.get_block_state(&block_pos);
-        if let Some(data) = bedrock_chest_block_actor(state.id, block_pos)
-            .or_else(|| block_entity.bedrock_block_actor_data(state.id))
-        {
-            self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
-        }
-
         // Track after the insert: the moving block tick drops tracked positions it can't find.
         let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         self.block_entities
             .entry(chunk_pos)
             .or_default()
-            .insert(block_pos, block_entity);
+            .insert(block_pos, block_entity.clone());
         if moving {
             self.moving_blocks.track(block_pos);
         }
 
-        if let Some(full_nbt) = pending_nbt {
-            self.add_block_entity_nbt(block_pos, &full_nbt);
-        } else {
-            self.level.read_chunk_sync(&chunk_pos, |chunk| {
-                chunk.mark_dirty(true);
-            });
-        }
+        self.update_block_entity(&block_entity);
     }
 
     pub fn add_block_entity_nbt(&self, block_pos: BlockPos, nbt: &NbtCompound) {
@@ -9976,31 +10057,35 @@ impl World {
         block_pos: BlockPos,
         nbt: &NbtCompound,
         expected: Option<&Arc<dyn BlockEntity>>,
-    ) {
+    ) -> bool {
         if self.level.static_world.is_some() {
-            return;
+            return false;
         }
         let chunk_pos = block_pos.chunk_position();
-        self.level.read_chunk_sync(&chunk_pos, |chunk| {
-            let mut pending = chunk
-                .pending_block_entities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A listener or a concurrent removal can detach the entity during serialization.
-            if let Some(expected) = expected
-                && !self
-                    .get_live_block_entity(&block_pos)
-                    .is_some_and(|live| Arc::ptr_eq(&live, expected))
-            {
-                return;
-            }
-            pending.insert(block_pos, nbt.clone());
-            chunk
-                .block_entity_snapshot_revision
-                .fetch_add(1, Ordering::Release);
-            chunk.mark_dirty(true);
-            self.pending_block_entity_migrations.push(chunk_pos);
-        });
+        self.level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                let mut pending = chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                // A listener or a concurrent removal can detach the entity during serialization.
+                if let Some(expected) = expected
+                    && !self
+                        .get_live_block_entity(&block_pos)
+                        .is_some_and(|live| Arc::ptr_eq(&live, expected))
+                {
+                    return false;
+                }
+                pending.insert(block_pos, nbt.clone());
+                chunk.section.invalidate_packet();
+                chunk
+                    .block_entity_snapshot_revision
+                    .fetch_add(1, Ordering::Release);
+                chunk.mark_dirty(true);
+                self.pending_block_entity_migrations.push(chunk_pos);
+                true
+            })
+            .unwrap_or(false)
     }
 
     pub fn remove_block_entity(&self, block_pos: &BlockPos) {
@@ -10030,6 +10115,7 @@ impl World {
                 let removed_live = remove_live();
                 let removed_pending = pending.remove(block_pos).is_some();
                 if removed_live || removed_pending {
+                    chunk.section.invalidate_packet();
                     self.custom_block_entity_data.remove(block_pos);
                     chunk.mark_dirty(true);
                 }
@@ -10105,28 +10191,30 @@ impl World {
         let chunk_pos = block_pos.chunk_position();
         let block_entity_nbt = block_entity.chunk_data_nbt();
 
-        if let Some(nbt) = block_entity.update_packet_nbt() {
-            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_to_chunk(
-                chunk_pos,
-                &CBlockEntityData::new(
-                    block_entity.get_position(),
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ),
-            );
-        }
-
         if let Some(full_nbt) = Self::pending_block_entity_nbt(
             block_entity.as_ref(),
             block_pos,
             block_entity_nbt.as_ref(),
         ) {
-            self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity));
+            if !self.store_block_entity_nbt(block_pos, &full_nbt, Some(block_entity)) {
+                return;
+            }
         } else {
             self.level.read_chunk_sync(&chunk_pos, |chunk| {
                 chunk.mark_dirty(true);
             });
+        }
+
+        if let Some(nbt) = block_entity.update_packet_nbt() {
+            let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
+            self.broadcast_terrain(
+                chunk_pos,
+                CBlockEntityData::new(
+                    block_entity.get_position(),
+                    VarInt(block_entity.get_id() as i32),
+                    bytes.as_ref().into(),
+                ),
+            );
         }
 
         let state = self.get_block_state(&block_pos);
@@ -11459,6 +11547,103 @@ mod tests {
     use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
     use pumpkin_protocol::ser::NetworkReadExt;
     use std::sync::{Arc, Mutex};
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn light_from_a_retired_world_cannot_follow_a_player_to_the_same_chunk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{
+            dimension::Dimension,
+            packet::{
+                CURRENT_MC_VERSION,
+                clientbound::play::{BLOCK_UPDATE, LIGHT_UPDATE, SECTION_BLOCKS_UPDATE},
+            },
+        };
+        use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+        use pumpkin_world::{
+            chunk::{ChunkData, format::LightContainer},
+            cylindrical_chunk_iterator::Cylindrical,
+            lighting::runtime::LightUpdates,
+        };
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let other_folder = tempfile::tempdir()?;
+        let next = test_support::world(&other_folder);
+        let (player, peer) = test_support::java_sound_recipient(&server, &world, "LightViewer")?;
+        let client = player.client.java().ok_or("missing Java client")?;
+        client.version.store(CURRENT_MC_VERSION);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let pos = Vector2::new(0, 0);
+        player
+            .watched_section
+            .store(Cylindrical::new(pos, std::num::NonZeroU8::new(2).unwrap()));
+        let mark = || player.lock_chunk_sender().mark_sent_out_of_band(pos);
+        mark();
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.light_engine.lock().unwrap().block_light =
+            vec![LightContainer::Empty(14); 24].into_boxed_slice();
+        world.level.loaded_chunks.insert(pos, chunk);
+        let updates = || {
+            let mut updates = LightUpdates::default();
+            updates.entry(pos).or_default().block.insert(8);
+            updates
+        };
+
+        let changes = [
+            (BlockPos::new(0, 64, 0), Block::STONE.default_state.id),
+            (BlockPos::new(1, 64, 0), Block::STONE.default_state.id),
+        ];
+        for batch in [&changes[..1], &changes[..]] {
+            world.queue_block_updates(batch);
+            world.flush_block_updates();
+            world.queue_block_updates(batch);
+            world.flush_block_updates_with(|| {
+                player.change_world_chunks(&world.level, &next);
+                mark();
+            });
+            assert!(Arc::ptr_eq(&player.world(), &next));
+            player.change_world_chunks(&next.level, &world);
+            mark();
+        }
+        world.flush_light_updates(updates());
+        world.flush_light_updates_with(updates(), || {
+            player.change_world_chunks(&world.level, &world);
+            mark();
+        });
+        assert!(player.lock_chunk_sender().pending_chunks.contains(&pos));
+        world.flush_light_updates_with(updates(), || {
+            player.change_world_chunks(&world.level, &next);
+            mark();
+        });
+        assert!(Arc::ptr_eq(&player.world(), &next));
+        assert!(!player.lock_chunk_sender().pending_chunks.contains(&pos));
+
+        let marker = 1234;
+        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+        let packets = test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await?;
+        for kind in [BLOCK_UPDATE, SECTION_BLOCKS_UPDATE, LIGHT_UPDATE] {
+            assert_eq!(
+                packets
+                    .iter()
+                    .filter(|packet| packet.id == kind.to_id(CURRENT_MC_VERSION))
+                    .count(),
+                1
+            );
+        }
+        player.change_world_chunks(&next.level, &world);
+        next.level.shutdown().await;
+        next.release_references();
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn java_login_skips_a_departed_player_from_its_snapshot()
@@ -13692,6 +13877,43 @@ mod tests {
             loading.remove_ticket(chunk_pos, ChunkLoading::FULL_CHUNK_LEVEL);
         }
         loading.send_change();
+    }
+
+    #[tokio::test]
+    async fn sign_only_edits_invalidate_an_encoded_chunk() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::block::entities::sign::SignBlockEntity;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), chunk.clone());
+        let pos = BlockPos::new(1, 64, 1);
+        chunk.set_block_absolute_y(1, 64, 1, Block::OAK_SIGN.default_state.id);
+        world.add_block_entity(Arc::new(SignBlockEntity::empty(pos)));
+        let before = chunk.section.packet_revision();
+        let old = chunk.pending_block_entities.lock().unwrap()[&pos].clone();
+        let lines = ["Open", "", "", ""].map(Box::<str>::from);
+        world.add_block_entity(Arc::new(SignBlockEntity::new(pos, true, lines)));
+        assert_ne!(old, chunk.pending_block_entities.lock().unwrap()[&pos]);
+        assert_ne!(chunk.section.packet_revision(), before);
+        let written = chunk.section.packet_revision();
+        world.remove_block_entity(&pos);
+        assert_ne!(chunk.section.packet_revision(), written);
+        assert!(
+            !chunk
+                .pending_block_entities
+                .lock()
+                .unwrap()
+                .contains_key(&pos)
+        );
+        world.level.shutdown().await;
+        world.release_references();
+        Ok(())
     }
 
     #[tokio::test]

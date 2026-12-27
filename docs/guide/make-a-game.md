@@ -103,9 +103,12 @@ Outside a match they are in Creative. Redstone, water and light can
 
 For dark rooms and lamps that light up when the game changes a block, choose
 **Light → As on the map** in Studio or set `"dynamic_light": true` in the
-`values` of `game.scaffold`. The bot arena follows this setting too. Ghost
-House selects it by default. Other templates start with **Always bright**.
-Dev already uses [the map's light](../architecture/distros.md#dynamic-lighting).
+`values` of `game.scaffold`. Test and deploy the game again. The bot arena
+follows this setting too. Ghost House selects it by default. Other templates
+start with **Always bright**. Dev already uses [the map's light](../architecture/distros.md#dynamic-lighting).
+A lit match loads the whole map before anyone joins. Keep all stored overworld
+chunks within a **24 by 24 chunk** rectangle. Gaps and distant edits count
+toward the limit. The deployment plan checks the selected revision.
 
 The scaffolder refuses to deploy when the environment `dev` is marked as
 production. An idle server stops after 30 minutes by default. To try the game again, use `group.scale` with

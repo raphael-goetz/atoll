@@ -24,6 +24,35 @@ use pumpkin_world::{
 
 use crate::{EngineError, RunningEngine, setup_error};
 
+/// Read only the native location tables, under the match's snapshot lease.
+/// The immutable revision index used by deployment is not needed at runtime.
+pub(crate) fn match_terrain(root: &Path) -> Result<Vec<(ChunkPos, bool)>, EngineError> {
+    let mut map = atoll_types::play::LitMap::default();
+    let mut stored = std::collections::BTreeSet::new();
+    let regions = Level::dimension_folder(root, &Dimension::OVERWORLD).join("region");
+    if regions.try_exists()? {
+        for entry in fs::read_dir(regions)? {
+            let entry = entry?;
+            let Some((region, RegionFormat::Pump)) =
+                entry.file_name().to_str().and_then(parse_region_file_name)
+            else {
+                continue;
+            };
+            let file = PumpFile::open_read_only(&entry.path(), region).map_err(setup_error)?;
+            for slot in (0..CHUNK_COUNT).filter(|&slot| file.has_chunk(slot)) {
+                stored.insert(
+                    map.include([region.x, region.y], slot)
+                        .map_err(setup_error)?,
+                );
+            }
+        }
+    }
+    Ok(map
+        .pinned_chunks()
+        .map(|[x, z]| (ChunkPos::new(x, z), stored.contains(&[x, z])))
+        .collect())
+}
+
 /// Which part of the overworld a snapshot stores.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Coverage {
@@ -265,14 +294,130 @@ pub(crate) mod fixture {
     }
 
     fn write_snapshot(root: &Path, chunk: &ChunkData) -> Result<(), Box<dyn std::error::Error>> {
+        write_row(root, &[chunk])
+    }
+
+    fn write_row(root: &Path, chunks: &[&ChunkData]) -> Result<(), Box<dyn std::error::Error>> {
         world::prepare(root, &Default::default(), WorldKind::Void)?;
         let regions = root.join("dimensions/minecraft/overworld/region");
         fs::create_dir_all(&regions)?;
         let pos = ChunkPos::new(0, 0);
         let mut file = PumpFile::open(&regions.join(PumpFile::file_name(pos)), pos)?;
-        let payload = chunk.internal_to_pump_bytes()?;
-        file.stage_chunk(0, PumpFile::encode_chunk(payload, &())?);
+        for chunk in chunks {
+            let index =
+                pumpkin_world::chunk::io::region_chunk_index(ChunkPos::new(chunk.x, chunk.z));
+            let payload = chunk.internal_to_pump_bytes()?;
+            file.stage_chunk(index, PumpFile::encode_chunk(payload, &())?);
+        }
         file.flush(true)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_candle_goes_dark_across_a_border_and_a_four_chunk_corner()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("map");
+        let floor = ChunkData::empty(4, 4);
+        for z in [8, 15] {
+            floor.set_block_absolute_y(15, 63, z, Block::STONE.default_state.id);
+        }
+        // The two chunks connecting the diagonals are holes in the map,
+        // outside the spawn tickets. No player or lookup should have to load them.
+        write_row(&source, &[&floor, &ChunkData::empty(5, 5)])?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let id = server
+            .create_match(crate::MatchTemplate {
+                map: "corners".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: Some(source),
+            })
+            .await?
+            .id;
+        server.start_match(id)?;
+        let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+        let sample = |x, z| world.get_block_light_level(&BlockPos::new(x, 64, z));
+        let on = crate::game_block_state("minecraft:candle[lit=true]").ok_or("on")?;
+        let off = crate::game_block_state("minecraft:candle[lit=false]").ok_or("off")?;
+        for (z, far_z, spill) in [(72, 72, 2), (79, 80, 1)] {
+            let at = [79, 64, z];
+            assert_eq!(sample(80, far_z), Some(0));
+            for (state, source, far) in [(on, 3, spill), (off, 0, 0)] {
+                let (_, old) = server
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.set_block_in_match(id, at, state))?
+                    .wait()
+                    .await?;
+                assert!(old.is_some());
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+                assert_eq!(
+                    (sample(79, z), sample(80, far_z)),
+                    (Some(source), Some(far))
+                );
+            }
+            let (_, old) = server
+                .commands()
+                .try_enqueue(move |ctx| {
+                    [
+                        ctx.set_block_in_match(id, at, on),
+                        ctx.set_block_in_match(id, at, off),
+                    ]
+                })?
+                .wait()
+                .await?;
+            assert_eq!(old, [Some(off), Some(on)]);
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+            assert_eq!((sample(79, z), sample(80, far_z)), (Some(0), Some(0)));
+        }
+        server.close_match(id).await?;
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lit_match_pins_the_terrain_and_its_gaps_before_ready()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let template = |end: i32| -> Result<_, Box<dyn std::error::Error>> {
+            let root = directory.path().join(format!("map-{end}"));
+            write_row(&root, &[&terrain(), &ChunkData::empty(end, 5)])?;
+            Ok(crate::MatchTemplate {
+                map: "corners".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: Some(root),
+            })
+        };
+        let error = server.create_match(template(24)?).await.unwrap_err();
+        assert!(error.to_string().contains("24 by 24 chunks"), "{error}");
+        let id = server.create_match(template(5)?).await?.id;
+        let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+        for x in -1..=6 {
+            for z in -1..=6 {
+                let pos = ChunkPos::new(x, z);
+                assert!(world.level.is_chunk_retained(&pos));
+                assert!(world.level.is_chunk_loaded(&pos));
+            }
+        }
+        assert!(!world.level.is_chunk_loaded(&ChunkPos::new(7, 7)));
+        server.close_match(id).await?;
+        server.shutdown().await?;
         Ok(())
     }
 
@@ -290,8 +435,9 @@ pub(crate) mod fixture {
         for (case, expected) in [
             ("complete", 0),
             ("block-only", 1),
-            ("missing-block", 2),
-            ("gaps", 3),
+            ("missing-block", 1),
+            ("block-gap", 1),
+            ("sky-gap", 1),
         ] {
             let source = directory.path().join(case);
             let mut chunk = terrain();
@@ -310,12 +456,9 @@ pub(crate) mod fixture {
                     // An import retained the completion flag but lost the emitter's layer.
                     light.block_light.fill(LightContainer::Empty(0));
                 }
-                "gaps" => {
-                    // Both layers survived around the emitter, but the section
-                    // below it was dropped during export.
-                    light.block_light[8] = LightContainer::Empty(0);
-                    light.sky_light[8] = LightContainer::Empty(0);
-                }
+                // Drop just one layer below the emitter, keeping the other intact.
+                "block-gap" => light.block_light[8] = LightContainer::Empty(0),
+                "sky-gap" => light.sky_light[8] = LightContainer::Empty(0),
                 _ => {}
             }
             write_snapshot(&source, &chunk)?;
@@ -335,8 +478,130 @@ pub(crate) mod fixture {
             let below = pumpkin_util::math::position::BlockPos::new(9, 79, 8);
             assert_eq!(world.get_block_light_level(&below), Some(13), "{case}");
             assert_eq!(world.get_sky_light_level(&below), 15, "{case}");
+            // A missing chunk is initialized air, but the glowstone reaches it.
+            let east = pumpkin_util::math::position::BlockPos::new(16, 80, 8);
+            assert_eq!(world.get_block_light_level(&east), Some(7), "{case}");
             assert_eq!(server.subsystem_work().stored_relights, expected, "{case}");
+            server.close_match(id).await?;
         }
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_marked_layer_can_be_lit_only_from_the_side() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use pumpkin_util::math::position::BlockPos;
+
+        let directory = tempfile::tempdir()?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        for case in ["side-block", "side-sky"] {
+            let source = directory.path().join(case);
+            let mut chunk = ChunkData::empty(0, 0);
+            chunk.light_populated.store(true, Ordering::Relaxed);
+            let light = chunk
+                .light_engine
+                .get_mut()
+                .unwrap_or_else(PoisonError::into_inner);
+            light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
+            light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
+            let (block, sky) = if case == "side-block" {
+                // Nothing above or below the gap carries block light. Even
+                // the source chunk lacks a bake, so only its blocks can help.
+                let east = ChunkData::empty(1, 0);
+                east.set_block_absolute_y(7, 72, 8, Block::GLOWSTONE.default_state.id);
+                write_row(&source, &[&chunk, &east])?;
+                (7, 15)
+            } else {
+                // Opaque planes seal the top and bottom of the missing sky
+                // layer. Open air in the next chunk supplies level 14.
+                light.sky_light[8] = LightContainer::Empty(0);
+                for x in 0_usize..16 {
+                    for z in 0_usize..16 {
+                        let distance = x.min(15 - x).min(z).min(15 - z);
+                        for y in 0..127 {
+                            light.sky_light[y / 16].set(x, y % 16, z, 14 - distance as u8);
+                        }
+                        light.sky_light[7].set(x, 15, z, 0);
+                        light.sky_light[9].set(x, 0, z, 0);
+                    }
+                }
+                chunk.set_blocks_batch([63, 80].into_iter().flat_map(|y| {
+                    (0..256).map(move |i| (i % 16, y, i / 16, Block::STONE.default_state.id))
+                }));
+                write_snapshot(&source, &chunk)?;
+                (0, 14)
+            };
+            let id = server
+                .create_match(crate::MatchTemplate {
+                    map: case.into(),
+                    map_id: None,
+                    revision: 1,
+                    snapshot: Some(source),
+                })
+                .await?
+                .id;
+            let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+            let edge = BlockPos::new(15, 72, 8);
+            assert_eq!(world.get_block_light_level(&edge), Some(block), "{case}");
+            assert_eq!(world.get_sky_light_level(&edge), sky, "{case}");
+            server.close_match(id).await?;
+        }
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_lamp_switched_on_and_off_in_one_tick_leaves_no_block_light()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+
+        let directory = tempfile::tempdir()?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let id = server
+            .create_match(crate::MatchTemplate {
+                map: "void".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        server.start_match(id)?;
+        let on = crate::game_block_state("minecraft:redstone_lamp[lit=true]").ok_or("on")?;
+        let off = crate::game_block_state("minecraft:redstone_lamp[lit=false]").ok_or("off")?;
+        let (_, previous) = server
+            .commands()
+            .try_enqueue(move |ctx| {
+                [
+                    ctx.set_block_in_match(id, [2, 64, 2], on),
+                    ctx.set_block_in_match(id, [2, 64, 2], off),
+                    ctx.set_block_in_match(id, [13, 64, 13], on),
+                ]
+            })?
+            .wait()
+            .await?;
+        let air = Some(BlockStateId::AIR.as_u16());
+        assert_eq!(previous, [air, Some(on), air]);
+        // Wait for the simulation phase. The distant lamp proves the flood ran.
+        server.commands().try_enqueue(|_| ())?.wait().await?;
+        let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+        let at = |x, z| world.get_block_light_level(&BlockPos::new(x, 64, z));
+        assert_eq!((at(13, 13), at(12, 13)), (Some(15), Some(14)));
+        assert_eq!((at(2, 2), at(3, 2)), (Some(0), Some(0)));
+        drop(world);
         server.shutdown().await?;
         Ok(())
     }

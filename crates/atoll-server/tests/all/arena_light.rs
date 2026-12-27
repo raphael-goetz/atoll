@@ -317,6 +317,74 @@ async fn the_first_chunk_then_candle_lamps_and_reset_are_private_to_a_match() ->
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_candle_switched_on_and_off_in_one_tick_stays_dark_on_the_wire() -> Result<()> {
+    // A second candle forces a real update to this section without lighting
+    // the first candle. Silence on the socket cannot satisfy the assertion.
+    const WITNESS: [i32; 3] = [11, 64, 3];
+    let root = tempfile::tempdir()?;
+    let template = room(root.path())?;
+    let server = arena(root.path()).await?;
+    let id = server.create_match(template).await?.id;
+    server.start_match(id)?;
+    server.place_player(player("Viewer"), id)?;
+    let mut bot = join(server.local_addr(), "Viewer").await?;
+    let on = game_block_state("minecraft:candle[lit=true]").context("lit candle")?;
+    let off = game_block_state("minecraft:candle[lit=false]").context("unlit candle")?;
+    let air = game_block_state("minecraft:air").context("air")?;
+    let (_, previous) = server
+        .commands()
+        .try_enqueue(move |ctx| {
+            [
+                ctx.set_block_in_match(id, CANDLE, on),
+                ctx.set_block_in_match(id, CANDLE, off),
+                ctx.set_block_in_match(id, WITNESS, on),
+            ]
+        })?
+        .wait()
+        .await?;
+    ensure!(previous == [Some(off), Some(on), Some(air)]);
+    // The following tick starts after the block and light packets have been queued.
+    server
+        .commands()
+        .try_enqueue(|ctx| ctx.broadcast("pulse complete"))?
+        .wait()
+        .await?;
+    let mut saw_block = false;
+    let mut saw_light = false;
+    timeout(WAIT, async {
+        loop {
+            let event = bot.events().recv().await?;
+            match &event {
+                BotEvent::BlocksChanged { states, .. } => {
+                    ensure!(!states.contains(&(CANDLE, on)), "the candle flashed on");
+                    saw_block |= states.contains(&(WITNESS, on));
+                }
+                BotEvent::LightUpdate { .. } => {
+                    if let Some(level) = event.light_at(WITNESS, -64)?.block {
+                        ensure!(event.light_at(CANDLE, -64)?.block == Some(0));
+                        ensure!(event.light_at(BESIDE, -64)?.block == Some(0));
+                        if level == 3 {
+                            ensure!(saw_block, "light arrived before its block");
+                            saw_light = true;
+                        }
+                    }
+                }
+                BotEvent::SystemMessage(text) if text.contains("pulse complete") => {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                BotEvent::Disconnect { reason } => anyhow::bail!("viewer disconnected: {reason}"),
+                _ => {}
+            }
+        }
+    })
+    .await??;
+    ensure!(saw_light, "the viewer missed the second candle");
+    bot.disconnect().await?;
+    server.shutdown().await?;
+    Ok(())
+}
+
 /// Run alone with --ignored --exact --nocapture. Put the Java clients in
 /// another process so their packet buffers do not enter the server RSS.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

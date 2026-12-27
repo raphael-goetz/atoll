@@ -382,7 +382,7 @@ use crate::plugin::player::player_transfer::PlayerTransferEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
-use crate::world::{BlockBreakingProgress, World};
+use crate::world::{BlockBreakingProgress, CenterSend, World};
 use bytes::Bytes;
 
 use super::breath::BreathManager;
@@ -1914,28 +1914,82 @@ impl Player {
     /// Stream terrain around a host-selected position without teleporting the
     /// player. Pass None to resume streaming around the character.
     pub fn set_view_center(self: &Arc<Self>, center: Option<Vector2<i32>>) {
-        if self.view_center.swap(center) != center && !self.client.closed() {
+        {
+            let _sender = self.lock_chunk_sender();
+            if self.view_center.swap(center) == center {
+                return;
+            }
+            self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        }
+        if !self.client.closed() {
             crate::world::chunker::update_position(self);
         }
+    }
+
+    /// Serializes terrain commits with changes to the destination. Never
+    /// wait for the writer or call a plugin while holding this guard.
+    pub(crate) fn lock_chunk_sender(&self) -> std::sync::MutexGuard<'_, crate::net::ChunkSender> {
+        self.chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Reserve a same-world destination before waiting for terrain or plugins.
+    pub(crate) fn begin_destination(&self, world: &World) -> Option<u32> {
+        let _sender = self.lock_chunk_sender();
+        std::ptr::eq(self.world().as_ref(), world).then(|| {
+            self.chunk_send_epoch
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
+        })
+    }
+
+    /// Check under the sender lock when committing a position or a packet.
+    pub(crate) fn owns_destination(&self, world: &World, epoch: u32) -> bool {
+        self.chunk_send_epoch.load(Ordering::Relaxed) == epoch
+            && std::ptr::eq(self.world().as_ref(), world)
+    }
+
+    pub(crate) fn position_destination(
+        &self,
+        world: &World,
+        epoch: u32,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) -> bool {
+        let _sender = self.lock_chunk_sender();
+        if !self.owns_destination(world, epoch) {
+            return false;
+        }
+        let entity = &self.living_entity.entity;
+        entity.set_pos(position);
+        entity.set_rotation(yaw, pitch);
+        entity.last_pos.store(position);
+        true
     }
 
     pub fn change_world_chunks(
         &self,
         old_level: &Arc<pumpkin_world::level::Level>,
         new_world: &Arc<crate::world::World>,
-    ) {
+    ) -> u32 {
         self.clean_up_chunk_tickets(old_level);
         if let Ok(mut listener) = self.chunk_listener.lock() {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-        let mut sender = self
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entity = &self.living_entity.entity;
+        entity.prepare_world_change(new_world);
+        let mut sender = self.lock_chunk_sender();
+        let epoch = self
+            .chunk_send_epoch
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         sender.reset();
+        entity.world.store(new_world.clone());
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
+        epoch
     }
 
     /// Hitting a fireball or wind charge sends it where the player looks.
@@ -3465,8 +3519,13 @@ impl Player {
     }
 
     pub fn reset_block_change(&self, location: BlockPos) {
-        let state_id = self.world().get_block_state_id(&location);
-        self.send_block_change(location, state_id.as_u16());
+        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+        let world = self.world();
+        let state_id = world.get_block_state_id(&location);
+        let _sender = self.lock_chunk_sender();
+        if self.owns_destination(&world, epoch) {
+            self.send_block_change(location, state_id.as_u16());
+        }
     }
 
     pub fn send_hurt_animation(&self, yaw: f32) {
@@ -3721,17 +3780,19 @@ impl Player {
         if resync.is_empty() {
             return;
         }
+        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let world = self.world();
         for pos in resync {
             if let Some(block_entity) = world.get_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
                 let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                client.try_send_packet(&CBlockEntityData::new(
-                    pos,
-                    VarInt(block_entity.get_id() as i32),
-                    bytes.as_ref().into(),
-                ));
+                let id = VarInt(block_entity.get_id() as i32);
+                let _sender = self.lock_chunk_sender();
+                if !self.owns_destination(&world, epoch) {
+                    return;
+                }
+                client.try_send_packet(&CBlockEntityData::new(pos, id, bytes.as_ref().into()));
             }
         }
     }
@@ -4073,18 +4134,12 @@ impl Player {
             }
         }
 
-        let player_chunk = self
-            .view_center
-            .load()
-            .unwrap_or_else(|| self.get_entity().chunk_pos.load());
-        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),
             ClientPlatform::Bedrock(_) => JavaMinecraftVersion::V_1_20_2,
             ClientPlatform::SimulatedPlayer(_) => JavaMinecraftVersion::Unknown,
         };
 
-        let view_distance = self.watched_section.load().view_distance;
         // Login sends the center chunk ahead of the spawn teleport. Do not
         // race it with a second batch while the player is still joining.
         let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
@@ -4095,6 +4150,15 @@ impl Player {
             None
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
+                if !Arc::ptr_eq(&self.world(), &world) {
+                    return None;
+                }
+                let player_chunk = self
+                    .view_center
+                    .load()
+                    .unwrap_or_else(|| self.get_entity().chunk_pos.load());
+                let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                let view_distance = self.watched_section.load().view_distance;
                 sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
             })
         };
@@ -4119,10 +4183,13 @@ impl Player {
                             &world.encoded_chunk_cache,
                         )
                     };
-                    let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let commit = self.chunk_sender.try_lock().map_or_else(
                         |_| crate::net::JavaCommit::default(),
                         |mut sender| {
+                            if !Arc::ptr_eq(&self.world(), &world) {
+                                return crate::net::JavaCommit::default();
+                            }
+                            let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
@@ -4132,6 +4199,12 @@ impl Player {
                         // A `PacketSentEvent` handler can still cancel these on the writer.
                         let world = world.clone();
                         let uuid = self.gameprofile.id;
+                        let owner = client
+                            .player
+                            .load_full()
+                            .as_ref()
+                            .as_ref()
+                            .map(Arc::downgrade);
                         self.spawn_task(async move {
                             let mut deliveries = Vec::new();
                             let mut dropped = Vec::new();
@@ -4160,14 +4233,10 @@ impl Player {
                                 }
                             }
                             if let Some(end) = commit.batch_end
-                                && let Some(sender_state) = end.wait_for_unsent().await
-                                && let Some(player) = world.get_player_by_uuid(uuid)
+                                && end.was_dropped().await
+                                && let Some(player) = owner.and_then(|owner| owner.upgrade())
                             {
-                                player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .release_unsent_batch(&sender_state);
+                                player.lock_chunk_sender().release_unsent_batch();
                             }
                         });
                     }
@@ -4466,12 +4535,18 @@ impl Player {
 
     /// Resends the block at `position`, unless an event moved the player out of `world`.
     pub(crate) fn sync_block_state(&self, world: &Arc<World>, position: BlockPos) {
+        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         if !Arc::ptr_eq(&self.world(), world) {
             return;
         }
         let state_id = world.get_block_state_id(&position);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
+                let has_entity = world.get_block_entity(&position).is_some();
+                let _sender = self.lock_chunk_sender();
+                if !self.owns_destination(world, epoch) {
+                    return;
+                }
                 client.try_send_packet(&CBlockUpdate::new(
                     position,
                     VarInt(i32::from(state_id.as_u16())),
@@ -4480,7 +4555,7 @@ impl Player {
                 // recreates it empty (sign text, banner patterns, skull profile... vanish).
                 // Re-send its data after the block-change ACK so the client applies it to the
                 // restored block.
-                if world.get_block_entity(&position).is_some() {
+                if has_entity {
                     client
                         .pending_block_entity_resync
                         .lock()
@@ -6244,8 +6319,7 @@ impl Player {
                 new_world.update_sleeping_player_list();
                 self.unload_watched_chunks(&current_world).await;
 
-                self.change_world_chunks(&current_world.level, &new_world);
-                self.living_entity.entity.set_world(new_world.clone());
+                let epoch = self.change_world_chunks(&current_world.level, &new_world);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6310,9 +6384,9 @@ impl Player {
 
                 self.send_permission_lvl_update();
 
-                player.get_entity().set_pos(position);
-                player.get_entity().set_rotation(yaw, pitch);
-                player.get_entity().last_pos.store(position);
+                if !player.position_destination(&new_world, epoch, position, yaw, pitch) {
+                    return false;
+                }
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -6326,13 +6400,15 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
-                if !new_world.send_center_chunk(&player).await {
+                if new_world.send_center_chunk(&player, epoch).await != CenterSend::Current {
                     return false;
                 }
 
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-                player.send_teleport(position, event_yaw, event_pitch);
+                if !player.commit_teleport(Some((&new_world, epoch)), position, event_yaw, event_pitch) {
+                    return false;
+                }
 
                 if let Some(vehicle_id) = mount_vehicle_id {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
@@ -6542,6 +6618,40 @@ impl Player {
 
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
+        self.commit_teleport(None, position, yaw, pitch);
+    }
+
+    pub(crate) fn finish_destination(
+        &self,
+        world: &World,
+        epoch: u32,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) -> bool {
+        if !self.owns_destination(world, epoch) {
+            return false;
+        }
+        // A plugin can itself teleport this player. Never call it with the sender locked.
+        let Some((position, yaw, pitch)) =
+            self.fire_teleport_event(position, Some(yaw), Some(pitch), TeleportCause::Unknown)
+        else {
+            return false;
+        };
+        self.commit_teleport(Some((world, epoch)), position, yaw, pitch)
+    }
+
+    fn commit_teleport(
+        &self,
+        target: Option<(&World, u32)>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+    ) -> bool {
+        let _sender = self.lock_chunk_sender();
+        if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
+            return false;
+        }
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
@@ -6583,6 +6693,7 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
+        true
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
@@ -6815,6 +6926,18 @@ impl Player {
     }
 
     pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
+        self.kick_if_current(reason, message, None);
+    }
+
+    pub(crate) fn kick_if_current(
+        &self,
+        reason: DisconnectReason,
+        message: &TextComponent,
+        target: Option<(&World, u32)>,
+    ) -> bool {
+        if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
+            return false;
+        }
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
@@ -6824,7 +6947,8 @@ impl Player {
             );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
-                return;
+                let _sender = target.map(|_| self.lock_chunk_sender());
+                return target.is_none_or(|(world, epoch)| self.owns_destination(world, epoch));
             }
             if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
                 let server_clone = server.clone();
@@ -6833,10 +6957,15 @@ impl Player {
                         warn!("{error}");
                     }
                 });
-                return;
+                return true;
             }
         }
+        let _sender = target.map(|_| self.lock_chunk_sender());
+        if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
+            return false;
+        }
         self.client.try_kick(reason, message);
+        true
     }
 
     /// Updates the last action time to now. Call this on player actions like movement, chat, etc.

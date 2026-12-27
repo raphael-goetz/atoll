@@ -23,9 +23,6 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
-#[cfg(feature = "dynamic-light")]
-mod stored_light;
-
 pub enum RecvChunk {
     IO(Chunk),
     MissingCustomBiome(Box<str>),
@@ -145,27 +142,8 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
         return RecvChunk::Refused("Stored chunk requires terrain generation".into());
     }
     let pos = ChunkPos::new(chunk.x, chunk.z);
-    #[cfg(feature = "dynamic-light")]
-    let rim = if level.keep_changes
-        && level.capabilities.dynamic_light
-        && level.lighting_config == pumpkin_config::lighting::LightingEngineConfig::Default
-        && !stored_light::complete(&chunk)
-    {
-        match stored_light::neighbours(level, pos).await {
-            Ok(rim) => Some(rim),
-            Err(error) => return RecvChunk::Refused(error),
-        }
-    } else {
-        None
-    };
     let worker_level = level.clone();
-    let work = move || {
-        #[cfg(feature = "dynamic-light")]
-        if let Some(rim) = rim {
-            stored_light::initialize(&worker_level, &chunk, rim);
-        }
-        process_loaded_chunk(chunk, &worker_level)
-    };
+    let work = move || process_loaded_chunk(chunk, &worker_level);
     match run_cpu(&level.executors, work).await {
         Ok(processed) => RecvChunk::IO(processed),
         Err(err)
@@ -274,6 +252,7 @@ pub async fn io_read_work(
         let (t_send, mut t_recv) = tokio::sync::mpsc::channel(1000);
 
         let batch_len = batch.len();
+        let mut pending: super::HashSetType<_> = batch.iter().copied().collect();
         let level_clone = level.clone();
 
         let fetch_task = tokio::spawn(async move {
@@ -287,10 +266,16 @@ pub async fn io_read_work(
             let Some(data) = t_recv.recv().await else {
                 break;
             };
+            let pos = match &data {
+                Loaded(chunk) => ChunkPos::new(chunk.x, chunk.z),
+                LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => *pos,
+            };
+            if !pending.remove(&pos) {
+                continue;
+            }
 
             match data {
                 Loaded(chunk) => {
-                    let pos = ChunkPos::new(chunk.x, chunk.z);
                     let received = decode_chunk(&level, chunk).await;
                     if send.send((pos, received)).is_err() {
                         break;
@@ -327,7 +312,12 @@ pub async fn io_read_work(
                 }
             }
         }
+        drop(t_recv);
         let _ = fetch_task.await;
+        // A failed region task may close its stream without returning every slot.
+        for pos in pending {
+            let _ = send.send((pos, RecvChunk::Refused("Incomplete terrain read".into())));
+        }
     }
     debug!("io read thread stop");
 }

@@ -24,6 +24,8 @@ pub use crate::lighting::provider::{BlockLightProvider, LightProvider, SkyLightP
 mod block;
 #[cfg(feature = "dynamic-light")]
 mod sky;
+#[cfg(feature = "dynamic-light")]
+mod stored;
 #[cfg(all(test, feature = "dynamic-light"))]
 mod tests;
 

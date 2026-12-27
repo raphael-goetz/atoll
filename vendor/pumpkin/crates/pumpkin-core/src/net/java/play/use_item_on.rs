@@ -331,6 +331,8 @@ impl JavaClient {
         face: BlockDirection,
         held_stack: &ItemStack,
     ) -> Result<bool, BlockPlacingError> {
+        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+        let world = player.world();
         match server.block_registry.place_block(
             player,
             block,
@@ -341,6 +343,10 @@ impl JavaClient {
             held_stack,
         ) {
             Ok(Some((final_block_pos, new_state))) => {
+                let _sender = player.lock_chunk_sender();
+                if !player.owns_destination(&world, epoch) {
+                    return Ok(true);
+                }
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,
                     VarInt(i32::from(new_state.as_u16())),

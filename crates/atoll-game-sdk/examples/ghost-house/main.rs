@@ -17,7 +17,8 @@ mod rules;
 mod screen;
 mod tuning;
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests;
 
 use atoll_game_sdk::{Ctx, Game, HostError, InputEvent, PlayerId, RoundOutcome, error_name};
