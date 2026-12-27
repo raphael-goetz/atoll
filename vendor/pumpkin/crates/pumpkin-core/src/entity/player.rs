@@ -3898,14 +3898,14 @@ impl Player {
             if self.is_movement_locked() || self.private_camera.load().is_some() {
                 client.reset_flying_ticks();
             }
-            if client.client_is_floating.load(Ordering::Relaxed)
-                && !allow_flight
-                && !may_fly
-                && !self.is_spectator()
-                && !self.is_sleeping()
-                && !self.living_entity.entity.has_vehicle()
-                && !self.living_entity.is_dead_or_dying()
-            {
+            if client.finish_flight_tick(
+                !allow_flight
+                    && !may_fly
+                    && !self.is_spectator()
+                    && !self.is_sleeping()
+                    && !self.living_entity.entity.has_vehicle()
+                    && !self.living_entity.is_dead_or_dying(),
+            ) {
                 let ticks = client
                     .above_ground_tick_count
                     .fetch_add(1, Ordering::Relaxed)
@@ -3928,7 +3928,6 @@ impl Player {
                     }
                 }
             } else {
-                client.client_is_floating.store(false, Ordering::Relaxed);
                 client.above_ground_tick_count.store(0, Ordering::Relaxed);
             }
 

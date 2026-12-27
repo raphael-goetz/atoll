@@ -269,6 +269,8 @@ pub struct JavaClient {
     pub ever_loaded: AtomicBool,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
+    /// First accepted movement's origin, reset at the player tick boundary.
+    flight_origin: std::sync::Mutex<Option<f64>>,
     /// Consecutive ticks the player has been floating on foot.
     pub above_ground_tick_count: AtomicI32,
     /// Whether the player's controlled vehicle was floating on its last move packet.
@@ -323,6 +325,7 @@ impl JavaClient {
             last_vehicle_id: AtomicCell::new(None),
             ever_loaded: AtomicBool::new(false),
             client_is_floating: AtomicBool::new(false),
+            flight_origin: std::sync::Mutex::new(None),
             above_ground_tick_count: AtomicI32::new(0),
             client_vehicle_is_floating: AtomicBool::new(false),
             above_ground_vehicle_tick_count: AtomicI32::new(0),
@@ -336,7 +339,34 @@ impl JavaClient {
         self.suspend_flushing.store(true, Ordering::Release);
     }
 
+    pub(crate) fn record_flight(&self, from: f64, to: f64, eligible: bool) {
+        let mut origin = self
+            .flight_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let dy = to - *origin.get_or_insert(from);
+        self.client_is_floating
+            .store(eligible && dy >= -0.03125, Ordering::Relaxed);
+    }
+
+    pub(crate) fn finish_flight_tick(&self, eligible: bool) -> bool {
+        let mut origin = self
+            .flight_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *origin = None;
+        if !eligible {
+            self.client_is_floating.store(false, Ordering::Relaxed);
+        }
+        self.client_is_floating.load(Ordering::Relaxed)
+    }
+
     pub fn reset_flying_ticks(&self) {
+        let mut origin = self
+            .flight_origin
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *origin = None;
         self.client_is_floating.store(false, Ordering::Relaxed);
         self.above_ground_tick_count.store(0, Ordering::Relaxed);
         self.client_vehicle_is_floating

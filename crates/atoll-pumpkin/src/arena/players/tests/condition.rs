@@ -71,13 +71,27 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
     };
     fall(66.);
     let flight = falling.player.client.java().ok_or("Java")?;
+    falling.player.tick(&f.server);
+    // The last packet descends quickly, but the body ends where it began.
+    fall(66.25);
+    fall(66.);
+    assert!(flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
+    assert_eq!(flight.above_ground_tick_count.load(Relaxed), 2);
     // Both a slow sink and exactly 1/32 block use the floating grace.
     fall(66. - 1. / 64.);
     assert!(flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
     fall(66. - 3. / 64.);
     assert!(flight.client_is_floating.load(Relaxed));
-    fall(66. - 6. / 64.);
+    // Two small packets can also add up to a legitimate descent.
+    fall(66. - 4. / 64.);
     assert!(!flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
+    assert_eq!(flight.above_ground_tick_count.load(Relaxed), 0);
+    fall(66. - 7. / 64.);
+    assert!(!flight.client_is_floating.load(Relaxed));
+    falling.player.tick(&f.server);
     fall(66.);
     assert!(
         falling
@@ -88,6 +102,7 @@ async fn falling_and_locked_bodies_do_not_use_up_the_flight_grace_period() -> Re
             .client_is_floating
             .load(Relaxed)
     );
+    falling.player.tick(&f.server);
     for bot in [&held, &down] {
         let client = bot.player.client.java().ok_or("Java")?;
         client.client_is_floating.store(true, Relaxed);
