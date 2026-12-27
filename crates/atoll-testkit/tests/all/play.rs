@@ -448,7 +448,8 @@ async fn picture_choice_survives_a_rejoin_without_affecting_other_viewers() -> R
     let public = seen(&mut second).await?;
     assert!(private.bolts.is_empty());
     assert_eq!(public.bolts.len(), 1);
-    assert!(private.hud.contains(&HudPacket::Title("Caught".into())));
+    assert!(private.hud.contains(&HudPacket::ActionBar("Caught".into())));
+    assert!(!private.hud.iter().any(|e| matches!(e, HudPacket::Title(_))));
     assert!(!public.hud.iter().any(|e| matches!(e, HudPacket::Title(_))));
     back.command("/pictures on").await?;
     back.wait_for(preference, WAIT).await?;

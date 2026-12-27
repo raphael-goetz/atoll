@@ -913,8 +913,9 @@ async fn title_pictures_are_private_timed_and_respect_the_viewer() -> Result {
         collect(&b, &mut second)
             .await?
             .hud
-            .contains(&HudPacket::Title("Caught".into()))
+            .contains(&HudPacket::ActionBar("Caught".into()))
     );
+    assert!(lock(&b.title_owner).is_none());
     huds.replace(content(false));
     for _ in 2..100 {
         f.game.tick(&f.world);
@@ -924,8 +925,9 @@ async fn title_pictures_are_private_timed_and_respect_the_viewer() -> Result {
         collect(&a, &mut first)
             .await?
             .hud
-            .contains(&HudPacket::Title("Caught".into()))
+            .contains(&HudPacket::ActionBar("Caught".into()))
     );
+    assert!(lock(&a.title_owner).is_none());
     a.client.clear_player();
     b.client.clear_player();
     f.engine.shutdown().await?;

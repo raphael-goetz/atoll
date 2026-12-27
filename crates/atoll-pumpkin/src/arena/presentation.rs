@@ -222,7 +222,7 @@ impl GamePresentation {
                 fallback,
                 ticks,
             } => state.send(world, viewer, &active, |v, p, now| {
-                v.screen.picture(p, now, ticks, &fallback, || {
+                v.screen.picture(p, huds, now, ticks, &fallback, || {
                     if !self.services.pictures_enabled(p) {
                         return None;
                     }

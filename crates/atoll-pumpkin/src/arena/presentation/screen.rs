@@ -57,6 +57,7 @@ impl Screen {
     pub(super) fn picture(
         &mut self,
         player: &Player,
+        huds: Option<&Huds>,
         now: u64,
         ticks: u32,
         fallback: &str,
@@ -65,9 +66,17 @@ impl Screen {
         if !(1..=200).contains(&ticks) || now < self.next_picture {
             return false;
         }
-        let title = image().unwrap_or_else(|| TextComponent::text(fallback.to_owned()));
-        if !self.card(player, now, [0, ticks, 0], title, TextComponent::text("")) {
-            return false;
+        if let Some(title) = image() {
+            if !self.card(player, now, [0, ticks, 0], title, TextComponent::text("")) {
+                return false;
+            }
+        } else {
+            // A viewer declining a flash should not get a screenful of text
+            // in its place. Keep the same expiry and the usual HUD ownership.
+            self.action(player, huds, now, fallback);
+            if let Some((_, until)) = &mut self.action {
+                *until = now.saturating_add(u64::from(ticks));
+            }
         }
         // A guest cannot turn short title images into a strobe.
         self.next_picture = now.saturating_add(u64::from(ticks).max(100));
