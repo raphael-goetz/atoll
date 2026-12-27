@@ -17,7 +17,6 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     .await;
     let network = sample_network(&client, &store).await;
     let staff = client.clone().with_scope(Scope::Network(network));
-    change(&staff, "kraken.schema.install_builtins", json!({})).await;
     let library = Route::kraken(Some(network)).to_string();
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&library));
     let mut dom = VirtualDom::new(App)
@@ -25,8 +24,16 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         .with_root_context(client.clone());
     dom.rebuild_in_place();
 
+    settle(&mut dom, "the install offer on an empty network", |html| {
+        html.contains("Install built-in types")
+    })
+    .await;
+    interact(&mut dom, "kr-install", None);
     settle(&mut dom, "the empty item collection", |html| {
-        html.contains("New item") && html.contains("More kinds")
+        html.contains("New item")
+            && html.contains("More kinds")
+            && html.contains("Built-in types installed.")
+            && !html.contains("Install built-in types")
     })
     .await;
     interact(&mut dom, "kr-new", None);

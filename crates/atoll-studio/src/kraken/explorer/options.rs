@@ -44,7 +44,7 @@ pub(super) fn Install(on_done: EventHandler<String>) -> Element {
         });
     };
     rsx! {
-        Button { label:"Install built-in types", disabled:!cms.connected(),
+        Button { id:"kr-install", label:"Install built-in types", disabled:!cms.connected(),
             pending:pending().then(|| "Installing".to_owned()), on_press:install }
         if let Some(message) = problem() {
             p { role:"alert", class:"ui-field-error", "{message}" }
