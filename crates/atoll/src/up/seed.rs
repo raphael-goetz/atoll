@@ -314,7 +314,7 @@ async fn provision_on(
     // default.
     let owner = auth.bootstrap_owner()?;
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
-    let node = local_node(registry, &setup, network_id, credential_id, budget).await?;
+    let node = local_node(registry, &setup, &network, credential_id, budget).await?;
     let node_id = node.id;
     node_config(&node_dir, network_id, node_id)?;
     if let Some(target) = measured
@@ -406,10 +406,11 @@ fn widen(ports: &[PortRange], mut range: PortRange) -> Vec<PortRange> {
 async fn local_node(
     registry: &Registry,
     setup: &Context,
-    network_id: NetworkId,
+    network: &Network,
     credential_id: TokenId,
-    capacity: Resources,
+    target: Resources,
 ) -> Result<Node, ApiError> {
+    let network_id = network.id;
     let scope = json!({"network_id": network_id});
     let environments: Vec<Environment> =
         read(registry, setup, "environment.list", scope.clone()).await?;
@@ -433,10 +434,17 @@ async fn local_node(
                 && node.environment.as_deref() == Some(ENVIRONMENT)
                 && node.enrollment_id.is_none() =>
         {
-            Ok(ports::upgrade(registry, setup, network_id, node, capacity).await)
+            Ok(ports::upgrade(registry, setup, network_id, node, target).await)
         }
         Some(_) => Err(conflicting_installation()),
         None => {
+            // A previous first start may have stopped after network.create.
+            // Complete that pair before following a different measurement.
+            let capacity = if network.headroom == HEADROOM {
+                network.budget
+            } else {
+                target
+            };
             apply(
                 registry,
                 setup,
@@ -449,7 +457,7 @@ async fn local_node(
                     environment: Some(ENVIRONMENT.into()),
                     capacity,
                     headroom: HEADROOM,
-                    ports: ports::local_ports(&[], capacity)?,
+                    ports: ports::local_ports(&[], target)?,
                     monthly_cost_cents: None,
                 },
             )

@@ -165,10 +165,10 @@ pub(super) async fn resize(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{PortRange, Seed, add_ports, provision, provision_on, read};
+    use super::super::{PortRange, Seed, add_ports, keys, provision, provision_on, read};
     use super::*;
     use atoll_auth::Authenticator;
-    use atoll_control::{Group, ScaleGroup};
+    use atoll_control::{CreateNetwork, Group, ScaleGroup};
     use atoll_ops::Principal;
     use atoll_types::NetworkId;
     use serde_json::{Value, json};
@@ -313,6 +313,34 @@ mod tests {
         let manual = pair(&registry, &seed).await?;
         start(large).await?;
         assert_eq!(pair(&registry, &seed).await?, manual);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn local_resources_resume_before_node_registration() -> anyhow::Result<()> {
+        let data = tempfile::tempdir()?;
+        let store = Store::open(data.path())?;
+        let auth = Authenticator::new(store.clone());
+        let registry = atoll_auth::registry()?;
+        let setup = auth.context(Principal::new("local-setup", ["network.write"]));
+        keys(&data.path().join("node"), true)?;
+        remember_first_start(&store, MINIMUM);
+        apply::<Network>(
+            &registry,
+            &setup,
+            "network.create",
+            CreateNetwork {
+                name: "default".into(),
+                budget: MINIMUM,
+                headroom: HEADROOM,
+            },
+        )
+        .await?;
+
+        let target = for_machine(8, 16 * GIB, None);
+        let seed = provision_on(data.path(), &store, &auth, &registry, Some(target)).await?;
+        let (network, node) = pair(&registry, &seed).await?;
+        assert_eq!((network.budget, node.capacity), (target, target));
         Ok(())
     }
 
