@@ -12,7 +12,7 @@ use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, Timestamp};
 use atoll_ui::{
     Button, ButtonVariant, DropdownMenu, Glyph, MenuItem, Meter, ReadState, format_number,
-    page::{Ago, CopyField, Details, PageHead, SidePanel, Trouble, Waiting},
+    page::{Ago, BackLink, CopyField, Details, PageHead, SidePanel, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, de::IgnoredAny};
@@ -22,7 +22,7 @@ use crate::{
     Route,
     actions::{Action, use_actions},
     control::{Phase, list},
-    instances::{ChangeDialog, Proposal, ServerTabs, failure},
+    instances::{ChangeDialog, Proposal, failure},
     live,
     workspace::Session,
 };
@@ -133,6 +133,21 @@ struct Usage {
     available_memory_bytes: u64,
 }
 
+impl Usage {
+    fn percentages(&self) -> (Option<f64>, Option<f64>) {
+        let percent = |value: f64, max: f64| (max > 0.0).then(|| (value / max * 100.0).round());
+        let used = self
+            .total_memory_bytes
+            .saturating_sub(self.available_memory_bytes);
+        (
+            percent(
+                f64::from(self.cpu_millis),
+                f64::from(self.logical_cpus) * 1_000.0,
+            ),
+            percent(used as f64, self.total_memory_bytes as f64),
+        )
+    }
+}
 fn recent(at: Timestamp, now: Timestamp) -> bool {
     now.duration_since(at)
         .is_some_and(|age| age < Duration::from_secs(30))
@@ -313,8 +328,20 @@ enum Panel {
     Settings(Edit),
 }
 
+fn machine_link(network: NetworkId, id: NodeId) -> String {
+    format!("{}&machine={id}", Route::machines(Some(network)))
+}
+
 #[component]
 pub(crate) fn MachinesScreen() -> Element {
+    let address = router().full_route_string();
+    let selected = crate::support::parameter(&address, "machine");
+    // Drop the editor and outstanding review when the selected machine changes.
+    rsx! { MachinePage { key:"{selected:?}", selected } }
+}
+
+#[component]
+fn MachinePage(selected: Option<String>) -> Element {
     let session = use_context::<Session>();
     let mut panel = use_signal(|| None::<Panel>);
     let access = allowed(session, "node.list") && allowed(session, "network.list");
@@ -331,18 +358,11 @@ pub(crate) fn MachinesScreen() -> Element {
             .collect(),
     );
     rsx! {
-        PageHead { title: "Servers",
-            actions: can_add.then(|| rsx! {
-                Button { label: "Add a machine", id: "machine-add", icon: Glyph::Plus,
-                    variant: ButtonVariant::Game, on_press: open }
-            })
-        }
-        ServerTabs { current: "/machines", network: session.network }
         if let Some(network) = session.network {
             if access {
                 div { class: "machines",
                     div { class: "machine-work",
-                        Inventory { key: "{network}", network, panel }
+                        Inventory { key: "{network}", network, panel, selected }
                         if can_add && matches!(panel(), Some(Panel::Enrol)) {
                             Enrol { network, can_issue: allowed(session, "token.create"), on_close: move |_| panel.set(None) }
                         }
@@ -359,7 +379,11 @@ pub(crate) fn MachinesScreen() -> Element {
 }
 
 #[component]
-fn Inventory(network: NetworkId, panel: Signal<Option<Panel>>) -> Element {
+fn Inventory(
+    network: NetworkId,
+    panel: Signal<Option<Panel>>,
+    selected: Option<String>,
+) -> Element {
     let (data, mut refresh) =
         use_poll(move |client| async move { directory(&client, network).await });
     let data = data();
@@ -368,7 +392,9 @@ fn Inventory(network: NetworkId, panel: Signal<Option<Panel>>) -> Element {
         ReadState::Ready(directory)
         | ReadState::Stale {
             data: directory, ..
-        } => rsx! { Settings { directory, stale, panel, on_reload: move |_| refresh.restart() } },
+        } => {
+            rsx! { Settings { directory, stale, panel, selected, on_reload: move |_| refresh.restart() } }
+        }
         ReadState::Failed { message } => rsx! {
             Trouble { title: "Couldn’t load the machines", body: message, on_retry: move |_| refresh.restart() }
         },
@@ -380,6 +406,7 @@ fn Inventory(network: NetworkId, panel: Signal<Option<Panel>>) -> Element {
 fn Settings(
     directory: Directory,
     stale: bool,
+    selected: Option<String>,
     mut panel: Signal<Option<Panel>>,
     on_reload: EventHandler<()>,
 ) -> Element {
@@ -391,8 +418,40 @@ fn Settings(
     let allowance = budget.budget.after(budget.headroom).allowance();
     let show_servers = allowed(session, "group.list") && allowed(session, "instance.list");
     let connected = session.connected() && !stale;
+    let on_edit = use_callback(move |request| panel.set(Some(Panel::Settings(request))));
+    let on_add = use_callback(move |()| panel.set(Some(Panel::Enrol)));
+    let back = BackLink {
+        label: "Servers".into(),
+        href: Route::groups(Some(network)).to_string(),
+    };
+    let target = match selected {
+        Some(id) => match directory.machines.iter().find(|m| m.id.to_string() == id) {
+            Some(machine) => Some(machine),
+            None => {
+                return rsx! {
+                    PageHead { title:"Machine unavailable", back }
+                    p { "Return to Servers and choose a machine on this network." }
+                };
+            }
+        },
+        None => match directory.machines.as_slice() {
+            [only] => Some(only),
+            _ => None,
+        },
+    };
+    let machines = target.map_or_else(|| directory.machines.clone(), |m| vec![m.clone()]);
     rsx! {
         div {
+            PageHead { title:target.map_or("Machines", |m| m.name.as_str()).to_owned(), back,
+                actions:rsx! {
+                    if let Some(machine) = target {
+                        MachineActions { network, machine:machine.clone(), connected, on_edit, on_review:review,
+                            overall:directory.overall_limit(), on_add }
+                    } else if allowed(session, "node.register") {
+                        Button { label:"Add a machine", icon:Glyph::Plus, on_press:on_add }
+                    }
+                }
+            }
             if stale {
                 Trouble { title: "Couldn’t refresh the machine settings", body: "Check the latest limits before making changes.", on_retry: on_reload }
             }
@@ -412,10 +471,8 @@ fn Settings(
                     p { "Ask an administrator to add the first machine." }
                 }
             } else {
-                Machines { key: "{network}/{show_servers}", network, machines: directory.machines.clone(), show_servers, connected,
-                    overall: directory.overall_limit(),
-                    on_edit: move |request| panel.set(Some(Panel::Settings(request))),
-                    on_review: review }
+                Machines { key: "{network}/{show_servers}", network, machines, show_servers,
+                    overall: directory.overall_limit() }
             }
         }
         if let Some(Panel::Settings(request)) = panel() {
@@ -445,9 +502,6 @@ fn Machines(
     machines: Vec<Machine>,
     overall: Option<Budget>,
     show_servers: bool,
-    connected: bool,
-    on_edit: EventHandler<Edit>,
-    on_review: EventHandler<Proposal>,
 ) -> Element {
     let session = use_context::<Session>();
     let (servers, mut refresh) = use_poll(move |client| async move {
@@ -466,11 +520,11 @@ fn Machines(
         }
         for machine in &machines {
             section { class: "machine", key: "{machine.id}", aria_label: "{machine.name}",
-                div { class: "machine-top",
-                    h2 { "{machine.name}" }
-                    if machine.cordoned { span { "No new servers" } }
-                    if machine.pending { span { "Waiting for setup" } }
+                if machines.len() > 1 {
+                    h2 { a { href:machine_link(network,machine.id), "{machine.name}" } }
                 }
+                if machine.cordoned { span { "No new servers" } }
+                if machine.pending { span { "Waiting for setup" } }
                 if !machine.pending && allowed(session, "node.health") {
                     Readings { network, machine: machine.clone() }
                 } else {
@@ -500,7 +554,6 @@ fn Machines(
                         "A separate limit caps all servers together at {budget.budget.after(budget.headroom).allowance()}."
                     }
                 }
-                MachineActions { network, machine: machine.clone(), connected, on_edit, on_review, overall:overall.clone() }
             }
         }
         Details { label: "Technical details", open: false,
@@ -535,6 +588,7 @@ fn MachineActions(
     connected: bool,
     on_edit: EventHandler<Edit>,
     on_review: EventHandler<Proposal>,
+    on_add: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let mut items = Vec::new();
@@ -552,6 +606,9 @@ fn MachineActions(
         };
         items.push(MenuItem::new("cordon", label).disabled(!connected));
     }
+    if allowed(session, "node.register") {
+        items.push(MenuItem::new("add", "Add a machine"));
+    }
     let limits = allowed(session, "node.resources.set");
     if !limits && items.is_empty() {
         return rsx! {};
@@ -564,10 +621,11 @@ fn MachineActions(
                     on_press: move |_| on_edit.call(Edit::Machine(target.clone())) }
             }
             if !items.is_empty() {
-                DropdownMenu { id:"machine-more-{machine.id}", label:"More", subject:machine.name.clone(), items,
+                DropdownMenu { id:"machine-more-{machine.id}", label:"⋯", subject:machine.name.clone(), items,
                     on_select:move |item:String| match item.as_str() {
                         "overall" => if let Some(budget) = &overall { on_edit.call(Edit::Network(budget.clone())); },
                         "ports" => on_edit.call(Edit::Ports(machine.clone())),
+                        "add" => on_add.call(()),
                         "cordon" if connected => on_review.call(edit::cordon(network, &machine)),
                         _ => {}
                     }
@@ -611,13 +669,9 @@ fn Readings(network: NetworkId, machine: Machine) -> Element {
 
 #[component]
 fn UsageBars(usage: Usage, allowance: Resources) -> Element {
-    let used = usage
-        .total_memory_bytes
-        .saturating_sub(usage.available_memory_bytes);
+    let (processor, memory_use) = usage.percentages();
     let total = usage.total_memory_bytes;
     let cpus = usage.logical_cpus;
-    let cpu = f64::from(usage.cpu_millis) / 1_000.0;
-    let percent = |value: f64, max: f64| (max > 0.0).then(|| (value / max * 100.0).round());
     let processor_limit = cores(allowance.cpu_millis);
     let memory_limit = memory(allowance.memory_mib);
     let total_memory = tenths(total as f64 / 1_073_741_824.0);
@@ -638,11 +692,11 @@ fn UsageBars(usage: Usage, allowance: Resources) -> Element {
     rsx! {
         div { class: "machine-usage",
             div {
-                Meter { label: "Processor in use", value: percent(cpu, f64::from(cpus)), unit: "%" }
+                Meter { label: "Processor in use", value: processor, unit: "%" }
                 p { "{processor_text}" }
             }
             div {
-                Meter { label: "Memory in use", value: percent(used as f64, total as f64), unit: "%" }
+                Meter { label: "Memory in use", value: memory_use, unit: "%" }
                 p { "{memory_text}" }
             }
         }
