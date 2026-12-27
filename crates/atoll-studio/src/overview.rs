@@ -11,7 +11,7 @@ mod tests;
 
 use atoll_types::Timestamp;
 use atoll_ui::{
-    Button, ButtonVariant, Glyph, Icon, ReadState, format_number, format_quantity,
+    Button, ButtonVariant, Icon, ReadState, format_number, format_quantity,
     page::{Ago, Figure, PageHead, PageTab, PageTabs, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -105,14 +105,14 @@ fn Now(access: Access) -> Element {
         }
     }));
     actions::use_actions(
-        home.open
+        home.needs
             .iter()
-            .map(|place| {
+            .map(|need| {
                 Action::link(
-                    format!("Open {}", place.name),
-                    "players game server",
-                    Glyph::Play,
-                    &place.href,
+                    format!("{} · {}", need.button, need.title),
+                    "needs you",
+                    need.icon,
+                    &need.href,
                 )
             })
             .collect(),
