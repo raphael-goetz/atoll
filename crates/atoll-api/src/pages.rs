@@ -36,11 +36,18 @@ pub(super) struct Pages {
     bytes: usize,
 }
 
+fn cursor_error(mut error: ApiError) -> ApiError {
+    // Clients can restart a rejected continuation without mistaking an
+    // unrelated permission failure for a request to repeat the query.
+    error.details["path"] = Value::String("cursor".into());
+    error
+}
+
 fn stale() -> ApiError {
-    ApiError::new(
+    cursor_error(ApiError::new(
         ErrorCode::Conflict,
         "Continuation expired or result changed. Restart the query",
-    )
+    ))
 }
 
 impl Pages {
@@ -71,9 +78,9 @@ impl Pages {
             let (mac, value) = cursor.as_str().split_once('.').ok_or_else(malformed)?;
             let mac = blake3::Hash::from_hex(mac).map_err(|_| malformed())?;
             if mac != blake3::keyed_hash(&key, value.as_bytes()) {
-                return Err(crate::access::denied(
+                return Err(cursor_error(crate::access::denied(
                     "A cursor belongs to one credential, scope and query. Repeat the query without a cursor.",
-                ));
+                )));
             }
             let bytes = hex::decode(value).map_err(|_| malformed())?;
             let saved: Continuation = serde_json::from_slice(&bytes).map_err(|_| malformed())?;
@@ -235,7 +242,15 @@ mod tests {
             })
             .unwrap();
         let result = Pages::new(&principal, "list", &Value::Null, Some(&cursor), &limits);
-        assert!(matches!(result, Err(error) if error.code == ErrorCode::Conflict));
+        assert!(
+            matches!(result, Err(error) if error.code == ErrorCode::Conflict
+            && error.field_paths() == ["cursor"])
+        );
+        let other = Pages::new(&principal, "another", &Value::Null, Some(&cursor), &limits);
+        assert!(
+            matches!(other, Err(error) if error.code == ErrorCode::Forbidden
+            && error.field_paths() == ["cursor"])
+        );
     }
 
     #[test]
