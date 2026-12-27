@@ -772,7 +772,7 @@ async fn open(
 ) -> Result<Arc<World>, ArenaError> {
     let opener = Arc::clone(server);
     let snapshot = template.snapshot.clone();
-    let (world, terrain) = tokio::task::spawn_blocking(move || {
+    let (preparing, terrain) = tokio::task::spawn_blocking(move || {
         let terrain = match snapshot.as_deref() {
             Some(source) if opener.capabilities().dynamic_light => {
                 Some(crate::lighting::match_terrain(source)?)
@@ -787,9 +787,10 @@ async fn open(
     })
     .await
     .map_err(EngineError::from)??;
-    // Before the first chunk loads and long before a player can enter.
-    apply_match_rules(&world);
-    let mut area = spawn_area(&world, radius);
+    // Neither the ticker nor a login can observe this world until publish.
+    let world = preparing.world();
+    apply_match_rules(world);
+    let mut area = spawn_area(world, radius);
     if let Some(terrain) = &terrain {
         area.extend(terrain.iter().map(|&(pos, _)| pos));
         area.sort_unstable_by_key(|pos| (pos.x, pos.y));
@@ -810,7 +811,6 @@ async fn open(
     let deadline = Instant::now() + timeout;
     while !area.iter().all(|pos| world.level.is_chunk_loaded(pos)) {
         if Instant::now() >= deadline {
-            discard(server, &world).await;
             return Err(ArenaError::NotReady(timeout));
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
@@ -821,10 +821,9 @@ async fn open(
     if let Some(terrain) = terrain
         && let Err(error) = world.level.prepare_match_light(terrain).await
     {
-        discard(server, &world).await;
         return Err(ArenaError::World(error.to_string()));
     }
-    Ok(world)
+    preparing.publish().map_err(ArenaError::World)
 }
 
 /// Keeps one chunk of a match loaded at full level until dropped.
@@ -1459,6 +1458,80 @@ mod tests {
         config.capabilities.chunk_saving = false;
         config.player_data = false;
         config
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dev_only_publishes_and_ticks_a_match_after_map_lighting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_core::plugin::api::events::world::world_init::WorldInitEvent;
+        use std::sync::atomic::AtomicBool;
+
+        struct CheckLight(AtomicBool);
+        impl EventRwHandler<WorldInitEvent> for CheckLight {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut WorldInitEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let light = event.world.get_block_light_level(&BlockPos::new(8, 80, 8));
+                    self.0.store(
+                        light == Some(15) && event.world.level.capabilities.dynamic_light,
+                        Relaxed,
+                    );
+                })
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("map");
+        crate::lighting::fixture::publish(&source)?;
+        let engine = Engine::start(dev(root.path().join("dev"))).await?;
+        let hook = Arc::new(CheckLight(AtomicBool::new(false)));
+        engine
+            .server
+            .plugin_manager
+            .register_blocking(hook.clone(), EventPriority::Highest, None);
+        let preparing = engine.server.open_match_world(
+            root.path().join("preparing"),
+            Some(source.clone()),
+            true,
+        )?;
+        let private = Arc::clone(preparing.world());
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        assert!(
+            !engine
+                .server
+                .worlds
+                .load()
+                .iter()
+                .any(|world| Arc::ptr_eq(world, &private))
+        );
+        assert_eq!(private.level.work.light_passes.load(Relaxed), 0);
+        assert!(!hook.0.load(Relaxed));
+        drop(preparing);
+
+        let id = engine
+            .create_match(MatchTemplate {
+                map: "dev".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: Some(source),
+            })
+            .await?
+            .id;
+        assert!(hook.0.load(Relaxed));
+        let ready = engine.arena()?.world(id)?;
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        assert!(ready.level.work.light_passes.load(Relaxed) > 0);
+        engine.close_match(id).await?;
+        engine.shutdown().await?;
+        assert!(private.level.cancel_token.is_cancelled());
+        assert!(private.level.world_portal.load_full().as_ref().is_none());
+        Ok(())
     }
 
     #[cfg(feature = "full")]
