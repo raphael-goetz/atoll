@@ -171,6 +171,7 @@ fn proposal() -> Proposal {
 
 #[component]
 fn ReviewFixture(review: Review, connected: bool, request: Option<Proposal>) -> Element {
+    use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
     rsx! { ReviewPanel { proposal: request.unwrap_or_else(proposal), review, connected, on_confirm: |_| {}, on_dismiss: |_| {} } }
 }
 
@@ -547,10 +548,8 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
     assert_eq!(ready.matches("scope=\"row\"").count(), 1);
     for cue in [
         "Lobbies",
-        "Lobby",
         "Running",
         "8 of 40",
-        "Smooth",
         &Route::group(Some(network), id)
             .to_string()
             .replace('&', "&#38;"),
@@ -558,6 +557,11 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
         assert!(ready.contains(cue), "{cue} in {ready}");
     }
     assert!(!ready.contains("Stopped"));
+    assert!(!ready.contains("Smooth") && !ready.contains("Speed"));
+    let mut single = data.clone();
+    single.replicas.truncate(1);
+    let ordinary = html(ReadState::Ready(vec![single]));
+    assert_eq!(ordinary.matches("scope=\"col\"").count(), 3);
     data.replicas[0]
         .base
         .runtime
