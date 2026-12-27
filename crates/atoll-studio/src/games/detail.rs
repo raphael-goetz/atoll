@@ -162,14 +162,6 @@ fn GamePage(
         .iter()
         .find(|t| t.label.eq_ignore_ascii_case(&tab))
         .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
-    use_effect(use_reactive((&tab,), move |(tab,)| {
-        if let Some(index) = super::TABS
-            .iter()
-            .position(|label| label.eq_ignore_ascii_case(&tab))
-        {
-            atoll_ui::preferences::write("tabs", "game", index);
-        }
-    }));
     let current = game_route(session.network, &game.key, &tab).to_string();
     let rules = game_route(session.network, &game.key, "rules").to_string();
     let test_game = use_callback(move |()| actions.start.call(Change::Test));

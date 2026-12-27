@@ -266,12 +266,24 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
             assert!(!html.contains("0 0 64 34"));
         }
     }
-    open(
-        &client,
-        &path,
-        &["Night Watch", "Open game", "Not open yet"],
-    )
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut gallery = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    gallery.rebuild_in_place();
+    let html = settle(&mut gallery, "the new game card", |html| {
+        html.contains("Night Watch") && html.contains("Not open yet")
+    })
     .await;
+    let card = html
+        .split_once("<article")
+        .unwrap()
+        .1
+        .split_once("</article>")
+        .unwrap()
+        .0;
+    assert!(card.contains("href=\"/games/night-watch") && card.contains("Night Watch"));
+    assert!(!card.contains("<button"));
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for("rules")));
     let mut editor = VirtualDom::new(App)
         .with_root_context(history)

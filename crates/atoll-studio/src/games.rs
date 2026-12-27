@@ -17,7 +17,7 @@ mod tests;
 
 use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, EmptyKind, EmptyState, Glyph,
+    Button, ButtonVariant, EmptyKind, EmptyState, Glyph,
     page::{Mood, PageHead, StateText, ThingCard, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -63,15 +63,7 @@ fn game_route(id: Option<NetworkId>, key: &str, tab: &str) -> Route {
     }
 }
 
-// Only the tab index is a preference. Never store a game, network, or route.
 const TABS: [&str; 5] = ["Overview", "Rules", "Map", "Rounds", "Versions"];
-
-fn last_tab() -> String {
-    atoll_ui::preferences::read("tabs", "game")
-        .and_then(|index| TABS.get(index))
-        .unwrap_or(&TABS[0])
-        .to_ascii_lowercase()
-}
 
 #[component]
 pub(super) fn GamesScreen(game: Option<String>) -> Element {
@@ -251,7 +243,7 @@ fn GameCard(
 ) -> Element {
     let session = use_context::<Session>();
     let input = json!({"key":row.key});
-    let mut loaded = use_resource(move || {
+    let loaded = use_resource(move || {
         let input = input.clone();
         async move {
             refresh();
@@ -280,31 +272,14 @@ fn GameCard(
             _ => (Mood::Idle, "Checking game…".into()),
         }
     };
-    let test = game
-        .and_then(Game::current_report)
-        .is_some_and(|r| !r.passed());
-    let tab = if test || failed || removed {
-        "overview".to_string()
-    } else {
-        last_tab()
-    };
-    let href = game_route(session.network, &row.key, &tab).to_string();
+    let href = Route::games(session.network, Some(row.key.clone())).to_string();
     let picture = match game {
         Some(game) => rsx! { CardPicture { game:game.clone(),alternate } },
         None => rsx! { Picture { template:row.template.clone(),alternate } },
     };
     let state = rsx! { StateText { mood,text } };
-    let actions = rsx! {
-        Button { label:if test { "Show the test" } else { "Open game" }, href:href.clone(),shell_link:true,size:ControlSize::Small }
-        if failed {
-            Button { label:"Try again",variant:ButtonVariant::Quiet,size:ControlSize::Small,on_press:move |_| loaded.restart() }
-        }
-        if let Some(host)=game.and_then(Game::host) {
-            CopyAddress { address:host.to_string() }
-        }
-    };
     rsx! {
-        ThingCard { title,href,picture,state,actions }
+        ThingCard { title,href,picture,state }
     }
 }
 
@@ -318,44 +293,4 @@ fn CardPicture(game: Game, alternate: bool) -> Element {
         .cloned()
         .flatten();
     rsx! { Picture { template:game.template,pin:map,alternate } }
-}
-
-#[component]
-fn CopyAddress(address: String) -> Element {
-    let mut feedback = use_signal(|| None::<bool>);
-    let copy = {
-        let address = address.clone();
-        move |_| {
-            let address = address.clone();
-            spawn(async move {
-                let copied = copy_address(&address).await;
-                feedback.set(Some(copied));
-                if copied {
-                    live::wait(2200).await;
-                    feedback.set(None);
-                }
-            });
-        }
-    };
-    rsx! {
-        Button { label:"Copy address",variant:ButtonVariant::Quiet,size:ControlSize::Small,on_press:copy }
-        span { role:"status",class:"games-note",
-            if let Some(ok)=feedback() {
-                if ok { "Copied" } else { "Select to copy " code { "{address}" } }
-            }
-        }
-    }
-}
-
-async fn copy_address(_address: &str) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(win) = web_sys::window() {
-        let clipboard = win.navigator().clipboard();
-        if !web_sys::wasm_bindgen::JsValue::from(clipboard.clone()).is_undefined() {
-            return wasm_bindgen_futures::JsFuture::from(clipboard.write_text(_address))
-                .await
-                .is_ok();
-        }
-    }
-    false
 }
