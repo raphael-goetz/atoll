@@ -3,6 +3,35 @@
 
 use uuid::Uuid;
 
+/// Static lobby bounds shared by map selection and the running server.
+#[derive(Clone, Copy, Debug)]
+pub struct LobbyBorder {
+    center: [f64; 2],
+    radius: f64,
+}
+
+impl LobbyBorder {
+    /// Width in blocks when the server does not specify a diameter.
+    pub const DEFAULT_DIAMETER: u32 = 512;
+
+    /// The border is centered on the middle of the shared spawn block.
+    pub fn new([x, y, z]: [i32; 3], diameter: u32) -> Option<Self> {
+        let center = [x, z].map(|v| f64::from(v) + 0.5);
+        let radius = f64::from(diameter) / 2.;
+        (diameter >= 2
+            && (-64..=318).contains(&y)
+            && center.iter().all(|v| v.abs() + radius <= 29_999_984.))
+            .then_some(Self { center, radius })
+    }
+
+    /// Leave room for the player's full width, including at a fractional start.
+    pub fn admits(&self, [x, y, z]: [f64; 3]) -> bool {
+        (-63.0..319.0).contains(&y)
+            && (x - self.center[0]).abs() + 0.3 <= self.radius
+            && (z - self.center[1]).abs() + 0.3 <= self.radius
+    }
+}
+
 /// Maximum width and depth of a match with map lighting, in chunks.
 pub const LIT_MAP_SIDE: u32 = 24;
 

@@ -49,7 +49,7 @@ impl Fixture {
                 "network_id":network, "template_id":template["id"],
                 "manifest":{
                     "runtime_digest": self.lab.runtime, "protocol": atoll_control::JAVA_PROTOCOL,
-                    "configuration": self.store.blobs().put(b"lobby").unwrap(),
+                    "configuration": self.store.blobs().put(b"[server]").unwrap(),
                     "distro":"lobby", "capacity":{"players":16}, "pack":pack,
                     "resources":{
                         "steady":{"cpu_millis":200,"memory_mib":256},

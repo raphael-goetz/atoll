@@ -406,7 +406,7 @@ impl Fixture {
             "network_id":network,"template_id":template["id"],
             "manifest":{
                 "runtime_digest":host.store.blobs().put(b"runtime").unwrap(),
-                "configuration":host.store.blobs().put(b"config").unwrap(),
+                "configuration":host.store.blobs().put(b"[server]").unwrap(),
                 "content_release":release(&host.store, network),
                 "protocol":779,"distro":distro,"game":game,"game_manifest":named,"capacity":capacity,
                 "resources":{

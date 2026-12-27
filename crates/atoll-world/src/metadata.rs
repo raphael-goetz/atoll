@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_store::BlobId;
-use atoll_types::ContentId;
+use atoll_types::{ContentId, play::LobbyBorder};
 use schemars::{JsonSchema, Schema, schema_for};
 use serde::{Deserialize, Serialize};
 
@@ -331,6 +331,30 @@ impl Placement {
 }
 
 impl MapMetadata {
+    /// The server uses the first neutral start as the shared spawn, then
+    /// rotates new arrivals through all neutral starts in the same key order.
+    pub(crate) fn check_lobby_starts(&self, diameter: u32) -> crate::Result<()> {
+        let mut starts = self
+            .spawns
+            .values()
+            .filter(|s| s.is_lobby_start())
+            .peekable();
+        let first = starts
+            .peek()
+            .ok_or_else(|| crate::invalid("spawns", "the lobby needs a neutral player start"))?;
+        let spawn = first.position.xyz.map(|value| value.floor() as i32);
+        let border = LobbyBorder::new(spawn, diameter).ok_or_else(|| {
+            crate::invalid("spawns", "lobby spawn or border outside overworld bounds")
+        })?;
+        if starts.any(|s| !border.admits(s.position.xyz)) {
+            return Err(crate::invalid(
+                "spawns",
+                "place every lobby start inside the border around the first start or increase server.lobby.border_diameter",
+            ));
+        }
+        Ok(())
+    }
+
     /// Start an unconfigured map with one player slot and no bounds.
     pub fn for_dimensions(ids: impl IntoIterator<Item = String>) -> Self {
         Self {
@@ -764,6 +788,30 @@ mod tests {
             }},
             "fields": {"winner": {"type": "objective", "value": "goal"}, "model": {"type": "placement", "value": "statue"}}
         })).unwrap()
+    }
+
+    #[test]
+    fn a_lobby_checks_all_neutral_starts_from_the_center_of_the_first_block() {
+        let mut map = arena();
+        let width = LobbyBorder::DEFAULT_DIAMETER;
+        assert!(map.check_lobby_starts(width).is_err());
+        let first = map.spawns.get_mut("east").unwrap();
+        first.team = None;
+        first.position.dimension = "minecraft:overworld".into();
+        first.position.xyz = [-0.1, 64., -1.9];
+        let last = map.spawns.get_mut("west").unwrap();
+        last.position.xyz = [299.9, 64., -1.9];
+        // Team spawns never receive lobby visitors.
+        map.check_lobby_starts(width).unwrap();
+        map.spawns.get_mut("west").unwrap().team = None;
+        assert!(map.check_lobby_starts(width).is_err());
+        map.check_lobby_starts(602).unwrap();
+        // The first block's center is (-0.5, -1.5), regardless of the
+        // fractions in the authored arrival.
+        map.spawns.get_mut("west").unwrap().position.xyz = [255.3, 64., -1.5];
+        assert!(map.check_lobby_starts(width).is_err());
+        map.spawns.get_mut("west").unwrap().position.xyz = [255.1, 64., -1.5];
+        map.check_lobby_starts(width).unwrap();
     }
 
     #[test]

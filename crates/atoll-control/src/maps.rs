@@ -61,7 +61,7 @@ fn select(
 ) -> Result<ResolvedMap, ApiError> {
     let maps = MapStore::new(store.clone());
     let map = if manifest.check_profile()? == GroupKind::Lobby {
-        maps.resolve_lobby(tx, scope, sources, roster, runtime)?
+        maps.resolve_lobby(tx, scope, sources, roster, runtime, manifest.configuration)?
     } else {
         maps.resolve_arena(tx, scope, sources, roster, runtime)?
     };

@@ -218,12 +218,13 @@ fn a_bad_clock_is_refused_when_selecting_a_lobby_but_has_no_meaning_in_an_arena(
     let sources = [channel(&world.deploy(&metadata, None))];
     let players = roster(1);
     world.resolve_arena(&sources, &players).unwrap();
+    let config = world.store.blobs().put(b"[server]").unwrap();
     let refusal = world
         .store
         .read(|tx| {
             Ok(world
                 .maps
-                .resolve_lobby(tx, "test", &sources, &players, world.runtime()))
+                .resolve_lobby(tx, "test", &sources, &players, world.runtime(), config))
         })
         .unwrap()
         .unwrap_err();
@@ -254,13 +255,14 @@ fn a_writer_cannot_bake_a_cold_lobby_or_skip_it_for_a_warm_fallback() {
 
     let sources = [channel(&large), channel(&small)];
     let players = roster(1);
+    let config = world.store.blobs().put(b"[server]").unwrap();
     let write = |variants: &[MapSource]| {
         world
             .store
             .write(|tx| {
                 Ok(world
                     .maps
-                    .resolve_lobby(tx, "test", variants, &players, world.runtime()))
+                    .resolve_lobby(tx, "test", variants, &players, world.runtime(), config))
             })
             .unwrap()
     };
@@ -271,7 +273,7 @@ fn a_writer_cannot_bake_a_cold_lobby_or_skip_it_for_a_warm_fallback() {
         .read(|tx| {
             Ok(world
                 .maps
-                .resolve_lobby(tx, "test", &sources, &players, world.runtime())?)
+                .resolve_lobby(tx, "test", &sources, &players, world.runtime(), config)?)
         })
         .unwrap();
     assert_eq!(selected.release, small.id);
@@ -315,10 +317,11 @@ fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
     let original = release.candidate.revision;
     let sources = [channel(&release)];
     let players = roster(1);
+    let config = world.store.blobs().put(b"[server]").unwrap();
     let resolve = || {
         world
             .store
-            .read(|tx| Ok(maps.resolve_lobby(tx, "test", &sources, &players, world.runtime())?))
+            .read(|tx| Ok(maps.resolve_lobby(tx, "test", &sources, &players, world.runtime(), config)?))
             .unwrap()
     };
     let selected = resolve();

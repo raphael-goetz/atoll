@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+use atoll_types::play::LobbyBorder;
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
     plugin::{
@@ -38,7 +39,7 @@ impl Default for LobbyConfig {
     fn default() -> Self {
         Self {
             spawn: [0, 64, 0],
-            border_diameter: 512,
+            border_diameter: LobbyBorder::DEFAULT_DIAMETER,
             time: 6000,
         }
     }
@@ -77,12 +78,7 @@ impl EngineConfig {
                 "lobby requires read-only storage, no generation or player data, locked time and weather, and all simulation and command capabilities off",
             ));
         }
-        let [x, y, z] = lobby.spawn;
-        let edge = |coord: i32| (2 * i64::from(coord) + 1).abs() + i64::from(lobby.border_diameter);
-        if !(-64..=318).contains(&y)
-            || lobby.border_diameter < 2
-            || edge(x).max(edge(z)) > 2 * 29_999_984
-        {
+        if LobbyBorder::new(lobby.spawn, lobby.border_diameter).is_none() {
             return Err(EngineError::InvalidConfig(
                 "lobby spawn or border outside overworld bounds",
             ));
@@ -227,16 +223,14 @@ impl RunningEngine {
         let (Some(lobby), Some(rescue)) = (self.effective_settings().lobby, &self.rescue) else {
             return Err(EngineError::InvalidConfig("arrival points require a lobby"));
         };
-        let center = lobby.for_level().spawn_position();
-        let radius = f64::from(lobby.border_diameter) / 2.0;
+        let border = LobbyBorder::new(lobby.spawn, lobby.border_diameter).ok_or(
+            EngineError::InvalidConfig("lobby spawn or border outside overworld bounds"),
+        )?;
         let Some(lowest) = starts.iter().map(|(xyz, ..)| xyz[1]).reduce(f64::min) else {
             return Err(EngineError::InvalidConfig("choose at least one lobby start"));
         };
-        if starts.iter().any(|([x, y, z], yaw, pitch)| {
-            !((x - center.x).abs() + 0.3 <= radius && (z - center.z).abs() + 0.3 <= radius)
-                || !(-63.0..319.0).contains(y)
-                || !yaw.is_finite()
-                || !(-90.0..=90.0).contains(pitch)
+        if starts.iter().any(|(xyz, yaw, pitch)| {
+            !border.admits(*xyz) || !yaw.is_finite() || !(-90.0..=90.0).contains(pitch)
         }) {
             return Err(EngineError::InvalidConfig(
                 "choose lobby starts inside the border",

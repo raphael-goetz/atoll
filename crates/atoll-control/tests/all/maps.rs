@@ -206,7 +206,7 @@ impl Scenario {
                 manifest: serde_json::from_value(json!({
                     "distro": "arena", "protocol": JAVA_PROTOCOL,
                     "runtime_digest": self.profile.runtime_digest,
-                    "configuration": self.store.blobs().put(b"config").unwrap(),
+                    "configuration": self.store.blobs().put(b"[server]").unwrap(),
                     "capacity": {"players": 4},
                     "resources": {
                         "steady": {"cpu_millis": 200, "memory_mib": 128},
@@ -521,6 +521,43 @@ fn dev_map_requires_a_match_slot_before_publication() {
     valid.template.manifest.distro = "dev".into();
     valid.template.manifest.capacity.matches = 1;
     assert_eq!(apply(&s.store, LOCAL, valid).unwrap().template.revision, 1);
+}
+
+#[test]
+fn a_lobby_selects_only_variants_that_fit_its_configured_border() {
+    let s = Scenario::new();
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "lobby".into();
+    // The first and last starts are three blocks apart. The player also
+    // needs room for their shoulders at the edge of the border.
+    let configured = |diameter: &str| {
+        let text = format!("[server.lobby]\nborder_diameter = {diameter}");
+        s.store.blobs().put(text.as_bytes()).unwrap()
+    };
+    template.template.manifest.configuration = configured("'7'");
+    assert!(s.plan(&template).is_err());
+    template.template.manifest.configuration = configured("7");
+    s.plan(&template).unwrap();
+    template.template.manifest.configuration = configured("6");
+    let refusal = s.plan(&template).unwrap_err();
+    assert!(refusal.message.contains("border"), "{refusal}");
+
+    let mut metadata = s.maps.metadata(s.second).unwrap();
+    metadata.spawns.get_mut("s4").unwrap().position.xyz = [4.5, 64., 3.5];
+    let fallback = s
+        .maps
+        .update_metadata("local", s.map, "main", s.second, &metadata)
+        .unwrap();
+    template.sources.push(MapSource {
+        map: s.map,
+        selector: MapSelector::Release(publish(&s.store, s.map, fallback)),
+    });
+    let impact = s.plan(&template).unwrap();
+    assert_eq!(
+        impact.changes["current_selection"]["revision"],
+        json!(fallback)
+    );
+    apply(&s.store, LOCAL, template).unwrap();
 }
 
 #[test]

@@ -316,6 +316,34 @@ impl MapRuntime for MemoryRuntime {
 }
 
 impl MapStore {
+    // Read the same pinned TOML and use the same size limit as the node.
+    // Parse only the settings involved in selection. Diagnostics must never
+    // include an offending line from a server configuration.
+    fn lobby_diameter(&self, configuration: BlobId) -> Result<u32> {
+        #[derive(Deserialize)]
+        struct Config {
+            server: Server,
+        }
+        #[derive(Deserialize)]
+        struct Server {
+            #[serde(default)]
+            lobby: Lobby,
+        }
+        #[derive(Default, Deserialize)]
+        struct Lobby {
+            border_diameter: Option<u32>,
+        }
+        let bytes = self.store.blobs().clone().with_max_bytes(1 << 20).get(configuration)?;
+        let malformed = || invalid(
+            "manifest.configuration",
+            "choose a server configuration with a valid lobby border",
+        );
+        let text = std::str::from_utf8(&bytes).map_err(|_| malformed())?;
+        let config: Config = toml::from_str(text).map_err(|_| malformed())?;
+        Ok(config.server.lobby.border_diameter
+            .unwrap_or(atoll_types::play::LobbyBorder::DEFAULT_DIAMETER))
+    }
+
     /// Pick the smallest sufficient world, then break ties by stable IDs.
     /// Full graph verification belongs to [Self::prepare_instance], off the writer.
     pub fn resolve_map(
@@ -345,7 +373,8 @@ impl MapStore {
     }
 
     /// Resolve a static lobby against the same publication, roster and
-    /// runtime checks as an arena. A bad lighting input can skip a variant.
+    /// runtime checks as an arena. Skip variants whose starts do not fit
+    /// the pinned server configuration or whose lighting cannot be baked.
     /// A writer may only consume light already prepared by a reader.
     pub fn resolve_lobby(
         &self,
@@ -354,14 +383,14 @@ impl MapStore {
         sources: &[MapSource],
         roster: &Roster,
         runtime: ReleaseRuntime,
+        configuration: BlobId,
     ) -> Result<ResolvedMap> {
+        let diameter = self.lobby_diameter(configuration)?;
         self.resolve_checked(tx, scope, sources, roster, runtime, |selection| {
             let source = selection.revision;
             let metadata = self.metadata(source)?;
             crate::lobby_time(&metadata.fields)?;
-            if !metadata.spawns.values().any(crate::Spawn::is_lobby_start) {
-                return Err(invalid("spawns", "the lobby needs a neutral player start"));
-            }
+            metadata.check_lobby_starts(diameter)?;
             self.check_arena_delivery(source)?;
             let delivery = self.lobby_revision(source, tx.is_writer())?;
             if source != delivery {
