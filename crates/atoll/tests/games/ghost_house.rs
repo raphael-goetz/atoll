@@ -55,6 +55,8 @@ fn crowded_round(cooperative: bool) {
     }
     if cooperative {
         guest.settings.insert("house".into(), "2".into());
+        // The subject is the budget of sixteen simultaneous turns.
+        guest.settings.insert("turns".into(), "1".into());
         // Every possible spawn is safe, visible and within drawing range.
         guest.settings.insert(
             "ghost".into(),
