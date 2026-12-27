@@ -228,8 +228,6 @@ fn Delivery(environment: String, before: bool) -> Element {
             });
         row.row(name)
     };
-    let technical =
-        try_consume_context::<atoll_ui::page::TechnicalDetails>().is_some_and(|show| (show.0)());
     let view = snapshot.read();
     rsx! {
         if !error.read().is_empty() {
@@ -261,10 +259,8 @@ fn Delivery(environment: String, before: bool) -> Element {
                         if limit() < rows.len() {
                             Button { label: "Show more", on_press: move |_| limit += 25 }
                         }
-                        if technical {
-                            Details { label: "Delivery steps",
-                                for row in rows.iter().take(limit()) { {row.steps()} }
-                            }
+                        crate::kraken::Diagnostics {label:"Delivery steps",
+                            for row in rows.iter().take(limit()) { {row.steps()} }
                         }
                     }
                 }

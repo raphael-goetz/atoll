@@ -1,7 +1,7 @@
 //! Always compare immutable pins through the semantic diff operation. For
 //! the first generation there is no left release, so use the draft overlay.
 
-use atoll_ui::page::{CopyField, Details};
+use atoll_ui::page::CopyField;
 use atoll_ui::{Button, ButtonVariant, Choice, CodeBlock, DiffMode, DiffView, Select, TextField};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -107,7 +107,7 @@ fn Report(from: String, to: Value, #[props(default)] check_only: bool) -> Elemen
                         if rows.len() > limit() {
                             Button { label: "Show more changes", on_press: move |_| limit += 25 }
                         }
-                        Details { label: "Technical details",
+                        crate::kraken::Diagnostics { label:"Compared fields",
                             if let Some(counts) = summary["counts"].as_object() {
                                 for (name, count) in counts {
                                     p { key: "{name}", "{name} · {count}" }
@@ -147,7 +147,7 @@ fn Initial(changes: Vec<Value>, #[props(default)] check_only: bool) -> Element {
         for row in &changes {
             p { {super::changes::label(row)} " · " {super::changes::description(row)} }
         }
-        Details { label: "Technical details",
+        crate::kraken::Diagnostics { label:"Compared fields",
             for row in &changes {
                 if row["after"].is_null() {
                     code { {text(&row["before"], "key")} }

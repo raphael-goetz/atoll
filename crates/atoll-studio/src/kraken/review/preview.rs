@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{Item, RichText, rich_text::Kind};
-use atoll_ui::{Button, Choice, Select, StructuredView, TextField, TextKind, page::Details};
+use atoll_ui::{Button, Choice, Select, StructuredView, TextField, TextKind};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -115,7 +115,7 @@ fn rendered(result: &Value) -> Element {
             }
         }
         if !data.is_null() {
-            Details { label: "Technical details", {measurements(kind, data, motd)} }
+            crate::kraken::Diagnostics { label:"Preview measurements", {measurements(kind, data, motd)} }
         }
     }
 }

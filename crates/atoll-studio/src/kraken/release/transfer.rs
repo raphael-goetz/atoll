@@ -211,7 +211,7 @@ pub(super) fn Transfer(
                         target: build.target.clone(), required: build.required_capabilities.clone() }
                 }
             }
-            Details { label: "Technical details",
+            crate::kraken::Diagnostics { label:"Files and revisions",
                 div { class: "kr-stack",
                     if let Some(id) = publisher {
                         CopyField { label: "Published by", value: id, compact: true }

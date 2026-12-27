@@ -643,7 +643,7 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
                 p { class: "ui-field-help", "The trial ends automatically " Ago { at: at.to_string() } "." }
             }
             if gate.baseline.is_some() || gate.restored.is_some() || plan.start_at.is_some() {
-                Details { label: "Technical details",
+                super::Diagnostics { label:"Trial history",
                     if let Some(at) = &plan.start_at { p { "Start time · " Ago { at: at.to_string() } } }
                     if let Some(baseline) = &gate.baseline {
                         CopyField { label: "Previous version", value: baseline.clone(), compact: true }

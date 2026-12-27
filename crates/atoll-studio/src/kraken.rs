@@ -24,6 +24,16 @@ pub(super) use editor::use_guard;
 use names::{kind_name, title};
 use picture::Picture;
 
+/// Extra information belongs to the selected version, comparison or
+/// preview. Respect the same preference as the page's technical footer.
+#[component]
+fn Diagnostics(label: String, children: Element) -> Element {
+    if !try_consume_context::<atoll_ui::page::TechnicalDetails>().is_some_and(|show| (show.0)()) {
+        return rsx! {};
+    }
+    rsx! { atoll_ui::page::Details { label, {children} } }
+}
+
 fn back(cms: Cms) -> BackLink {
     BackLink {
         label: "Content".into(),
