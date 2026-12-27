@@ -20,6 +20,7 @@ use crate::{
     sanctions::Gate,
     session::VERIFY_PATIENCE,
     transport::{Peer, Phase},
+    waiting::Waiting,
 };
 
 pub(super) struct Client {
@@ -57,6 +58,7 @@ impl Client {
         &mut self,
         mut old: Option<&mut Server<'_>>,
         gate: &Gate,
+        mut waiting: Option<&mut Waiting<'_>>,
     ) -> Result<(), ProxyError> {
         // A pending required replacement belongs to the world being left.
         // Retire it before the transition so late reports cannot activate it
@@ -69,6 +71,11 @@ impl Client {
                 let kind = self.state.observe(&frame, true)?;
                 match kind {
                     ClientPacket::Acknowledged => break,
+                    ClientPacket::Command("cancel") | ClientPacket::ChatCommand("cancel")
+                        if let Some(waiting) = waiting.as_deref_mut() =>
+                    {
+                        waiting.cancel_during_move();
+                    }
                     ClientPacket::PackResponse { uuid, status } => {
                         self.pack_response(uuid, status, None, true).await?;
                     }

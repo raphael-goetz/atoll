@@ -177,6 +177,7 @@ enum Line {
     Admission,
     Menu,
     Cancelled,
+    CancelledAddress,
     Lobby(QueueEnd),
 }
 
@@ -390,7 +391,28 @@ impl<'a> Waiting<'a> {
     }
 
     pub(super) fn cancelled(&self) -> bool {
-        self.line == Line::Cancelled
+        matches!(self.line, Line::Cancelled | Line::CancelledAddress)
+    }
+
+    /// Once the change of packet tables starts we must finish the exchange,
+    /// even if the player just asked to leave the queue.
+    pub(super) fn cancel_during_move(&mut self) -> bool {
+        if self.returning() {
+            return false;
+        }
+        if !self.request_return() {
+            self.line = Line::CancelledAddress;
+            self.retain = false;
+        }
+        true
+    }
+
+    /// The client acknowledged the end of the old world's play stream.
+    /// A limbo echo from that stream can no longer arrive.
+    pub(super) fn reentered(&mut self) {
+        self.challenge = None;
+        self.answered = false;
+        self.pulse = Instant::now() + HEARTBEAT;
     }
 
     /// Let the socket owner abandon any in-flight offer before it changes
