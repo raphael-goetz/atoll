@@ -180,7 +180,7 @@ impl Client {
             server.send(packet).await?;
         }
         let mut exchange = Exchange::default();
-        self.offer_packs(Some(server), gate).await?;
+        self.offer_packs(server, gate).await?;
         let mut finish = None;
         loop {
             let waiting = self.packs.as_deref().is_some_and(Viewer::waiting);
@@ -369,7 +369,7 @@ impl Client {
         gate: &mut Gate,
         registration: &mut Registration,
     ) -> Result<(), ProxyError> {
-        self.offer_packs(None, gate).await?;
+        self.prepare_limbo_packs().await?;
         for packet in limbo::configuration()? {
             self.link.send(packet.clone()).await?;
         }

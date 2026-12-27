@@ -208,6 +208,12 @@ impl PackSession {
             .map(|offer| offer.release)
     }
 
+    /// Whether the client has applied the entire stack. A ready release can
+    /// still have optional layers loading or using their vanilla fallback.
+    pub fn fully_applied(&self) -> bool {
+        self.gate == Gate::Ready && self.packs.iter().all(|layer| layer.usable)
+    }
+
     /// The base holds custom blockstates and item models. An optional base
     /// can still be pending or declined after the release itself becomes active.
     pub fn base_usable(&self, release: ReleaseId) -> bool {

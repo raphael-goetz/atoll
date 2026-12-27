@@ -168,6 +168,24 @@ impl Lobby {
         ensure!(label.starts_with("Play Hill"), "{label}");
         bot.click_window(window, state, 0, 0, ClickMode::Pickup)
             .await?;
+        let next = bot
+            .wait_for(
+                |event| {
+                    matches!(
+                        event,
+                        BotEvent::Reconfigured { .. }
+                            | BotEvent::PackPop { .. }
+                            | BotEvent::PackPush { .. }
+                    )
+                },
+                WAIT,
+            )
+            .await
+            .context("entering the waiting room from the lobby menu")?;
+        ensure!(
+            matches!(next, BotEvent::Reconfigured { .. }),
+            "the pack changed on the way into the waiting room"
+        );
         Ok(())
     }
 

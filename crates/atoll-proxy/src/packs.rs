@@ -521,26 +521,34 @@ impl Client {
         Ok(())
     }
 
+    // Limbo has no pack policy of its own. Leave a confirmed stack for
+    // the next backend to compare, but fence every unfinished offer now.
+    pub(super) async fn prepare_limbo_packs(&mut self) -> Result<(), ProxyError> {
+        let Some(viewer) = &mut self.packs else {
+            return Ok(());
+        };
+        viewer.lookup = None;
+        if !viewer.session.fully_applied() {
+            viewer.register(None, &mut self.link, None).await?;
+        }
+        Ok(())
+    }
+
     pub(super) async fn offer_packs(
         &mut self,
-        server: Option<&Server<'_>>,
+        server: &Server<'_>,
         gate: &sanctions::Gate,
     ) -> Result<(), ProxyError> {
         let Some(viewer) = &mut self.packs else {
             return Ok(());
         };
         viewer.lookup = None;
-        let pin = server
-            .map(|s| viewer.config.pin(&s.assignment.backend))
-            .transpose()?
-            .flatten();
-        let delivery = match pin {
+        let delivery = match viewer.config.pin(&server.assignment.backend)? {
             Some(pin) => {
                 let delivery = viewer.config.lookup(pin).await?;
                 // The client has left its old world, so bridge a short pause.
-                match server {
-                    Some(server) if server.settled().await => {}
-                    _ => return Err(ProxyError::Backend),
+                if !server.settled().await {
+                    return Err(ProxyError::Backend);
                 }
                 gate.verify().await?;
                 delivery
