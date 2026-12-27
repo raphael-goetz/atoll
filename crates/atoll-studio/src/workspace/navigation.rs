@@ -91,6 +91,41 @@ fn page(name: &str, route: Route, icon: Glyph) -> Destination {
     }
 }
 
+// Persist a tab number within its place, never a URL, query, record or name.
+fn tab(route: &Route) -> usize {
+    match route {
+        Route::Insights { .. }
+        | Route::Queues { .. }
+        | Route::PlayerStats { .. }
+        | Route::AppearanceSettings { .. } => 1,
+        Route::Machines { .. } | Route::Chat { .. } | Route::TeamSettings { .. } => 2,
+        Route::Support { .. } | Route::TernSettings { .. } => 3,
+        Route::Reports { .. } | Route::IntegrationSettings { .. } => 4,
+        Route::NetworkSettings { .. } => 5,
+        Route::Operations { .. } | Route::Operation { .. } => 6,
+        _ => 0,
+    }
+}
+
+pub(super) fn use_last_tab(route: &Route) {
+    let place = Place::of(route);
+    let choice = tab(route);
+    use_effect(use_reactive((&place, &choice), move |(place, choice)| {
+        atoll_ui::preferences::write("tab", place.label(), choice);
+    }));
+}
+
+fn preferred(pages: &[Destination], place: Place, saved: Option<usize>) -> Option<&Destination> {
+    pages
+        .iter()
+        .filter_map(|page| {
+            let route = page.href.parse::<Route>().ok()?;
+            (Place::of(&route) == place).then_some((page, tab(&route)))
+        })
+        .min_by_key(|(_, option)| Some(*option) != saved)
+        .map(|(page, _)| page)
+}
+
 pub(super) fn destinations(
     network: Option<NetworkId>,
     catalog: &[OperationDescriptor],
@@ -152,7 +187,8 @@ pub(super) fn destinations(
     if offers("map.list") {
         pages.push(page("Maps", Route::maps(network), Glyph::Map));
     }
-    let settings = Place::Settings.destination(Route::Settings { network: scope() }.to_string());
+    let mut settings =
+        Place::Settings.destination(Route::Settings { network: scope() }.to_string());
     pages.push(settings.clone());
     pages.push(page(
         "Appearance",
@@ -198,11 +234,12 @@ pub(super) fn destinations(
         Place::Maps,
         Place::Settings,
     ] {
-        let Some(first) = pages.iter().find(|p| {
-            p.href
-                .parse::<Route>()
-                .is_ok_and(|r| Place::of(&r) == place)
-        }) else {
+        let saved = if place == active {
+            Some(tab(route))
+        } else {
+            atoll_ui::preferences::read("tab", place.label())
+        };
+        let Some(first) = preferred(&pages, place, saved) else {
             continue;
         };
         let mut link = place.destination(first.href.clone());
@@ -212,7 +249,9 @@ pub(super) fn destinations(
         if place == Place::Players && waiting > 0 {
             link.count = Some(waiting.to_string());
         }
-        if place != Place::Settings {
+        if place == Place::Settings {
+            settings = link;
+        } else {
             links.push(link);
         }
     }
@@ -262,6 +301,22 @@ pub(super) fn destinations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_preference_uses_the_current_network_and_respects_revoked_access() {
+        let network = Some(NetworkId::generate());
+        let pages = [
+            page("Online", Route::players(network), Glyph::Players),
+            page("Chat", Route::chat(network), Glyph::Chat),
+        ];
+        let saved = Some(tab(&Route::chat(None)));
+        assert_eq!(preferred(&pages, Place::Players, saved), Some(&pages[1]));
+        assert_eq!(
+            preferred(&pages[..1], Place::Players, saved),
+            Some(&pages[0])
+        );
+        assert!(preferred(&pages, Place::Games, saved).is_none());
+    }
 
     #[test]
     fn detail_and_legacy_addresses_select_one_parent_place() {

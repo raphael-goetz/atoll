@@ -148,6 +148,7 @@ fn ScopedWorkspace(
     let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
     let groups = use_signal(control::Groups::default);
     crate::insights::use_filters();
+    navigation::use_last_tab(&route);
     let switch_network = use_callback(move |()| switcher.set(true));
     let retry = use_callback(move |_| {
         live.write().reconnect();

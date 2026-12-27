@@ -251,6 +251,7 @@ pub fn Select(
     hint: Option<String>,
     error: Option<String>,
 ) -> Element {
+    crate::preferences::use_filter(&id, &value, &options, on_select);
     let invalid = error.is_some();
     let description = described_by(&id, hint.is_some(), invalid, false);
     rsx! {
