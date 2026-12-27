@@ -317,31 +317,53 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round, visible: bool) {
     check(ctx, ctx.action_bar(Some(s.id), &text));
 }
 
+fn list(ctx: &Ctx, label: &str, entries: impl Iterator<Item = String>) {
+    let prefix = format!("{label} · ");
+    let mut line = prefix.clone();
+    for entry in entries {
+        if line.len() + entry.len() + 2 > 240 {
+            check(ctx, ctx.broadcast(&line));
+            line.truncate(prefix.len());
+        }
+        if line.len() > prefix.len() {
+            line.push_str(", ");
+        }
+        line.push_str(&entry);
+    }
+    if line == prefix {
+        line.push_str("none");
+    }
+    check(ctx, ctx.broadcast(&line));
+}
+
 pub(super) fn roll(ctx: &Ctx, round: &Round) {
-    for (label, escaped) in [("Escaped", true), ("Keys", false)] {
-        let mut line = format!("{label} · ");
-        let mut empty = true;
-        for s in round.seats.iter().filter(|s| {
-            if escaped {
-                s.life == Life::Escaped
-            } else {
-                s.found || s.completed > 0
-            }
-        }) {
-            if line.len() + s.name.len() + 2 > 240 {
-                check(ctx, ctx.broadcast(&line));
-                line.clear();
-                empty = true;
-            }
-            if !empty {
-                line.push_str(", ");
-            }
-            line.push_str(&s.name);
-            empty = false;
-        }
-        if empty {
-            line.push_str("none");
-        }
-        check(ctx, ctx.broadcast(&line));
+    list(
+        ctx,
+        "Escaped",
+        round
+            .seats
+            .iter()
+            .filter(|s| s.life == Life::Escaped)
+            .map(|s| s.name.clone()),
+    );
+    list(
+        ctx,
+        "Turns",
+        round
+            .seats
+            .iter()
+            .filter(|s| s.completed > 0)
+            .map(|s| format!("{} ({})", s.name, s.completed)),
+    );
+    if !round.route.carried {
+        list(
+            ctx,
+            "Keys",
+            round
+                .seats
+                .iter()
+                .filter(|s| s.pickups > 0)
+                .map(|s| format!("{} ({})", s.name, s.pickups)),
+        );
     }
 }

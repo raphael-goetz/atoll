@@ -59,6 +59,7 @@ pub(super) fn take(ctx: &Ctx, s: &mut Seat, gear: &Gear) {
         return;
     }
     s.picked_at = Some(ctx.tick());
+    s.pickups += 1;
     check(
         ctx,
         ctx.sound(
@@ -67,7 +68,7 @@ pub(super) fn take(ctx: &Ctx, s: &mut Seat, gear: &Gear) {
         ),
     );
     combat::stat(ctx, s.id, "keys", 1);
-    combat::score(ctx, s.id, Score::Keys, s.completed as i32 + 1);
+    combat::score(ctx, s.id, Score::Keys, s.pickups as i32);
     check(
         ctx,
         ctx.send(

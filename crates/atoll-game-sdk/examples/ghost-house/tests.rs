@@ -2041,3 +2041,31 @@ fn leaving_the_plate_resets_the_warning_and_a_refused_return_is_retried() {
     assert!(g.mock().take().contains(&Action::Watch(id, false)));
     assert!(!state(&g).seats[0].camp.fading());
 }
+
+#[test]
+fn results_distinguish_issued_keys_pickups_and_finished_turns() {
+    let mut g = with_options(2, &[]);
+    begin_hunt(&mut g);
+    down(&mut g, 1, 0);
+    g.tick(901);
+    let calls = g.mock().take();
+    assert!(calls.contains(&Action::Message(None, "Turns · none".into())));
+    assert!(
+        !calls
+            .iter()
+            .any(|a| matches!(a, Action::Message(None, line) if line.starts_with("Keys ·")))
+    );
+
+    let mut g = with_options(2, &[("keys", "hidden"), ("turns", "3")]);
+    begin_hunt(&mut g);
+    open_together(&mut g, &[1]);
+    let seat = state(&g).seats[1].clone();
+    move_to(&mut g, 1, seat.key_at);
+    g.tick(963);
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    down(&mut g, 1, 0);
+    g.tick(964);
+    let calls = g.mock().take();
+    assert!(calls.contains(&Action::Message(None, format!("Turns · {} (1)", seat.name))));
+    assert!(calls.contains(&Action::Message(None, format!("Keys · {} (2)", seat.name))));
+}

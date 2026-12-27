@@ -173,6 +173,7 @@ pub(super) struct Seat {
     pub(super) lock_face: Option<[f64; 2]>,
     pub(super) found: bool,
     pub(super) picked_at: Option<u64>,
+    pub(super) pickups: usize,
     pub(super) opened: bool,
     pub(super) completed: usize,
     pub(super) turns: usize,
@@ -315,7 +316,7 @@ pub(super) struct Round {
 pub(super) struct Route {
     keys: Vec<Vec3>,
     locks: Vec<Vec3>,
-    carried: bool,
+    pub(super) carried: bool,
 }
 
 impl Route {
@@ -422,6 +423,7 @@ impl Round {
                     lock_face: manor.face(locks[colour]),
                     found: !ghost && settings.carried,
                     picked_at: None,
+                    pickups: 0,
                     opened: false,
                     opening: None,
                     missed_until: 0,
