@@ -167,6 +167,23 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     ] {
         assert!(instructions.contains(argument), "missing {argument}");
     }
+
+    // A second operator can save a new schedule before this draft is planned.
+    // The automatically generated new plan must not authorize stale fields.
+    interact(&mut dom, "backup-settings", None);
+    press(&mut dom, "Next");
+    press(&mut dom, "Next");
+    interact(&mut dom, "backup-daily", Some("20"));
+    let mut elsewhere = latest["config"].clone();
+    elsewhere["interval_minutes"] = json!(60);
+    change(&owner, "backup.configure", elsewhere.clone()).await;
+    press(&mut dom, "Review settings");
+    let html = settle(&mut dom, "the newer backup settings", |html| {
+        html.contains("Backup settings changed")
+    })
+    .await;
+    assert!(!html.contains("Save backup settings"));
+    assert_eq!(status().await["config"], elsewhere);
     server.abort();
 }
 
