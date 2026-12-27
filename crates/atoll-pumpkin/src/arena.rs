@@ -800,6 +800,23 @@ async fn open(
             .define_match_air(&area, terrain)
             .map_err(|error| ArenaError::World(error.to_string()))?;
     }
+    // Subscribe before publishing tickets. A refusal must win even if
+    // another region is still waiting for storage.
+    let mut reads = tokio::task::JoinSet::new();
+    for &pos in &area {
+        let receiver = world.level.chunk_listener.add_single_chunk_listener(pos);
+        reads.spawn(async move {
+            let result = receiver.await.map_err(|_| {
+                ArenaError::World(format!("Loading chunk ({}, {}) stopped", pos.x, pos.y))
+            })?;
+            result.map(|_| ()).map_err(|why| {
+                ArenaError::World(format!(
+                    "Could not load chunk ({}, {}). {why}",
+                    pos.x, pos.y
+                ))
+            })
+        });
+    }
     {
         let mut loading = lock(&world.level.chunk_loading);
         for pos in &area {
@@ -812,12 +829,15 @@ async fn open(
     } else {
         READY_TIMEOUT
     };
-    let deadline = Instant::now() + timeout;
-    while !area.iter().all(|pos| world.level.is_chunk_loaded(pos)) {
-        if Instant::now() >= deadline {
-            return Err(ArenaError::NotReady(timeout));
+    let loaded = async {
+        while let Some(read) = reads.join_next().await {
+            read.map_err(EngineError::from)??;
         }
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        Ok::<_, ArenaError>(())
+    };
+    tokio::select! {
+        () = server.stop_token.cancelled() => return Err(ArenaError::World("Server stopped while loading the match".into())),
+        result = tokio::time::timeout(timeout, loaded) => result.map_err(|_| ArenaError::NotReady(timeout))??,
     }
     // All block inputs are pinned and no game can write here yet. The initial
     // flood runs to completion on the compute pool, outside the tick budget.
@@ -848,13 +868,13 @@ impl ChunkHold {
             world: Arc::clone(world),
             pos,
         };
-        let deadline = Instant::now() + READY_TIMEOUT;
-        while !world.level.is_chunk_loaded(&pos) {
-            if Instant::now() >= deadline {
-                return Err(ArenaError::NotReady(READY_TIMEOUT));
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        tokio::time::timeout(
+            READY_TIMEOUT,
+            world.level.try_get_or_fetch_chunk(pos, |_| ()),
+        )
+        .await
+        .map_err(|_| ArenaError::NotReady(READY_TIMEOUT))?
+        .ok_or_else(|| ArenaError::World(format!("Could not load chunk ({}, {})", pos.x, pos.y)))?;
         Ok(hold)
     }
 }

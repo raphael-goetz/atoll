@@ -426,14 +426,43 @@ pub(crate) mod fixture {
         let edge = pumpkin_util::math::position::BlockPos::new(96, 64, 96);
         assert_eq!(world.get_sky_light_level(&edge), 15);
         assert_eq!(world.get_block_light_level(&edge), Some(0));
-        assert!(
-            world
-                .level
-                .try_get_or_fetch_chunk(ChunkPos::new(7, 7), |_| ())
-                .await
-                .is_none()
-        );
+        let outside = server.match_block(id, [112, 64, 112]).await.unwrap_err();
+        assert!(outside.to_string().contains("chunk (7, 7)"), "{outside}");
         server.close_match(id).await?;
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_stored_chunk_reports_its_coordinates_instead_of_timing_out()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("partial");
+        let mut unfinished = ChunkData::empty(4, 3);
+        unfinished.status = ChunkStatus::Features;
+        write_row(&source, &[&terrain(), &unfinished])?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let opening = server.create_match(crate::MatchTemplate {
+            map: "partial".into(),
+            map_id: None,
+            revision: 1,
+            snapshot: Some(source),
+        });
+        let error = tokio::time::timeout(std::time::Duration::from_secs(20), opening)
+            .await?
+            .unwrap_err()
+            .to_string();
+        assert!(
+            error.contains("chunk (4, 3)") && error.contains("requires terrain generation"),
+            "{error}"
+        );
+        assert!(server.matches()?.is_empty());
         server.shutdown().await?;
         Ok(())
     }
