@@ -218,7 +218,25 @@ before running different environments on the same host.
 
 ## Serving a lobby
 
-Point `server.storage.source` at a complete native world directory exported by
+For a managed lobby, publish a read-only `lobby` template with
+`map.template.publish`. Choose a reviewed map release or channel. Each new
+server pins one revision. Include at least one neutral `start` or `player`
+spawn. The first in map key order sets the spawn and border centre. Arrivals
+rotate through the starts, including their facing. Keep them inside the
+border. Set the integer map field `lobby_time` to a tick from 0 to 23999
+to override the group clock. For example, the
+[Ghost House forecourt](../guide/lobby.md) uses 18000 for midnight.
+
+Generated maps get sky and block light during staging. The plan shows the
+reviewed and delivered digests. If the light is incomplete or stale, the
+controller bakes it into a private copy and caches the result by source
+digest. It leaves the approved map untouched. Use fully generated, current
+Java chunks in native regions, within 24 by 24 overworld chunks and the
+8 MiB delivery limit. Save older Pumpkin chunks or Anvil terrain in Build
+before selecting them.
+
+For a standalone server, point `server.storage.source` at a complete
+native world directory exported by
 [`MapStore::export`](../../crates/atoll-world/README.md) or a self-contained
 Atoll checkpoint. Choose a safe spawn on the published terrain. The map must
 already contain `level.dat` and native Pumpkin regions with baked light. Convert
@@ -229,9 +247,7 @@ instance.
 Without a source, or with one that stores no overworld chunk, players find a
 [platform](../../crates/atoll-pumpkin/src/lobby/platform.rs) of 9 by 9 stone
 blocks directly under the spawn and nothing else. The bundled lobby of
-`atoll up` starts like this, and so does every deployed lobby: the
-[node](../../crates/atoll-node/src/artifacts.rs) accepts a map in a template
-only for Arena and Dev matches. The server writes the platform into a temporary
+`atoll up` starts like this. The server writes the platform into a temporary
 world in its data directory before the engine starts, reads it like any other
 map and deletes it at shutdown, so it still generates nothing. After a process
 was killed, its `.atoll-platform-*` folder stays in the data directory and can be
