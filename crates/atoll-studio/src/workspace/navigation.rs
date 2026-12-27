@@ -178,6 +178,7 @@ pub(super) fn destinations(
     network: Option<NetworkId>,
     catalog: &[OperationDescriptor],
     route: &Route,
+    attention: u64,
     waiting: u64,
 ) -> Navigation {
     let scope = || network.map(|id| id.to_string());
@@ -267,9 +268,12 @@ pub(super) fn destinations(
         if active == place {
             current.clone_from(&link.href);
         }
-        if place == Place::Players && waiting > 0 {
-            link.count = Some(waiting.to_string());
-        }
+        let count = match place {
+            Place::Home => attention,
+            Place::Players => waiting,
+            _ => 0,
+        };
+        link.count = (count > 0).then(|| count.to_string());
         places.push(link.clone());
         if place == Place::Settings {
             settings = link;
@@ -355,7 +359,7 @@ mod tests {
             .map(|section| section.name.as_str())
             .collect::<Vec<_>>();
         assert_eq!(names, ["Appearance", "Networks", "Developer console"]);
-        let nav = destinations(network, &[], &Route::overview(network), 0);
+        let nav = destinations(network, &[], &Route::overview(network), 0, 0);
         let results = commands(nav.pages, network, &[], &Route::overview(network));
         for section in sections {
             assert!(results.iter().any(|command| command.label == section.name
@@ -417,7 +421,13 @@ mod tests {
 
     #[test]
     fn missing_permissions_hide_places_and_their_counts() {
-        let nav = destinations(Some(NetworkId::generate()), &[], &Route::overview(None), 8);
+        let nav = destinations(
+            Some(NetworkId::generate()),
+            &[],
+            &Route::overview(None),
+            0,
+            8,
+        );
         assert_eq!(nav.links.len(), 1);
         assert_eq!(nav.links[0].name, "Home");
         assert_eq!(nav.settings.name, "Settings");

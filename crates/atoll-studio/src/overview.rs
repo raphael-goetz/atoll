@@ -75,6 +75,13 @@ fn Now(access: Access) -> Element {
     let live = session.live.read();
     let join = live.join.as_ref();
     let home = Home::new(&facts, &access, session.network, join, Timestamp::now());
+    crate::workspace::use_home_count(
+        home.needs.len(),
+        home.needs
+            .iter()
+            .filter(|need| need.priority != model::Priority::Waiting)
+            .count(),
+    );
     let steps = setup
         .filter(|_| !closed())
         .and_then(|id| steps::checklist(&facts, &home, id));
