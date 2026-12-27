@@ -29,8 +29,9 @@ by `atoll up --offline-dev`, which accepts loopback players only.
    ```
 
 Lines already in the file run too, so start with an empty file. A file that
-got shorter is read from its start again. Lines run one after another: a walk
-or a `wait` holds up the lines after it.
+got shorter is read from its start again. Each line waits for the previous
+one to finish, including `walk`, `go` and `wait`. Only `wander` runs in the
+background.
 
 `--locale TAG` sets the language of all bots, `en_us` by default. Start the tool
 twice with different names to compare two languages.
@@ -69,7 +70,10 @@ hide anything itself, so a `chat` line shows that the server sent it.
 | `NAME command TEXT` | Run a command, written without the slash. |
 | `NAME chat-mode MODE` | Change the chat visibility, until the bot leaves. The modes are those of `--chat-mode`. |
 | `NAME look YAW PITCH` | Turn to these angles in degrees. |
+| `NAME face X Y Z` | Look at the centre of this block. |
 | `NAME walk DX DZ` | Walk this far at walking speed, at most 256 blocks. |
+| `NAME go X Y Z [sneak\|walk\|run]` | Find a route to this block or a place to stand beside it. With `all go`, the bots set off together. |
+| `NAME wander [sneak\|walk\|run]` | Explore until the next command for this bot. Prefer new places, pause to look around and run away after losing health. |
 | `NAME jump` | Jump on the spot. |
 | `NAME click SLOT [left\|right\|shift]` | Click a slot of the open window, or of the inventory if none is open. |
 | `NAME close` | Close the open window. |
@@ -89,10 +93,35 @@ hide anything itself, so a `chat` line shows that the server sent it.
 bot that is not connected. Empty lines and lines that start with `#` are
 skipped.
 
-A bot does not avoid the blocks around it. `walk` keeps its height and goes in
-a straight line, so use it on level, open ground. The server corrects a bot
-that walks into a wall, which ends the walk with an `error`. Bots do not fall
-and are not pushed by hits.
+Use whole block coordinates for `face` and `go`. For `go`, name the block
+at the bot's feet or the floor to stand on. If the bot cannot get there it
+tries a square directly beside the target at the requested height. Check
+the position in `arrived` to see where it stopped.
+
+`go` and `wander` default to `walk`. On level ground, `sneak`, `walk` and
+`run` cover about 1.3, 4.3 and 5.6 blocks per second at 20 steps per second.
+The bot uses only the blocks its server has sent. It can climb a one-block
+step, straight stairs, slabs and simple ladders, drop up to three blocks and
+pass through open doors and gates. It clicks a closed wooden door and waits
+for it to open. It avoids fire, lava and deep water. A teleport or a change
+that blocks the next step makes it plan again. A search for a destination
+stops at 4,096 squares. For long routes, give a series of closer targets.
+
+`wait` and commands for other bots let a bot keep wandering. After a hit it
+runs for four seconds away from the nearest visible player, or from the spot
+where it lost health if nobody is in sight. The next command for that bot
+lets it finish a climb or drop first. Try these lines on the lobby platform.
+
+```text
+Player1 go 3 64 0
+Player1 wander sneak
+wait 10
+Player1 face 0 63 0
+```
+
+`walk` keeps its height and goes in a straight line, so use it on level,
+open ground. The server corrects a bot that walks into a wall, which ends
+the walk with an `error`. Bots do not simulate knockback or unplanned falls.
 
 ## Events
 
@@ -108,6 +137,9 @@ Text is plain, without colors.
 | `joined` | On the network: own entity ID, dimension, game mode, position. |
 | `switched` | The proxy moved the bot to another server, with the same data. |
 | `moved` | The server moved the bot; with the dimension if that changed. |
+| `arrived` | The bot finished a route. Includes its position and, for `go`, the requested target. |
+| `stuck` | A route failed, with the reason and the bot's position. The file continues. A wandering bot tries again. |
+| `near` | Another player is within 16 blocks. Shows the player's name (or UUID if unknown), position and distance, at most once per second per player. |
 | `chat` | A player's message. In offline mode `sender` is usually null and the text starts with the name, as in `<Player1> Hello`. |
 | `system` | A message without a player, including command answers. |
 | `actionbar`, `title`, `bossbar` | Text on the screen. Repeats are left out. |
@@ -154,7 +186,7 @@ click prints its reason as `system`.
 
 ## Check the floor
 
-Bots do not fall, so a missing floor shows only in the `ground` line. On a
+`walk` continues over a missing floor, which shows in the `ground` line. On a
 fresh `atoll up` network it names the platform that every lobby without a map
 has, and `Player1 walk 6 0` leads off its edge:
 

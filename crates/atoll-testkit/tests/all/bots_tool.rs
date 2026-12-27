@@ -20,7 +20,7 @@ struct Output(Lines<BufReader<ChildStdout>>);
 
 impl Output {
     /// Read on to the event `kind` of `name` whose data `accept` takes. An
-    /// `error` event on the way fails, unless it is the one asked for.
+    /// unexpected error, kick or failed route ends the wait.
     async fn until(
         &mut self,
         name: &str,
@@ -41,7 +41,7 @@ impl Output {
                 if (who, what) == (name, kind) && accept(&data) {
                     return Ok(data);
                 }
-                if what == "error" || what == "kicked" {
+                if matches!(what, "error" | "kicked" | "stuck") {
                     return Err(line.into());
                 }
             }
@@ -134,6 +134,121 @@ async fn bots_follow_the_command_file_and_print_what_they_see() -> Result {
 
 fn offline_uuid(name: &str) -> uuid::Uuid {
     uuid::Builder::from_md5_bytes(md5::compute(format!("OfflinePlayer:{name}")).0).into_uuid()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn go_climbs_stairs_opens_a_door_and_recovers_from_a_blocked_route() -> Result {
+    run_scenario(async |server| {
+        // A single path in the void, outside spawn protection. The gap
+        // beside it makes walking around the door impossible.
+        let mut watcher = Bot::connect(server.local_addr(), BotOptions::named("Watcher")).await?;
+        watcher.first_batch_at(WAIT).await?;
+        server.load_chunk(1, 0, true).await?;
+        let stair = "oak_stairs[facing=east,half=bottom,shape=straight]";
+        for (x, y, state) in [
+            (24, 95, "stone"),
+            (25, 96, stair),
+            (26, 97, stair),
+            (27, 97, "stone"),
+            (28, 97, "stone"),
+            (29, 97, "stone"),
+            (30, 97, "stone"),
+            (28, 98, "oak_door[facing=east,half=lower,open=false]"),
+            (28, 99, "oak_door[facing=east,half=upper,open=false]"),
+        ] {
+            let spec = format!("minecraft:{state}");
+            server
+                .run_console_command(&format!("setblock {x} {y} 8 {spec} strict"))
+                .await?;
+            let expected = atoll_pumpkin::game_block_state(&spec).ok_or("unknown fixture block")?;
+            assert_eq!(
+                server.loaded_block_state([x, y, 8]),
+                Some(expected),
+                "{spec}"
+            );
+        }
+
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("commands");
+        fs::write(&path, "")?;
+        let mut file = fs::OpenOptions::new().append(true).open(&path)?;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_atoll-bots"))
+            .args(["--host", &server.local_addr().to_string()])
+            .args(["--names", "Walker", "--commands"])
+            .arg(&path)
+            .stdout(Stdio::piped())
+            .kill_on_drop(true)
+            .spawn()?;
+        let stdout = child.stdout.take().ok_or("no output")?;
+        let mut output = Output(BufReader::new(stdout).lines());
+        output.until("Walker", "joined", |_| true).await?;
+        // Wait for the server to process the initial teleport confirmation.
+        writeln!(file, "Walker command list")?;
+        output
+            .until("Walker", "system", |data| {
+                data["text"].as_str().is_some_and(|s| s.contains("Watcher"))
+            })
+            .await?;
+        server.run_console_command("tp Walker 24.5 96 8.5").await?;
+        output
+            .until("Walker", "ground", |data| {
+                data["position"] == serde_json::json!([24, 95, 8])
+            })
+            .await?;
+
+        writeln!(file, "Walker go 30 98 8 run")?;
+        output
+            .until("Walker", "ground", |data| data["block"] == "oak_stairs")
+            .await?;
+        let arrived = output.until("Walker", "arrived", |_| true).await?;
+        assert_eq!(arrived["position"], serde_json::json!([30.5, 98.0, 8.5]));
+        // A client write can finish before the corresponding server tick.
+        timeout(WAIT, async {
+            while !server
+                .online_players()
+                .iter()
+                .any(|p| p.name == "Walker" && [p.x, p.y, p.z] == [30.5, 98.0, 8.5])
+            {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await?;
+        for y in [98, 99] {
+            let state = server
+                .loaded_block_state([28, y, 8])
+                .ok_or("door chunk unloaded")?;
+            let name = atoll_pumpkin::state_name(state).ok_or("unknown door state")?;
+            assert!(
+                name.contains("oak_door[") && name.contains("open=true"),
+                "{name}"
+            );
+        }
+
+        writeln!(file, "Walker go 30 98 12\nWalker go 24 96 8")?;
+        let stuck = output.until("Walker", "stuck", |_| true).await?;
+        assert!(stuck["reason"].as_str().is_some_and(|s| !s.is_empty()));
+        assert_eq!(stuck["position"], arrived["position"]);
+        let back = output.until("Walker", "arrived", |_| true).await?;
+        assert_eq!(back["position"], serde_json::json!([24.5, 96.0, 8.5]));
+
+        // The next command for Walker takes over from the background walk.
+        writeln!(file, "Walker wander run")?;
+        output.until("Walker", "arrived", |_| true).await?;
+        writeln!(file, "Walker face 28 98 8\nWalker say back in control")?;
+        watcher
+            .wait_for(
+                |event| {
+                    matches!(event, BotEvent::Chat { text, .. } if text.contains("back in control"))
+                },
+                WAIT,
+            )
+            .await?;
+        writeln!(file, "quit")?;
+        assert!(timeout(WAIT, child.wait()).await??.success());
+        watcher.disconnect().await?;
+        Ok(())
+    })
+    .await
 }
 
 #[tokio::test]

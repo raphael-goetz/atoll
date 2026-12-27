@@ -17,13 +17,32 @@ const CHUNK: u64 = 1 << 20;
 /// Farthest walk of one line in blocks.
 const MAX_WALK: f64 = 256.0;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Pace {
+    Sneak,
+    Walk,
+    Run,
+}
+
+fn pace(word: Option<&str>) -> Result<Pace, String> {
+    match word {
+        Some("sneak") => Ok(Pace::Sneak),
+        None | Some("walk") => Ok(Pace::Walk),
+        Some("run") => Ok(Pace::Run),
+        _ => Err("choose sneak, walk or run".into()),
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Action {
     Say(String),
     Command(String),
     ChatMode(ChatMode),
     Look(f32, f32),
+    Face([i32; 3]),
     Walk(f64, f64),
+    Go([i32; 3], Pace),
+    Wander(Pace),
     Jump,
     Click(i16, i8, ClickMode),
     Close,
@@ -58,6 +77,14 @@ fn finite(text: Option<&str>, what: &str) -> Result<f64, String> {
         .is_finite()
         .then_some(value)
         .ok_or_else(|| format!("{what} is not finite"))
+}
+
+fn block(words: &mut std::str::SplitWhitespace<'_>) -> Result<[i32; 3], String> {
+    let mut at = [0; 3];
+    for (axis, name) in at.iter_mut().zip(["x", "y", "z"]) {
+        *axis = number(words.next(), name)?;
+    }
+    Ok(at)
 }
 
 /// Read a chat visibility, for the option and the command.
@@ -142,13 +169,10 @@ pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
                 "jump" => Action::Jump,
                 "close" => Action::Close,
                 "use" => Action::Use,
-                "use-on" => {
-                    let mut block = [0; 3];
-                    for (axis, name) in block.iter_mut().zip(["x", "y", "z"]) {
-                        *axis = number(words.next(), name)?;
-                    }
-                    Action::UseOn(block)
-                }
+                "use-on" => Action::UseOn(block(&mut words)?),
+                "face" => Action::Face(block(&mut words)?),
+                "go" => Action::Go(block(&mut words)?, pace(words.next())?),
+                "wander" => Action::Wander(pace(words.next())?),
                 "sneak" => Action::Sneak(match words.next() {
                     Some("on") => true,
                     Some("off") => false,
@@ -249,6 +273,20 @@ mod tests {
             bot("A", Action::Command("link 12".into()))
         );
         assert_eq!(parse("A walk 2 -1.5"), bot("A", Action::Walk(2.0, -1.5)));
+        assert_eq!(parse("A face -3 65 4"), bot("A", Action::Face([-3, 65, 4])));
+        assert_eq!(
+            parse("A go -3 65 4"),
+            bot("A", Action::Go([-3, 65, 4], Pace::Walk))
+        );
+        assert_eq!(
+            parse("all go 1 2 3 run"),
+            Ok(Some(Line::Bot(None, Action::Go([1, 2, 3], Pace::Run))))
+        );
+        assert_eq!(parse("A wander"), bot("A", Action::Wander(Pace::Walk)));
+        assert_eq!(
+            parse("all wander sneak"),
+            Ok(Some(Line::Bot(None, Action::Wander(Pace::Sneak))))
+        );
         assert_eq!(
             parse("A click 4 shift"),
             bot("A", Action::Click(4, 0, ClickMode::QuickMove))
@@ -276,6 +314,13 @@ mod tests {
             "A say",
             "A look 1",
             "A look 0 91",
+            "A face 0 64",
+            "A face 0 64.5 0",
+            "A go 0 64",
+            "A go 0 64 1 fast",
+            "A go 0 64 1 run twice",
+            "A wander on",
+            "A wander walk run",
             "A walk NaN 1",
             "A walk 300 0",
             "A click x",
