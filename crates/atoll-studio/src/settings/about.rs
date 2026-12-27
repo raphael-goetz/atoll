@@ -1,4 +1,5 @@
 //! Installation facts come from the control process, never the Studio bundle.
+pub(crate) mod key;
 mod restore;
 mod setup;
 use super::change::{Change, Save};

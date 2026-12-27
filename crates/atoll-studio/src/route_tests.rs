@@ -131,6 +131,7 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
                     "ce-mob",
                     "insights-group",
                     "studio-show-technical",
+                    "recovery-found",
                 ]
                 .contains(&id)
             {

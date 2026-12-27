@@ -1,10 +1,11 @@
 //! Settings keeps network grants separate from installation-wide rights.
 //! A link may be opened directly, so the content checks the same permissions.
-mod about;
+pub(crate) mod about;
 mod appearance;
 pub(crate) mod change;
 mod directory;
 pub(crate) mod kept;
+pub(crate) mod private;
 mod team;
 
 use atoll_client::Client;

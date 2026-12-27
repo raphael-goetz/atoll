@@ -1,5 +1,7 @@
 use super::*;
 
+mod backups;
+
 #[tokio::test]
 async fn console_index_does_not_run_or_select_an_operation() {
     let tmp = tempfile::tempdir().unwrap();
@@ -94,6 +96,8 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     let path = tmp.path().canonicalize().unwrap().join("copies");
     interact(&mut dom, "backup-folder", Some(path.to_str().unwrap()));
     press(&mut dom, "Next");
+    assert!(!dioxus::ssr::render(&dom).contains("atoll backup keygen"));
+    interact(&mut dom, "recovery-own", None);
     assert!(dioxus::ssr::render(&dom).contains("atoll backup keygen"));
     let recipient = format!("atoll-recipient-v1-{}", "01".repeat(32));
     interact(&mut dom, "backup-recipient", Some(&recipient));
@@ -101,7 +105,7 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     interact(&mut dom, "backup-daily", Some("10"));
     press(&mut dom, "Review settings");
     settle(&mut dom, "the reviewed schedule", |html| {
-        html.contains("Start backups") && html.contains(&recipient)
+        html.contains("Start backups") && html.contains("Only your recovery key opens")
     })
     .await;
     let status = || async {
@@ -117,6 +121,7 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
         html.contains("Back up now") && html.contains("Kept backups")
     })
     .await;
+    assert_eq!(status().await["config"]["recipient"], json!(recipient));
     assert_eq!(status().await["config"]["retention"]["daily"], 10);
     interact(&mut dom, "settings-backup", None);
     settle(&mut dom, "the backup request", |html| {
@@ -172,6 +177,8 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     // The automatically generated new plan must not authorize stale fields.
     interact(&mut dom, "backup-settings", None);
     press(&mut dom, "Next");
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("It stays the same") && !html.contains("Save the recovery key"));
     press(&mut dom, "Next");
     interact(&mut dom, "backup-daily", Some("20"));
     let mut elsewhere = latest["config"].clone();
