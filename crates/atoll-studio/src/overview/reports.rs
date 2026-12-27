@@ -1,0 +1,154 @@
+//! The case listing withholds preserved evidence. Project only the subject
+//! and the original reason, and never request an individual report on Home.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_client::Client;
+use atoll_types::{
+    ApiError, CaseId, ErrorCode,
+    players::{Identity, PlayerRef},
+};
+use dioxus::prelude::*;
+use serde::Deserialize;
+use serde_json::json;
+
+use super::data::{Access, Facts};
+use crate::instances::read;
+
+pub(super) type Summaries = BTreeMap<CaseId, Summary>;
+
+pub(super) struct Summary {
+    pub name: Option<String>,
+    pub reason: String,
+}
+
+#[derive(Deserialize)]
+struct Listing {
+    case: Report,
+}
+
+#[derive(Deserialize)]
+struct Report {
+    id: CaseId,
+    subject: PlayerRef,
+    timeline: Vec<Event>,
+}
+
+#[derive(Deserialize)]
+struct Event {
+    kind: Kind,
+}
+
+#[derive(Deserialize)]
+struct Kind {
+    reported: Option<Statement>,
+}
+
+#[derive(Deserialize)]
+struct Statement {
+    reason: String,
+}
+
+impl Report {
+    fn summary(self, name: Option<String>) -> Summary {
+        let reason = self
+            .timeline
+            .into_iter()
+            .find_map(|event| event.kind.reported)
+            .map(|report| report.reason)
+            .unwrap_or_default();
+        Summary { name, reason }
+    }
+}
+
+pub(super) async fn refresh(
+    client: &Client,
+    access: &Access,
+    mut facts: Signal<Facts>,
+) -> Result<(), ApiError> {
+    let rows = facts.peek().reports.clone().unwrap_or_default();
+    if rows.is_empty() || !access.reads.contains("moderation.case.list") {
+        facts.write().report_details.clear();
+        return Ok(());
+    }
+    let mut pending = BTreeMap::new();
+    for (claimed, status) in [(false, "open"), (true, "claimed")] {
+        let ids: BTreeSet<_> = rows
+            .iter()
+            .filter(|row| row.claimed == claimed)
+            .map(|row| row.id)
+            .collect();
+        if ids.is_empty() {
+            continue;
+        }
+        // The list covers the newest hundred per status. Older cases keep
+        // their exact links and age even when no summary is available.
+        let input = json!({"status":status,"limit":ids.len().min(100)});
+        match read::<Vec<Listing>>(client, "moderation.case.list", &input).await {
+            Ok(items) => {
+                for item in items {
+                    if ids.contains(&item.case.id) {
+                        pending.insert(item.case.id, item.case);
+                    }
+                }
+            }
+            Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+            Err(_) => continue,
+        }
+    }
+
+    let mut names: BTreeMap<_, _> = facts
+        .peek()
+        .directory
+        .iter()
+        .flat_map(|d| &d.players)
+        .map(|p| (p.reference.clone(), Some(p.name.clone())))
+        .collect();
+    let mut details = Summaries::new();
+    // Bound extra lookups for offline subjects, prioritizing the oldest cases.
+    let mut remaining = 5;
+    for row in rows {
+        let Some(report) = pending.remove(&row.id) else {
+            continue;
+        };
+        let key = report.subject.to_string();
+        if remaining > 0 && !names.contains_key(&key) && access.reads.contains("player.resolve") {
+            remaining -= 1;
+            let name = match read::<Identity>(
+                client,
+                "player.resolve",
+                &json!({"reference":report.subject}),
+            )
+            .await
+            {
+                Ok(person) => Some(person.profile.name),
+                Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+                Err(_) => None,
+            };
+            names.insert(key.clone(), name);
+        }
+        details.insert(row.id, report.summary(names.get(&key).cloned().flatten()));
+    }
+    facts.write().report_details = details;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_the_report_statement_reaches_the_home_row() {
+        let entry: Listing = serde_json::from_value(json!({"case":{
+            "id":CaseId::generate(), "subject": PlayerRef::generate(),
+            "timeline":[
+                {"kind":{"commented":{"text":"Private note"}}},
+                {"kind":{"reported":{"reason":"Advertising in chat","reporter":"Confidential"}}},
+                {"kind":{"reported":{"reason":"Duplicate"}}}
+            ]
+        }}))
+        .unwrap();
+        let summary = entry.case.summary(None);
+        assert_eq!(summary.reason, "Advertising in chat");
+        assert!(summary.name.is_none());
+    }
+}

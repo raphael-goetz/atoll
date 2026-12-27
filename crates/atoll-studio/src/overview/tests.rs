@@ -40,7 +40,7 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     let group = GroupId::generate();
     let network = NetworkId::generate();
     let mut facts = network_with_lobby(group);
-    assert_eq!(home(&facts, network).title(), "Everything is running");
+    assert_eq!(home(&facts, network).title(), "All is well.");
     facts.instances = Some(parse(json!([server(group, 19_000)])));
     assert_eq!(home(&facts, network).title(), "Night road is a little slow");
     facts.instances = Some(parse(json!([server(group, 14_999)])));
@@ -97,9 +97,9 @@ fn stale_draining_and_canary_copies_do_not_open_a_lobby() {
     assert_eq!(home(&facts, network).title(), "Night road can’t start");
     facts.instances = None;
     let page = home(&facts, network);
-    assert_eq!(page.title(), "Some updates are missing");
+    assert_eq!(page.title(), "Home");
     assert!(page.games.is_none() && page.open.is_empty());
-    assert!(dioxus::ssr::render_element(figures(&facts, &page)).is_empty());
+    assert!(dioxus::ssr::render_element(figures(&facts, &page, Some(network))).is_empty());
 }
 
 #[test]
@@ -381,4 +381,119 @@ fn each_unresolved_report_leads_to_its_own_case_oldest_first() {
     }
     assert!(page.needs[0].detail.contains("A moderator"));
     assert!(page.needs[1].detail.contains("Nobody"));
+}
+
+fn quiet_activity(as_of: &str) -> atoll_types::insights::Activity {
+    let start = "2026-03-01T00:00:00Z";
+    let hours = (0..6)
+        .map(|hour| {
+            json!({
+                "start":format!("2026-03-01T{hour:02}:00:00Z"),"peak":0
+            })
+        })
+        .collect::<Vec<_>>();
+    parse(json!({
+        "counted_since":start, "requested_from":start, "from":start, "as_of":as_of,
+        "online":0, "peak":0, "players":hours, "unique":[{"start":start,"estimated":0}],
+        "groups":[], "queue":{"samples":0}, "abandoned":0, "unresolved":0,
+        "first_reply":{"samples":0}, "resolution":{"samples":0}
+    }))
+}
+
+#[test]
+fn the_summary_says_who_is_online_and_never_guesses_a_missing_count() {
+    assert_eq!(
+        summary(Some(7), Some(3)).as_deref(),
+        Some("7 players are online on 3 servers.")
+    );
+    assert_eq!(
+        summary(Some(1), Some(1)).as_deref(),
+        Some("1 player is online on 1 server.")
+    );
+    assert_eq!(
+        summary(Some(0), Some(1)).as_deref(),
+        Some("Nobody is online.")
+    );
+    assert_eq!(
+        summary(Some(7), None).as_deref(),
+        Some("7 players are online.")
+    );
+    assert!(summary(None, Some(3)).is_none());
+}
+
+#[test]
+fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_line() {
+    let network = NetworkId::generate();
+    let mut facts = network_with_lobby(GroupId::generate());
+    facts.activity = Some(quiet_activity("2026-03-01T05:59:59Z"));
+    let readings = |facts: &Facts| {
+        dioxus::ssr::render_element(figures(facts, &home(facts, network), Some(network)))
+    };
+    let young = readings(&facts);
+    for route in [
+        Route::players(Some(network)),
+        Route::games(Some(network), None),
+        Route::insights(Some(network)),
+    ] {
+        assert!(young.contains(&format!("href=\"{route}\"")));
+    }
+    assert!(!young.contains("last 24 hours") && !young.contains("Trend, oldest first"));
+    facts.activity = Some(quiet_activity("2026-03-01T06:00:00Z"));
+    let mature = readings(&facts);
+    let (others, today) = mature.split_once("players today").unwrap();
+    assert!(!others.contains("Trend, oldest first"));
+    assert!(today.contains("Trend, oldest first") && today.contains("last 24 hours"));
+}
+
+#[test]
+fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
+    let network = NetworkId::generate();
+    let case = atoll_types::CaseId::generate();
+    let mut facts = Facts {
+        reports: Some(parse(
+            json!([{"id":case,"opened":Timestamp::now(),"claimed":false}]),
+        )),
+        ..Default::default()
+    };
+    facts.report_details.insert(
+        case,
+        reports::Summary {
+            name: Some("Guest42".into()),
+            reason: "Advertising in chat <b>again</b>".into(),
+        },
+    );
+    let items = home(&facts, network).needs;
+    let html = dioxus::ssr::render_element(rsx! { Needs { items } });
+    assert!(html.contains("Guest42 was reported") && html.contains("Advertising in chat"));
+    assert!(!html.contains("<b>again</b>") && !html.contains("<h2"));
+    assert!(html.contains(&format!("case={case}")));
+    facts.report_details.clear();
+    assert_eq!(
+        home(&facts, network).needs[0].title,
+        "A player was reported"
+    );
+}
+
+#[test]
+fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
+    let network = NetworkId::generate();
+    let mut facts = Facts {
+        backup: Some(parse(
+            json!({"config":null,"suspended":false,"unsatisfied":["Backups are not configured"]}),
+        )),
+        ..Default::default()
+    };
+    let reader = home(&facts, network);
+    assert_eq!(reader.needs[0].button, "Review backups");
+    assert!(!reader.needs[0].href.contains("backup.configure"));
+    facts.can_configure = true;
+    let owner = home(&facts, network);
+    let warning = &owner.needs[0];
+    assert_eq!(warning.title, "There is no backup of your network yet");
+    assert_eq!(warning.detail, "One damaged disk and everything is gone");
+    assert_eq!(warning.button, "Set up backups");
+    assert_eq!(
+        warning.href,
+        Route::operations(None, "backup.configure".into()).to_string()
+    );
 }
