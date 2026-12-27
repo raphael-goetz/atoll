@@ -177,9 +177,24 @@ async fn invitations_require_review_and_create_no_implicit_role() {
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
     settle(&mut dom, "the installation team", |html| {
-        html.contains("team-invite") && html.contains("Tokens for programs")
+        html.contains("team-invite")
+            && html.contains("Tokens for programs")
+            && html.contains("May do everything, in all networks.")
     })
     .await;
+    let account = owner
+        .read::<Vec<Value>>("account.list", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    let id = account[0]["id"].as_str().unwrap();
+    interact(&mut dom, &format!("access-{id}-trigger"), None);
+    let html = settle(&mut dom, "the owner's menu", |html| {
+        html.contains("Manage access")
+    })
+    .await;
+    assert!(!html.contains("Remove Owner") && !html.contains("Disable sign-in"));
+    interact(&mut dom, &format!("access-{id}-trigger"), None);
     interact(&mut dom, "team-invite", None);
     interact(&mut dom, "invite-name", Some("Workshop builder"));
     interact(&mut dom, "invite-handle", Some("workshop"));
