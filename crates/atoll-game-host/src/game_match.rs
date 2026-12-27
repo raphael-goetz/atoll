@@ -574,9 +574,7 @@ impl GameMatch {
         self.awaiting_world = true;
         self.writes = Arc::new(());
         self.end_round(RoundOutcome::Aborted);
-        for player in self.players() {
-            self.player_left(player);
-        }
+        self.players_left(&self.players());
         let data = self.data_mut();
         data.play.view = None;
         data.timers.clear();
@@ -756,18 +754,46 @@ impl GameMatch {
 
     /// Remove a player from the roster and deliver `player-left`.
     pub fn player_left(&mut self, uuid: Uuid) {
-        let Some(handle) = self.data().handle(uuid) else {
+        self.players_left(&[uuid]);
+    }
+
+    /// Retire the entire sampled set before any departure can decide a
+    /// winner. Preserve each callback and settle once after the last one.
+    pub fn players_left(&mut self, gone: &[Uuid]) {
+        if gone.is_empty() {
             return;
-        };
+        }
         let data = self.data_mut();
-        data.roster.remove(&handle);
-        data.release(Some(uuid));
-        data.loadouts.remove(&uuid);
-        data.positions.remove(&handle);
-        self.deliver("player-left", |game, store| {
-            game.atoll_game_callbacks().call_player_left(store, handle)
-        });
+        let mut handles = Vec::new();
+        for &uuid in gone {
+            let Some(handle) = data.handle(uuid) else {
+                continue;
+            };
+            if let Some(member) = data.roster.remove(&handle) {
+                data.departing.push(member.name);
+            }
+            if data.result.as_ref().is_some_and(|result| {
+                result.winner_player == Some(uuid)
+                    || result
+                        .placements
+                        .iter()
+                        .any(|p| p.player == uuid && p.rank == 1)
+            }) {
+                data.result = None;
+                data.result_at = None;
+            }
+            data.release(Some(uuid));
+            data.loadouts.remove(&uuid);
+            data.positions.remove(&handle);
+            handles.push(handle);
+        }
+        for handle in handles {
+            self.deliver("player-left", |game, store| {
+                game.atoll_game_callbacks().call_player_left(store, handle)
+            });
+        }
         self.settle();
+        self.data_mut().departing.clear();
     }
 
     /// Start the next round. Returns false if the guest stopped or results
@@ -1279,6 +1305,46 @@ mod tests {
                 .count(),
             1
         );
+        Ok(())
+    }
+
+    #[test]
+    fn both_finalists_leave_before_the_guest_can_award_the_other()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("depart", "1")
+                .with_setting("mode", "finalists")
+                .with_capability(Capability::Results),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        for both in [false, true] {
+            let mut game = host.create_match(1, 1, "depart")?;
+            let a = Uuid::from_u128(1);
+            let b = Uuid::from_u128(2);
+            game.player_joined(a, "One");
+            game.player_joined(b, "Two");
+            assert!(game.start_round());
+            if both {
+                game.players_left(&[a, b]);
+            } else {
+                game.player_left(a);
+            }
+            let record = game.take_unsettled().pop().ok_or("lost record")?;
+            assert_eq!(
+                record.result.and_then(|r| r.winner_player),
+                (!both).then_some(b)
+            );
+            let log = game.log();
+            assert_eq!(
+                log.last().map(String::as_str),
+                Some("round 1 ended finished")
+            );
+            assert_eq!(
+                log.iter().filter(|line| line.starts_with("left ")).count(),
+                if both { 2 } else { 1 }
+            );
+        }
         Ok(())
     }
 

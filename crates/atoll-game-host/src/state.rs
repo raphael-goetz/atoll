@@ -73,6 +73,8 @@ pub(crate) struct MatchData {
     pub(crate) play: play::Play,
     pub(crate) roster: BTreeMap<u32, Member>,
     pub(crate) next_handle: u32,
+    /// A departing player's name must not turn into a team label in player-left.
+    pub(crate) departing: Vec<String>,
     pub(crate) tick: u64,
     pub(crate) round_active: bool,
     /// Due tick and insertion order, then timer ID and tag.
@@ -663,6 +665,16 @@ impl results::Host for MatchState {
             let first = matching.next()?;
             matching.next().is_none().then_some(first.uuid)
         });
+        if winner_player.is_none()
+            && result.winner.as_ref().is_some_and(|winner| {
+                self.data
+                    .departing
+                    .iter()
+                    .any(|name| name.eq_ignore_ascii_case(winner))
+            })
+        {
+            return Err(HostError::InvalidHandle);
+        }
         self.data.result_at = Some(std::time::SystemTime::now());
         self.data.result = Some(RoundResult {
             winner: result.winner,

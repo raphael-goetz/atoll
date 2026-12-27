@@ -109,6 +109,10 @@ impl RawGame for Fixture {
     fn player_left(player: PlayerId) {
         host::log(&format!("left {player}"));
         PLAYERS.with_borrow_mut(|players| players.retain(|id| *id != player));
+        if mode()=="finalists" && PLAYERS.with_borrow(|players|players.len()==1) {
+            let _=atoll_game_sdk::progress::Outcome::winner("Two").commit();
+            let _=host::finish_round(RoundOutcome::Finished);
+        }
     }
 
     fn tick(tick: u64) {

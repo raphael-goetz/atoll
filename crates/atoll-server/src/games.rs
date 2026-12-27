@@ -920,8 +920,8 @@ impl MatchGames {
                         .is_none_or(|member| sessions.get(uuid) != Some(&member.entity))
                 })
                 .collect();
+            game.players_left(&gone);
             for gone in gone {
-                game.player_left(gone);
                 members.handles.remove(&PlayerId(gone));
             }
             let known: BTreeSet<_> = game.players().into_iter().collect();
