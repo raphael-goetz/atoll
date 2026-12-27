@@ -350,20 +350,14 @@ fn suspended_backups_need_configuration_but_a_failed_run_can_be_retried_in_setti
         )),
         ..Default::default()
     };
-    assert!(
-        home(&facts, network).needs[0]
-            .href
-            .contains("backup.configure")
-    );
+    let settings = Route::NetworkSettings {
+        network: Some(network.to_string()),
+    }
+    .to_string();
+    assert_eq!(home(&facts, network).needs[0].href, settings);
     facts.backup = Some(parse(json!({"config":{"enabled":true},"suspended":false,
         "unsatisfied":["No successful backup"],"last_failure":{}})));
-    assert_eq!(
-        home(&facts, network).needs[0].href,
-        Route::Settings {
-            network: Some(network.to_string())
-        }
-        .to_string()
-    );
+    assert_eq!(home(&facts, network).needs[0].href, settings);
 }
 
 #[test]
@@ -596,7 +590,11 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     };
     let reader = home(&facts, network);
     assert_eq!(reader.needs[0].button, "Review backups");
-    assert!(!reader.needs[0].href.contains("backup.configure"));
+    let destination = Route::NetworkSettings {
+        network: Some(network.to_string()),
+    }
+    .to_string();
+    assert_eq!(reader.needs[0].href, destination);
     facts.can_configure = true;
     let owner = home(&facts, network);
     let warning = &owner.needs[0];
@@ -604,8 +602,5 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(warning.detail, "One damaged disk and everything is gone");
     assert_eq!(warning.button, "Set up backups");
     assert_eq!(warning.command, "Set up backups");
-    assert_eq!(
-        warning.href,
-        Route::operations(None, "backup.configure".into()).to_string()
-    );
+    assert_eq!(warning.href, destination);
 }

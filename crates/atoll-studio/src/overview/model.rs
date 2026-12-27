@@ -482,15 +482,8 @@ impl Home {
                         .map_or("A backup is missing.", String::as_str),
                 )
             };
-            // Settings can start a backup immediately. Only the installation
-            // configuration can set up a repository or resume after restore.
-            let needs_setup = backup.suspended || backup.config.as_ref().is_none_or(|c| !c.enabled);
-            let route = if data.can_configure && needs_setup {
-                Route::operations(None, "backup.configure".into())
-            } else {
-                Route::Settings {
-                    network: network.map(|id| id.to_string()),
-                }
+            let route = Route::NetworkSettings {
+                network: network.map(|id| id.to_string()),
             };
             self.needs.push(Need::new(
                 priority,
