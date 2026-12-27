@@ -17,6 +17,14 @@ fn home(data: &Facts, network: NetworkId) -> Home {
     )
 }
 
+/// More than a day old, so its missing backup matters.
+fn old_network() -> NetworkId {
+    "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        .parse()
+        .or_else(|_| "net_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse())
+        .unwrap()
+}
+
 fn server(group: GroupId, rate: u32) -> Value {
     json!({
         "group_id":group, "phase":"allocated", "intent":"run",
@@ -578,9 +586,37 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
     );
 }
 
+// The number in the menu is the length of this same list.
+#[test]
+fn a_missing_backup_waits_for_an_open_game_or_the_second_day() {
+    let network = NetworkId::generate();
+    let game = GroupId::generate();
+    let mut facts = Facts {
+        backup: Some(parse(
+            json!({"config":null,"suspended":false,"unsatisfied":["Backups are not configured"]}),
+        )),
+        ..Default::default()
+    };
+    assert!(home(&facts, network).needs.is_empty());
+    let tomorrow = Timestamp::now()
+        .checked_add(std::time::Duration::from_secs(86_400))
+        .unwrap();
+    let later = Home::new(&facts, &Access::default(), Some(network), None, tomorrow);
+    assert_eq!(later.needs.len(), 1);
+    facts.groups = Some(parse(
+        json!([{"id":game,"name":"Race","kind":"game","target":1}]),
+    ));
+    facts.instances = Some(parse(json!([server(game, 20_000)])));
+    let open = home(&facts, network);
+    assert_eq!((open.games, open.needs.len()), (Some(1), 1));
+    facts.backup.as_mut().unwrap().suspended = true;
+    facts.groups = None;
+    assert_eq!(home(&facts, network).needs.len(), 1);
+}
+
 #[test]
 fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
-    let network = NetworkId::generate();
+    let network = old_network();
     let mut facts = Facts {
         backup: Some(parse(
             json!({"config":null,"suspended":false,"unsatisfied":["Backups are not configured"]}),
