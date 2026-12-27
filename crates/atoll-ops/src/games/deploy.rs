@@ -1,5 +1,7 @@
 //! From a tested build to a development server, to a release, and back.
 
+use std::collections::BTreeSet;
+
 use atoll_control::{
     BeginRollout, CanaryLimits, Capacity, Change as _, CreateGroup, CreateTemplate, Group,
     GroupKind, GroupRef, ListEnvironments, Manifest, Policy, PublishMapTemplate, PublishTemplate,
@@ -175,7 +177,7 @@ impl Mutation for Deploy {
         let known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         started(&known, &now)?;
-        let mut grants = std::collections::BTreeSet::new();
+        let mut grants = BTreeSet::new();
         if input.secrets.len() > now.guest.secrets.len()
             || input
                 .secrets
@@ -355,12 +357,24 @@ pub(super) fn guest_bytes(key: &str, now: &Definition) -> Result<Vec<u8>, ApiErr
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot encode a game manifest"))
 }
 
+// Map selection checks the roster before the server sees the manifest.
+// The game's Dev configuration leaves lighting on even when Arena would
+// be full-bright. A selected map's own requirements enter the assignment.
+fn roster_capabilities(distro: &str, required: &BTreeSet<String>) -> BTreeSet<String> {
+    let mut available = required.clone();
+    if distro == "dev" {
+        available.insert(atoll_control::DYNAMIC_LIGHT_CAPABILITY.into());
+    }
+    available
+}
+
 pub(super) fn publication(
     network_id: NetworkId,
     template_id: TemplateId,
     manifest: Manifest,
     now: &Definition,
 ) -> Result<PublishMapTemplate, ApiError> {
+    let capabilities = roster_capabilities(&manifest.distro, &manifest.required_capabilities);
     Ok(PublishMapTemplate {
         template: PublishTemplate {
             network_id,
@@ -375,7 +389,7 @@ pub(super) fn publication(
                 .iter()
                 .map(|(team, seats)| (team.clone(), seats.max))
                 .collect(),
-            capabilities: Default::default(),
+            capabilities,
         },
     })
 }
@@ -716,6 +730,16 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_map_can_require_light_on_dev_and_on_an_opted_in_arena() {
+        let off = BTreeSet::new();
+        let on = BTreeSet::from([atoll_control::DYNAMIC_LIGHT_CAPABILITY.to_owned()]);
+        assert_eq!(roster_capabilities("arena", &off), off);
+        assert_eq!(roster_capabilities("arena", &on), on);
+        assert_eq!(roster_capabilities("dev", &off), on);
+        assert_eq!(roster_capabilities("dev", &on), on);
+    }
 
     #[test]
     fn a_component_from_elsewhere_that_starts_is_not_deployed() {

@@ -460,6 +460,21 @@ async fn deployment_pins_the_light_of_the_tested_game_definition() {
         json!(["dynamic_light"])
     );
     assert_eq!(revisions["2"]["required_capabilities"], json!([]));
+    // Both revisions run on Dev. Its lighting is available to map selection
+    // even when a game no longer requires that capability on Arena.
+    for revision in [1, 2] {
+        let binding = f
+            .read(
+                "map.template.get",
+                json!({
+                    "network_id": f.network(),
+                    "template_id": templates[0]["id"],
+                    "revision": revision,
+                }),
+            )
+            .await;
+        assert_eq!(binding["roster"]["capabilities"], json!(["dynamic_light"]));
+    }
 }
 
 #[tokio::test]
