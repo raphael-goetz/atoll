@@ -77,8 +77,11 @@ async fn load(session: Session, network: NetworkId) -> Index {
         )
     {
         for (i, game) in games.output.into_iter().enumerate() {
+            let Ok(game_key) = game.key.parse() else {
+                continue;
+            };
             let route = Route::Game {
-                game_key: game.key,
+                game_key,
                 network: Some(network.to_string()),
                 tab: None,
             };
