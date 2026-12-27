@@ -687,18 +687,7 @@ impl ChunkSender {
             return commit;
         }
 
-        let version = batch.target_version;
-
-        let batch_start = match client {
-            ClientPlatform::Java(java_client) if version >= JavaMinecraftVersion::V_1_20_2 => {
-                let Some(start) = java_client.try_enqueue_chunk_batch_start() else {
-                    return commit;
-                };
-                Some(start)
-            }
-            _ => None,
-        };
-
+        let mut batch_start = None;
         for chunk in encoded_chunks {
             // Still under the sender lock. A later flood will see a sent
             // chunk, an earlier one leaves the position pending for re-encode.
@@ -723,6 +712,18 @@ impl ChunkSender {
             }
             if !self.pending_chunks.remove(&chunk.position) {
                 continue;
+            }
+            // An entirely stale batch must not take an acknowledgement
+            // slot while the next chunk waits for its turn.
+            if batch_start.is_none()
+                && batch.target_version >= JavaMinecraftVersion::V_1_20_2
+                && let ClientPlatform::Java(java_client) = client
+            {
+                let Some(start) = java_client.try_enqueue_chunk_batch_start() else {
+                    self.pending_chunks.insert(chunk.position);
+                    return commit;
+                };
+                batch_start = Some(start);
             }
 
             let enqueued = match client {
@@ -1002,13 +1003,40 @@ mod tests {
         assert!(!sender.is_chunk_ready(&position));
     }
 
-    #[test]
-    fn a_stale_centre_yields_the_next_batch_to_farther_terrain() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stale_centre_yields_the_next_batch_to_farther_terrain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Retry")?;
         let centre = Vector2::new(0, 0);
         let far = Vector2::new(1, 0);
-        let batch = batch_for(centre, 0);
+        let mut sender = ChunkSender::new();
+        sender.park(Vector2::new(2, 0));
+        for pos in [centre, far] {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+            sender.enqueue_chunk(pos);
+        }
+        sender.desired_rate = 1.0;
+        let prepare = |sender: &mut ChunkSender| {
+            sender
+                .prepare_batch(
+                    &world.level,
+                    centre,
+                    NonZero::new(2).unwrap(),
+                    0,
+                    CURRENT_MC_VERSION,
+                )
+                .unwrap()
+        };
+        let batch = prepare(&mut sender);
+        assert_eq!(batch.chunks[0].position, centre);
         let chunk = &batch.chunks[0].chunk;
-        batch.loaded_chunks.insert(centre, chunk.clone());
         let encoded = EncodedChunk {
             position: centre,
             revision: chunk.section.packet_revision(),
@@ -1016,28 +1044,14 @@ mod tests {
             frame: None,
             chunk_ref: Arc::downgrade(chunk),
         };
-        let mut sender = ChunkSender::new();
-        sender.park(Vector2::new(2, 0));
-        sender.enqueue_chunk(centre);
-        sender.enqueue_chunk(far);
-        sender.send_quota = 1.0;
         chunk.section.invalidate_packet();
-        let client = ClientPlatform::simulated_player(false);
-        assert!(
-            sender
-                .commit_batch(&batch, &[encoded], &client, 0)
-                .sent
-                .is_empty()
-        );
-        sender.batch_tick += 1;
-        sender.release_parked();
-        assert_eq!(
-            sender.pending_chunks.iter().copied().collect::<Vec<_>>(),
-            [far]
-        );
-        sender.batch_tick += 1;
-        sender.release_parked();
-        assert!(sender.pending_chunks.contains(&centre));
+        let commit = sender.commit_batch(&batch, &[encoded], &player.client, 0);
+        assert!(commit.sent.is_empty());
+        assert_eq!(sender.in_flight_batches, 0);
+        assert_eq!(prepare(&mut sender).chunks[0].position, far);
+        assert_eq!(prepare(&mut sender).chunks[0].position, centre);
+        server.shutdown().await;
+        Ok(())
     }
 
     #[test]
