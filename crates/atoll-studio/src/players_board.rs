@@ -82,12 +82,37 @@ fn capped(live: &Listing) -> bool {
     live.total as usize > live.players.len()
 }
 
+#[derive(Clone, PartialEq)]
+struct Continuation {
+    cursor: Cursor,
+    limit: u16,
+}
+
+fn page_request(known: usize, page: Option<Continuation>) -> (u16, Option<Cursor>) {
+    match page {
+        // The signed cursor is bound to the exact input. A join can change
+        // the size chosen on page one while we browse subsequent pages.
+        Some(page) => (page.limit, Some(page.cursor)),
+        None => (if known >= 25 { 100 } else { 25 }, None),
+    }
+}
+
+fn refused_cursor(pages: &[Continuation], error: ErrorCode) -> bool {
+    // A restart changes the signing key (Forbidden). Only retry without a
+    // cursor once. A real permission failure on page one stays visible.
+    !pages.is_empty()
+        && matches!(
+            error,
+            ErrorCode::Conflict | ErrorCode::InvalidInput | ErrorCode::Forbidden
+        )
+}
+
 #[derive(Clone, Default)]
 struct Retained {
     // When the live roster was capped, narrow at the source as well.
     narrowed: Option<Listing>,
     rows: Vec<KnownPlayer>,
-    next: Option<Cursor>,
+    next: Option<Continuation>,
 }
 
 // The HTTP adapter binds the continuation to the caller, scope and input.
@@ -124,7 +149,7 @@ async fn retained(
     live: &Listing,
     prefix: &str,
     server: &str,
-    mut cursor: Option<Cursor>,
+    continuation: Option<Continuation>,
     can_list: bool,
 ) -> Result<Retained, ApiError> {
     let mut result = Retained::default();
@@ -138,16 +163,16 @@ async fn retained(
     let known: BTreeSet<_> = live.players.iter().map(|entry| entry.reference).collect();
     // A long run of live players must not make the user page through empty
     // tables. Skip at most the directory's 500 already displayed references.
-    let limit = if known.len() >= 25 { 100 } else { 25 };
+    let (limit, mut cursor) = page_request(known.len(), continuation);
     loop {
         let page = visit_page(client, prefix, limit, cursor).await?;
         let visible = page.items.iter().any(|row| !known.contains(&row.reference));
         result.rows.extend(page.items);
-        result.next = page.next_cursor;
+        cursor = page.next_cursor;
+        result.next = cursor.clone().map(|cursor| Continuation { cursor, limit });
         if visible || result.next.is_none() || result.rows.len() > known.len() {
             return Ok(result);
         }
-        cursor = result.next.clone();
     }
 }
 
@@ -240,7 +265,8 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let session = use_context::<Session>();
     let mut roster = use_context::<Roster>();
     let CachedVisits(mut cache) = use_context();
-    let mut cursors = use_signal(Vec::<Cursor>::new);
+    let mut cursors = use_signal(Vec::<Continuation>::new);
+    let mut reset = use_signal(|| false);
     // Start once after the live list arrives. Joining, leaving and changing
     // servers only change the merge below. A scan already running can finish.
     let snapshot = use_snapshot(roster.entries);
@@ -271,6 +297,17 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                     can_list,
                 )
                 .await;
+                if result
+                    .as_ref()
+                    .is_err_and(|e| refused_cursor(&cursors.peek(), e.code))
+                {
+                    // Changing this dependency starts a fresh read without
+                    // ever resubmitting the refused continuation.
+                    cache.write().clear();
+                    reset.set(true);
+                    cursors.write().clear();
+                    return Ok(Retained::default());
+                }
                 match &result {
                     Ok(data) => cache.set(data.rows.clone()),
                     Err(error)
@@ -290,7 +327,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     use_future(move || async move {
         loop {
             crate::staff::minute().await;
-            if !page.pending() {
+            if cursors.peek().is_empty() && !page.pending() {
                 page.restart();
             }
         }
@@ -326,6 +363,9 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     rsx! {
         section { class: "players-directory", aria_label: "Players", aria_busy: "{busy}",
             {crate::staff::refresh::warning(delay, "past players")}
+            if reset() && !busy && data.is_some() {
+                p { role: "status", "That page is no longer available. Showing the first page." }
+            }
             if !rows.is_empty() {
                 table { id: "player-directory", class: "players-table", aria_label: "Players",
                     thead { tr {
@@ -381,6 +421,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                     Button { id: "players-next", label: "Next", disabled: busy || next.is_none(),
                         on_press: move |_| {
                             if !page.pending() && let Some(cursor) = &next && !cursors.peek().contains(cursor) {
+                                reset.set(false);
                                 cursors.write().push(cursor.clone());
                             }
                         } }
@@ -394,6 +435,32 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
 mod tests {
     use super::*;
     use atoll_types::InstanceId;
+
+    #[test]
+    fn later_pages_keep_the_query_size_and_only_refused_cursors_return_to_page_one() {
+        let page = Continuation {
+            limit: 25,
+            cursor: Cursor::new("next"),
+        };
+        let pages = [page.clone()];
+        assert_eq!(page_request(26, Some(page)).0, 25);
+        assert_eq!(page_request(26, None).0, 100);
+        for code in [
+            ErrorCode::Conflict,
+            ErrorCode::InvalidInput,
+            ErrorCode::Forbidden,
+        ] {
+            assert!(refused_cursor(&pages, code));
+            assert!(!refused_cursor(&[], code));
+        }
+        for code in [
+            ErrorCode::Unauthorized,
+            ErrorCode::Unavailable,
+            ErrorCode::RateLimited,
+        ] {
+            assert!(!refused_cursor(&pages, code));
+        }
+    }
 
     fn here(name: &str) -> Entry {
         Entry {
