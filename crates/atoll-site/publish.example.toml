@@ -3,7 +3,7 @@
 address = "https://islands.example.invalid"
 email = "contact@example.invalid"
 
-# Optional. Remove both lines to omit the repository and licence links or text.
+# Optional, but only together. Remove both lines while nobody can get the code.
 repository = "https://code.example.invalid/islands"
 licence = "Example licence line"
 

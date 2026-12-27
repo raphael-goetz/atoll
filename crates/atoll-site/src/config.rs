@@ -252,6 +252,9 @@ fn parse(fields: &Table, issues: &mut Vec<String>) -> Option<Publish> {
     let licence = fields
         .contains_key("licence")
         .then(|| field(fields, "licence", issues));
+    if repository.is_some() != licence.is_some() {
+        issues.push("repository and licence belong together. Set both or neither.".into());
+    }
     let empty = Table::new();
     let join = fields.get("join").map(|value| {
         let join = value.as_table().unwrap_or(&empty);
@@ -367,6 +370,18 @@ mod tests {
                 "{field}"
             );
         }
+    }
+
+    #[test]
+    fn a_code_link_needs_a_licence_line_and_the_other_way_round() {
+        for line in [
+            "repository = 'https://source.isles.test/code'",
+            "licence = 'Test distribution'",
+        ] {
+            assert!(errors(line).contains("Set both or neither"), "{line}");
+        }
+        assert!(!errors("").contains("Set both or neither"));
+        assert!(!errors(include_str!("../publish.example.toml")).contains("both or neither"));
     }
 
     #[test]
