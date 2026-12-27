@@ -376,11 +376,14 @@ async fn integrations_show_destinations_and_take_the_discord_key_after_a_review(
         .with_root_context(history)
         .with_root_context(admin.clone());
     dom.rebuild_in_place();
-    let html = settle(&mut dom, "destinations and the form", |html| {
-        html.contains("Moderation channel") && html.contains("Linking is off")
+    let html = settle(&mut dom, "destinations and the linking summary", |html| {
+        html.contains("Moderation channel") && html.contains("Discord account linking · Off")
     })
     .await;
     assert!(!html.contains("STUDIO-TOKEN-MARKER"));
+    assert!(!html.contains("integrations-discord-key"));
+    interact(&mut dom, "integrations-discord-setup", None);
+    let html = dioxus::ssr::render(&dom);
     assert!(html.contains(&format!("/v1/discord/interactions/{id}")));
 
     press(&mut dom, "Edit destination");
