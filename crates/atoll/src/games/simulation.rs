@@ -435,11 +435,8 @@ pub(super) fn play(
             for bot in &bots {
                 bot.snapshot(&mut game);
             }
-            for input in inputs {
-                let text = describe_input(&bots, &input);
-                if game.input(input) {
-                    timeline.note(tick, MomentKind::Input, text);
-                }
+            for input in game.inputs(inputs) {
+                timeline.note(tick, MomentKind::Input, describe_input(&bots, &input));
             }
             // An input can finish the round or trap before the following tick.
             receive(

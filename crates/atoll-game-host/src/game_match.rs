@@ -405,7 +405,7 @@ impl GameMatch {
     }
 
     fn input_room(&self) -> bool {
-        // Keep one full callback for the tick and one for round-ended.
+        // Reserve a complete hit/down pair and the tick before starting.
         self.room_for(3)
     }
 
@@ -413,34 +413,92 @@ impl GameMatch {
         available(self.store.data()) >= self.budget.fuel_per_callback.saturating_mul(callbacks)
     }
 
-    /// Accept an observation or retain it until a full callback fits.
+    /// Accept one standalone observation. Engine batches use [Self::inputs]
+    /// to reserve both callbacks of a confirmed lethal hit together.
     pub fn input(&mut self, input: MatchInput) -> bool {
+        self.accept_input(input, None)
+    }
+
+    /// Return the accepted observations, in order, for a scenario timeline.
+    pub fn inputs(&mut self, inputs: impl IntoIterator<Item = MatchInput>) -> Vec<MatchInput> {
+        let mut inputs = inputs.into_iter().peekable();
+        let mut accepted = Vec::new();
+        while let Some(first) = inputs.next() {
+            if !self.round_active() || accepted.len() >= 16 {
+                break;
+            }
+            let second = if Self::pair(&first, inputs.peek()) {
+                inputs.next()
+            } else {
+                None
+            };
+            if self.accept_input(first.clone(), second.clone()) {
+                accepted.push(first);
+                accepted.extend(second);
+            }
+        }
+        accepted
+    }
+
+    fn pair(first: &MatchInput, next: Option<&MatchInput>) -> bool {
+        matches!(
+            (first, next),
+            (MatchInput::Hit { player, .. }, Some(MatchInput::Down { player: other, .. }))
+                if player == other
+        )
+    }
+
+    fn accept_input(&mut self, first: MatchInput, second: Option<MatchInput>) -> bool {
         let play = &self.data().play;
-        if !self.accepts_input() || !self.round_active() || play.inputs + play.deferred.len() >= 16
+        let size = 1 + usize::from(second.is_some());
+        if !self.accepts_input()
+            || !self.round_active()
+            || play.inputs + play.deferred.len() + size > 16
         {
             return false;
         }
         if !self.input_room() || !play.deferred.is_empty() {
-            if self.resolve_input(input.clone()).is_none() {
+            if self.resolve_input(first.clone()).is_none()
+                || second
+                    .as_ref()
+                    .is_some_and(|event| self.resolve_input(event.clone()).is_none())
+            {
                 return false;
             }
-            self.data_mut().play.deferred.push_back(input);
+            let deferred = &mut self.data_mut().play.deferred;
+            deferred.push_back(first);
+            deferred.extend(second);
             return true;
         }
-        self.deliver_input(input)
+        self.deliver_inputs(first, second)
     }
 
-    fn deliver_input(&mut self, input: MatchInput) -> bool {
+    fn deliver_inputs(&mut self, first: MatchInput, second: Option<MatchInput>) -> bool {
         let Some(callback) = self.store.data().input else {
             return false;
         };
-        let Some(event) = self.resolve_input(input) else {
+        let Some(first) = self.resolve_input(first) else {
             return false;
         };
-        self.data_mut().play.inputs += 1;
-        let delivered = self.deliver(INPUT_CALLBACK, |_, store| callback.call(store, (event,)));
+        // Resolve both against the same roster before Hit can change the
+        // player's state. A requested finish is settled after Down.
+        let second = match second {
+            None => None,
+            Some(input) => {
+                let Some(event) = self.resolve_input(input) else {
+                    return false;
+                };
+                Some(event)
+            }
+        };
+        for event in std::iter::once(first).chain(second) {
+            self.data_mut().play.inputs += 1;
+            if !self.deliver(INPUT_CALLBACK, |_, store| callback.call(store, (event,))) {
+                return false;
+            }
+        }
         self.settle();
-        delivered
+        true
     }
 
     fn resolve_input(&self, input: MatchInput) -> Option<InputEvent> {
@@ -896,6 +954,20 @@ impl GameMatch {
             data.tick
         };
         self.clock.store(tick, Ordering::Relaxed);
+        self.store.data_mut().begin_callback();
+        // Replay the previous batch before a tick or timer can end its round.
+        while self.round_active() && self.accepts_input() && self.input_room() {
+            let queue = &mut self.data_mut().play.deferred;
+            let Some(first) = queue.pop_front() else {
+                break;
+            };
+            let second = if Self::pair(&first, queue.front()) {
+                queue.pop_front()
+            } else {
+                None
+            };
+            self.deliver_inputs(first, second);
+        }
         if !self.deliver("tick", |game, store| {
             game.atoll_game_callbacks().call_tick(store, tick)
         }) {
@@ -917,13 +989,6 @@ impl GameMatch {
                 return;
             }
             self.settle();
-        }
-        // Replay only live connections. End, trap and reload purge the queue.
-        while self.round_active() && self.accepts_input() && self.input_room() {
-            let Some(input) = self.data_mut().play.deferred.pop_front() else {
-                break;
-            };
-            self.deliver_input(input);
         }
         // Give the guest its tick and all timers due on the deadline first.
         self.store.data_mut().watch_unanswered();
@@ -1213,6 +1278,52 @@ mod tests {
             .ok_or("target directory")?
             .join("tmp");
         Ok(testing::fixtures(&target)?)
+    }
+
+    #[test]
+    fn a_deferred_lethal_pair_settles_only_after_down() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("pairs", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "pairs")?;
+        let player = Uuid::from_u128(1);
+        game.player_joined(player, "One");
+        assert!(game.start_round());
+        game.take_effects();
+        let pair = [
+            MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 20.,
+            },
+            MatchInput::Down {
+                player,
+                attacker: None,
+            },
+        ];
+        game.data_mut().play.inputs = 15;
+        assert!(game.inputs(pair.clone()).is_empty());
+        game.data_mut().play.inputs = 0;
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        assert_eq!(game.inputs(pair.clone()), pair);
+        assert!(game.take_effects().is_empty());
+        game.tick();
+        assert_eq!(game.data().play.deferred.len(), 2);
+        // Model a pending finish at the point where Hit used to settle it.
+        game.data_mut().finish = Some(RoundOutcome::Finished);
+        game.tick();
+        let messages: Vec<_> = game
+            .take_effects()
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::Message { text, .. } => Some(text),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(messages, ["hit", "down"]);
+        assert!(!game.round_active());
+        Ok(())
     }
 
     #[test]

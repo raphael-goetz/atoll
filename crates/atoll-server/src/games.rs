@@ -987,15 +987,12 @@ impl MatchGames {
                             sample.downs.get(&player.uuid) == Some(&player.entity),
                         );
                     }
-                }
-                for event in &sample.inputs {
-                    if sample.owner != Some((game.round(), game.reloads())) || !game.round_active()
-                    {
-                        break;
-                    }
-                    if let Some(event) = sample.input(event.clone(), &sessions) {
-                        game.input(event);
-                    }
+                    game.inputs(
+                        sample
+                            .inputs
+                            .iter()
+                            .filter_map(|event| sample.input(event.clone(), &sessions)),
+                    );
                 }
             }
             game.tick();
