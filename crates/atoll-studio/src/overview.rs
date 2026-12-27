@@ -5,6 +5,7 @@ mod changes;
 mod data;
 mod model;
 mod places;
+mod reports;
 mod steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -319,16 +320,17 @@ fn FigureLink(route: Route, title: &'static str, children: Element) -> Element {
 #[component]
 fn Needs(items: Vec<Need>) -> Element {
     rsx! {
-        section { class: "home-needs",
-            h2 { "Needs you" }
+        section { class: "home-needs", aria_label: "Needs you",
             for (index, item) in items.into_iter().enumerate() {
                 div { class: "ui-page-row", key: "{index}/{item.href}",
                     Icon { glyph: item.icon, size: 18 }
                     div { class: "ui-row-text",
                         strong { "{item.title}" }
-                        div { class: "ui-page-detail",
-                            "{item.detail}"
-                            if let Some(since) = item.since { " · " Ago { at: since.to_string() } }
+                        if !item.detail.is_empty() {
+                            span { class: "ui-page-detail home-reason", title: item.detail.clone(), "{item.detail}" }
+                        }
+                        if let Some(since) = item.since {
+                            span { class: "ui-page-detail", Ago { at: since.to_string() } }
                         }
                     }
                     Button { label: item.button, shell_link: true, href: item.href }

@@ -151,16 +151,28 @@ impl Home {
         }
         if let Some(reports) = &data.reports {
             for report in reports {
-                let mut item = Need::new(
-                    Priority::Waiting,
-                    Glyph::Shield,
-                    "A player’s report is still open",
-                    if report.claimed {
+                let summary = data.report_details.get(&report.id);
+                let name = summary
+                    .and_then(|s| s.name.as_deref())
+                    .unwrap_or("A player");
+                let reason = summary
+                    .map(|s| s.reason.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(if report.claimed {
                         "A moderator is looking into it."
                     } else {
                         "Nobody has taken this report yet."
+                    });
+                let mut item = Need::new(
+                    Priority::Waiting,
+                    Glyph::Shield,
+                    format!("{name} was reported"),
+                    reason,
+                    if report.claimed {
+                        "Follow up"
+                    } else {
+                        "Review"
                     },
-                    "Review",
                     Route::Support {
                         network: Some(network.to_string()),
                         case: Some(report.id.to_string()),
@@ -370,7 +382,7 @@ impl Home {
                 Priority::Slow,
                 Glyph::Activity,
                 format!("{name} is {state}"),
-                format!("{:.1} of 20 ticks per second", f64::from(rate) / 1000.0),
+                "Players may notice a delay.",
                 "Check server",
                 link,
             ));

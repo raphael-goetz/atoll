@@ -53,6 +53,14 @@ r#"
 .home-figures .ui-page-link:is(:hover,:focus-visible) figcaption { color:var(--text); text-decoration:underline }
 .home-sections .ui-row-text,.home-sections .ui-page-actions { min-inline-size:0; max-inline-size:100% }
 .home-needs .ui-page-row > svg { color:var(--warning); flex:none }
+.home-needs .ui-row-text { display:flex; align-items:baseline; gap:var(--space-3) }
+.home-needs .ui-row-text > strong { min-inline-size:0 }
+.home-needs .ui-row-text time { white-space:nowrap }
+.home-needs .home-reason { min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+@media (width < 1100px) {
+  .home-needs .ui-row-text { flex-wrap:wrap; gap:var(--space-1) var(--space-2) }
+  .home-needs .home-reason { white-space:normal }
+}
 .home-picture { display:grid; position:relative; flex:none; place-items:center; inline-size:4.5rem; block-size:2.875rem;
   color:var(--muted); background:var(--canvas-band); overflow:hidden }
 .home-picture canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }

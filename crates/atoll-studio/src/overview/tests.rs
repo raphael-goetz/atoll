@@ -444,3 +444,32 @@ fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_li
     assert!(!others.contains("Trend, oldest first"));
     assert!(today.contains("Trend, oldest first") && today.contains("last 24 hours"));
 }
+
+#[test]
+fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
+    let network = NetworkId::generate();
+    let case = atoll_types::CaseId::generate();
+    let mut facts = Facts {
+        reports: Some(parse(
+            json!([{"id":case,"opened":Timestamp::now(),"claimed":false}]),
+        )),
+        ..Default::default()
+    };
+    facts.report_details.insert(
+        case,
+        reports::Summary {
+            name: Some("Guest42".into()),
+            reason: "Advertising in chat <b>again</b>".into(),
+        },
+    );
+    let items = home(&facts, network).needs;
+    let html = dioxus::ssr::render_element(rsx! { Needs { items } });
+    assert!(html.contains("Guest42 was reported") && html.contains("Advertising in chat"));
+    assert!(!html.contains("<b>again</b>") && !html.contains("<h2"));
+    assert!(html.contains(&format!("case={case}")));
+    facts.report_details.clear();
+    assert_eq!(
+        home(&facts, network).needs[0].title,
+        "A player was reported"
+    );
+}

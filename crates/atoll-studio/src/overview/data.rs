@@ -1,7 +1,7 @@
 //! A refresh starts independent reads together. Limit the number in flight so
 //! the event streams, operator actions and the rest of the frame keep working.
-//! Only retain the projections Home needs. In particular, never fetch a case
-//! timeline, support messages or secret values to build an attention row.
+//! Retain only the fields Home needs. Don't fetch private evidence, support
+//! messages or secret values to build an attention row.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +20,10 @@ use futures_util::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::changes::{self, Change};
+use super::{
+    changes::{self, Change},
+    reports,
+};
 use crate::{control, instances::read, kraken, workspace::Session};
 
 #[derive(Default)]
@@ -33,6 +36,7 @@ pub(super) struct Facts {
     pub queues: Option<Queues>,
     pub support: Option<Vec<Ticket>>,
     pub reports: Option<Vec<CaseRow>>,
+    pub report_details: reports::Summaries,
     pub reviews: Option<Vec<Proposal>>,
     pub maps: Option<Vec<Map>>,
     pub backup: Option<Backup>,
@@ -247,6 +251,8 @@ const READS: &[&str] = &[
     "game.get",
     "support.list",
     "insights.cases",
+    "moderation.case.list",
+    "player.resolve",
     "insights.activity",
     "player.directory",
     "kraken.environment.list",
@@ -407,7 +413,7 @@ async fn network_reads(
     client: &Client,
     network: NetworkId,
     access: &Access,
-    facts: Signal<Facts>,
+    mut facts: Signal<Facts>,
 ) -> Result<(), ApiError> {
     let scope = json!({"network_id":network});
     let empty = json!({});
@@ -456,7 +462,7 @@ async fn network_reads(
         control::list(client, "insights.cases", empty.clone()),
         |s| &mut s.reports,
     );
-    if access.reads.contains("support.list") || !access.reads.contains("insights.activity") {
+    if !access.reads.contains("insights.activity") {
         batch.add(
             "player.directory",
             "online players",
@@ -482,7 +488,31 @@ async fn network_reads(
             |s| &mut s.maps,
         );
     }
-    batch.run(5).await
+    batch.run(5).await?;
+    let need_directory = {
+        let data = facts.peek();
+        data.activity.is_none()
+            || data
+                .support
+                .as_ref()
+                .is_some_and(|tickets| !tickets.is_empty())
+            || data.reports.as_ref().is_some_and(|cases| !cases.is_empty())
+    };
+    if !need_directory {
+        let mut data = facts.write();
+        data.directory = None;
+        data.failures.remove("online players");
+    } else if access.reads.contains("insights.activity") {
+        let mut names = Batch::new(facts, access);
+        names.add(
+            "player.directory",
+            "online players",
+            read(client, "player.directory", &directory),
+            |s| &mut s.directory,
+        );
+        names.run(1).await?;
+    }
+    reports::refresh(client, access, facts).await
 }
 
 async fn installation_reads(
