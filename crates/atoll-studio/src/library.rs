@@ -638,6 +638,8 @@ pub(crate) fn AssetField(
     };
     let hint = if outdated {
         Some("This file changed in the library. Choose it again to use the new copy.".to_owned())
+    } else if item_model && hash.is_empty() {
+        Some("Choose a model or add one.".to_owned())
     } else if hash.is_empty() {
         Some("Choose a file from the library.".to_owned())
     } else {

@@ -502,7 +502,7 @@ impl Editing {
     ) -> Result<(), ApiError> {
         let mut record = (self.record)();
         let tick = self.body.peek().tick;
-        let payload = self.body.peek().payload.clone();
+        let payload = self.body.peek().document();
         let restoring = restore.is_some();
         if record.draft.is_empty() {
             let result = cms.write("draft.create",json!({
@@ -587,7 +587,7 @@ impl Editing {
                 if error.code == ErrorCode::Conflict && !record.id.is_empty() && !restoring =>
             {
                 let mut resolution = compare(cms, record, payload).await?;
-                resolution.proposed = self.body.peek().payload.clone();
+                resolution.proposed = self.body.peek().document();
                 self.accept_merge(resolution);
                 Ok(())
             }
@@ -861,6 +861,26 @@ fn kit_contents(cms: Cms, form: &Form, draft: &str) -> Element {
     }
 }
 
+fn save_problem(mut error: ApiError) -> ApiError {
+    if error.message.to_lowercase().contains("schema") {
+        let path = error.field_paths().first().copied().unwrap_or_default();
+        let field = path
+            .strip_prefix("/payload")
+            .unwrap_or(path)
+            .trim_matches('/');
+        error.message = match field {
+            "model" | "model/path" | "model/hash" => "Choose a model or add one.".into(),
+            "material" => "Choose a base item.".into(),
+            "" => "Check that each required field has a value of the right type.".into(),
+            name => format!(
+                "{} needs a valid value. Check the format and try again.",
+                super::names::words(name)
+            ),
+        };
+    }
+    error
+}
+
 #[component]
 fn Editor(doc: Document, history: bool) -> Element {
     let cms = use_context::<Cms>();
@@ -886,11 +906,12 @@ fn Editor(doc: Document, history: bool) -> Element {
     let mut notice = use_signal(String::new);
     let saved = record();
     let tick = body.read().tick;
+    let document = body.read().document();
     let new = saved.id.is_empty();
     let dirty = if new {
         tick > 0
     } else {
-        body.read().payload != saved.base || require_save()
+        document != saved.base || require_save()
     };
     let guard = use_edits(dirty || pending() || comparison.read().is_some());
     let editing = Editing {
@@ -913,9 +934,8 @@ fn Editor(doc: Document, history: bool) -> Element {
     let mut errors = if history {
         BTreeMap::new()
     } else {
-        let value = body.read();
-        let mut errors = fields::validate(&definition, &value.payload);
-        for (path, problem) in crate::content::errors(&family, &value.payload) {
+        let mut errors = fields::validate(&definition, &document);
+        for (path, problem) in crate::content::errors(&family, &document) {
             errors.entry(path).or_insert(problem);
         }
         errors
@@ -951,7 +971,7 @@ fn Editor(doc: Document, history: bool) -> Element {
             spawn(async move {
                 if let Err(error) = editing.save(cms, definition, restore).await {
                     guard.dismiss();
-                    failure.set(Some((tick, error)));
+                    failure.set(Some((tick, save_problem(error))));
                     #[cfg(target_arch = "wasm32")]
                     let _ = atoll_ui::focus_first_invalid("kr-entry-form");
                 }
@@ -1080,7 +1100,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                     {kit_contents(cms,&form,&saved.draft)}
                 }
                 PreviewPane { family:family.clone(), version: version.as_u64().unwrap_or_default(),
-                    saved:saved.clone(), payload:body.read().payload.clone(), dirty }
+                    saved:saved.clone(), payload:document.clone(), dirty }
                 fieldset { id:"kr-entry-form", class:"k-stack k-form-root", disabled:!writable, aria_label:"Entry fields",
                     if show_key {
                         TextField { id:"kr-key",label:"Entry key",required:true,value:saved.key.clone(),placeholder:"hub:welcome",
@@ -1112,7 +1132,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                         CopyField { label:"Draft ID", value:draft.clone(), compact:true }
                         p { "Edit version {saved.expected}" }
                     }
-                    StructuredView { id:"kr-current-payload", label:"Document", value:body.read().payload.clone(), initially_expanded:true }
+                    StructuredView { id:"kr-current-payload", label:"Document", value:document.clone(), initially_expanded:true }
                 }
             }
         }
@@ -1123,6 +1143,16 @@ fn Editor(doc: Document, history: bool) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn save_errors_name_the_missing_choice() {
+        let mut error = ApiError::new(
+            ErrorCode::InvalidInput,
+            "Correct the field to satisfy the schema.",
+        );
+        error.details = json!({"field_paths":["/payload/model/hash"]});
+        assert_eq!(save_problem(error).message, "Choose a model or add one.");
+    }
 
     #[component]
     fn ConflictFixture() -> Element {
