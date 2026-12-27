@@ -754,6 +754,21 @@ fn PreviewPane(
         "atoll.message" | "atoll.motd" | "atoll.tab_list" | "atoll.sidebar" | "atoll.server_list"
     );
     let picture = super::picture::available(&family, &payload);
+    // Flat item pictures have a layer, but no cube geometry to import.
+    // Reuse the library renderer and only reload it when the binding changes.
+    let sprite = if item
+        && payload["model"]["path"]
+            .as_str()
+            .is_some_and(crate::library::is_item_picture)
+    {
+        super::picture::card(&family, payload.clone()).map(|card| {
+            rsx! {
+                div { class:"ce-still", super::Picture { schema:family.clone(), payload:card } }
+            }
+        })
+    } else {
+        None
+    };
     let model = crate::content::supported(&family);
     let rich = super::review::rich;
     let picker = try_use_context::<picture::Picker>().filter(|_| item);
@@ -797,7 +812,7 @@ fn PreviewPane(
                 }
             }
             if model {
-                crate::content::ContentPreview { schema: family.clone(), payload:payload.clone(), language:language.clone() }
+                crate::content::ContentPreview { schema: family.clone(), payload:payload.clone(), language:language.clone(),sprite }
             } else if family == "atoll.mob" {
                 if let Some(model) = payload["model"].as_str().filter(|id|!id.is_empty()) {
                     MobPicture { model:model.to_owned(),draft:saved.draft.clone() }

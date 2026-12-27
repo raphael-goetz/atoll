@@ -311,7 +311,12 @@ pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Eleme
 /// Live preview beside the item, block or furniture form. It follows the
 /// current payload: the model hash binding and the furniture transform.
 #[component]
-pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<Element>) -> Element {
+pub(crate) fn ContentPreview(
+    schema: String,
+    payload: Value,
+    language: Option<Element>,
+    sprite: Option<Element>,
+) -> Element {
     let item = schema == "atoll.item";
     let mut tool = use_signal(String::new);
     let active = tool();
@@ -340,11 +345,12 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
     // Load the bound library asset from the host, under the session's scope.
     let session = try_use_context::<crate::workspace::Session>();
     let textures = java::bound(&payload);
-    let binding = (expected.clone(), path.clone(), textures.clone());
+    let flat = sprite.is_some();
+    let binding = (expected.clone(), path.clone(), textures.clone(), flat);
     let mut bound = use_resource(use_reactive!(|binding| async move {
-        let (hash, path, textures) = binding;
+        let (hash, path, textures, flat) = binding;
         let session = session?;
-        if hash.len() != 64 {
+        if flat || hash.len() != 64 {
             return None;
         }
         let client = (session.client)();
@@ -365,11 +371,16 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
             ),
         })
     }));
-    let local = upload();
+    let local = if flat && active != "local" {
+        Upload::Empty
+    } else {
+        upload()
+    };
     let loading = expected.len() == 64
         && matches!(local, Upload::Empty)
         && bound.state().cloned() != UseResourceState::Ready;
     let state = match (local, bound.read().clone().flatten()) {
+        (Upload::Empty, _) if flat => Upload::Empty,
         (Upload::Empty, _) if loading => Upload::Empty,
         (Upload::Empty, Some(from_host)) => from_host,
         (local, _) => local,
@@ -410,7 +421,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
     let local_file = rsx! {
         p { class: "ui-field-help",
             if path.is_empty() { "Choose a Blockbench project (.bbmodel) or a Java model (.json)." }
-            else if path.starts_with("studio:models/item/picture_") { "Choose a file to compare with the item picture." }
+            else if flat { "Choose a file to compare with the item picture." }
             else if expected.len() == 64 { "Choose a file to compare with {path}." }
             else { "Choose {path} to preview it." }
         }
@@ -419,12 +430,12 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
     rsx! {
         section { class: "ce-preview", aria_label: "3D preview",
             if item {
-                div { class: if loaded { "ce-picture-tools" } else { "ce-preview-tools" },
+                div { class: if loaded || flat { "ce-picture-tools" } else { "ce-preview-tools" },
                     ContextMenu { id:"ce-tools", label:"More actions", icon:Glyph::More, subject:"Item preview",
                         items: {
                             let mut tools = Vec::new();
                             if loaded { tools.push(MenuItem::new("view","View details")); }
-                            if loaded || !path.is_empty() { tools.push(MenuItem::new("model","Model details")); }
+                            if loaded || !flat && !path.is_empty() { tools.push(MenuItem::new("model","Model details")); }
                             tools.push(MenuItem::new("local","Preview a file from this computer"));
                             if language.is_some() { tools.push(MenuItem::new("language","Language preview")); }
                             tools
@@ -446,6 +457,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
                     on_select: move |value: String| appearance.set(value.parse().unwrap_or_default()) }
             }
             match (&state, geometry) {
+                (Upload::Empty, _) if flat => rsx! { {sprite} },
                 (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
                     viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
                         framing: framing(&loaded.0, &triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
@@ -482,7 +494,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
             if !item {
                 Details { label:"Preview a file from this computer", {local_file} }
             } else if !active.is_empty() {
-                if active == "model" && !path.is_empty() {
+                if active == "model" && !flat && !path.is_empty() {
                     atoll_ui::page::CopyField { label:"Library path", value:path.clone(), compact:true }
                     if !expected.is_empty() && state.loaded().is_none_or(|file| file.0.digest != expected) {
                         atoll_ui::page::CopyField { label:"Selected file hash", value:expected.clone(), compact:true }

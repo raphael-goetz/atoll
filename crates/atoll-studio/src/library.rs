@@ -551,8 +551,14 @@ async fn gather(
     Ok(page.items)
 }
 
+pub(crate) fn is_item_picture(path: &str) -> bool {
+    path.strip_prefix("studio:models/item/picture_")
+        .and_then(|file| file.strip_suffix(".json"))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn file_name(path: &str) -> &str {
-    if path.starts_with("studio:models/item/picture_") {
+    if is_item_picture(path) {
         return "Item picture";
     }
     path.rsplit(['/', ':']).next().unwrap_or(path)
@@ -624,7 +630,7 @@ pub(crate) fn AssetField(
         .map(|a| {
             Choice::new(
                 a.path.clone(),
-                if a.path.starts_with("studio:models/item/picture_") {
+                if is_item_picture(&a.path) {
                     "Item picture".to_owned()
                 } else {
                     a.path.clone()

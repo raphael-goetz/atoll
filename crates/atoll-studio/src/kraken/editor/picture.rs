@@ -304,7 +304,7 @@ mod tests {
         let database = Store::open(dir.path()).unwrap();
         let (base, server, _, _) = serve_raw(&database, Limits::default()).await;
         let network = sample_network(&base, &database).await;
-        let client = base.with_scope(Scope::Network(network));
+        let client = base.clone().with_scope(Scope::Network(network));
         apply(&client, "kraken.schema.install_packs", json!({})).await;
         let material = "minecraft:iron_sword";
         let first = store(&client, material, png(16, 16, 5)).await.unwrap();
@@ -334,19 +334,10 @@ mod tests {
             .unwrap();
         let model: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(model["parent"], "minecraft:item/handheld");
-        let preview =
-            crate::content::java::load(Some(&client), "Coin".into(), &bytes, &BTreeMap::new())
-                .await;
-        let crate::content::Upload::Loaded(_, model) = preview else {
-            panic!("missing picture")
-        };
-        assert!(
-            model
-                .0
-                .images
-                .iter()
-                .any(|img| img.rgba.starts_with(&[180, 20, 80, 255]))
-        );
+        let frame = crate::kraken::picture::load(&client, "atoll.item", &json!({"model":second}))
+            .await
+            .unwrap();
+        assert!(frame.rgba.starts_with(&[180, 20, 80, 255]));
         apply(&client,"kraken.draft.patch",json!({"draft_id":id,"expected":1,"id":added["entry_id"],"edits":[{"path":"/model","value":second}]})).await;
         let checked = client
             .read::<Value>("pack.check", &json!({"source":{"draft":id}}))
@@ -357,6 +348,19 @@ mod tests {
             checked["summary"]["bytes"].as_u64().is_some_and(|n| n > 0),
             "{checked}"
         );
+        let route = View::Entry {
+            schema: "atoll.item".into(),
+            version: 1,
+            id: added["entry_id"].as_str().unwrap().into(),
+            draft: id.as_str().unwrap().into(),
+        }
+        .route(Some(network), "dev");
+        crate::route_tests::open(
+            &base,
+            &route.to_string(),
+            &["<canvas", "kr-picture-", "Item picture"],
+        )
+        .await;
         server.abort();
     }
 }
