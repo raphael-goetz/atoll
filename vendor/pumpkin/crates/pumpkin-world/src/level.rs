@@ -1007,6 +1007,17 @@ impl Level {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         background.map_or(Ok(()), Err).and(terrain).and(entities)?;
+        if !self
+            .io_lock
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return Err(
+                "Some chunks could not be saved. Restart before publishing a snapshot.".into(),
+            );
+        }
         Ok(guard)
     }
 
@@ -1660,12 +1671,12 @@ impl Level {
         self.entity_saver.sync_regions(positions).await
     }
 
-    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
+    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) -> bool {
         if !cfg!(feature = "world-write")
             || !self.capabilities.chunk_saving
             || chunks_to_write.is_empty()
         {
-            return;
+            return true;
         }
 
         let _write = self.region_writes.read().await;
@@ -1678,7 +1689,9 @@ impl Level {
             .await
         {
             self.record_write_error(format!("Failed to write terrain: {error}"));
+            return false;
         }
+        true
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
