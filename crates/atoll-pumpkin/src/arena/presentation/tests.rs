@@ -689,6 +689,32 @@ async fn private_and_shared_cues_have_separate_cleanup_for_each_connection() -> 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn configuration_retires_a_competitor_before_world_removal() -> Result {
+    let f = Fixture::new().await?;
+    let id = f.engine.arena()?.match_of(f.world.uuid).ok_or("match")?;
+    let (a, _peer) = viewer_in(&f.engine.server, &f.world)?;
+    let player = Arc::clone(&a);
+    let (_, counts) = f
+        .engine
+        .commands()
+        .try_enqueue(move |ctx| {
+            let java = player.client.java()?;
+            let playing = ctx.match_players(id)?.len();
+            java.connection_state.store(ConnectionState::Config);
+            let switching = ctx.match_players(id)?.len();
+            java.connection_state.store(ConnectionState::Play);
+            Some((playing, switching))
+        })?
+        .wait()
+        .await?;
+    assert_eq!(counts, Some((1, 0)));
+    assert!(f.world.get_player_by_uuid(a.gameprofile.id).is_some());
+    a.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
     let f = Fixture::new().await?;
     let (a, mut peer) = viewer_in(&f.engine.server, &f.world)?;

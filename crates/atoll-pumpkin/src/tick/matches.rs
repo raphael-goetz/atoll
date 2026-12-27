@@ -167,7 +167,17 @@ impl TickContext<'_> {
                 .players
                 .load()
                 .iter()
-                .filter(|player| !player.is_observing() && player.world().uuid == world.uuid)
+                .filter(|player| {
+                    // The client can leave Play before the world removes its
+                    // body. It no longer receives input or competes for a win.
+                    !player.is_observing()
+                        && player.world().uuid == world.uuid
+                        && if player.client.java().is_some() {
+                            crate::scenes::connected(player)
+                        } else {
+                            !player.client.closed()
+                        }
+                })
                 .map(|player| {
                     let at = player.position();
                     let look = player.get_looking_vector();
