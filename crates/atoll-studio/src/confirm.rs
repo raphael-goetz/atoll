@@ -179,12 +179,16 @@ mod tests {
 
     #[test]
     fn keeps_scope_and_warning_visible_and_raw_changes_closed() {
-        let html = dioxus::ssr::render_element(rsx! {
-            Confirm { plan: plan(), action: "Restart Harbor",
-                scope: Scope { network: "Island".into(), environment: "Live".into(), target: "Harbor".into() },
-                sentences: (1..=6).map(|i| format!("Consequence {i}.")).collect::<Vec<_>>(),
-                on_confirm: |_| {}, on_cancel: |_| {} }
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                Confirm { plan: plan(), action: "Restart Harbor",
+                    scope: Scope { network: "Island".into(), environment: "Live".into(), target: "Harbor".into() },
+                    sentences: (1..=6).map(|i| format!("Consequence {i}.")).collect::<Vec<_>>(),
+                    on_confirm: |_| {}, on_cancel: |_| {} }
+            }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         let (visible, technical) = html.split_once("<details").unwrap();
         for word in [
             "What will happen",
@@ -215,14 +219,18 @@ mod tests {
 
     #[test]
     fn blocked_projections_cannot_be_confirmed() {
-        let mut plan = plan();
-        plan.impact.changes = serde_json::json!({"blocked":["Insufficient capacity"]});
-        assert!(blocked(&plan));
-        let html = dioxus::ssr::render_element(rsx! {
-            Confirm { plan, action: "Start Harbor", scope: Scope {
-                network: "Island".into(), environment: "Live".into(), target: "Harbor".into()
-            }, on_confirm: |_| {}, on_cancel: |_| {} }
+        let mut dom = VirtualDom::new(|| {
+            let mut plan = plan();
+            plan.impact.changes = serde_json::json!({"blocked":["Insufficient capacity"]});
+            assert!(blocked(&plan));
+            rsx! {
+                Confirm { plan, action: "Start Harbor", scope: Scope {
+                    network: "Island".into(), environment: "Live".into(), target: "Harbor".into()
+                }, on_confirm: |_| {}, on_cancel: |_| {} }
+            }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         assert!(html.contains("change is blocked") && html.contains("disabled"));
     }
 }

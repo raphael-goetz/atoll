@@ -47,16 +47,14 @@ pub(crate) const CSS: &str = r#"
 .ui-steps .ui-panel-actions > :first-child { margin-inline-end:auto }
 .ui-steps .ui-panel-title span { color:var(--muted) }
 .ui .ui-choice { --pad:.875rem; gap:var(--space-1); white-space:normal; text-transform:none; text-align:start; letter-spacing:normal }
-.ui-choice strong { font-size:1.5rem }
+.ui-choice strong { display:inline-flex; align-items:center; gap:var(--space-2); font-size:1.5rem }
 .ui-choice .ui-thing-picture { aspect-ratio:5/3 }
-.ui-choice[aria-pressed=true] { outline:2px solid var(--accent); outline-offset:-2px }
-.ui-choice[aria-pressed=true]:focus-visible { outline-offset:2px }
+.ui-choice[aria-pressed=true] { border-color:var(--accent); box-shadow:inset 0 0 0 1px var(--accent) }
 .ui .ui-side-panel { position:relative; inset:auto; margin:0; inline-size:min(100%,26.25rem); max-inline-size:100%; color:var(--text);
   background:var(--canvas-band); border:0; border-inline-start:1px solid var(--border); padding:clamp(1rem,2vw,1.75rem) }
 .ui-page-wait { display:grid; gap:var(--space-4); padding-block:var(--space-3) }
 .ui-page-wait > :last-child { inline-size:60% }
 @media (width < 768px) {
-  .ui-page-head h1 { font-size:2.5rem }
   .ui-page-tabs { column-gap:var(--space-4) }
   .ui .ui-side-panel { inline-size:100%; border:0; border-block-start:1px solid var(--border) }
 }
