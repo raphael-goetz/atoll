@@ -68,7 +68,7 @@ fn main() -> Result<()> {
         ["tokens"] => tokens::run(&root.join("design"), false)?,
         ["tokens", "--check"] => tokens::run(&root.join("design"), true)?,
         _ => bail!(
-            "usage: cargo xtask <tokens [--check] | ui-gallery | site [--single FILE] | studio | games | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
+            "usage: cargo xtask <tokens [--check] | ui-gallery | site [--single FILE | --publish FILE] | studio | games | dist [--target TRIPLE] [--out DIR] [--max-glibc X.Y] | docs | wasm-traces | bench [options] | --version>"
         ),
     }
     Ok(())

@@ -1,12 +1,18 @@
-use std::{fs, path::Path};
+use std::{
+    fs,
+    io::{Cursor, Read},
+    path::Path,
+};
 
 use anyhow::Result;
 use tempfile::tempdir;
 
 use crate::{
     art::{PICTURES, Picture},
-    export,
+    assets::SHOTS,
+    audit, config, export,
     facts::*,
+    home::PUMPKIN,
     page::{self, Page},
 };
 
@@ -45,7 +51,7 @@ fn check_document(html: &str) {
         let tag = img.split_once('>').unwrap().0;
         assert!(
             attributes(tag, "alt=\"").any(|s| !s.trim().is_empty()),
-            "{tag}"
+            "image missing alternative text"
         );
     }
     for href in attributes(html, "href=\"") {
@@ -56,46 +62,41 @@ fn check_document(html: &str) {
     }
 }
 
-fn configured_link(href: &str) -> bool {
-    Some(href) == REPOSITORY
-        || Some(href) == SITE
-        || CONTACT.is_some_and(|mail| href == format!("mailto:{mail}"))
-}
-
 #[test]
 fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     let dir = tempdir()?;
-    let path = dir.path();
-    export::directory(root(), path)?;
+    let path = dir.path().join("site");
+    export::directory(root(), &path)?;
     let home = fs::read_to_string(path.join("index.html"))?;
     let css = fs::read_to_string(path.join("site.css"))?;
     assert!(home.len() + css.len() < 300_000);
     assert!(home.contains("href=\"#main\""));
     assert!(home.contains("href=\"press.html\""));
-    if REPOSITORY.is_none() {
-        assert!(home.contains("isn’t public yet"));
-        assert!(home.contains("href=\"#status\""));
-    }
-    assert_eq!(home.matches("<details").count(), 8);
+    assert!(home.contains("Preview. Not published."));
+    assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
+    assert_eq!(home.matches("<section").count(), 6);
+    assert_eq!(home.matches("<details").count(), 4);
+    assert!(home.contains(PUMPKIN) && home.contains("Nether") && home.contains("End"));
+    assert_eq!(home.matches("href=\"numbers.html\"").count(), 2);
     assert!(home.contains("<ol role=\"list\">"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
     assert!(home.contains(&format!("Studio: {STUDIO}")));
     assert!(home.contains(&format!("Minecraft: {MINECRAFT}")));
-    for file in ["index.html", "preview.html", "press.html"] {
+    for file in ["index.html", "preview.html", "press.html", "numbers.html"] {
         let html = fs::read_to_string(path.join(file))?;
         check_document(&html);
-        if SITE.is_none() || file == "preview.html" {
-            assert!(html.contains("name=\"robots\" content=\"noindex\""));
-            assert!(!html.contains("rel=\"canonical\"") && !html.contains("property=\"og:image\""));
+        assert!(html.contains("name=\"robots\" content=\"noindex\""));
+        assert!(!html.contains("rel=\"canonical\"") && !html.contains("property=\"og:image\""));
+        assert!(html.contains("rel=\"preload\"") && html.contains(page::HEADLINE_FONT));
+        assert!(!html.contains(" style="));
+        if file != "preview.html" {
+            assert!(html.contains(page::LEGAL) && html.contains("Preview. Not published."));
         }
         for url in attributes(&html, "href=\"")
-            .filter(|url| !configured_link(url))
+            .filter(|url| *url != PUMPKIN)
             .chain(attributes(&html, "src=\""))
         {
-            if SITE.is_some_and(|site| url == format!("{site}/press.html")) {
-                continue;
-            }
             assert!(!url.contains(':') && !url.starts_with('/'), "{url}");
             if let Some((other, fragment)) = url.split_once('#') {
                 if !other.is_empty() {
@@ -109,7 +110,9 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     }
     assert!(!css.contains("@import") && !css.contains("://"));
     let fonts: Vec<_> = attributes(&css, "url(\"").collect();
-    assert_eq!(fonts.len(), 4);
+    assert_eq!(fonts.len(), 3);
+    assert!(!css.contains("fonts/notosansmono/") && !path.join("fonts/notosansmono").exists());
+    assert!(css.len() <= 60_000);
     for url in fonts {
         assert!(fs::read(path.join(url))?.starts_with(b"wOF2"));
         assert!(path.join(url).with_file_name("OFL.txt").exists());
@@ -131,7 +134,20 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         .split_once("</section>")
         .unwrap()
         .0;
-    assert!(load.contains(&format!("What {PLAYERS} players need")));
+    assert!(load.contains(&format!("With {PLAYERS} test players")));
+    for (index, (file, alt)) in SHOTS.into_iter().enumerate() {
+        assert!(press.contains(&format!("download=\"{file}\"")));
+        assert!(home.contains(&format!("href=\"{file}\"")));
+        let tag = home
+            .split_once(&format!("src=\"{file}\""))
+            .unwrap()
+            .1
+            .split_once('>')
+            .unwrap()
+            .0;
+        assert!(tag.contains(alt));
+        assert_eq!(tag.contains("loading=\"lazy\""), index > 0);
+    }
     for (name, _, colour) in crate::press::LOGOS {
         let vector = fs::read_to_string(path.join(name))?;
         assert!(vector.contains(colour) && vector.contains("<title>Atoll</title>"));
@@ -150,15 +166,18 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     check_document(&html);
     assert!(!html.contains("rel=\"stylesheet\""));
     assert!(
-        attributes(&html, "href=\"").all(|href| href.starts_with('#') || configured_link(href))
+        attributes(&html, "href=\"")
+            .all(|href| href.starts_with('#') || href.starts_with("data:") || href == PUMPKIN)
     );
     assert_eq!(
         html.matches("data:image/svg+xml;base64,").count(),
-        PICTURES.len()
+        PICTURES.len() + 1
     );
-    assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/svg+xml;base64,")));
+    assert_eq!(html.matches("data:image/webp;base64,").count(), SHOTS.len());
+    assert!(attributes(&html, "src=\"").all(|src| src.starts_with("data:image/")));
+    // Three font faces plus the headline preload.
     assert_eq!(html.matches("data:font/woff2;base64,").count(), 4);
-    assert!(html.matches("SIL OPEN FONT LICENSE").count() >= 4);
+    assert!(html.matches("SIL OPEN FONT LICENSE").count() >= 3);
     assert!(!html.contains("url(\"fonts/"));
     Ok(())
 }
@@ -186,17 +205,21 @@ fn readme_shows_the_current_network() -> Result<()> {
 
 #[test]
 fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
-    let html = page::render(Page::Home, None, false);
+    let html = page::render(Page::Home, None, None).unwrap();
+    assert!(html.contains("less than half the processor time"));
+    assert!(html.contains(&format!(
+        "One round on the same computer, {COMPARISON_DATE}."
+    )));
     for value in [ATOLL_MS, PAPER_MS] {
         assert!(html.contains(&format!("{value} ms")));
-        assert!(html.contains(&format!(
+        assert!(page::positions().contains(&format!(
             "width:{:.3}%",
             100.0 * value / PAPER_MS.max(ATOLL_MS)
         )));
     }
     for text in [
         format!("{IDLE_MIB} MiB"),
-        format!("What {PLAYERS} players need"),
+        format!("With {PLAYERS} test players"),
         CPU_THREADS.to_string(),
         memory_gib(),
         "GiB of memory".to_owned(),
@@ -283,4 +306,277 @@ fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
             .0;
         assert!((token("art-foam") + 0.05) / (luminance(ocean) + 0.05) >= 4.5);
     }
+}
+
+// Reserved test domains only. The address prefix exercises nested 404 paths.
+const COMPLETE: &str = r#"
+address = "https://isles.test/atoll"
+email = "team@isles.test"
+repository = "https://source.isles.test/code"
+licence = "Test distribution"
+[join]
+label = "Join the test"
+link = "https://join.isles.test/invite"
+[host]
+name = "Harbour & Bay"
+country = "Test Islands"
+[imprint]
+name = "Test Crew"
+address = ["Jetty Square", "Test Harbour"]
+"#;
+
+fn configure(dir: &Path, content: &str) -> Result<config::Publish> {
+    let path = dir.join("publish.toml");
+    fs::write(&path, content)?;
+    let mut errors = Vec::new();
+    let config = config::read(&path, &mut errors);
+    assert!(errors.is_empty(), "{errors:?}");
+    Ok(config.unwrap())
+}
+
+#[test]
+fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<()> {
+    let tmp = tempdir()?;
+    let target = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    let config = configure(tmp.path(), COMPLETE)?;
+    export::publish(root(), &source, &target)?;
+    let dir = target.join("publish");
+    assert!(!dir.join("preview.html").exists());
+    let bytes = fs::read(target.join("atoll-site.zip"))?;
+    let mut zip = zip::ZipArchive::new(Cursor::new(&bytes))?;
+    let files = export::build(root(), Some(&config), Vec::new())?;
+    assert_eq!(files.len(), zip.len());
+    for (name, expected) in &files {
+        assert!(!name.ends_with(".toml"));
+        let mut contents = Vec::new();
+        zip.by_name(name)?.read_to_end(&mut contents)?;
+        assert!(
+            &contents == expected && fs::read(dir.join(name))? == contents,
+            "{name}"
+        );
+    }
+    let read = |file: &str| fs::read_to_string(dir.join(file));
+    let sitemap = read("sitemap.xml")?;
+    let robots = read("robots.txt")?;
+    assert!(robots.contains(&format!("Sitemap: {}/sitemap.xml", config.address)));
+    for page in [
+        Page::Home,
+        Page::Press,
+        Page::Numbers,
+        Page::Privacy,
+        Page::Imprint,
+        Page::Missing,
+    ] {
+        let html = read(page.file())?;
+        check_document(&html);
+        assert!(html.contains(page::LEGAL));
+        for forbidden in [
+            "noindex",
+            "TODO",
+            "Preview. Not published.",
+            " style=",
+            "<style",
+            "unsafe-inline",
+        ] {
+            assert!(
+                !html.contains(forbidden),
+                "{} contains {forbidden}",
+                page.file()
+            );
+        }
+        let canonical = page.canonical(&config);
+        assert!(html.contains(&format!("rel=\"canonical\" href=\"{canonical}\"")));
+        assert_eq!(
+            sitemap.contains(&format!("<loc>{canonical}</loc>")),
+            page != Page::Missing
+        );
+        for text in [
+            "icon.svg",
+            "apple-touch-icon.png",
+            "favicon.png",
+            "og:image:alt",
+            "twitter:image:alt",
+            "summary_large_image",
+            "https://isles.test/atoll/preview.png",
+        ] {
+            assert!(html.contains(text), "{} needs {text}", page.file());
+        }
+    }
+    let error = read("404.html")?;
+    assert_eq!(error.matches("<a ").count(), 1);
+    assert!(error.contains("href=\"/atoll/index.html\""));
+    assert!(error.contains("href=\"/atoll/site.css\""));
+    let privacy = read("privacy.html")?;
+    for text in [
+        "Privacy",
+        "Datenschutz",
+        "Harbour &amp; Bay",
+        "Test Crew",
+        "Test Islands",
+        "Join the test",
+        "mailto:",
+        "IP address",
+        "IP-Adresse",
+        "lang=\"de\"",
+    ] {
+        assert!(privacy.contains(text), "{text}");
+    }
+    let imprint = read("imprint.html")?;
+    for text in ["Impressum", "Jetty Square", "Test Harbour", "Test Crew"] {
+        assert!(imprint.contains(text));
+    }
+    let home = read("index.html")?;
+    assert!(home.contains("href=\"https://join.isles.test/invite\""));
+    assert!(home.contains("See what works today") && home.contains("Test distribution"));
+    assert!(!home.contains("Jetty Square"));
+    let headers = read("_headers")?;
+    for needle in [
+        "default-src 'none'",
+        "script-src 'none'",
+        "style-src 'self'",
+        "'sha256-",
+        "frame-ancestors 'none'",
+        "img-src 'self'",
+        "font-src 'self'",
+        "X-Content-Type-Options: nosniff",
+        "Referrer-Policy: no-referrer",
+        "max-age=604800",
+        "max-age=300",
+    ] {
+        assert!(headers.contains(needle), "{needle}");
+    }
+    assert!(!headers.contains("unsafe-inline"));
+    Ok(())
+}
+
+#[test]
+fn the_optional_button_and_disabled_imprint_leave_no_stale_links_or_files() -> Result<()> {
+    let tmp = tempdir()?;
+    let target = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    fs::write(&source, COMPLETE)?;
+    export::publish(root(), &source, &target)?;
+    fs::write(
+        &source,
+        r#"
+address = "https://isles.test"
+email = "team@isles.test"
+imprint = false
+[host]
+name = "Test network"
+country = "Test Islands"
+"#,
+    )?;
+    export::publish(root(), &source, &target)?;
+    let dir = target.join("publish");
+    assert!(!dir.join("imprint.html").exists());
+    let home = fs::read_to_string(dir.join("index.html"))?;
+    assert!(!home.contains("imprint.html") && !home.contains("Join the test"));
+    assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
+    let privacy = fs::read_to_string(dir.join("privacy.html"))?;
+    assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
+    let mut zip = zip::ZipArchive::new(fs::File::open(target.join("atoll-site.zip"))?)?;
+    assert!(zip.by_name("imprint.html").is_err());
+    Ok(())
+}
+
+#[test]
+fn invalid_inputs_report_every_problem_without_writing_or_replacing_anything() -> Result<()> {
+    let tmp = tempdir()?;
+    let output = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    fs::write(&source, "address = 'http://unfinished.test/'")?;
+    let error = export::publish(tmp.path(), &source, &output)
+        .unwrap_err()
+        .to_string();
+    for field in [
+        "address",
+        "email",
+        "host.country",
+        "host.name",
+        "imprint",
+        "studio-map.webp",
+        "preview.png",
+    ] {
+        assert!(error.contains(field), "{field}");
+    }
+    assert!(!output.exists());
+    fs::create_dir_all(output.join("publish"))?;
+    let old = output.join("publish/index.html");
+    let archive = output.join("atoll-site.zip");
+    fs::write(&old, "old page")?;
+    fs::write(&archive, "old zip")?;
+    for input in ["[imprint", include_str!("../publish.example.toml")] {
+        fs::write(&source, input)?;
+        assert!(export::publish(root(), &source, &output).is_err());
+        assert_eq!(fs::read_to_string(&old)?, "old page");
+        assert_eq!(fs::read_to_string(&archive)?, "old zip");
+    }
+    Ok(())
+}
+
+#[test]
+fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
+    let tmp = tempdir()?;
+    let config = configure(tmp.path(), COMPLETE)?;
+    let mut files = export::build(root(), Some(&config), Vec::new())?;
+    let html = files.get_mut("index.html").unwrap();
+    html.extend_from_slice(
+        br##"
+<meta name="robots" content="noindex">
+<a href="#absent">broken section</a>
+<a href="absent.html">broken page</a>
+<a href="press.html#absent">broken cross-page fragment</a>
+<a href="https://isles.test/atoll/#absent">broken absolute link</a>
+<a href="http://isles.test">unsecured</a>
+<div style="color:red">TODO</div>
+"##,
+    );
+    html.extend_from_slice(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), "local-test").as_bytes());
+    let mut issues = Vec::new();
+    audit::inspect(&files, Some(&config), &mut issues);
+    let all = issues.join("\n");
+    for problem in [
+        "noindex",
+        "TODO",
+        "local path",
+        "#absent",
+        "absent.html",
+        "press.html#absent",
+        "https",
+        "stylesheet",
+        "within the site",
+    ] {
+        assert!(all.contains(problem), "{problem}: {all}");
+    }
+    Ok(())
+}
+
+#[test]
+fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
+    let tmp = tempdir()?;
+    let config = configure(tmp.path(), COMPLETE)?;
+    let mut files = export::build(root(), Some(&config), Vec::new())?;
+    let css = files["site.css"].len();
+    let weight = audit::weight(&files, false);
+    let lazy: usize = SHOTS[1..]
+        .iter()
+        .map(|(name, _)| files[*name].len())
+        .sum::<usize>()
+        + PICTURES[1..]
+            .iter()
+            .map(|pic| files[pic.file()].len())
+            .sum::<usize>();
+    assert_eq!(audit::weight(&files, true), weight + lazy);
+    assert!(
+        css <= 60_000 && weight <= 600_000,
+        "{css} CSS bytes, {weight} initial bytes"
+    );
+    files.get_mut("site.css").unwrap().resize(650_000, b' ');
+    let mut issues = Vec::new();
+    audit::inspect(&files, Some(&config), &mut issues);
+    assert!(issues.iter().any(|issue| issue.contains("600 KB")));
+    assert!(issues.iter().any(|issue| issue.contains("60 KB")));
+    Ok(())
 }

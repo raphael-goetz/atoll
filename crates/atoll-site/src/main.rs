@@ -2,10 +2,12 @@
 
 mod art;
 mod assets;
+mod audit;
 mod config;
 mod export;
 mod facts;
 mod home;
+mod hosting;
 mod islands;
 mod notices;
 mod numbers;
@@ -30,6 +32,9 @@ fn main() -> Result<()> {
         [flag, file] if flag == "--single" && !file.is_empty() => {
             export::single(root, Path::new(file))
         }
-        _ => bail!("usage: cargo xtask site [--single FILE]"),
+        [flag, file] if flag == "--publish" && !file.is_empty() => {
+            export::publish(root, Path::new(file), &root.join("target"))
+        }
+        _ => bail!("usage: cargo xtask site [--single FILE | --publish FILE]"),
     }
 }
