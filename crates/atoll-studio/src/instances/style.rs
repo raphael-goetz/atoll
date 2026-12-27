@@ -48,7 +48,20 @@ r#"
 .servers-picture figcaption { margin-top:.5rem }
 .servers-aside img { width:100%; aspect-ratio:12/7; display:block; object-fit:cover; image-rendering:pixelated }
 .servers-summary { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; color:var(--muted) }
-.servers-players { margin-top:2rem }
+.servers-work { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:1.5rem }
+.servers-work > .ui-side-panel { order:-1; width:100%; min-width:0 }
+.servers-work:has(.ui-side-panel) .servers-columns { grid-template-columns:minmax(0,1fr); gap:1rem }
+@media (min-width:72rem) {
+  .servers-work:has(> .ui-side-panel) { grid-template-columns:minmax(0,1fr) min(42%,26rem) }
+  .servers-work > .ui-side-panel { order:0; position:sticky; top:1rem; max-height:calc(100dvh - 5rem); overflow:auto }
+}
+.servers-main { min-width:0 }
+.servers-main > .ui-page-details { margin-top:1.5rem }
+.servers-policy { margin-top:.75rem }
+.servers-joined { color:var(--muted); font-size:.8125rem }
+@media (hover:hover) {
+  .servers-players li:not(:hover,:focus-within) .servers-joined { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+}
 .servers-players ul,.servers-history { list-style:none; padding:0; margin:.75rem 0 }
 .servers-players ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); column-gap:1.5rem }
 .servers-players li { padding-block:.375rem; overflow-wrap:anywhere }
@@ -63,7 +76,9 @@ r#"
 .servers-history summary:hover { color:var(--accent) }
 .servers-history ol { padding-inline-start:1.5rem; color:var(--muted); font-size:.875rem }
 .servers-history ol li { border:0 }
-.servers-form { display:grid; gap:1rem; max-width:40rem }
+.servers-form { display:grid; grid-template-columns:minmax(0,1fr); gap:1rem; max-width:40rem }
+.servers-form summary { cursor:pointer; padding-block:.5rem }
+.servers-form > .ui-btn { justify-self:start }
 .servers-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:1rem }
 .servers-kinds { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:1rem }
 .servers-kinds button { align-self:stretch }

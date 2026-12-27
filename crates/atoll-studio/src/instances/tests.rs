@@ -579,7 +579,9 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     old.revision = 2;
     let copy_id = old.base.id;
     data.replicas.push(old);
-    let html = render(rsx! {Copies { network, row:data.clone(), copy:None, console:true }});
+    let html = render(
+        rsx! {Copies { network, row:data.clone(), copy:None, console:true, technical:true }},
+    );
     for cue in [
         "33 MB",
         "Console",
