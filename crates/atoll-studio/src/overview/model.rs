@@ -486,8 +486,11 @@ fn applies(scope: Option<&Scope>, network: Option<NetworkId>) -> bool {
 
 impl Game {
     pub fn route(&self, network: NetworkId) -> Route {
+        let Ok(game_key) = self.key.parse() else {
+            return Route::games(Some(network), None);
+        };
         Route::Game {
-            game_key: self.key.clone(),
+            game_key,
             network: Some(network.to_string()),
             tab: None,
         }

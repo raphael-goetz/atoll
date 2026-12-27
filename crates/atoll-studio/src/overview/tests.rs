@@ -345,3 +345,10 @@ fn suspended_backups_need_configuration_but_a_failed_run_can_be_retried_in_setti
         .to_string()
     );
 }
+
+#[test]
+fn an_unusable_game_key_leads_to_the_scoped_games_list() {
+    let network = NetworkId::generate();
+    let game: data::Game = parse(json!({"key":"two/parts","name":"Race","published":true}));
+    assert_eq!(game.route(network), Route::games(Some(network), None));
+}
