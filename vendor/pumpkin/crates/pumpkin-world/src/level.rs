@@ -1333,12 +1333,7 @@ impl Level {
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
             return Some(res);
         }
-        let chunk = self.fetch_chunk(pos).await?;
-        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
-        }
-        Some(f(&chunk))
+        self.fetch_chunk(pos, f).await
     }
 
     /// Returns whether the chunk at `pos` is currently loaded, kept in memory or exists on disk.
@@ -1370,7 +1365,11 @@ impl Level {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
     }
 
-    async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
+    async fn fetch_chunk<R>(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+        f: impl Fn(&SyncChunk) -> R,
+    ) -> Option<R> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
 
         {
@@ -1389,7 +1388,10 @@ impl Level {
             .inspect_err(|err| {
                 error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
             })
-            .ok()
+            .ok()?;
+        // The scheduler publishes before notifying listeners. Resolve its
+        // current copy while still holding the ticket, without republishing.
+        self.read_chunk_sync(&pos, f)
     }
 
     async fn load_single_entity_chunk(
