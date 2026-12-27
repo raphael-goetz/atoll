@@ -207,6 +207,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let can = |op| offers(&workspace.catalog.read(), op);
     let client = workspace.client;
     let mut active = use_signal(|| "");
+    let privacy_job = use_signal(|| None::<serde_json::Value>);
     let mut identity = use_resource(move || async move {
         (workload.changes)();
         if !offers(&workspace.catalog.read(), "player.resolve") {
@@ -413,10 +414,14 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     }
                 }
             }
+            if known.is_some() { Privacy { reference, name, job: privacy_job } }
             Details { label: "Technical details",
                 div { class: "ui-stack",
                     CopyField { label: "Player link", value: absolute_link(permalink(roster.network,reference)) }
                     CopyField { label: "Player reference", value: reference.to_string() }
+                    if let Some(id) = privacy_job().and_then(|job| job["job_id"].as_str().map(str::to_owned)) {
+                        CopyField { label: "Job ID", value: id }
+                    }
                     if let Some(person) = person {
                         CopyField { label: "Player UUID", value: person.player.to_string() }
                         for link in &person.links {
@@ -436,7 +441,6 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     }
                 }
             }
-            if known.is_some() { Privacy { reference, name } }
         }
     }
 }

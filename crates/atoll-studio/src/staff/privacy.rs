@@ -1,10 +1,7 @@
 //! Staff-verified requests appear at the end of one player's panel. An
 //! accepted job is still pending until the worker publishes its receipt.
 use atoll_types::{ApiError, players::PlayerRef};
-use atoll_ui::{
-    Button, ButtonVariant, Choice, Select,
-    page::{CopyField, Details},
-};
+use atoll_ui::{Button, ButtonVariant, Choice, Select, page::Details};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -16,12 +13,15 @@ use crate::{
 };
 
 #[component]
-pub(crate) fn Privacy(reference: PlayerRef, name: String) -> Element {
+pub(crate) fn Privacy(
+    reference: PlayerRef,
+    name: String,
+    mut job: Signal<Option<Value>>,
+) -> Element {
     let workspace = use_context::<Workspace>();
     let can = |op| offers(&workspace.catalog.read(), op);
     let mut reason = use_signal(String::new);
     let mut change = use_signal(|| None::<Proposal>);
-    let mut job = use_signal(|| None::<Value>);
     if !can("privacy.export") && !can("privacy.erase") {
         return rsx! {};
     }
@@ -139,7 +139,6 @@ fn Progress(receipt: Value, on_finish: EventHandler<()>) -> Element {
             }
         }
     });
-    let id = receipt["job_id"].as_str().unwrap_or_default().to_owned();
     rsx! {
         match status() {
             None => rsx! { p { role: "status", "Checking progress…" } },
@@ -174,6 +173,5 @@ fn Progress(receipt: Value, on_finish: EventHandler<()>) -> Element {
                 Button { label: "Done", variant: ButtonVariant::Ghost, on_press: on_finish }
             },
         }
-        Details { label: "Technical details", CopyField { label: "Job ID", value: id } }
     }
 }
