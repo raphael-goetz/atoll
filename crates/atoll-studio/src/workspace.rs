@@ -330,10 +330,11 @@ fn ScopedWorkspace(
     let mut shortcuts = use_signal(|| false);
     let account = use_context::<Signal<auth::SignedIn>>();
     let handle = account().0;
-    let initial = handle
+    // Never guess a letter. Until the name is known, show a person.
+    let initial: String = handle
         .as_deref()
         .and_then(|s| s.chars().next())
-        .map_or_else(|| "A".to_owned(), |c| c.to_uppercase().collect());
+        .map_or_else(String::new, |c| c.to_uppercase().collect());
     let busy = matches!(signing_out(), WriteState::Pending { .. });
     let sign_out = move |_| {
         if matches!(*signing_out.peek(), WriteState::Pending { .. }) {
@@ -387,7 +388,8 @@ fn ScopedWorkspace(
                     Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
                         icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
                 }
-                Popover { id: "studio-account", label: "Account", compact_label: initial, title: "Account",
+                Popover { id: "studio-account", label: "Account", title: "Account",
+                    icon: initial.is_empty().then_some(Glyph::Person), compact_label: initial,
                     if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
                     div { class: "ui-row", "Theme" Palette {} }
                     atoll_ui::Switch { id: "studio-show-technical", label: "Show technical details",
