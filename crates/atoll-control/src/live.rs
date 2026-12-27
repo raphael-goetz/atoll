@@ -210,9 +210,13 @@ pub fn server_delivery(
             .as_ref()
             .and_then(|policy| policy.blocked.as_ref())
             .and_then(|block| {
-                block
-                    .release
-                    .map(|release| (release, block.message.clone()))
+                block.release.map(|release| {
+                    // This projection is authorized by CMS review alone.
+                    // Network readers can see the details in group.get.
+                    let mut message = block.message.clone();
+                    crate::hide_placement_details(&mut message);
+                    (release, message)
+                })
             });
         let Some(desired) = state
             .desired

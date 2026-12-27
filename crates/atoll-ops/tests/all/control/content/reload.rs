@@ -127,6 +127,16 @@ async fn a_full_lobby_shows_the_port_fix_only_to_network_readers() {
     assert!(!public.as_str().unwrap().contains("local"));
     let delivery = consumers(&host, &f, "dev").await;
     assert_eq!(delivery[0]["blocked_reason"], *public);
+    // The CMS projection is safe even if a separate network grant is
+    // revoked between the read and its audit transaction.
+    let mut reviewer = Principal::new("editor", ["content.read", "cms.review", "network.read"])
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), TestAuthority);
+    reviewer.scope = format!("network:{}", f.network);
+    let page = host
+        .client(reviewer)
+        .read("kraken.consumer.list", json!({"environment": "dev"}))
+        .await;
+    assert_eq!(page["items"][0]["blocked_reason"], *public);
     for client in [
         manager,
         host.client(Principal::new("scaler", ["network.scale"])),
