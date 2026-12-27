@@ -1,9 +1,14 @@
 //! Offline renderer for `cargo xtask site`. No client runtime is needed.
 
 mod art;
+mod assets;
+mod config;
 mod export;
 mod facts;
+mod home;
 mod islands;
+mod notices;
+mod numbers;
 mod page;
 mod press;
 mod style;
