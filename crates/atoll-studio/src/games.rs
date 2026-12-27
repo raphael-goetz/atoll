@@ -7,6 +7,7 @@ mod model;
 mod new;
 mod picture;
 mod population;
+mod publication;
 mod refresh;
 mod rounds;
 mod rules;

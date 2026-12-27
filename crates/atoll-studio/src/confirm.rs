@@ -71,6 +71,7 @@ pub fn Confirm(
     action: String,
     scope: Scope,
     #[props(default)] implicit_scope: bool,
+    explained_warning: Option<String>,
     #[props(default)] sentences: Vec<String>,
     #[props(default = true)] connected: bool,
     #[props(default)] disabled: bool,
@@ -156,7 +157,11 @@ pub fn Confirm(
                     Alert { tone: AlertTone::Warning, title: "Players are affected",
                         body: if count == 1 { "This affects 1 player.".to_owned() } else { format!("This affects {count} players.") } }
                 }
-                for warning in &impact.warnings { p { role: "alert", "{warning}" } }
+                for warning in &impact.warnings {
+                    if Some(warning) != explained_warning.as_ref() {
+                        p { role: "alert", "{warning}" }
+                    }
+                }
                 if impact.approvals.iter().any(|a| a == "ops.production") {
                     p { "Someone with permission to make live changes must confirm this." }
                 }

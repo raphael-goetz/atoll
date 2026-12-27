@@ -11,6 +11,7 @@ use super::{
     allowed,
     form::{self, Problem},
     model::Game,
+    publication::{Publication, WHOLE_DRAFT},
     read_message,
 };
 use crate::{Route, instances::read, live, workspace::Session};
@@ -95,6 +96,7 @@ struct Review {
     plan: Plan,
     auto_test: bool,
     name: String,
+    publication: Option<Publication>,
 }
 
 impl Review {
@@ -122,7 +124,7 @@ impl Review {
                 "Atoll has changed since the last test. Bots will check this game in a private copy.".into(),
                 "The game stays closed. When the test passes, choose Open to players to review the address and start the game.".into(),
             ],
-            Change::Publish => vec!["Publish the tested changes, or send them for review if approval is needed. Opening the game to players is a separate step.".into()],
+            Change::Publish => self.publication.as_ref().map(Publication::sentences).unwrap_or_default(),
             Change::Launch {release,..} => {
                 let room = &changes["room"];
                 let version = if release.is_some() { "the selected published version" } else { "the latest published version" };
@@ -250,6 +252,11 @@ async fn prepare(
         }
     }
     let auto_test = matches!(change, Change::Make { .. }) && allowed(session, TEST);
+    let publication = if matches!(change, Change::Publish) {
+        Some(Publication::load(&client, key, &plan.impact.changes).await?)
+    } else {
+        None
+    };
     let name = input["name"].as_str().map_or(name, str::to_owned);
     Ok(Review {
         change,
@@ -257,6 +264,7 @@ async fn prepare(
         plan,
         auto_test,
         name,
+        publication,
     })
 }
 
@@ -549,6 +557,12 @@ pub(super) fn Confirmation() -> Element {
     let connected = session.connected();
     let pending = (actions.pending)();
     let sentences = review.sentences();
+    let action = if review.publication.as_ref().is_some_and(|p| p.review) {
+        "Send for review"
+    } else {
+        review.change.verb()
+    };
+    let explained_warning = review.publication.as_ref().map(|_| WHOLE_DRAFT.to_string());
     // Keep the exact scope for the confirmation guard. Only tuck away the
     // fixed development destination when there is no network choice.
     let implicit_scope = matches!(review.change, Change::Make { .. } | Change::Publish)
@@ -646,7 +660,7 @@ pub(super) fn Confirmation() -> Element {
     };
     rsx! {
         crate::confirm::Confirm {
-            plan:review.plan, action:review.change.verb(), scope,implicit_scope,
+            plan:review.plan, action, scope,implicit_scope,explained_warning,
             sentences, connected, disabled:!permitted || !current, pending:pending.map(str::to_string),
             destructive:matches!(review.change,Change::Close {..}),
             error:if !permitted { Some("You no longer have permission for this change.".to_string()) }
@@ -669,6 +683,7 @@ mod tests {
         use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(technical)));
         let review = Review {
             name: "Hill".into(),
+            publication: None,
             change: Change::Launch {
                 release: Some("published".into()),
                 minimum: None,
