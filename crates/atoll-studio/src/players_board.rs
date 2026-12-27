@@ -103,6 +103,7 @@ async fn visit_page(
         cursor,
         ..CallRequest::default()
     };
+    crate::live::wait_until_visible().await;
     let response = client
         .invoke::<Page<KnownPlayer>>("player.list", &request)
         .await?;

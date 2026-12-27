@@ -145,13 +145,13 @@ pub(super) fn ComparePanel(
             if let Some(diff)=page() {
                 if let Some(base)=&diff.base {
                     p { class:"ui-pane-meta", "Page {number}" }
-                    atoll_ui::page::Details { label: "Technical details",
+                    atoll_ui::page::Details { label: "Compared versions",
                         atoll_ui::page::CopyField { label: "From version", value: base.clone(), compact: true }
                         atoll_ui::page::CopyField { label: "To version", value: diff.target.clone(), compact: true }
                     }
                     Summary {data:diff.clone(),on_locate}
                     if let Some(mark)=marks.read().get(index()) {
-                        p { role:"status", "{KINDS[mark.kind].0} · {mark.dimension} · {mark.position:?}" }
+                        p { role:"status", "{KINDS[mark.kind].0} in {mark.dimension} · {mark.position:?}" }
                         div {class:"ui-row",
                             Button {label:"Go to change", size:ControlSize::Small, on_press:move |_|jump.call(index())}
                             Button {label:"Previous change",size:ControlSize::Small,disabled:index()==0,

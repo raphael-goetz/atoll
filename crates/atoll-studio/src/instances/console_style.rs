@@ -11,8 +11,41 @@ r#"
 .server-console .server-commands[data-history=false] .ui-pane-jump { display:none }
 .server-console .server-commands .ui-pane:not(:fullscreen) .ui-pane-body { min-block-size:0; max-block-size:25dvh }
 .server-console .server-commands .ui-pane-foot { border-block-start:0 }
-.server-console .server-commands .ui-console-draft { max-inline-size:100% }
-.server-console .server-log-options { color:var(--muted); font-size:.8125rem }
-.server-console .server-log-options summary { cursor:pointer; padding-block:.5rem }
-.server-console .server-log-options .ui-row { color:var(--text); align-items:end }
+.server-console .server-commands .ui-console-draft {
+    max-inline-size:100%; min-block-size:2.25rem; max-block-size:10rem;
+    field-sizing:content; padding-block:.375rem;
+}
+.server-console .server-commands .ui-pane-foot > .ui-btn { min-block-size:2.25rem }
+.server-log[data-filter=false] .ui-pane:not(:fullscreen) > .ui-pane-header { display:none }
+.server-log .ui-pane-header { border:0 }
+.server-log .ui-pane-heading h3 { font:var(--type-caption); color:var(--muted) }
+.server-log-find { padding-block:0 .75rem }
+.server-log-find label { flex:1 1 11rem; flex-wrap:nowrap }
+.server-log-find input { flex:auto; min-block-size:2.25rem }
+.server-log-options { display:grid; gap:.75rem; padding-block:.5rem 1rem }
+.server-log-options .ui-row { align-items:end }
+.server-log-options p { color:var(--muted); font-size:.875rem; margin:0 }
+.server-log .server-log-lines {
+    min-block-size:14rem; block-size:calc(100dvh - 26rem); max-block-size:none; padding:.5rem 0;
+    border-block:1px solid var(--border); overflow-anchor:none;
+}
+.server-log .ui-pane:fullscreen { padding:1rem }
+.server-log-line {
+    display:flex; gap:1rem; text-align:start; align-items:baseline; font:inherit; user-select:text;
+    min-inline-size:100%; inline-size:max-content; cursor:pointer; white-space:pre; color:var(--text);
+    border:0; background:transparent; min-block-size:1.75rem; padding:.25rem .5rem;
+}
+.server-log-line time { color:var(--muted) }
+.server-log-line strong[data-level=Warning] { color:var(--warning) }
+.server-log-line strong[data-level=Error] { color:var(--danger) }
+.server-log-line:hover,.server-log-line[data-match=true] { background:var(--canvas-band) }
+.server-log-line:focus-visible { outline:2px solid var(--focus); outline-offset:-2px }
+.server-log-lines[data-wrap=true] .server-log-line { inline-size:100%; white-space:pre-wrap; overflow-wrap:anywhere }
+.server-log-lines[data-wrap=true] .server-log-line :is(time,strong) { flex-shrink:0 }
+.server-log-nav { padding-block:.5rem }
+@container ui-pane (width < 30rem) {
+    .server-log-line { gap:.5rem; padding-inline:0 }
+    .server-log .server-log-lines { block-size:calc(100dvh - 28rem) }
+}
+@media (pointer:coarse) { .server-log-line { min-block-size:2.75rem } }
 "#

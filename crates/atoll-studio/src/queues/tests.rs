@@ -43,6 +43,7 @@ fn sample(group: GroupId, instance: InstanceId) -> Snapshot {
 
 #[component]
 fn RenderSnapshot(network: NetworkId, group: GroupId, instance: InstanceId) -> Element {
+    use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
     sample(group, instance).render(network)
 }
 
@@ -188,16 +189,7 @@ async fn queue_deep_link_requires_a_network_and_reads_both_authorized_views() {
         path.parse::<Route>().unwrap().with_network(Some(other)),
         Route::queues(Some(other))
     );
-    open(
-        &client,
-        &path,
-        &[
-            "Waiting players",
-            "Nobody is waiting right now.",
-            "Queue settings",
-        ],
-    )
-    .await;
+    open(&client, &path, &["Nobody is waiting.", "Rules for waiting"]).await;
     server.abort();
 }
 
@@ -262,7 +254,7 @@ async fn editing_an_empty_games_countdown_previews_the_new_rule_before_writing()
         .with_root_context(client.clone());
     dom.rebuild_in_place();
     settle(&mut dom, "the empty list", |html| {
-        html.contains("Nobody is waiting right now.")
+        html.contains("Nobody is waiting.")
     })
     .await;
     interact(&mut dom, "queue-settings", None);

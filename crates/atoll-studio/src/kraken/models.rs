@@ -366,35 +366,21 @@ struct Running {
     release: String,
 }
 
-fn running(groups: &[Value], instances: &[Value]) -> Vec<Running> {
-    let mut copies = BTreeMap::<&str, usize>::new();
-    instances
-        .iter()
-        .filter_map(|row| {
-            if row["intent"] != "run" || row["retiring"] == true {
-                return None;
-            }
-            let group = row["group_id"].as_str()?;
-            let name = groups.iter().find(|g| g["id"] == group)?["name"].as_str()?;
-            let release = row["runtime"]["release"].as_str()?;
-            let copy = copies.entry(group).or_default();
-            *copy += 1;
+async fn targets(cms: Cms) -> Result<(Vec<Running>, Vec<Choice>), ApiError> {
+    let servers = content::servers::Directory::load(cms.session, cms.network, false).await?;
+    let running = servers
+        .running
+        .into_iter()
+        .filter_map(|(name, row)| {
             Some(Running {
-                name: crate::words::copy(name, *copy),
-                group: group.to_owned(),
-                instance: row["id"].as_str()?.to_owned(),
+                name,
+                group: row["group_id"].as_str()?.into(),
+                instance: row["id"].as_str()?.into(),
                 generation: row["generation"].as_u64()?.to_string(),
-                release: release.to_owned(),
+                release: row["runtime"]["release"].as_str()?.into(),
             })
         })
-        .collect()
-}
-
-async fn targets(cms: Cms) -> Result<(Vec<Running>, Vec<Choice>), ApiError> {
-    let client = (cms.session.client)();
-    let scope = json!({"network_id":cms.network});
-    let groups = crate::control::list::<Value>(&client, "group.list", scope.clone()).await?;
-    let instances = crate::control::list::<Value>(&client, "instance.list", scope).await?;
+        .collect();
     let rigs = cms
         .pages("entry.search", json!({"schema":"atoll.rig"}))
         .await?;
@@ -407,7 +393,7 @@ async fn targets(cms: Cms) -> Result<(Vec<Running>, Vec<Choice>), ApiError> {
             ))
         })
         .collect();
-    Ok((running(&groups, &instances), choices))
+    Ok((running, choices))
 }
 
 fn consequences(order: &Order) -> Vec<String> {
@@ -707,14 +693,14 @@ fn PreviewInGame(
                         }
                     }
                 }
-                Details { label:"Enter IDs manually", remember:"content.preview-server",
-                    div { class: "ce-target",
-                        {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
-                        {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
-                        {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
-                        {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
-                        {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
-                    }
+            }
+            Details { label:"Enter IDs manually", remember:"content.preview-server",
+                div { class: "ce-target",
+                    {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
+                    {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
+                    {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
+                    {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
+                    {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
                 }
             }
         }

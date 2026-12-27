@@ -282,7 +282,7 @@ pub(super) fn Panel(
     let rooms = &base.policy.rooms;
     let blocked = changed || stale || !session.connected();
     rsx! {
-        SidePanel { title: "Queue settings", on_close,
+        SidePanel { title: "Rules for waiting", on_close,
             div { class: "ui-stack",
                 if changed {
                     p { role: "alert", "Someone changed the settings. Close this panel and open it again to see the new numbers." }

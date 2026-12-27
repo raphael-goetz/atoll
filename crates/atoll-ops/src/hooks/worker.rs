@@ -28,10 +28,10 @@ const MAX_ATTEMPTS: u8 = 8;
 const PAUSE_AFTER: u32 = 3;
 
 impl Registry {
-    /// Run webhook delivery alongside jobs, using the installation's audit log
-    /// for failures. The standard authentication registry installs this sink.
+    /// Run webhook delivery and automatic map previews alongside jobs using
+    /// the installation's audit log. Standard authentication installs this sink.
     pub fn enable_webhook_worker(&mut self, audit: impl AuditSink) {
-        self.webhook_audit = Some(Arc::new(audit));
+        self.worker_audit = Some(Arc::new(audit));
     }
 }
 

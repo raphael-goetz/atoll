@@ -28,12 +28,21 @@ async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights()
     let path = format!("/groups/{group}?network={network}");
     let mut dom = mount(viewer, &format!("/groups?network={network}"));
     let html = settle(&mut dom, "the server list", |s| {
-        s.contains("harbor") && s.contains("Waiting players")
+        s.contains("harbor") && s.contains(&path)
     })
     .await;
-    assert!(html.contains(&path) && html.contains("Machines"));
     assert!(!html.contains("Add servers"));
     drop(dom);
+    let mut directory = mount(owner.clone(), &format!("/groups?network={network}"));
+    let joined = settle(
+        &mut directory,
+        "machines, servers and the waiting list",
+        |s| s.contains("machine=") && s.contains("Nobody is waiting.") && s.contains(&path),
+    )
+    .await;
+    assert!(joined.contains("Rules for waiting"));
+    assert!(!joined.contains("Technical details"));
+    drop(directory);
     open(
         &owner,
         &path,

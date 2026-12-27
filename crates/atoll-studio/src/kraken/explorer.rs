@@ -13,8 +13,8 @@ use std::{
 };
 
 use atoll_ui::{
-    Button, ButtonVariant, Choice, DropdownMenu, EmptyKind, EmptyState, Glyph, MenuItem,
-    SearchField, Select, Skeleton,
+    Button, ButtonVariant, Choice, DropdownMenu, EmptyKind, EmptyState, Glyph, MenuItem, Modal,
+    ModalKind, SearchField, Select, Skeleton,
     page::{Details, PageHead, ThingCard},
     preferences,
 };
@@ -248,7 +248,7 @@ fn KindNav(counts: [usize; GROUPS.len()]) -> Element {
 }
 
 #[component]
-fn Tools(on_refresh: EventHandler<()>) -> Element {
+fn Tools(on_refresh: EventHandler<()>, on_import: EventHandler<()>) -> Element {
     let cms = use_context::<Cms>();
     let mut items = vec![
         MenuItem::new("pack", "Resource pack"),
@@ -270,7 +270,7 @@ fn Tools(on_refresh: EventHandler<()>) -> Element {
                 "versions"=>cms.go(View::Release{draft:String::new()}),
                 "types"=>cms.go(View::Types),
                 "models"=>cms.go(View::Models),
-                "maps"=>{cms.nav.push(crate::Route::maps(Some(cms.network)));},
+                "maps"=>on_import.call(()),
                 "refresh"=>on_refresh.call(()),
                 _=>{}
             }
@@ -315,6 +315,7 @@ fn Library(
     });
     let target = use_signal(String::new);
     let mut filtering = use_signal(|| false);
+    let mut importing = use_signal(|| false);
     let faces = use_signal(Faces::new);
     let mut creating = use_signal(|| {
         create && kind.schema != "atoll.map" && cms.can("draft.add") && cms.can("draft.create")
@@ -375,18 +376,18 @@ fn Library(
     crate::actions::use_actions(shortcuts);
     let new = |variant| {
         rsx! {
-            if can_create && !creating() {
+            if can_create && !creating() && !importing() {
                 Button { id:"kr-new", label:"New",icon:Glyph::Plus, variant, on_press:open_new }
             }
         }
     };
     let actions = rsx! {
-        if data.pending>0 && !creating() {
+        if data.pending>0 && !creating() && !importing() {
             Button { label:publish_label(data.pending),variant:ButtonVariant::Game,href:publish.to_string(),shell_link:true }
         } else if data.pending==0 {
             {new(ButtonVariant::Game)}
         }
-        Tools {on_refresh}
+        Tools {on_refresh, on_import: move |_| importing.set(true)}
     };
     let has_filters = !f.status.is_empty() || !f.author.is_empty() || !f.schema.is_empty();
     let close = move |_| {
@@ -425,8 +426,26 @@ fn Library(
             }
         }
         options::Technical { data:data.clone(), schema:starter().schema, version:starter().version, target:target() }
-        if creating() {
+        if importing() {
+            ImportMap { on_close: move |_| importing.set(false) }
+        } else if creating() {
             create::New { data, kinds, starter,draft:target(), replace:create, faces, on_close:close }
+        }
+    }
+}
+
+// Maps owns the gallery. The existing shortcut opens the same uploader
+// directly, without making people choose New map and Upload all over again.
+#[component]
+fn ImportMap(on_close: EventHandler<()>) -> Element {
+    let cms = use_context::<Cms>();
+    let mut imported = use_signal(|| false);
+    rsx! {
+        Modal { id:"kr-import", title:"Import map", kind:ModalKind::Form, on_dismiss:on_close,
+            crate::library::WorldImport { on_imported:move |_| imported.set(true) }
+            if imported() {
+                Link { to:crate::Route::maps(Some(cms.network)), "See maps" }
+            }
         }
     }
 }

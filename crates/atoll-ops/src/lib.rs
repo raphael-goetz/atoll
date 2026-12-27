@@ -267,7 +267,8 @@ pub struct Registry {
     tools: BTreeMap<String, &'static str>,
     workers: BTreeMap<&'static str, jobs::Worker>,
     maintenance: Vec<jobs::Maintenance>,
-    webhook_audit: Option<Arc<dyn AuditSink>>,
+    worker_audit: Option<Arc<dyn AuditSink>>,
+    render_service: RenderService,
     uploads: uploads::Uploads,
     turns: assistant::Turns,
 }

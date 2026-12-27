@@ -150,6 +150,18 @@ fn catalog_groups_only_authorized_matches_and_opens_without_a_form() {
         "system.info"
     );
     assert!(groups(&catalog, "account").is_empty());
+    assert_eq!(
+        groups(&catalog, "rights exact grants")["role"][0].name,
+        "role.create"
+    );
+    let content = [OperationDescriptor {
+        name: "kraken.publish".into(),
+        ..descriptor()
+    }];
+    assert_eq!(
+        groups(&content, "content grants")["kraken"][0].name,
+        "kraken.publish"
+    );
     let html = render(|| {
         let client = use_signal(|| Client::new("http://localhost").unwrap());
         let catalog = use_signal(|| vec![descriptor()]);
@@ -157,6 +169,7 @@ fn catalog_groups_only_authorized_matches_and_opens_without_a_form() {
         scoped: false, connected: true, selected: "", on_select: |_| {}, on_expired: |_| {}, on_applied: |_| {} } }
     });
     assert!(html.contains("Find an operation") && html.contains("role.create"));
+    assert!(html.contains("Roles and rights"));
     assert!(!html.contains("radiogroup") && !html.contains("operation-inputs"));
 }
 

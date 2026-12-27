@@ -128,11 +128,11 @@ pub(super) fn Team(client: Signal<Client>, accounts: bool, tokens: bool, staff: 
     rsx! {
         if accounts { People { client } }
         if staff {
-            section { class:"settings-block ui-stack",
+            Details { label:"Staff and limits",
                 crate::support::StaffDirectory {}
             }
         }
-        if tokens { tokens::Programs { client } }
+        if tokens { Details { label:"Tokens for programs", tokens::Programs { client } } }
     }
 }
 
@@ -172,7 +172,6 @@ fn People(client: Signal<Client>) -> Element {
         .as_ref()
         .is_some_and(|c| c.op == "account.create");
     rsx! {
-        p { "These sign-ins belong to this installation. A role can apply to one network or to all of them." }
         if !message.read().is_empty() { p { role:"status", "{message}" } }
         if invite() {
             Invite { request, on_back:move |_|invite.set(false) }
@@ -258,7 +257,7 @@ fn Person(person: Account, roles: Vec<Role>, mut request: Signal<Option<Change>>
                         on_select:move |value|selected.set(value) }
                     Boundary { id:"role-where-{id}", value:target }
                     if let Some(role) = roles.iter().find(|r| r.name==selected()) {
-                        Details { label:"Technical details", p { {role.capabilities.join(", ")} } }
+                        Details { label:"Rights in this role", p { {role.capabilities.join(", ")} } }
                     }
                     if !selected.read().is_empty() {
                         if boundary(&target()).is_none() {

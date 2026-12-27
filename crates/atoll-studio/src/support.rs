@@ -114,6 +114,7 @@ pub(crate) fn use_waiting(session: Session) -> u64 {
         if !allowed() {
             return Ok(Summary::default());
         }
+        crate::live::wait_until_visible().await;
         read(&(session.client)(), SUMMARY, &json!({})).await
     });
     use_future(move || async move {
@@ -144,6 +145,7 @@ pub(crate) fn use_workload() -> Workload {
         if !allowed() {
             return Ok(vec![]);
         }
+        crate::live::wait_until_visible().await;
         crate::control::list(&client(), inbox::LIST, json!({"show":"open","limit":200})).await
     });
     use_context_provider(|| Workload {

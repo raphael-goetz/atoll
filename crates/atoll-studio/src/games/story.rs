@@ -161,6 +161,8 @@ pub(super) fn Outcome(
     template: String,
     report: Report,
     previous: bool,
+    before_update: bool,
+    children: Element,
 ) -> Element {
     let session = use_context::<Session>();
     let input = json!({"key": game_key, "id": report.id});
@@ -175,10 +177,15 @@ pub(super) fn Outcome(
     } else {
         "What went wrong"
     };
-    rsx! {
+    let failed = !report.passed() && !previous;
+    let result_read = result.read();
+    let story = rsx! {
         section { id:"game-test-result", class:"games-story",
-            Details { label, open:!report.passed() && !previous,
-                match &*result.read() {
+            Details { label, open:failed,
+                if before_update {
+                    p { class:"games-note", "Passed " Ago { at:report.finished_at.clone() } ", before the last Atoll update" }
+                }
+                match &*result_read {
                     None => rsx! { Waiting { what:"the bot report" } },
                     Some(Err(error)) => rsx! {
                         Trouble { title:"Couldn’t load the bot report", body:read_message(error), on_retry:move |_| result.restart() }
@@ -191,23 +198,32 @@ pub(super) fn Outcome(
                             if report.suite == "author" {
                                 p { "The author chose these tests. They cover only the goals the author set." }
                             }
-                            p { class:"games-note", "Test finished " Ago { at:report.finished_at.clone() } }
-                            Details { label:"Technical details", open:false,
-                                ol { id:"game-levels",
-                                    for level in &report.levels {
-                                        li { strong { if level.passed { "Passed" } else if level.skipped() { "Skipped" } else { "Failed" } }
-                                            " · {level.level} · {level.detail}" }
-                                    }
-                                }
-                                for issue in &report.problems { p { "{issue.path} · {issue.message}" } }
-                                if !tested.timeline.is_empty() {
-                                    ol { id:"game-timeline", class:"games-timeline", tabindex:0, aria_label:"Bot actions in order",
-                                        for m in &tested.timeline { li { "{m.part}, tick {m.tick} · {m.kind} · {m.text}" } }
-                                    }
-                                }
+                            if !before_update {
+                                p { class:"games-note", "Test finished " Ago { at:report.finished_at.clone() } }
                             }
                         }
                     },
+                }
+            }
+        }
+    };
+    rsx! {
+        if failed { {story.clone()} }
+        {children}
+        if !failed { {story} }
+        Details { label:if failed { "Test error details" } else { "Technical details" },
+            ol { id:"game-levels",
+                for level in &report.levels {
+                    li { strong { if level.passed { "Passed" } else if level.skipped() { "Skipped" } else { "Failed" } }
+                        " {level.level} · {level.detail}" }
+                }
+            }
+            for issue in &report.problems { p { "{issue.path} · {issue.message}" } }
+            if let Some(Ok(tested))=&*result_read {
+                if !tested.timeline.is_empty() {
+                    ol { id:"game-timeline", class:"games-timeline", tabindex:0, aria_label:"Bot actions in order",
+                        for m in &tested.timeline { li { "{m.part}, tick {m.tick}, {m.kind} · {m.text}" } }
+                    }
                 }
             }
         }

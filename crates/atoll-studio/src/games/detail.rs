@@ -1,11 +1,9 @@
 //! The four stations describe the saved game. A new draft never moves the
 //! open version backwards and a published version need not be open.
-use atoll_types::{ApiError, ErrorCode, NetworkId};
+use atoll_types::{ErrorCode, NetworkId};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Glyph, TextField, TextKind,
-    page::{
-        Ago, BackLink, Details, Mood, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting,
-    },
+    Button, ButtonVariant, ContextMenu, Glyph, MenuItem, TextField, TextKind,
+    page::{Ago, BackLink, Details, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
@@ -16,7 +14,7 @@ use super::{
     form::{self, Problem, Template},
     game_route,
     model::{Counts, Game},
-    picture::{Picture, Pin, use_map},
+    picture::{Picture, use_map},
     population::use_population,
     read_message,
     rounds::Rounds,
@@ -120,10 +118,10 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
     }
 }
 
-fn tabs(network: Option<NetworkId>, key: &str, has_rules: bool, has_results: bool) -> Vec<PageTab> {
+fn tabs(network: Option<NetworkId>, key: &str, has_rules: bool) -> Vec<PageTab> {
     super::TABS
         .into_iter()
-        .filter(|&label| (label != "Rules" || has_rules) && (label != "Rounds" || has_results))
+        .filter(|&label| label != "Rules" || has_rules)
         .map(|label| PageTab {
             label: label.into(),
             href: game_route(network, key, &label.to_lowercase()).to_string(),
@@ -143,7 +141,12 @@ fn GamePage(
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let history = use_history(&game, actions.changed);
-    let pin = use_map(&game);
+    let minimum = form::minimum(&game.values);
+    let room = Room {
+        minimum,
+        maximum: form::places(&game.values).clamp(u64::from(minimum), 16) as u32,
+        needed: use_signal(|| (actions.minimum)().unwrap_or(minimum).to_string()),
+    };
     let mut edit = use_signal(|| Edit::from_game(&game));
     use_effect(use_reactive((&game,), move |(game,)| {
         if edit.peek().base != game && !edit.peek().dirty() {
@@ -156,8 +159,10 @@ fn GamePage(
         .and_then(|h| h.as_ref().ok())
         .cloned()
         .unwrap_or_default();
-    let can_read = allowed(session, "game.results.list");
-    let available = tabs(session.network, &game.key, template.is_some(), can_read);
+    // Older links land on the corresponding section of Overview.
+    let focus_map = tab.eq_ignore_ascii_case("map");
+    let show_all = tab.eq_ignore_ascii_case("rounds");
+    let available = tabs(session.network, &game.key, template.is_some());
     let tab = available
         .iter()
         .find(|t| t.label.eq_ignore_ascii_case(&tab))
@@ -187,40 +192,18 @@ fn GamePage(
         ));
     }
     crate::actions::use_actions(commands);
-    let (mood, mut text) = game.state(counts, allowed(session, "instance.list"));
-    if let Some(version) = versions.version(game.live.as_ref().and_then(|d| d.release_id.as_ref()))
-    {
-        text.push_str(&format!(" · Version {}", version.number));
-    }
-    let summary = rsx! { StateText { mood,text } };
-    let buttons = rsx! {
-        if let Some(live) = &game.live {
-            if let Some(host)=&live.host {
-                if allowed(session,"queue.settings.get") && allowed(session,"queue.settings.set") {
-                    Button { id:"game-close",label:"Close for players",disabled:actions.busy(),
-                        on_press:{
-                            let group=live.group_id;
-                            let host=host.clone();
-                            move |_| actions.start.call(Change::Close{group,host:host.clone()})
-                        }
-                    }
-                }
+    let (mood, text) = game.state(counts, allowed(session, "instance.list"));
+    let progress = show_stations(&game, &tab);
+    let summary = rsx! {
+        StateText { mood,text }
+        if !progress {
+            if let Some(note) = version_note(&game,&versions) {
+                span { class:"games-version-note"," · {note}" }
             }
         }
-        if tab!="rules" && template.is_some() && allowed(session,"game.scaffold") {
-            Button { label:"Change rules",href:rules.clone(),shell_link:true }
-        }
     };
-    let report = game.current_report().or_else(|| game.reports.first());
-    let previous = game.current_report().is_none()
-        && game.pass_before_update().is_none()
-        && game.candidate.is_some();
-    let picture = pin
-        .read()
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .cloned()
-        .flatten();
+    let buttons = rsx! { GameActions { game:game.clone(), editable:template.is_some(),
+    history:versions.clone(), dirty:edit.read().dirty(),room } };
     rsx! {
         PageHead { title:game.name.clone(),back:back(session.network),summary,actions:buttons }
         if template.is_none() {
@@ -229,16 +212,16 @@ fn GamePage(
                 Link { to:Route::games(session.network,None),"Choose another game" }
             }
         }
-        if tab=="overview" {
-            Stations { game:game.clone(), history:versions, counts, editable:template.is_some() }
+        if progress {
+            Stations { game:game.clone(), history:versions, counts, editable:template.is_some(),room }
         }
         PageTabs { label:"Game",current,tabs:available }
-        if tab!="overview" && actions.job.read().is_some() {
+        if !progress && actions.job.read().is_some() {
             TestProgress { game_key:game.key.clone() }
         }
         Feedback {}
-        if !game.problems.is_empty() && tab!="map" {
-            Problems { game:game.clone(),only_map:false }
+        if !game.problems.is_empty() && tab=="overview" {
+            Problems { game:game.clone() }
         }
         if edit.read().dirty() && tab!="rules" {
             p { class:"games-note", "You have unsaved rules. " Link { to:game_route(session.network,&game.key,"rules"), "Return to them" } }
@@ -247,40 +230,44 @@ fn GamePage(
             "rules" => rsx! {
                 if let Some(template)=template { Rules { edit, template, latest:game.clone() } }
             },
-            "map" => rsx! { GameMap { game:game.clone(),pin } },
-            "rounds" => rsx! { Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:true,refresh } },
             "versions" => rsx! { Versions { game:game.clone(),history,ready_since:counts.ready_since } },
-            _ => rsx! {
-                div { class:"games-overview",
-                    div { class:"games-sections",
-                        if let Some(report)=report.filter(|r|!r.passed()) {
-                            Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),report:report.clone(),previous }
-                        }
-                        if can_read {
-                            Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:false,refresh }
-                        } else {
-                            p { "Ask an administrator for access to player results." }
-                        }
-                        if let Some(report)=report.filter(|r|r.passed()) {
-                            Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),report:report.clone(),previous }
-                        }
-                    }
-                    aside { class:"games-entry",
-                        Picture { template:game.template.clone(),pin:picture }
-                        if let Some(host)=game.host() {
-                            p { "Players get in" }
-                            p { class:"games-note", "Join directly at this address or use a gate set up in the lobby." }
-                            atoll_ui::page::CopyField { label:"Game address",value:host.to_string(),compact:false }
-                            if host.ends_with(".localhost") {
-                                p { class:"games-note", "This address works on the host computer only." }
-                            }
-                        } else if allowed(session,"instance.list") {
-                            p { class:"games-note","The join address will appear here when the game opens." }
-                        }
+            _ => rsx! { Overview { game:game.clone(),focus_map,show_all,refresh } },
+        }
+    }
+}
+
+#[component]
+fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -> Element {
+    let session = use_context::<Session>();
+    let current = game.current_report();
+    let before_update = game.pass_before_update().is_some();
+    let previous = current.is_none() && !before_update && game.candidate.is_some();
+    let body = rsx! {
+        div { class:"games-overview",
+            if allowed(session,"game.results.list") {
+                Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",
+                    has_private:game.development.is_some() || !game.builds.is_empty(),show_all,refresh }
+            } else {
+                p { class:"games-note", "Ask an administrator for access to player results." }
+            }
+            aside { class:"games-entry",
+                GameMap { game:game.clone(),focus_map }
+                if let Some(host)=game.host() {
+                    atoll_ui::page::CopyField { label:"Players join at",value:host.to_string(),compact:false }
+                    if host.ends_with(".localhost") {
+                        p { class:"games-note", "On the host computer only. Elsewhere, use a lobby gate if available." }
                     }
                 }
-            },
+            }
         }
+    };
+    // A report owns its story request and the open state of a failure.
+    // Replace both when a later test finishes while Overview is visible.
+    rsx! {
+        if let Some(report) = current.or_else(|| game.reports.first()) {
+            Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),
+                report:report.clone(),previous,before_update, {body} }
+        } else { {body} }
     }
 }
 
@@ -290,6 +277,47 @@ enum Next {
     Publish,
     Open,
     Done,
+}
+
+fn show_stations(game: &Game, tab: &str) -> bool {
+    tab == "overview" && (game.host().is_none() || game.draft_id.is_some())
+}
+
+fn version_note(game: &Game, history: &History) -> Option<String> {
+    let version = history.version(game.live.as_ref()?.release_id.as_ref());
+    let passed = game.draft_id.is_none()
+        && !game.needs_opening()
+        && (game.current_report().is_some_and(|r| r.passed())
+            || game.pass_before_update().is_some());
+    match (version, passed) {
+        (Some(v), true) => Some(format!("Version {}, tested by bots", v.number)),
+        (Some(v), false) => Some(format!("Version {}", v.number)),
+        (None, true) => Some("Tested by bots".into()),
+        (None, false) => None,
+    }
+}
+
+fn switching(game: &Game) -> bool {
+    matches!(
+        game.live.as_ref().map(|d| d.state.as_str()),
+        Some("rolling_out" | "rolling_back")
+    )
+}
+
+#[derive(Clone, Copy, PartialEq)]
+struct Room {
+    minimum: u32,
+    maximum: u32,
+    needed: Signal<String>,
+}
+
+impl Room {
+    fn selected(self) -> Option<u32> {
+        (self.needed)()
+            .parse::<u32>()
+            .ok()
+            .filter(|n| (self.minimum..=self.maximum).contains(n))
+    }
 }
 
 fn next(game: &Game) -> Next {
@@ -307,35 +335,101 @@ fn next(game: &Game) -> Next {
 }
 
 #[component]
-fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Element {
+fn GameActions(game: Game, history: History, editable: bool, dirty: bool, room: Room) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
+    let nav = use_navigator();
     let next = next(&game);
     let disabled = actions.busy();
-    let variant = ButtonVariant::Game;
-    let report = game.current_report();
-    let earlier = game.pass_before_update();
+    let can_test = editable && allowed(session, "game.test");
+    let can_launch = allowed(session, "game.launch") && game.needs_opening() && !switching(&game);
+    let recheck = game.pass_before_update().is_some();
+    let selected = room.selected();
+    let mut items = Vec::new();
+    if game.host().is_some()
+        && allowed(session, "queue.settings.get")
+        && allowed(session, "queue.settings.set")
+    {
+        items.push(
+            MenuItem::new("close", "Close for players").disabled(disabled || switching(&game)),
+        );
+    }
+    if can_test && next != Next::Test && !(next == Next::Open && recheck && can_launch) {
+        items.push(MenuItem::new("test", "Test again").disabled(disabled || dirty));
+    }
+    if editable && allowed(session, "game.deploy") {
+        items.push(MenuItem::new("try", "Try it yourself").disabled(disabled || dirty));
+    }
+    if can_launch && next != Next::Open {
+        items.push(MenuItem::new("open", "Open the published version").disabled(disabled));
+    }
+    if game.live.is_some() {
+        items.push(MenuItem::new("server", "View server"));
+    }
     let publish = history
         .next
         .map_or_else(|| "Publish".into(), |n| format!("Publish version {n}"));
+    rsx! {
+        if !dirty && actions.job.read().is_none() {
+            match next {
+                Next::Test if can_test && game.problems.is_empty() => rsx! {
+                    Button { id:"game-test",label:"Test with bots",variant:ButtonVariant::Game,disabled,
+                        on_press:move |_| actions.start.call(Change::Test) }
+                },
+                Next::Publish if history.in_review => rsx! {
+                    Button { label:"Open review", href:content(session.network,&game,None).to_string(),shell_link:true }
+                },
+                Next::Publish if allowed(session,"game.publish") => rsx! {
+                    Button { id:"game-publish",label:publish,variant:ButtonVariant::Game,disabled,
+                        on_press:move |_| actions.start.call(Change::Publish) }
+                },
+                Next::Open if can_launch && (!recheck || can_test) => rsx! {
+                    Button { id:"game-launch",label:"Open to players",variant:ButtonVariant::Game,
+                        disabled:disabled || (!recheck && selected.is_none()),
+                        on_press:move |_| actions.start.call(if recheck { Change::TestBeforeOpening } else {
+                            Change::Launch { release:None, minimum:selected }
+                        }) }
+                },
+                _ => rsx! {},
+            }
+        }
+        if !items.is_empty() {
+            ContextMenu { id:"game-more",label:"More actions",subject:game.name.clone(),items,
+                on_select:move |value:String| match value.as_str() {
+                    "close" => if let Some(live) = &game.live && let Some(host) = &live.host {
+                        actions.start.call(Change::Close {group:live.group_id,host:host.clone()});
+                    },
+                    "test" => actions.start.call(Change::Test),
+                    "try" => actions.start.call(Change::Deploy),
+                    "open" => actions.start.call(Change::Launch {release:None, minimum:None}),
+                    "server" => if let Some(live)=&game.live {
+                        nav.push(Route::group(session.network,live.group_id));
+                    },
+                    _ => {}
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Stations(
+    game: Game,
+    history: History,
+    counts: Counts,
+    editable: bool,
+    mut room: Room,
+) -> Element {
+    let session = use_context::<Session>();
+    let actions = use_context::<Actions>();
+    let next = next(&game);
+    let report = game.current_report();
+    let earlier = game.pass_before_update();
     let published = history.version(game.release_id.as_ref());
     let name = template_name(&game.template);
-    let running = matches!(
-        game.live.as_ref().map(|d| d.state.as_str()),
-        Some("rolling_out" | "rolling_back")
-    );
-    let minimum = form::minimum(&game.values);
-    let maximum = form::places(&game.values).clamp(u64::from(minimum), 16) as u32;
-    let mut needed = use_signal(|| (actions.minimum)().unwrap_or(minimum).to_string());
-    let selected = needed()
-        .parse::<u32>()
-        .ok()
-        .filter(|n| (minimum..=maximum).contains(n));
+    let running = switching(&game);
     let can_test = editable && allowed(session, "game.test");
-    let can_launch = game.release_id.is_some() && allowed(session, "game.launch");
-    // An old pass is useful history, but game.launch checks the current
-    // runtime. Review a new test first and keep opening a separate decision.
-    let recheck = can_launch && !running && next == Next::Open && earlier.is_some();
+    let can_launch = allowed(session, "game.launch");
     rsx! {
         ol { class:"games-stations",aria_label:"Game progress",
             li { "data-done":"true",
@@ -354,13 +448,8 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
                 } else if let Some(reason)=&game.blocked_by {
                     p { "{reason}" }
                 } else { p { "Waiting for a test" } }
-                if next==Next::Test && actions.job.read().is_none() {
-                    if can_test {
-                        Button { id:"game-test",label:"Test with bots",variant,disabled,on_press:move |_| actions.start.call(Change::Test) }
-                    } else if editable { p { "Ask someone with permission to run the test." } }
-                } else if can_test && !recheck && actions.job.read().is_none() && !game.reports.is_empty() {
-                    Button { id:"game-retest",label:"Test again",variant:ButtonVariant::Quiet,size:ControlSize::Small,
-                        disabled,on_press:move |_| actions.start.call(Change::Test) }
+                if next==Next::Test && editable && !can_test && actions.job.read().is_none() {
+                    p { "Ask someone with permission to run the test." }
                 }
             }
             li { "data-done":"{game.release_id.is_some() && game.draft_id.is_none()}",
@@ -373,11 +462,8 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
                 else { p { "Not published yet" } }
                 if history.in_review {
                     p { "Waiting for approval" }
-                    Link { to:content(session.network, &game, None), "Open review" }
-                } else if next==Next::Publish {
-                    if allowed(session,"game.publish") {
-                        Button { id:"game-publish",label:publish,variant,disabled,on_press:move |_| actions.start.call(Change::Publish) }
-                    } else { p { "Ask a publisher to review this version." } }
+                } else if next==Next::Publish && !allowed(session,"game.publish") {
+                    p { "Ask a publisher to review this version." }
                 }
             }
             li { "data-done":"{game.host().is_some()}",
@@ -390,24 +476,16 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
                     }
                 } else if !allowed(session,"instance.list") { p { "Ask for access to servers to see who can join." } }
                 else { p { "Closed" } }
-                if can_launch && game.needs_opening() && !running {
-                    if recheck {
+                if next==Next::Open && can_launch && !running {
+                    if earlier.is_some() {
                         if !can_test { p { "Ask someone to test this game on the updated server first." } }
                         else if actions.job.read().is_none() { p { "First, bots need to check this game on the updated server." } }
-                    } else if next==Next::Open {
+                    } else {
                         Details { label:"Room settings",
-                            TextField { id:"game-open-minimum",label:"Players needed",kind:TextKind::Number,value:needed(),
-                                error:selected.is_none().then(||format!("Choose {minimum} to {maximum} players.")),
-                                on_edit:move |value| needed.set(value) }
+                            TextField { id:"game-open-minimum",label:"Players needed",kind:TextKind::Number,value:(room.needed)(),
+                                error:room.selected().is_none().then(||format!("Choose {} to {} players.",room.minimum,room.maximum)),
+                                on_edit:move |value| room.needed.set(value) }
                         }
-                    }
-                    if !recheck || (can_test && actions.job.read().is_none()) {
-                        Button { id:"game-launch",label:"Open to players",
-                            variant:if next==Next::Open { variant } else { ButtonVariant::Quiet },
-                            disabled:disabled || (!recheck && next==Next::Open && selected.is_none()),
-                            on_press:move |_| actions.start.call(if recheck { Change::TestBeforeOpening } else {
-                                Change::Launch { release:None, minimum:if next==Next::Open { selected } else { None } }
-                            }) }
                     }
                 } else if next==Next::Open && !can_launch {
                     p { "Ask an administrator to open this game." }
@@ -449,71 +527,55 @@ fn map_problem(issue: &Problem) -> bool {
 }
 
 #[component]
-fn Problems(game: Game, only_map: bool) -> Element {
+fn Problems(game: Game) -> Element {
     let session = use_context::<Session>();
-    let problems = game
-        .problems
-        .iter()
-        .filter(|problem| !only_map || map_problem(problem))
-        .collect::<Vec<_>>();
     rsx! {
-        if !problems.is_empty() {
-            section { class:"games-error",role:"alert",
-                h2 { if only_map { "Check the map" } else { "Some game files need repair" } }
-                for problem in problems {
-                    div { class:"games-section",
-                        p {
-                            if problem.path.contains("spawn") { "Check where players start. " }
-                            else if map_problem(problem) { "Check the map markers. " }
-                            "{form::title(problem.message.trim_end_matches('.'))}."
-                        }
-                        div { class:"ui-row",
-                            if problem.entry.is_some() {
-                                Link { to:content(session.network,&game,Some(problem)),"Fix in Content" }
-                            }
-                            if map_problem(problem) && !only_map {
-                                Link { to:game_route(session.network,&game.key,"map"),"Check the map" }
-                            }
-                        }
-                        Details { label:"Technical details", p { "{problem.path}" } }
+        section { class:"games-error",role:"alert",
+            for problem in &game.problems {
+                p {
+                    if problem.path.contains("spawn") { "Check where players start. " }
+                    else if map_problem(problem) { "Check the map markers. " }
+                    "{form::title(problem.message.trim_end_matches('.'))}. "
+                    if problem.entry.is_some() {
+                        Link { to:content(session.network,&game,Some(problem)),"Fix in Content" }
+                    } else if map_problem(problem) && allowed(session,"game.scaffold") {
+                        Link { to:game_route(session.network,&game.key,"rules"),"Check the rules" }
                     }
                 }
+            }
+            Details { label:"Error details",
+                for problem in &game.problems { p { "{problem.path} · {problem.message}" } }
             }
         }
     }
 }
 
 #[component]
-fn GameMap(game: Game, mut pin: Resource<Result<Option<Pin>, ApiError>>) -> Element {
+fn GameMap(game: Game, focus_map: bool) -> Element {
     let session = use_context::<Session>();
+    let mut pin = use_map(&game);
     let pin_read = pin.read();
+    let ready = pin_read.is_some();
+    use_effect(use_reactive((&focus_map, &ready), move |(focus, ready)| {
+        if focus && ready {
+            crate::maps::focus("game-map");
+        }
+    }));
     rsx! {
-        div { class:"games-section games-map",
+        div { id:"game-map",tabindex:-1,
             match &*pin_read {
                 Some(Ok(Some(pin))) => rsx! {
-                    Picture { pin:pin.clone() }
-                    div { Button { label:"Open map",href:pin.route(session.network).to_string(),shell_link:true } }
+                    Link { class:"games-map-link",to:pin.route(session.network),aria_label:"Open map",title:"Open map",
+                        Picture { pin:pin.clone(),template:(!focus_map).then(||game.template.clone()) }
+                    }
                 },
-                Some(Ok(None)) => rsx! { p { "Ask for access to Maps to view this game’s map." } },
+                Some(Ok(None)) if focus_map => rsx! { p { class:"games-note","Ask for access to Maps to view this game’s map." } },
+                Some(Ok(None)) => rsx! { Picture { template:game.template.clone() } },
                 Some(Err(error)) => rsx! {
                     Trouble { title:"Couldn’t load the map",body:read_message(error),on_retry:move |_| pin.restart() }
                     Link { to:Route::maps(session.network), "Look in Maps" }
                 },
                 None => rsx! { Waiting { what:"the map" } },
-            }
-            if game.problems.iter().any(map_problem) {
-                Problems { game:game.clone(),only_map:true }
-            } else if game.candidate.is_some() {
-                StateText { mood:Mood::Good,text:"No spawn or marker problems reported" }
-            }
-            if game.template=="ghost-house" {
-                p { class:"games-note","The seed determines the house and where players start." }
-            } else {
-                p { class:"games-note","Change starting points and markers under More rules." }
-            }
-            if allowed(session,"game.scaffold") {
-                div { Button { label:"Edit map rules",size:ControlSize::Small,
-                    href:game_route(session.network,&game.key,"rules").to_string(),shell_link:true } }
             }
         }
     }
@@ -552,10 +614,26 @@ mod tests {
         assert!(game.current_report().is_none());
         assert!(game.pass_before_update().is_some());
         assert_eq!(next(&game), Next::Done);
+        assert!(!show_stations(&game, "overview"));
+        let history = History {
+            versions: vec![super::super::versions::Version {
+                id: "published".into(),
+                number: 1,
+                changed: "map".into(),
+                prepared: None,
+            }],
+            ..History::default()
+        };
+        assert_eq!(
+            version_note(&game, &history).as_deref(),
+            Some("Version 1, tested by bots")
+        );
         assert!(!game.releasable);
 
         game.live.as_mut().unwrap().host = None;
         assert_eq!(next(&game), Next::Open);
+        assert!(show_stations(&game, "overview"));
+        assert!(!show_stations(&game, "rules"));
         game.reports[0].levels[0].passed = false;
         assert!(game.pass_before_update().is_none());
         assert_eq!(next(&game), Next::Test);
@@ -586,6 +664,8 @@ mod tests {
         game.draft_id = Some("another".into());
         game.releasable = false;
         assert_eq!(next(&game), Next::Test);
+        assert!(show_stations(&game, "overview"));
+        assert!(!show_stations(&game, "versions"));
         assert!(game.host().is_some());
         assert!(
             game.state(Counts::default(), true)

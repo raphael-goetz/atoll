@@ -6,19 +6,25 @@ pub(crate) mod change;
 mod directory;
 mod team;
 
-use atoll_types::{NetworkId, OperationDescriptor};
+use atoll_client::Client;
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
     Button, EmptyKind, EmptyState, ReadState,
-    page::{PageHead, PageTab, PageTabs, Waiting},
+    page::{BackLink, PageHead, PageTab, PageTabs, Row, Waiting},
 };
 use dioxus::prelude::*;
 
-use crate::{Route, workspace::Session};
+use crate::{Route, instances::read, workspace::Session};
+use serde_json::{Value, json};
 
-pub(crate) use appearance::Preferences;
+pub(crate) use appearance::{Appearance, Preferences};
+
+#[derive(Clone, Copy)]
+pub(crate) struct InstallationClient(pub Signal<Client>);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Section {
+    Index,
     Appearance,
     Team,
     Tern,
@@ -32,8 +38,9 @@ pub(crate) enum Section {
 impl Section {
     fn title(self) -> &'static str {
         match self {
+            Self::Index => "Settings",
             Self::Appearance => "Appearance",
-            Self::Team => "Team and rights",
+            Self::Team => "Team",
             Self::Tern => "Tern",
             Self::Integrations => "Discord and webhooks",
             Self::Retention => "Data retention",
@@ -50,10 +57,11 @@ impl Section {
             Self::Team => Route::TeamSettings { network },
             Self::Tern => crate::assistant::settings::route(id),
             Self::Integrations => crate::integrations::route(id),
-            Self::Retention => crate::retention::route(),
+            Self::Retention => Route::RetentionSettings { network },
             Self::Networks => Route::NetworkSettings { network },
             Self::Console => Route::Operations { network },
-            Self::About => Route::Settings { network },
+            Self::About => Route::NetworkSettings { network },
+            Self::Index => Route::Settings { network },
         }
     }
 }
@@ -70,7 +78,7 @@ fn sections(
 ) -> Vec<Section> {
     let scoped = |name| network.is_some() && offers(local, name);
     let global = |name| offers(installation, name);
-    let mut list = vec![Section::Appearance];
+    let mut list = vec![];
     if global("account.list") || global("token.list") || scoped("moderation.staff.list") {
         list.push(Section::Team);
     }
@@ -95,20 +103,115 @@ fn sections(
     list
 }
 
+fn team_state(active: usize) -> String {
+    match active {
+        0 => "No active sign-ins".into(),
+        1 => "Just you".into(),
+        2 => "You and 1 other".into(),
+        n => format!("You and {} others", n - 1),
+    }
+}
+
+#[component]
+fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Element {
+    let session = use_context::<Session>();
+    let network = session.network;
+    let local = session.client;
+    let catalog = session.catalog.read();
+    let tern = allowed.contains(&Section::Tern) && offers(&catalog, "assistant.status");
+    let discord = allowed.contains(&Section::Integrations) && offers(&catalog, "discord.get");
+    let accounts = use_resource(move || async move {
+        if !accounts {
+            return None;
+        }
+        let people = read::<Vec<Value>>(&client(), "account.list", &json!({}))
+            .await
+            .ok()?;
+        Some(team_state(
+            people.iter().filter(|p| p["state"] == "active").count(),
+        ))
+    });
+    let connections = use_resource(move || async move {
+        let mut lines = Vec::new();
+        if tern {
+            lines.push(
+                match read::<Value>(&local(), "assistant.status", &json!({})).await {
+                    Ok(status) if status["provider"].is_object() => "Tern is on",
+                    Ok(_) => "Tern is off",
+                    Err(_) => "Tern status unavailable",
+                },
+            );
+        }
+        if discord {
+            lines.push(
+                match read::<Value>(&local(), "discord.get", &json!({})).await {
+                    Ok(status) if status["public_key"].is_string() => "Discord is connected",
+                    Ok(_) => "Discord is not connected",
+                    Err(_) => "Discord status unavailable",
+                },
+            );
+        }
+        if lines.is_empty() {
+            "Network connections".into()
+        } else {
+            lines.join(", ")
+        }
+    });
+    let link = |section: Section| section.route(network).to_string();
+    let first = |candidates: &[Section]| candidates.iter().copied().find(|s| allowed.contains(s));
+    let networks = match &*session.networks.read() {
+        ReadState::Ready(list) | ReadState::Stale { data: list, .. } => {
+            atoll_ui::format_quantity(list.len(), "network", "networks")
+        }
+        ReadState::Empty => "No networks".into(),
+        _ => "Installation settings".into(),
+    };
+    let count = catalog
+        .iter()
+        .filter(|op| crate::console::available(op))
+        .count();
+    rsx! {
+        nav { class:"settings-index", aria_label:"Settings",
+            if allowed.contains(&Section::Team) {
+                Row { title:"Team", href:link(Section::Team),
+                    detail:accounts.read().clone().flatten().unwrap_or_else(|| "Sign-ins and rights".into()) }
+            }
+            if let Some(part) = first(&[Section::Tern, Section::Integrations]) {
+                Row { title:"Connections", href:link(part), detail:connections.read().clone() }
+            }
+            if let Some(part) = first(&[Section::Networks, Section::About, Section::Retention]) {
+                Row { title:"This installation", href:link(part), detail:networks }
+            }
+            if allowed.contains(&Section::Console) {
+                Row { title:"Developer console", href:link(Section::Console),
+                    detail:atoll_ui::format_quantity(count, "operation", "operations") }
+            }
+            if allowed.is_empty() {
+                p { "Your account has no settings to manage here. You can change the look of Studio in the account menu." }
+            }
+        }
+    }
+}
+
 #[component]
 pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
     let session = use_context::<Session>();
-    // The browser session owns both clients. Never use a network's catalog
-    // to decide whether someone may make an installation-wide change.
-    let Some(origin) = use_hook(crate::origin_client) else {
-        return rsx! { p { role: "alert", "Reload Studio to reconnect to this installation." } };
-    };
-    let client = use_signal(|| origin);
+    let InstallationClient(client) = use_context::<InstallationClient>();
+    // Keep the address and frame on this network. Only installation controls
+    // use the unscoped catalog and client supplied by the signed-in session.
     let mut access = use_resource(move || async move {
         if session.network.is_none() {
-            Ok((session.catalog)())
+            Ok(session.catalog.peek().clone())
+        } else if matches!(
+            section,
+            Section::Tern | Section::Integrations | Section::Appearance
+        ) {
+            Ok(Vec::new())
         } else {
-            client().discover().await
+            match client().discover().await {
+                Err(error) if error.code == ErrorCode::Forbidden => Ok(Vec::new()),
+                result => result,
+            }
         }
     });
     let permissions = access.read();
@@ -117,58 +220,76 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
         .and_then(|r| r.as_ref().ok())
         .map(Vec::as_slice)
         .unwrap_or_default();
-    let several = match &*(session.networks).read() {
-        ReadState::Ready(n) | ReadState::Stale { data: n, .. } => n.len() > 1,
-        _ => false,
+    let several = crate::networks::multiple(&session.networks.read());
+    let local = session.catalog.read();
+    let allowed = sections(session.network, several, &local, global);
+    let links = |section: Section| section.route(session.network).to_string();
+    let (title, parts): (&str, &[Section]) = match section {
+        Section::Tern | Section::Integrations => {
+            ("Connections", &[Section::Tern, Section::Integrations])
+        }
+        Section::Networks | Section::Retention => (
+            "This installation",
+            &[Section::Networks, Section::Retention],
+        ),
+        _ => (section.title(), &[]),
     };
-    let allowed = sections(session.network, several, &session.catalog.read(), global);
-    let active =
-        if section == Section::About && !allowed.contains(&section) && permissions.is_some() {
-            Section::Appearance
-        } else {
-            section
-        };
-    let current = active.route(session.network).to_string();
-    let tabs = allowed
+    let tabs = parts
         .iter()
-        .map(|section| PageTab {
-            label: section.title().into(),
-            href: section.route(session.network).to_string(),
+        .filter(|s| {
+            allowed.contains(s) || (**s == Section::Networks && allowed.contains(&Section::About))
+        })
+        .map(|part| PageTab {
+            label: if *part == Section::Networks && allowed.contains(&Section::About) {
+                "Overview".into()
+            } else {
+                part.title().into()
+            },
+            href: links(*part),
             waiting: 0,
         })
         .collect::<Vec<_>>();
+    let back = (section != Section::Index).then(|| BackLink {
+        label: "Settings".into(),
+        href: links(Section::Index),
+    });
+    let system = offers(global, "system.info");
+    let backups = offers(global, "backup.status");
+    let create = offers(global, "backup.create");
     rsx! {
         section { class: "studio-settings ui-stack",
-            Preferences {}
-            PageHead { title: "Settings" }
-            div { class: "settings-layout",
-                PageTabs { label: "Settings", current, tabs }
-                div { class: "ui-stack settings-body",
-                    if active != Section::About || !offers(global, "system.info") {
-                        h2 { "{active.title()}" }
+            PageHead { title, back }
+            if tabs.len() > 1 {
+                PageTabs { label:title, current:links(section), tabs }
+            }
+            div { class:"settings-body ui-stack",
+                if matches!(section, Section::Tern | Section::Integrations) {
+                    {children}
+                } else if section == Section::Appearance {
+                    Appearance {}
+                } else if permissions.is_none() {
+                    Waiting { what:"Your settings" }
+                } else if matches!(permissions.as_ref(), Some(Err(_))) {
+                    p { role:"alert", "Couldn’t check installation permissions." }
+                    Button { label:"Try again", on_press:move |_|access.restart() }
+                } else if section == Section::Index {
+                    Index { client, accounts:offers(global,"account.list"), allowed }
+                } else if section == Section::Networks && (allowed.contains(&section) || system || backups) {
+                    if allowed.contains(&Section::Networks) {
+                        h2 { "Networks" }
+                        directory::Networks { client, create:offers(global,"network.create") }
                     }
-                    if matches!(permissions.as_ref(), Some(Err(_))) {
-                        p { role: "alert", "Couldn’t check installation permissions." }
-                        Button { label: "Try again", on_press: move |_| access.restart() }
+                    if system || backups {
+                        about::Installation { client, catalog:global.to_vec(), system, backups, create }
                     }
-                    if matches!(active, Section::Tern | Section::Integrations | Section::Retention) {
-                        {children}
-                    } else if active == Section::Appearance {
-                        appearance::Appearance {}
-                    } else if permissions.is_none() {
-                        Waiting { what: "Your settings" }
-                    } else if !allowed.contains(&active) {
-                        EmptyState { kind: EmptyKind::MissingAccess, title: "These settings aren’t available",
-                            guidance: "Check your network and permissions with an administrator." }
-                    } else if active == Section::Team {
-                        team::Team { client, accounts: offers(global, "account.list"), tokens: offers(global, "token.list"),
-                            staff: session.network.is_some() && offers(&session.catalog.read(), "moderation.staff.list") }
-                    } else if active == Section::Networks {
-                        directory::Networks { client, create: offers(global, "network.create") }
-                    } else if active == Section::About {
-                        about::Installation { client, system: offers(global,"system.info"), backups: offers(global,"backup.status"),
-                            create: offers(global,"backup.create") }
-                    }
+                } else if !allowed.contains(&section) {
+                    EmptyState { kind:EmptyKind::MissingAccess, title:"These settings aren’t available",
+                        guidance:"Check your network and permissions with an administrator." }
+                } else if section == Section::Team {
+                    team::Team { client, accounts:offers(global,"account.list"), tokens:offers(global,"token.list"),
+                        staff:session.network.is_some() && offers(&local,"moderation.staff.list") }
+                } else if section == Section::Retention {
+                    crate::retention::Settings { client, can_change:offers(global,crate::retention::CHANGE) }
                 }
             }
         }
@@ -177,7 +298,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
 
 #[component]
 pub(crate) fn Settings(network: Option<String>) -> Element {
-    rsx! { Layout { section: Section::About } }
+    rsx! { Layout { section: Section::Index } }
 }
 
 #[component]
@@ -223,7 +344,7 @@ mod tests {
             "privacy.retention.preview",
         ]);
         let limited = sections(network, false, &local, &[]);
-        assert!(limited == [Section::Appearance, Section::Console]);
+        assert!(limited == [Section::Console]);
         let global = sections(network, false, &local, &local);
         for section in [
             Section::Team,
@@ -260,12 +381,9 @@ mod tests {
                 Some(id)
             );
         }
-        assert!(
-            Section::Retention
-                .route(Some(id))
-                .network()
-                .unwrap()
-                .is_none()
+        assert_eq!(
+            Section::Retention.route(Some(id)).network().unwrap(),
+            Some(id)
         );
     }
 }

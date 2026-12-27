@@ -258,6 +258,7 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     use_future(move || async move {
         let mut seen = None;
         loop {
+            crate::live::wait_until_visible().await;
             let next = match &*data.peek() {
                 Some(Ok(case)) => next(&mut seen, case),
                 _ => Next::Nothing,

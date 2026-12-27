@@ -334,6 +334,28 @@ impl MapStore {
         advance(tx, scope, map, MAIN, expected, next)
     }
 
+    /// Visit live main heads for trusted host maintenance. This is a catalog
+    /// index, never a substitute for checking the reader of a derived object.
+    pub fn visit_main_heads(
+        tx: &impl ReadTransaction,
+        mut visit: impl FnMut(String, MapId, BlobId) -> atoll_store::Result<()>,
+    ) -> atoll_store::Result<()> {
+        tx.visit(MAPS, |(scope, map), record| {
+            if !record.value.archived
+                && let Some(&revision) = record.value.branches.get(MAIN)
+            {
+                visit(scope, map, revision)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Recheck a maintenance target inside the transaction publishing its
+    /// derived data. An archive or branch advance invalidates old work.
+    pub fn main_head(tx: &impl ReadTransaction, scope: &str, map: MapId) -> Result<BlobId> {
+        head(tx, scope, map, MAIN)
+    }
+
     /// List this scope's maps and all their branch heads in one snapshot.
     pub fn list(&self, scope: &str, include_archived: bool) -> Result<Vec<MapRecord>> {
         self.list_where(scope, include_archived, |_, _| Ok(true))
@@ -845,6 +867,20 @@ mod tests {
         let next = maps
             .update_metadata("a", map.id, "main", main.id(), &metadata)
             .unwrap();
+        let live_heads = || {
+            store
+                .read(|tx| {
+                    let mut heads = Vec::new();
+                    MapStore::visit_main_heads(tx, |scope, id, revision| {
+                        assert_eq!(MapStore::main_head(tx, &scope, id)?, revision);
+                        heads.push((scope, id, revision));
+                        Ok(())
+                    })?;
+                    Ok(heads)
+                })
+                .unwrap()
+        };
+        assert_eq!(live_heads(), [("a".to_owned(), map.id, next)]);
         let archive = MapEdit::Archive {
             map: map.id,
             archived: true,
@@ -852,6 +888,7 @@ mod tests {
         .prepare(&maps, "a")
         .unwrap();
         store.write(|tx| Ok(archive.commit(&maps, tx)?)).unwrap();
+        assert!(live_heads().is_empty());
         assert!(matches!(
             maps.update_metadata("a", map.id, "main", next, &metadata),
             Err(WorldError::Conflict)
