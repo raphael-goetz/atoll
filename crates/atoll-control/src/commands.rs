@@ -809,10 +809,27 @@ pub(crate) fn plan_group(
         .ok_or_else(|| missing("Unknown group"))?;
     let expiry = group.kind == GroupKind::Dev && mode != crate::scaling::Mode::FixedScale;
     if expiry && plan.actions.iter().any(|a| matches!(a, Action::Drain(_))) {
-        // A dev target opens sessions once. Persist the reduction with the
-        // drain so neither the next pass nor a controller restart reopens them.
-        if let Policy::Fixed { replicas } = &mut group.policy {
-            *replicas = (*replicas).min(plan.after.replicas);
+        // Persist the new target with the drain. A managed room can wake
+        // another session, up to the old limit. Never reopen a staff-set zero.
+        if let Policy::Fixed { replicas } = group.policy
+            && plan.after.replicas < replicas
+        {
+            let settings = crate::queues::settings(tx, s.desired.network.id)?;
+            group.policy = if settings
+                .policy
+                .rooms
+                .iter()
+                .any(|room| room.group == id && room.matchmaking.is_some())
+            {
+                Policy::ReadyBuffer {
+                    ready: 0,
+                    max: replicas,
+                }
+            } else {
+                Policy::Fixed {
+                    replicas: plan.after.replicas,
+                }
+            };
         }
         if let Some(manual) = &mut group.manual {
             manual.replicas = manual.replicas.min(plan.after.replicas);
