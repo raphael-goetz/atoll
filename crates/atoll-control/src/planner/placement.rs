@@ -606,8 +606,8 @@ impl<'a> Reservations<'a> {
     }
 }
 
-/// A retry keeps its existing port but reacquires the startup peak and
-/// rechecks placement restrictions against the same writer snapshot.
+/// A retry reacquires the startup peak and rechecks placement restrictions.
+/// The report may then exchange a busy port for a spare on that same node.
 pub(crate) fn can_restart(
     tx: &impl ReadTransaction,
     now: Timestamp,

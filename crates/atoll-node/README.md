@@ -115,10 +115,11 @@ keeps established processes running and waits for instructions before
 replacing failed children.
 
 - Each current and starting assignment counts against host headroom, memory,
-  CPU and its port range. The node checks for duplicate reservations and
-  probes the assigned port before launch. The server performs the final bind.
-  An unrelated process winning that race causes a failed start. Control
-  owns port selection, so the node never silently substitutes another port.
+  CPU and its port range. Before preparing a server, the node probes its
+  assigned port. If busy, it can propose a free port from its own pool.
+  Control checks for competing reservations, and the node waits for the
+  updated assignment before launch. The monitor probes again before spawn.
+  Another process can still take the port before the server binds it.
 - The agent fetches missing direct manifest pins through `node.artifact`.
   It verifies BLAKE3 before cache publication and on reuse. A damaged cache
   entry blocks launch. Inspect the failed digest, remove that entry while the
@@ -181,10 +182,13 @@ replacing failed children.
   acknowledgements survive agent restarts in `status.json`. A forced stop
   without a checkpoint receipt leaves durability unconfirmed.
 - A crash report withdraws readiness and requests a fresh generation in the
-  same transaction. Control rechecks startup capacity and cordoning before
-  retaining the port. Retries wait one, two and four seconds by default,
-  doubling from `backoff_ms` up to one minute. The control ceiling is eight
-  retries. Exhaustion, a cordon, insufficient startup capacity or a bad pin
+  same transaction. Control rechecks startup capacity and cordoning.
+  A retry normally keeps the port. If the monitor reported `port_busy`,
+  control can assign a spare on that node. A failed canary or rollout
+  candidate still follows its rollback rules. Retries wait one, two and
+  four seconds by default, doubling from `backoff_ms` up to one minute.
+  Control allows at most eight retries.
+  Exhaustion, a cordon, insufficient startup capacity or a bad pin
   leaves the replica failed. Inspect `instance.list`, fix the cause and
   apply `group.reconcile` to restore desired capacity. Scale to zero to
   retire a group. Stopping the agent alone preserves its games.
