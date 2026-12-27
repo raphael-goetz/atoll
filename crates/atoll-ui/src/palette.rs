@@ -9,6 +9,15 @@ pub enum CommandIntent {
     Navigate(String),
     /// Present this proposal for scoped confirmation.
     Review(Review),
+    /// Open a registered workflow, provided its owner and name still match.
+    Action {
+        /// Mounted component that registered this workflow.
+        owner: usize,
+        /// Position in the owner's action list.
+        index: usize,
+        /// Expected name, checked again before invoking it.
+        name: String,
+    },
 }
 
 /// One permitted result. Use stable IDs without whitespace and put recent
