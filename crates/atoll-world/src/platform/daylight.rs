@@ -1,6 +1,6 @@
-//! Sky and block light of an authored world, as the engine stores it. With
-//! complete light in every chunk nothing computes it again, neither in Build
-//! nor in a match, so one part of a map never looks different from the next.
+//! Sky and block light of an authored world, as the engine stores it.
+//! Static lobbies serve these layers directly. Matches can check ambiguous
+//! dark layers for spill from a neighbour and retain an intact bake.
 
 use std::collections::BTreeMap;
 
