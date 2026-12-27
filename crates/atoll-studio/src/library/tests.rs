@@ -51,6 +51,47 @@ fn only_the_host_answer_marks_a_file_uploaded() {
 }
 
 #[test]
+fn a_named_texture_or_glyph_uses_the_image_picker_regardless_of_its_name() {
+    for path in ["/textures/model", "/glyphs/sound/source", "/textures/asset"] {
+        assert_eq!(kinds_for(path).1, ".png");
+    }
+    assert_eq!(kinds_for("/shape/model").1, ".bbmodel,.json");
+    assert_eq!(kinds_for("/sounds/0/asset").1, ".ogg");
+}
+
+#[tokio::test]
+async fn unrelated_files_cannot_hide_a_model_beyond_the_first_page() {
+    let rows = gather(&["model", "blockbench"], async |kind: Option<&str>| {
+        let (kind, path, total) = match kind {
+            None => ("texture", "demo:textures/apple.png", 3),
+            Some("model") => ("model", "demo:models/torch.json", 1),
+            Some("blockbench") => ("blockbench", "demo:models/lantern.bbmodel", 1),
+            _ => panic!("unexpected filter"),
+        };
+        Ok(Files {
+            items: vec![Asset {
+                path: path.into(),
+                kind: kind.into(),
+                hash: "a".repeat(64),
+            }],
+            total,
+        })
+    })
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(file_name(&rows[0].path), "lantern.bbmodel");
+    assert_eq!(file_name(&rows[1].path), "torch.json");
+    assert_eq!(
+        binding(&rows[0]),
+        json!({
+            "path": "demo:models/lantern.bbmodel",
+            "hash": "a".repeat(64)
+        })
+    );
+}
+
+#[test]
 fn stored_textures_and_left_out_files_are_listed_by_path() {
     let stored = dioxus::ssr::render_element(rsx! {
         EmbeddedTextures { entry: json!({"textures":[{"path":"demo:textures/lantern/wood.png"}]}) }
