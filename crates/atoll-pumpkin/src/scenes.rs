@@ -532,8 +532,15 @@ impl State {
         let Some(playback) = self.playing.remove(&viewer) else {
             return false;
         };
-        playback.release(runtime, reason);
+        self.finish_playback(runtime, playback, reason);
         true
+    }
+
+    fn finish_playback(&mut self, runtime: &Runtime, playback: Playback, reason: SceneEnd) {
+        if playback.automatic_until.is_some() {
+            self.starts.rest(playback.player.gameprofile.id, self.tick);
+        }
+        playback.release(runtime, reason);
     }
 
     fn end_in(&mut self, runtime: &Runtime, world: Uuid, reason: SceneEnd) -> usize {
@@ -556,7 +563,7 @@ impl State {
         let playing = std::mem::take(&mut self.playing);
         let count = playing.len();
         for playback in playing.into_values() {
-            playback.release(runtime, reason);
+            self.finish_playback(runtime, playback, reason);
         }
         count
     }

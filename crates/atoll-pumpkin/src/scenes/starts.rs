@@ -104,6 +104,8 @@ pub(super) struct Scheduler {
     // Directly embedded, unpublished scenes have no network authority.
     seen: BTreeSet<(Uuid, ContentId)>,
     timers: BTreeMap<ContentId, u64>,
+    // All automatic scenes share this rest, even across a content reload.
+    resting: BTreeMap<Uuid, u64>,
 }
 
 fn draw(now: u64, interval: SceneInterval) -> u64 {
@@ -113,6 +115,10 @@ fn draw(now: u64, interval: SceneInterval) -> u64 {
 }
 
 impl Scheduler {
+    pub(super) fn rest(&mut self, player: Uuid, now: u64) {
+        self.resting.insert(player, now.saturating_add(10 * 20));
+    }
+
     pub(super) fn bind(
         &mut self,
         revision: AssetHash,
@@ -249,24 +255,26 @@ impl Scheduler {
         connection.arrived = true;
         connection.sampled = true;
         let idle = available && connection.pending.is_none();
-        if idle {
-            arrival.or(entering).or_else(|| due.first().copied())
-        } else {
-            None
+        if !idle {
+            return None;
         }
+        if arrival.is_some() || self.resting.contains_key(&id) {
+            return arrival;
+        }
+        entering.or_else(|| due.first().copied())
     }
 }
 
 impl State {
     pub(super) fn start_due(&mut self, runtime: &Runtime, server: &Server) {
-        let Some(catalog) = self.catalog.clone().filter(|c| !c.starts.is_empty()) else {
-            self.starts.connections.clear();
-            return;
-        };
-        let due = self.starts.intervals(self.tick, &catalog.starts);
+        self.starts.resting.retain(|_, until| self.tick < *until);
         self.starts
             .connections
             .retain(|_, connection| connection.player.upgrade().is_some_and(|p| connected(&p)));
+        let Some(catalog) = self.catalog.clone().filter(|c| !c.starts.is_empty()) else {
+            return;
+        };
+        let due = self.starts.intervals(self.tick, &catalog.starts);
         server.for_each_player(|player| {
             let id = player.gameprofile.id;
             if !connected(player)

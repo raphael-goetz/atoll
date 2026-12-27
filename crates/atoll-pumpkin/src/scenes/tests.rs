@@ -252,6 +252,12 @@ async fn automatic_regions_are_edges_and_picture_preferences_cancel_and_suppress
     assert!(f.runtime.state().playing.is_empty());
     walk(14.);
     walk(15.);
+    assert!(f.runtime.state().playing.is_empty());
+    f.runtime.state().tick += 200;
+    walk(15.); // A missed crossing is not queued.
+    assert!(f.runtime.state().playing.is_empty());
+    walk(14.);
+    walk(15.);
     assert_eq!(f.runtime.state().playing.len(), 1);
     let off = PlayerCommandPreprocessEvent::new(f.player.clone(), "pictures off".into());
     assert!(f.server.plugin_manager.fire(&f.server, off).await.cancelled);
@@ -259,6 +265,40 @@ async fn automatic_regions_are_edges_and_picture_preferences_cancel_and_suppress
     f.clean();
     walk(15.);
     assert!(f.runtime.state().playing.is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_scene_rest_is_per_player_and_survives_reload_and_skip() -> Result {
+    let mut f = Fixture::new().await?;
+    f.schedule(json!({"arrival":"always"}))?;
+    f.runtime.tick(&f.server);
+    assert!(f.stop(SceneEnd::Skipped));
+    let skipped = f.runtime.state().tick;
+    f.runtime.state().end_all(&f.runtime, SceneEnd::Reload);
+    f.scene = ContentId::generate();
+    f.schedule(json!({"arrival":"always","interval":{"min_ticks":1,"max_ticks":1}}))?;
+    let (other, _peer) = viewer(&f.server)?;
+    f.runtime.tick(&f.server);
+    assert!(
+        f.runtime
+            .state()
+            .playing
+            .contains_key(&other.gameprofile.id)
+    );
+    assert!(!f.runtime.state().playing.contains_key(&f.id()));
+    f.runtime.state().tick = skipped + 198;
+    f.runtime.tick(&f.server);
+    assert!(!f.runtime.state().playing.contains_key(&f.id()));
+    f.runtime.tick(&f.server);
+    assert!(f.runtime.state().playing.contains_key(&f.id()));
+
+    // Replacing a running catalog ends the scene too. The new interval
+    // cannot take the camera straight back.
+    f.runtime.state().end_all(&f.runtime, SceneEnd::Reload);
+    f.runtime.tick(&f.server);
+    f.runtime.tick(&f.server);
+    assert!(!f.runtime.state().playing.contains_key(&f.id()));
     Ok(())
 }
 
