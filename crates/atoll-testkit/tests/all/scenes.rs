@@ -62,7 +62,7 @@ fn content(sounds: &Sounds, huds: &Huds) -> Result<SceneContent> {
     })
 }
 
-async fn present(server: &RunningEngine, player: Uuid, instance: InstanceId) -> Result<Snapshot> {
+pub(super) async fn present(server: &RunningEngine, player: Uuid, instance: InstanceId) -> Result<Snapshot> {
     timeout(WAIT, async {
         loop {
             let check = server
@@ -184,20 +184,25 @@ async fn released(
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn automatic_flight_yields_to_sneak_and_does_not_repeat_on_return() -> Result {
-    let dir = tempfile::tempdir()?;
-    let (server, _huds) = hud::start(dir.path(), None, true).await?;
-    let flight = serde_json::from_value(json!({
-        "duration_ticks":400, "cancellation":"skippable", "starts":{"arrival":"once"},
+pub(super) fn flight(starts: serde_json::Value) -> Result<atoll_content::Scene> {
+    Ok(serde_json::from_value(json!({
+        "duration_ticks":400, "cancellation":"skippable", "starts":starts,
         "tracks":[
             {"kind":"camera","cues":[{"tick":0,"value":{"position":[0,2,0],"yaw":90,"pitch":0}}]},
+            {"kind":"text","cues":[{"tick":0,"value":[{"text":"Over the gate"}]}]},
             {"kind":"display","cues":[{"tick":0,"value":[{
                 "kind":"block","block":"minecraft:black_concrete","position":[2,1,1],
                 "scale":[1,3,0.02],"brightness":0
             }]}]}
         ]
-    }))?;
+    }))?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_flight_yields_to_sneak_and_does_not_repeat_on_return() -> Result {
+    let dir = tempfile::tempdir()?;
+    let (server, _huds) = hud::start(dir.path(), None, true).await?;
+    let flight = flight(json!({"arrival":"once"}))?;
     // This marker can play only after the join edge, on an idle viewer.
     let marker = serde_json::from_value(json!({
         "duration_ticks":3, "cancellation":"skippable",

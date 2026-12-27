@@ -18,6 +18,8 @@ mod reservations;
 mod rollout;
 #[path = "proxy/sanctions.rs"]
 mod sanctions;
+#[path = "proxy/scenes.rs"]
+mod scenes;
 
 use std::{
     error::Error,
