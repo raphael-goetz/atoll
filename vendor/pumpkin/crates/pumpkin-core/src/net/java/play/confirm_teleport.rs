@@ -199,6 +199,8 @@ mod view_tests {
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
+        advanced.networking.java.view_distance = std::num::NonZeroU8::new(2).unwrap();
+        advanced.networking.java.simulation_distance = std::num::NonZeroU8::new(2).unwrap();
         let server = Server::new(
             basic,
             advanced,
@@ -787,16 +789,27 @@ mod view_tests {
         }
         let target = Vector3::new(4096.5, 72.0, 4096.5);
         let seen = Arc::new(AtomicUsize::new(0));
-        let count = seen.clone();
+        let arm = seen.clone();
         let chunk_id = LEVEL_CHUNK_WITH_LIGHT.to_id(CURRENT_MC_VERSION);
-        listen::<PacketSentEvent>(server, move |event| {
-            if event.packet_id == chunk_id && count.fetch_add(1, Ordering::Relaxed) == 0 {
-                if move_body {
-                    event.player.request_teleport(target, 0.0, 0.0);
-                } else {
-                    event.player.set_view_center(Some(remote));
-                }
+        // An observer running on an earlier login packet would defer the
+        // centre send entirely. Arm it inside the first terrain hook.
+        listen::<crate::plugin::api::events::world::chunk_send::ChunkSend>(server, move |event| {
+            if arm.load(Ordering::Relaxed) != 0 {
+                return;
             }
+            let Some(server) = event.world.server.upgrade() else {
+                return;
+            };
+            let count = arm.clone();
+            listen::<PacketSentEvent>(&server, move |event| {
+                if event.packet_id == chunk_id && count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    if move_body {
+                        event.player.request_teleport(target, 0.0, 0.0);
+                    } else {
+                        event.player.set_view_center(Some(remote));
+                    }
+                }
+            });
         });
 
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
@@ -852,12 +865,27 @@ mod view_tests {
         assert!(player.awaiting_teleport.lock().unwrap().is_none());
         assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
         assert_eq!(player.watched_section.load().center, remote);
-        player.tick(server);
-        let ordinary = received_packets(player, &mut decoder).await?;
-        assert!(ordinary.iter().any(|(id, data)| {
-            *id == chunk_id
-                && data.starts_with(&[far.x.to_be_bytes(), far.y.to_be_bytes()].concat())
-        }));
+        let coords = [far.x.to_be_bytes(), far.y.to_be_bytes()].concat();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                player.tick(server);
+                for (id, data) in received_packets(player, &mut decoder).await? {
+                    if id == chunk_id && data.starts_with(&coords) {
+                        return Ok::<_, Box<dyn std::error::Error>>(());
+                    }
+                    if id == CHUNK_BATCH_FINISHED.to_id(CURRENT_MC_VERSION) {
+                        java.handle_chunk_batch(
+                            player,
+                            &SChunkBatch {
+                                chunks_per_tick: 16.0,
+                            },
+                        );
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await??;
         assert!(!java.is_closed());
         java.close();
         Ok(())
@@ -955,6 +983,12 @@ mod view_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn moving_in_a_transfer_hook_keeps_the_old_world_and_new_coordinates() -> TestResult<()> {
         let (_dir, server, old, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        player
+            .client
+            .java()
+            .ok_or("not a Java client")?
+            .version
+            .store(CURRENT_MC_VERSION);
         old.add_arriving_player(&player);
         let destination = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let target = Vector3::new(32.5, 65.0, 0.5);
