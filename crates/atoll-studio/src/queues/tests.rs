@@ -7,7 +7,7 @@ use crate::{
     route_tests::{change, interact, open, serve_raw, settle},
 };
 use atoll_api::Limits;
-use atoll_store::Store;
+use atoll_store::{Storage, Store};
 use dioxus_history::{History, MemoryHistory};
 
 use super::*;
