@@ -4,7 +4,6 @@
 use std::{
     fs::{self, File},
     io::{self, Write},
-    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
 };
 
@@ -22,16 +21,16 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
+mod ports;
+mod resources;
+
 pub(super) const ENVIRONMENT: &str = "dev";
 const LOBBY: &str = "lobby";
 const DEV: &str = "dev";
 /// Lobbies that `atoll up` has set to follow published content once. From
 /// then on the policy belongs to the operator, also when they clear it.
 const FOLLOWED: Table<GroupId, ()> = Table::new("up.followed_lobbies", 1);
-const BUDGET: Resources = Resources {
-    cpu_millis: 2_500,
-    memory_mib: 2_304,
-};
+const STEADY_MEMORY_MIB: u32 = 512;
 const HEADROOM: Resources = Resources {
     cpu_millis: 500,
     memory_mib: 256,
@@ -182,12 +181,12 @@ pub(super) async fn read<T: DeserializeOwned>(
     serde_json::from_value(output).map_err(encoding_error)
 }
 
-pub(super) async fn apply<T: DeserializeOwned>(
+async fn planned(
     registry: &Registry,
     context: &Context,
     operation: &str,
     input: impl Serialize,
-) -> Result<T, ApiError> {
+) -> Result<Call, ApiError> {
     let mut call = Call {
         input: serde_json::to_value(input).map_err(encoding_error)?,
         mode: Mode::Plan,
@@ -201,6 +200,16 @@ pub(super) async fn apply<T: DeserializeOwned>(
     .map_err(encoding_error)?;
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
+    Ok(call)
+}
+
+pub(super) async fn apply<T: DeserializeOwned>(
+    registry: &Registry,
+    context: &Context,
+    operation: &str,
+    input: impl Serialize,
+) -> Result<T, ApiError> {
+    let call = planned(registry, context, operation, input).await?;
     let output = registry.dispatch(&context.fresh(), operation, call).await?;
     serde_json::from_value(output).map_err(encoding_error)
 }
@@ -223,7 +232,7 @@ fn manifest(store: &Store) -> Result<Manifest, ApiError> {
         resources: ResourceProfile {
             steady: Resources {
                 cpu_millis: 500,
-                memory_mib: 512,
+                memory_mib: STEADY_MEMORY_MIB,
             },
             startup: Resources {
                 cpu_millis: 1_000,
@@ -250,28 +259,21 @@ fn dev_manifest(store: &Store) -> Result<Manifest, ApiError> {
     })
 }
 
-// Probe both ports at once to avoid duplicate reservations. Control keeps the
-// exact choices across restarts. The agent rechecks each port before spawn.
-fn local_ports() -> io::Result<Vec<PortRange>> {
-    let probe = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
-    let listeners = [probe()?, probe()?];
-    listeners
-        .iter()
-        .map(|listener| {
-            let port = listener.local_addr()?.port();
-            Ok(PortRange {
-                first: port,
-                last: port,
-            })
-        })
-        .collect()
-}
-
 pub(super) async fn provision(
     data: &Path,
     store: &Store,
     auth: &Authenticator,
     registry: &Registry,
+) -> Result<Seed, ApiError> {
+    provision_on(data, store, auth, registry, resources::measure()).await
+}
+
+async fn provision_on(
+    data: &Path,
+    store: &Store,
+    auth: &Authenticator,
+    registry: &Registry,
+    measured: Option<Resources>,
 ) -> Result<Seed, ApiError> {
     let setup = auth.context(Principal::new(
         "local-setup",
@@ -283,16 +285,21 @@ pub(super) async fn provision(
     let networks: Vec<Network> = read(registry, &setup, "network.list", json!({})).await?;
     let existing = networks.into_iter().find(|n| n.name == "default");
     let (key, forwarding) = keys(&node_dir, existing.is_none())?;
+    let budget = measured.unwrap_or_else(|| {
+        tracing::warn!("Could not measure this machine. Keeping saved reservations and using the minimum for new ones.");
+        resources::MINIMUM
+    });
     let network = match existing {
         Some(network) => network,
         None => {
+            resources::remember_first_start(store, budget);
             apply(
                 registry,
                 &setup,
                 "network.create",
                 CreateNetwork {
                     name: "default".into(),
-                    budget: BUDGET,
+                    budget,
                     headroom: HEADROOM,
                 },
             )
@@ -307,11 +314,20 @@ pub(super) async fn provision(
     // default.
     let owner = auth.bootstrap_owner()?;
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
-    let node_id = local_node(registry, &setup, network_id, credential_id).await?;
+    let node = local_node(registry, &setup, &network, credential_id, budget).await?;
+    let node_id = node.id;
     node_config(&node_dir, network_id, node_id)?;
+    if let Err(error) = ports::upgrade(registry, &setup, store, network_id, &node, budget).await {
+        tracing::warn!(%error, "Could not finish local port setup. Continuing with the saved ports.");
+    }
+    if let Some(target) = measured
+        && let Err(error) =
+            resources::resize(registry, &setup, store, &network, &node, target).await
+    {
+        tracing::warn!(%error, "Could not resize the local network to fit this machine. Continuing with the saved reservations.");
+    }
     let group = lobby(registry, &setup, store, network_id).await?;
-    // Offer a private session on demand. Leave the second port and startup
-    // reservation available for a lobby rollout until someone creates one.
+    // Offer a private session on demand without reserving a server for it.
     ensure_template(registry, &setup, store, network_id, DEV).await?;
     let replicas = match group.policy {
         Policy::Fixed { replicas } => replicas,
@@ -338,9 +354,8 @@ pub(super) async fn provision(
     })
 }
 
-/// Add a port range to the local node. The first start reserves two free
-/// ports, one lobby and its replacement during a rollout. They stay, because
-/// a running lobby keeps its port. Repeating the same range changes nothing.
+/// Add a port range without dropping existing reservations. Repeating the
+/// same range changes nothing.
 pub(super) async fn add_ports(
     registry: &Registry,
     auth: &Authenticator,
@@ -394,9 +409,11 @@ fn widen(ports: &[PortRange], mut range: PortRange) -> Vec<PortRange> {
 async fn local_node(
     registry: &Registry,
     setup: &Context,
-    network_id: NetworkId,
+    network: &Network,
     credential_id: TokenId,
-) -> Result<NodeId, ApiError> {
+    target: Resources,
+) -> Result<Node, ApiError> {
+    let network_id = network.id;
     let scope = json!({"network_id": network_id});
     let environments: Vec<Environment> =
         read(registry, setup, "environment.list", scope.clone()).await?;
@@ -414,16 +431,23 @@ async fn local_node(
         .await?;
     }
     let nodes: Vec<Node> = read(registry, setup, "node.list", scope).await?;
-    let node = match nodes.into_iter().find(|n| n.name == "local") {
+    match nodes.into_iter().find(|n| n.name == "local") {
         Some(node)
             if node.credential_id == credential_id
                 && node.environment.as_deref() == Some(ENVIRONMENT)
                 && node.enrollment_id.is_none() =>
         {
-            node
+            Ok(node)
         }
-        Some(_) => return Err(conflicting_installation()),
+        Some(_) => Err(conflicting_installation()),
         None => {
+            // A previous first start may have stopped after network.create.
+            // Complete that pair before following a different measurement.
+            let capacity = if network.headroom == HEADROOM {
+                network.budget
+            } else {
+                target
+            };
             apply(
                 registry,
                 setup,
@@ -434,18 +458,15 @@ async fn local_node(
                     credential_id,
                     enrollment_id: None,
                     environment: Some(ENVIRONMENT.into()),
-                    capacity: BUDGET,
+                    capacity,
                     headroom: HEADROOM,
-                    ports: local_ports().map_err(|_| {
-                        ApiError::new(ErrorCode::Unavailable, "Cannot allocate local game ports")
-                    })?,
+                    ports: ports::local_ports(&[], target)?,
                     monthly_cost_cents: None,
                 },
             )
-            .await?
+            .await
         }
-    };
-    Ok(node.id)
+    }
 }
 
 async fn ensure_template(
@@ -644,7 +665,7 @@ mod tests {
             credential_id: TokenId::generate(),
             enrollment_id: None,
             environment: Some(ENVIRONMENT.into()),
-            capacity: BUDGET,
+            capacity: nodes[0].capacity,
             headroom: HEADROOM,
             ports: nodes[0].ports.clone(),
             monthly_cost_cents: None,

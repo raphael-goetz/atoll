@@ -11,6 +11,7 @@ See the [API guide](../../docs/api/README.md) for authentication and scope heade
 | --- | --- | --- |
 | `network.read` | `network.list`, `environment.list`, `node.list`, `template.list`, `group.list`, `group.get`, `instance.list` | Installation or matching network. An exact group grant can get its group and list that group's instances. |
 | `network.write` | `network.create`, `environment.create`, `node.register`, `node.cordon`, `template.create`, `template.publish`, `group.create` | Installation or matching network. Network creation requires installation scope. |
+| `network.write` | `network.resources.set`, `node.resources.set`, `node.ports.set` | Installation or matching network. [Keep existing reservations covered](../../docs/guide/publish-content.md#more-servers-on-one-machine). |
 | `network.write` | `group.deploy.begin`, `group.deploy.promote`, `group.deploy.cancel` | Installation or matching network. Protected deployments require `ops.production` approval. |
 | `network.write` | `group.rollout.begin`, `group.rollout.advance`, `group.rollout.rollback` | Installation or matching network. Protected steps, requested irreversible stops and checkpoint restores require `ops.production` approval. |
 | `network.write` and `maps.release` | `map.template.publish` | Installation or matching network, with release access to each source world and its protected regions. |

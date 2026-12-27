@@ -193,6 +193,20 @@ pub(crate) fn boundary(ctx: &Context) -> Result<Boundary, ApiError> {
     }
 }
 
+/// A write or scale grant alone does not grant node.list. Only the local
+/// content follower needs the full error to record for network readers.
+pub(crate) fn placement_access(ctx: &Context, tx: &WriteTx, mut error: ApiError) -> ApiError {
+    if error.message.starts_with("Placement blocked:") {
+        let follower = ctx.principal.kind() == PrincipalKind::Local
+            && ctx.agent_surface().is_none()
+            && ctx.service::<domain::FollowStep>().is_ok();
+        if !follower && ctx.principal.authorize("network.read", Some(tx)).is_err() {
+            domain::hide_placement_details(&mut error.message);
+        }
+    }
+    error
+}
+
 /// A template revision with a component lets it run on every server of its
 /// groups, so a person decides about it. The installation's own process, which
 /// has no credential, only repeats what a person decided: it publishes the
@@ -434,6 +448,8 @@ contracts! {
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
     Write, register_mutation, Change, idempotent = true {
+        domain::SetNetworkResources => "network.resources.set", "network.write", Write, "Set the network's CPU and memory budget and headroom while keeping all server reservations";
+        domain::SetNodeResources => "node.resources.set", "network.write", Write, "Set a node's CPU and memory capacity and headroom while keeping all server reservations";
         domain::PublishRoutingPolicy => "routing.policy.publish", "network.write", Write, "Publish validated routing rules if the active revision still matches";
         domain::queues::SetQueueSettings => "queue.settings.set", "network.write", Write, "Publish admission priority rules and waiting rooms at the reviewed revision";
         domain::SetContentPolicy => "group.content.set", "network.write", Write, "Follow the current release of a Kraken environment, or clear the policy to keep each revision's own pin";

@@ -97,7 +97,9 @@ pub(super) async fn serve(
         let single = json!({"generation":snapshot["generation"],"assignments":[a]});
         let mut row = node.ready_heartbeat(&single)["instances"][0].clone();
         row["runtime"]["metrics"]["tick_ns"] = json!(tick_ns);
-        if let Some(phase) = phase {
+        if let Some(phase) = phase
+            && a["manifest"]["distro"] != "lobby"
+        {
             row["runtime"]["game_phase"] = json!(phase);
         }
         rows.push(row);
@@ -136,6 +138,92 @@ async fn lobbies(host: &Host, replicas: u32) -> (Fixture, FakeNode) {
     }
     assert_eq!(admitting(host, &f.group).await.len(), replicas as usize);
     (f, remote)
+}
+
+#[tokio::test]
+async fn minimum_local_budget_keeps_two_games_running_through_a_lobby_release() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let mut f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    let total = json!({"cpu_millis": 3000, "memory_mib": 2816});
+    let headroom = json!({"cpu_millis": 500, "memory_mib": 256});
+    op.change(
+        "network.resources.set",
+        json!({"network_id": f.network, "budget": total, "headroom": headroom}),
+    )
+    .await;
+    op.change(
+        "node.resources.set",
+        json!({"network_id": f.network, "node_id": f.node.id,
+            "capacity": total, "headroom": headroom}),
+    )
+    .await;
+    op.change(
+        "node.ports.set",
+        json!({"network_id": f.network, "node_id": f.node.id,
+            "ports": [{"first": 24580, "last": 24583}]}),
+    )
+    .await;
+
+    // Install the local profile before starting the first lobby.
+    f.template["manifest"]["resources"] = json!({
+        "steady": {"cpu_millis": 500, "memory_mib": 512},
+        "startup": {"cpu_millis": 1000, "memory_mib": 1024}
+    });
+    let from = publish(&host, &f.template, b"local-lobby").await;
+    op.change(BEGIN, begin(&f.group, 1, from, settings(1, 1)))
+        .await;
+    let mut follow = f.group.clone();
+    follow["follow"] = json!("dev");
+    op.change("group.content.set", follow).await;
+    op.change("group.scale", f.scale(1)).await;
+    serve(&host, &f.node, &f.group, 100_000, None).await;
+
+    let mut game = f.template.clone();
+    game["manifest"]["distro"] = json!("game");
+    let revision = publish(&host, &game, b"local-game").await;
+    let mut games = Vec::new();
+    for name in ["race", "tag"] {
+        let created = op.change("group.create", json!({
+            "network_id": f.network, "name": name, "environment": "dev", "kind": "game",
+            "template_id": game["template_id"], "revision": revision, "policy": {"fixed":{"replicas":1}}
+        })).await;
+        let group = json!({"network_id": f.network, "group_id": created["id"]});
+        serve(&host, &f.node, &group, 100_000, Some("running")).await;
+        let original = admitting(&host, &group).await.remove(0).assignment;
+        games.push((group, original));
+    }
+
+    // Three steady reservations, one startup and headroom fill both ceilings.
+    let release = super::content::next_release(&host.store, f.network);
+    let controller = host.client(Principal::new("rollout-controller", ["network.write"]));
+    let errors = atoll_ops::follow::follow_content(&host.registry, &controller.ctx)
+        .await
+        .unwrap();
+    assert!(errors.is_empty(), "{errors:?}");
+    let overlap = f.node.poll(&host).await;
+    let assignments = overlap["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 4);
+    assert!(
+        assignments
+            .iter()
+            .any(|a| a["group_id"] == f.group["group_id"]
+                && a["phase"] == "assigned"
+                && a["manifest"]["content_release"] == json!(release))
+    );
+    serve(&host, &f.node, &f.group, 100_000, Some("running")).await;
+    op.change(ADVANCE, f.group.clone()).await;
+    assert_eq!(exit_drained(&host, &f.node).await, 1);
+    let done = op.change(ADVANCE, f.group.clone()).await;
+    assert_eq!(done["rollout"]["status"], "completed");
+    assert_eq!(
+        admitting(&host, &f.group).await[0].content_release,
+        Some(release)
+    );
+    for (group, original) in games {
+        assert_eq!(admitting(&host, &group).await[0].assignment, original);
+    }
 }
 
 #[tokio::test]

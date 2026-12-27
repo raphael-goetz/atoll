@@ -164,13 +164,26 @@ async fn load_rows(client: &Client, network: NetworkId) -> Result<Vec<GroupRow>,
     Ok(rows)
 }
 
-fn stale<T>(previous: ReadState<T>, updated: &str, message: String) -> ReadState<T> {
+// A transient outage may leave the last reading on screen. Loss of access
+// must also remove the network's previous placement diagnostics.
+pub(super) fn refresh_failed<T>(
+    previous: ReadState<T>,
+    updated: &str,
+    error: &ApiError,
+) -> ReadState<T> {
+    if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) {
+        return ReadState::Failed {
+            message: failure(error),
+        };
+    }
     match previous {
         ReadState::Ready(data) | ReadState::Stale { data, .. } => ReadState::Stale {
             data,
             last_updated: updated.to_owned(),
         },
-        _ => ReadState::Failed { message },
+        _ => ReadState::Failed {
+            message: failure(error),
+        },
     }
 }
 
@@ -231,7 +244,7 @@ pub(crate) fn GroupsScreen() -> Element {
                 }
                 Err(error) => {
                     let previous = rows.peek().clone();
-                    rows.set(stale(previous, &updated.peek(), failure(&error)));
+                    rows.set(refresh_failed(previous, &updated.peek(), &error));
                 }
             }
             live::wait(5_000).await;
@@ -239,6 +252,23 @@ pub(crate) fn GroupsScreen() -> Element {
     });
     rsx! {
         GroupsPanel { network, rows: rows(), can_create: allowed(&session, "group.create") }
+    }
+}
+
+fn release_warning(group: &GroupInfo) -> Element {
+    let Some(blocked) = group.content.as_ref().and_then(|c| c.blocked.as_ref()) else {
+        return rsx! {};
+    };
+    let title = if blocked.retrying {
+        format!(
+            "{} cannot load the release yet. The host will retry.",
+            group.name
+        )
+    } else {
+        format!("{} cannot load the release", group.name)
+    };
+    rsx! {
+        atoll_ui::Alert { tone: atoll_ui::AlertTone::Warning, title, body: blocked.message.clone() }
     }
 }
 
@@ -302,6 +332,9 @@ pub(crate) fn GroupsPanel(
                 StatTile { label: "Running servers", reading: reading(format!("{} / {}", format_number(running), format_number(desired)), "Running of desired replicas") }
                 StatTile { label: "Players online", reading: reading(optional(players), "A dash means no complete count") }
                 StatTile { label: "Idle seats", reading: reading(optional(idle), "Free seats on healthy replicas") }
+            }
+            for row in data {
+                {release_warning(&row.group)}
             }
             DataTable {
                 id: "server-groups", title: "Server groups", primary: "Group", shell_links: true,
@@ -419,14 +452,9 @@ fn GroupDetail(network: NetworkId, group_id: GroupId, estimate: bool, templates:
                     updated.set(live::now());
                     detail.set(ReadState::Ready(data));
                 }
-                Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
-                    detail.set(ReadState::Failed {
-                        message: failure(&error),
-                    });
-                }
                 Err(error) => {
                     let previous = detail.peek().clone();
-                    detail.set(stale(previous, &updated.peek(), failure(&error)));
+                    detail.set(refresh_failed(previous, &updated.peek(), &error));
                 }
             }
             live::wait(5_000).await;
@@ -620,6 +648,7 @@ pub(crate) fn GroupPanel(
                             None => atoll_ui::Reading::Unavailable { last_updated: "no estimate".into() },
                         } }
                 }
+                {release_warning(group)}
                 if let Some(policy) = &group.placement { {policy.render()} }
                 if let Some(view) = &data.scaling { {view.render()} }
                 {capacity(row)}

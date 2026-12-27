@@ -28,6 +28,7 @@ use std::{
     collections::{HashMap, HashSet},
     fs::{self, File},
     io,
+    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
@@ -525,6 +526,23 @@ impl Agent {
                     Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
                 )
         });
+        // A spare must be free both in control (including siblings that
+        // haven't bound yet) and on this host. Offer each at most once.
+        let held: HashSet<_> = if starting {
+            snapshot
+                .assignments
+                .iter()
+                .map(|w| w.assignment.port)
+                .collect()
+        } else {
+            HashSet::new()
+        };
+        let mut spares = snapshot
+            .node
+            .ports
+            .iter()
+            .flat_map(|r| r.first..=r.last)
+            .filter(|port| !held.contains(port));
         for work in snapshot
             .assignments
             .iter_mut()
@@ -537,7 +555,7 @@ impl Agent {
             {
                 continue;
             }
-            changed |= self.run_instance(work, &mut starting).await?;
+            changed |= self.run_instance(work, &mut starting, &mut spares).await?;
         }
         self.processes.checkpoint(snapshot.generation)?;
         if settled {
@@ -840,7 +858,12 @@ impl Agent {
             .await
     }
 
-    async fn run_instance(&mut self, work: &mut Work, starting: &mut bool) -> Result<bool, Error> {
+    async fn run_instance(
+        &mut self,
+        work: &mut Work,
+        starting: &mut bool,
+        spares: &mut impl Iterator<Item = u16>,
+    ) -> Result<bool, Error> {
         let a = &work.assignment;
         if work.phase == Phase::Assigned {
             let elapsed = Timestamp::now()
@@ -848,6 +871,19 @@ impl Agent {
                 .unwrap_or_default();
             if elapsed < self.config.supervision.delay(a.restarts) {
                 return Ok(false);
+            }
+            // Ask before staging, so even a rollout can switch ports without
+            // failing its candidate. Only the next poll authorizes the port.
+            let probe = |port| TcpListener::bind((Ipv4Addr::LOCALHOST, port));
+            if probe(a.port).is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse)
+                && self.processes.status(work)?.is_none()
+                && !self.processes.handing_off(work)?
+                && let Some(spare) = spares.find(|&port| probe(port).is_ok())
+            {
+                let reason = Report::busy_port(spare);
+                return self
+                    .report(work, Phase::Preparing, &reason, false, None)
+                    .await;
             }
             return self
                 .report(work, Phase::Preparing, "verifying_artifacts", false, None)

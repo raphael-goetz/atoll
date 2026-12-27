@@ -43,7 +43,7 @@ fn follow(f: &Fixture, environment: Option<&str>) -> Value {
 }
 
 /// Publish another entry on top of the fixture's first release.
-fn next_release(store: &Store, network: NetworkId) -> ReleaseId {
+pub(super) fn next_release(store: &Store, network: NetworkId) -> ReleaseId {
     let (cms, author, candidate) = submit(store, network, "rules");
     cms.publish(candidate.draft, candidate.digest, author)
         .unwrap()

@@ -185,6 +185,55 @@ fn concurrent_peaks_headroom_and_drains_reserve_cpu_memory_and_ports() {
 }
 
 #[test]
+fn placement_explains_free_memory_and_cpu_after_reservations_and_headroom() {
+    let (mut d, id, node) = scenario(Policy::Fixed { replicas: 2 });
+    let now = Timestamp::now();
+    let mut observed = Observed::new();
+    let first = reconcile(&d, &observed, id, now).unwrap().actions[0]
+        .assignment()
+        .clone();
+    observed.insert(first.id, report(&first, Phase::Ready, now));
+    d.assignments.insert(first.id, first);
+    let message = |d: &Desired| {
+        reconcile(d, &observed, id, now)
+            .unwrap()
+            .placement_error()
+            .unwrap()
+            .message
+    };
+
+    // Both limits fail. The network is the first thing to fix.
+    d.network.budget.memory_mib = 1536;
+    d.nodes.get_mut(&node).unwrap().capacity.memory_mib = 1280;
+    assert_eq!(
+        message(&d),
+        "Placement blocked: this network has 768 MiB of memory left and the server needs 1,024 MiB to start. Stop a server or raise the budget with network.resources.set."
+    );
+    d.network.budget.memory_mib = 4096;
+    let memory = message(&d);
+    assert!(
+        memory.contains("node \"host\" has 512 MiB of memory left"),
+        "{memory}"
+    );
+    assert!(memory.contains("node.resources.set"));
+
+    d.nodes.get_mut(&node).unwrap().capacity = resources(900, 4096);
+    let cpu = message(&d);
+    assert!(
+        cpu.contains("node \"host\" has 400 thousandths of a CPU left"),
+        "{cpu}"
+    );
+    assert!(cpu.contains("needs 700 thousandths to start"));
+    d.network.budget.cpu_millis = 650;
+    let cpu = message(&d);
+    assert!(
+        cpu.contains("this network has 250 thousandths of a CPU left"),
+        "{cpu}"
+    );
+    assert!(cpu.contains("network.resources.set"));
+}
+
+#[test]
 fn placement_excludes_pending_enrollment_and_wrong_environment() {
     let (mut desired, group, id) = scenario(Policy::Fixed { replicas: 1 });
     for (environment, bootstrap) in [("dev", Some(TokenId::generate())), ("production", None)] {

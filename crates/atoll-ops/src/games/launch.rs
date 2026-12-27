@@ -549,10 +549,9 @@ impl Mutation for Launch {
             .ok_or_else(|| conflict("Plan the launch before applying it"))?;
         let placement = &opening.placement;
         if !placement.sleeping()
-            && let Some(reason) = placement.startup.blocked.first()
+            && let Some(error) = placement.startup.placement_error()
         {
-            return Err(conflict(format!("The network cannot start all the servers for this launch. {reason}."))
-                .with_guidance("Check the placement limits in the plan and make room on a node in the lobby's environment."));
+            return Err(error);
         }
         let network_id = opening.group.network_id;
         let scope = boundary(ctx)?;

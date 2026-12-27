@@ -11,7 +11,7 @@ use crate::{
     Intent, Manifest, Network, Node, Override, Phase, Policy, PortRange, Prepared, Reconciliation,
     Resources, Revision, RuntimeOutcome, RuntimePhase, Template, Transition, WorldPolicy, child_id,
     conflict, forbidden, invalid, missing,
-    planner::simulate,
+    planner::{reserved, simulate},
     repository::{NETWORKS, Snapshot},
 };
 
@@ -38,6 +38,34 @@ fn limits(total: Resources, headroom: Resources) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+fn resize_limits(
+    s: &Snapshot,
+    node: Option<NodeId>,
+    total: Resources,
+    headroom: Resources,
+) -> Result<(), ApiError> {
+    let (cpu, memory) = reserved(&s.desired, &s.observed, node)?;
+    // Even an empty host must leave positive resources after headroom.
+    let cpu = cpu.max(1) + u64::from(headroom.cpu_millis);
+    let memory = memory.max(1) + u64::from(headroom.memory_mib);
+    if cpu <= u64::from(total.cpu_millis) && memory <= u64::from(total.memory_mib) {
+        return Ok(());
+    }
+    let target = if node.is_some() {
+        "node capacity"
+    } else {
+        "network budget"
+    };
+    let minimum = format!(
+        "Current reservations and headroom require a {target} of at least {cpu} thousandths of a CPU and {memory} MiB of memory."
+    );
+    if let Err(mut error) = limits(total, headroom) {
+        error.message = format!("{}. {minimum}", error.message);
+        return Err(error);
+    }
+    Err(ApiError::new(atoll_types::ErrorCode::Conflict, minimum))
 }
 
 fn port_ranges(ports: &[PortRange]) -> Result<Vec<PortRange>, ApiError> {
@@ -114,6 +142,49 @@ impl Change for CreateNetwork {
                 }),
             ),
         ))
+    }
+}
+
+/// Change the aggregate process budget without moving any servers.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNetworkResources {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Network-wide ceiling, including headroom.
+    pub budget: Resources,
+    /// Reserved control and other service capacity.
+    pub headroom: Resources,
+}
+
+impl Change for SetNetworkResources {
+    type Output = Network;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Network>, ApiError> {
+        scope.network(self.network_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        resize_limits(&s, None, self.budget, self.headroom)?;
+        let network = &mut s.desired.network;
+        let effects = impact(
+            self.network_id,
+            json!({
+                "before": {"budget": network.budget, "headroom": network.headroom},
+                "after": {"budget": self.budget, "headroom": self.headroom},
+            }),
+        );
+        if network.budget != self.budget || network.headroom != self.headroom {
+            network.budget = self.budget;
+            network.headroom = self.headroom;
+            s.reindex_network(tx)?;
+        }
+        let output = s.desired.network.clone();
+        Ok(s.prepare(output, effects))
     }
 }
 
@@ -323,6 +394,53 @@ impl Change for CordonNode {
         );
         s.dirty = node.cordoned != self.cordoned;
         node.cordoned = self.cordoned;
+        let output = node.clone();
+        Ok(s.prepare(output, effects))
+    }
+}
+
+/// Change a host's scheduling limits without moving any servers.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNodeResources {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Target host.
+    pub node_id: NodeId,
+    /// Total host capacity, including headroom.
+    pub capacity: Resources,
+    /// Reserved host resources.
+    pub headroom: Resources,
+}
+
+impl Change for SetNodeResources {
+    type Output = Node;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Node>, ApiError> {
+        scope.network(self.network_id)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        resize_limits(&s, Some(self.node_id), self.capacity, self.headroom)?;
+        let node = s
+            .desired
+            .nodes
+            .get_mut(&self.node_id)
+            .ok_or_else(|| missing("Unknown node"))?;
+        let effects = impact(
+            self.node_id,
+            json!({
+                "before": {"capacity": node.capacity, "headroom": node.headroom},
+                "after": {"capacity": self.capacity, "headroom": self.headroom},
+            }),
+        );
+        s.dirty = node.capacity != self.capacity || node.headroom != self.headroom;
+        node.capacity = self.capacity;
+        node.headroom = self.headroom;
         let output = node.clone();
         Ok(s.prepare(output, effects))
     }
@@ -716,7 +834,15 @@ impl Change for CreateGroup {
             return Err(conflict("Group already exists"));
         }
         s.dirty = true;
-        plan_group(s, tx, store, id, now, crate::scaling::Mode::Reconcile)
+        plan_group(
+            s,
+            tx,
+            store,
+            scope,
+            id,
+            now,
+            crate::scaling::Mode::Reconcile,
+        )
     }
 }
 
@@ -782,7 +908,7 @@ impl Change for ScaleGroup {
         } else {
             crate::scaling::Mode::Reconcile
         };
-        let mut prepared = plan_group(s, tx, store, self.group_id, now, mode)?;
+        let mut prepared = plan_group(s, tx, store, scope, self.group_id, now, mode)?;
         prepared.impact.recovery.push(
             "Review group.get and instance.list. Plan group.scale with the previous fixed count or wait for the temporary override to expire.".into(),
         );
@@ -810,6 +936,7 @@ impl Change for GroupRef {
             s,
             tx,
             store,
+            scope,
             self.group_id,
             now,
             crate::scaling::Mode::Reconcile,
@@ -821,6 +948,7 @@ pub(crate) fn plan_group(
     mut s: Snapshot,
     tx: &impl ReadTransaction,
     store: &Store,
+    scope: Boundary,
     id: GroupId,
     now: Timestamp,
     mode: crate::scaling::Mode,
@@ -882,7 +1010,8 @@ pub(crate) fn plan_group(
             manual.replicas = manual.replicas.min(plan.after.replicas);
         }
     }
-    let output = group.clone();
+    // Scale plans and saved receipts can be read with only a scale grant.
+    let output = group.clone().without_placement_details();
     let scaling = crate::scaling::PendingEvents::from_plan(&plan, expiry);
     let starts = plan.actions.iter().filter_map(|action| match action {
         Action::Start(a) => Some(a),
@@ -890,6 +1019,9 @@ pub(crate) fn plan_group(
     });
     s.maps.reserve(tx, store, &s.desired, starts)?;
     let mut effects = stage(&mut s, plan, now)?;
+    if matches!(scope, Boundary::Group(_)) {
+        s.hide_placement_details();
+    }
     effects.changes["group"] = json!(output);
     effects.changes["forecast"] = json!(forecast);
     let mut result = s.prepare(output, effects);
@@ -979,7 +1111,11 @@ pub(crate) fn stage(
         _ => "Unknown monthly cost (missing host price)".into(),
     });
     effects.warnings.clone_from(&plan.blocked);
-    s.blocked = !plan.blocked.is_empty();
+    // A rollout can stage several plans. Keep the first failed placement
+    // even if a later step can proceed.
+    if s.blocked.is_none() {
+        s.blocked = plan.placement_error();
+    }
     for action in plan.actions {
         let a = action.assignment();
         effects.resources.push(a.id.to_string());
@@ -1038,6 +1174,45 @@ pub struct Report {
 }
 
 impl Report {
+    const BUSY_PORT: &'static str = "port_busy_";
+
+    /// Reason code for an agent that found a spare before preparing a
+    /// launch. The next assignment poll tells it which port to use.
+    pub fn busy_port(spare: u16) -> String {
+        format!("{}{spare}", Self::BUSY_PORT)
+    }
+
+    // Both a preflight proposal and a retry after the final monitor probe
+    // are checked against all live reservations in the writer's snapshot.
+    fn spare_port(s: &Snapshot, a: &Assignment, proposal: Option<u16>) -> Option<u16> {
+        let node = s.desired.nodes.get(&a.node_id)?;
+        let held: std::collections::BTreeSet<_> = s
+            .desired
+            .assignments
+            .values()
+            .filter(|other| other.node_id == a.node_id && !other.phase(&s.observed).terminal())
+            .map(|other| other.port)
+            .collect();
+        if let Some(port) = proposal {
+            return (!held.contains(&port)
+                && node
+                    .ports
+                    .iter()
+                    .any(|r| (r.first..=r.last).contains(&port)))
+            .then_some(port);
+        }
+        // Walk forward across retries instead of bouncing between two
+        // occupied sockets. Wrap around for the last port in a range.
+        let mut free = node
+            .ports
+            .iter()
+            .flat_map(|r| r.first..=r.last)
+            .filter(|port| !held.contains(port));
+        free.clone()
+            .find(|&port| port > a.port)
+            .or_else(|| free.next())
+    }
+
     // A crash can happen before the first PID report. Only explicit failures
     // of preparation or spawn can exclude opening the world.
     fn failed_before_start(&self, before: Phase) -> bool {
@@ -1131,6 +1306,20 @@ impl Change for Report {
             }
         }
         let phase = a.phase(&s.observed);
+        let spare = if phase == Phase::Assigned
+            && self.phase == Phase::Preparing
+            && let Some(port) = self.reason.strip_prefix(Self::BUSY_PORT)
+        {
+            let port = port
+                .parse()
+                .map_err(|_| invalid("reason", "Invalid spare port"))?;
+            Some(
+                Self::spare_port(&s, a, Some(port))
+                    .ok_or_else(|| conflict("The spare port is unavailable on this node"))?,
+            )
+        } else {
+            None
+        };
         if let Some(revision) = self.map {
             if self.phase != Phase::Ready
                 || a.intent != Intent::Run
@@ -1169,6 +1358,11 @@ impl Change for Report {
                     .checked_add(1)
                     .ok_or_else(|| conflict("Instance generation exhausted"))?,
                 restarts: a.restarts + 1,
+                port: if self.reason == "port_busy" && self.failed_before_start(phase) {
+                    Self::spare_port(&s, a, None).unwrap_or(a.port)
+                } else {
+                    a.port
+                },
                 ..a.clone()
             })
         } else {
@@ -1220,9 +1414,8 @@ impl Change for Report {
             }),
         );
         effects.warnings = warnings;
-        // A report depends only on this assignment and its last observation.
-        // Other replicas can finish booting between plan and apply. The writer
-        // merges this transition into the latest network snapshot.
+        // Other replicas can finish booting between plan and apply. A
+        // proposed port is rechecked above before this transition commits.
         let observed = json!({
             "assignment": a,
             "last": s.observed.get(&self.instance_id),
@@ -1251,6 +1444,15 @@ impl Change for Report {
             s.record(self.instance_id, transition.clone());
             transition
         };
+        if let Some(port) = spare {
+            effects.changes["port"] = json!({"before": reported.port, "after": port});
+            s.desired
+                .assignments
+                .get_mut(&self.instance_id)
+                .ok_or_else(forbidden)?
+                .port = port;
+            s.dirty = true;
+        }
         if let Some(next) = replacement {
             for (phase, reason) in [
                 (Phase::Pending, "restart_requested"),

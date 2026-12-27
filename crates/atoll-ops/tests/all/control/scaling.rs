@@ -169,6 +169,61 @@ async fn dev_expiry_releases_capacity_and_survives_reconciliation_and_restart() 
 }
 
 #[tokio::test]
+async fn placement_explains_three_nodes_and_checks_the_network_first() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    let cpu = FakeNode::register(&host, f.network, "compute").await;
+    let memory = FakeNode::register(&host, f.network, "storage").await;
+    for (node, cpu_millis, memory_mib) in [(&cpu, 200, 4096), (&memory, 1000, 384)] {
+        op.change(
+            "node.resources.set",
+            json!({
+                "network_id": f.network, "node_id": node.id,
+                "capacity": {"cpu_millis": cpu_millis, "memory_mib": memory_mib},
+                "headroom": {"cpu_millis": 0, "memory_mib": 0}
+            }),
+        )
+        .await;
+        node.inventory(&host, json!({})).await;
+    }
+    let mut cordon = f.node.reference();
+    cordon["cordoned"] = json!(true);
+    op.change("node.cordon", cordon).await;
+    let input = f.scale(1);
+    let blocked = async || {
+        let plan = op.plan("group.scale", &input).await;
+        op.apply("group.scale", input.clone(), &plan)
+            .await
+            .unwrap_err()
+            .message
+    };
+    let message = blocked().await;
+    assert!(message.starts_with("Placement blocked:"));
+    for part in [
+        "node \"compute\" has 200 thousandths of a CPU left",
+        "node \"storage\" has 384 MiB of memory left",
+        "node \"local\" is cordoned",
+        "node.resources.set",
+    ] {
+        assert!(message.contains(part), "{message}");
+    }
+    op.change(
+        "network.resources.set",
+        json!({
+            "network_id": f.network, "budget": {"cpu_millis": 1000, "memory_mib": 600},
+            "headroom": {"cpu_millis": 0, "memory_mib": 128}
+        }),
+    )
+    .await;
+    let message = blocked().await;
+    assert!(message.starts_with("Placement blocked: this network has 472 MiB of memory left"));
+    assert!(message.contains("needs 512 MiB") && message.contains("network.resources.set"));
+    assert!(!message.contains("node \""));
+}
+
+#[tokio::test]
 async fn dev_placement_never_borrows_a_production_hosts_spare_budget() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

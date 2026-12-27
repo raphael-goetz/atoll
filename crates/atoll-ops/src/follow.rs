@@ -343,7 +343,7 @@ async fn advance(
     }
     change(
         registry,
-        ctx,
+        &ctx.clone().with_service(step.clone()),
         "group.rollout.begin",
         json!({
             "network_id": step.network_id, "group_id": step.group_id,

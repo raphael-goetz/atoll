@@ -124,6 +124,52 @@ fn GroupFixture(network: NetworkId, detail: ReadState<Detail>, allowed: bool) ->
 }
 
 #[test]
+fn losing_network_access_clears_stale_group_diagnostics() {
+    use super::groups::refresh_failed;
+    use atoll_types::{ApiError, ErrorCode};
+
+    let rows = ReadState::Ready(vec![row()]);
+    let outage = ApiError::new(ErrorCode::Unavailable, "Offline");
+    let stale = refresh_failed(rows, "now", &outage);
+    assert!(matches!(stale, ReadState::Stale { .. }));
+    for code in [ErrorCode::Forbidden, ErrorCode::NotFound] {
+        let denied = ApiError::new(code, "Unavailable");
+        assert!(matches!(
+            refresh_failed(stale.clone(), "now", &denied),
+            ReadState::Failed { .. }
+        ));
+    }
+}
+
+#[test]
+fn server_groups_show_the_hosts_release_warning_in_the_list_and_detail() {
+    let network = NetworkId::generate();
+    let mut row = row();
+    let reason = "Placement blocked: this network has 768 MiB of memory left.";
+    row.group.content = Some(
+        serde_json::from_value(json!({
+            "follow": "dev", "blocked": {"message": reason, "retrying": true}
+        }))
+        .unwrap(),
+    );
+    let list = render(rsx! {
+        GroupsPanel { network, rows: ReadState::Ready(vec![row.clone()]), can_create: false }
+    });
+    let detail = Detail {
+        row,
+        template: None,
+        scaling: None,
+    };
+    let panel = render(rsx! {
+        GroupFixture { network, detail: ReadState::Ready(detail), allowed: false }
+    });
+    for html in [list, panel] {
+        assert!(html.contains(reason));
+        assert!(html.contains("Lobbies cannot load the release yet. The host will retry."));
+    }
+}
+
+#[test]
 fn group_detail_shows_template_capacity_cost_and_row_actions() {
     let network = NetworkId::generate();
     let detail = Detail {
@@ -755,12 +801,13 @@ fn blocked_placement_review_keeps_the_frozen_decision_and_lists_each_limit_once(
     assert!(ready.contains("2 other nodes") && !ready.contains("Scaling blocked"));
     assert!(!ready.contains("disabled=true"));
     let limits = vec![
-        "Network CPU budget exceeded during startup".to_owned(),
+        "Placement blocked: this network has no CPU left. Stop a server.".to_owned(),
         "Node limited by occupied failure domain".into(),
     ];
     reviewed.impact.changes["blocked"] = json!(limits);
     reviewed.impact.warnings.extend(limits.clone());
     let blocked = render_review(reviewed);
+    assert!(blocked.contains("Stop a server. No changes will apply."));
     for label in [
         &host.to_string(),
         "2 other nodes",

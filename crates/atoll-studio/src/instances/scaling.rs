@@ -159,7 +159,7 @@ impl Projection {
         rsx! {
             if let Some((first, rest)) = self.blocked.split_first() {
                 Alert {title:"Scaling blocked", tone:AlertTone::Warning,
-                    body:format!("{first}. No changes will apply. Resolve the limit and request a new plan.")}
+                    body:format!("{}. No changes will apply. Resolve the limit and request a new plan.", first.trim_end_matches('.'))}
                 {more(rest, "more blocking reason", "more blocking reasons")}
             }
             if let Some((first, rest)) = self.placement.split_first() {

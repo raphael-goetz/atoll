@@ -22,7 +22,7 @@ use crate::{
     RuntimeOutcome, Transition, WorldPolicy,
     commands::stage,
     conflict, invalid, missing,
-    planner::{Constraints, MAX_REPLICAS, can_restart, simulate},
+    planner::{Constraints, MAX_REPLICAS, restart_blocker, simulate},
     repository::Snapshot,
 };
 
@@ -516,10 +516,7 @@ impl Effects {
         plan: Reconciliation,
         now: Timestamp,
     ) -> Result<(), ApiError> {
-        // Any blocked placement blocks the whole step.
-        let blocked = s.blocked;
         let staged = stage(s, plan.clone(), now)?;
-        s.blocked |= blocked;
         for resource in staged.resources {
             if !self.impact.resources.contains(&resource) {
                 self.impact.resources.push(resource);
@@ -704,7 +701,7 @@ fn restart_writer(
         revision: to,
         ..old.clone()
     };
-    if !can_restart(tx, now, &s.desired, &s.observed, &next)? {
+    if let Some((_, detail)) = restart_blocker(tx, now, &s.desired, &s.observed, &next)? {
         if restore {
             // A restore can span many forward batches. Reserve what fits
             // now and leave the rest fenced for a later reviewed step.
@@ -713,7 +710,12 @@ fn restart_writer(
                 .events
                 .push(json!({"waiting_for_capacity": previous, "node_id": slot.node_id}));
         } else {
-            s.blocked = true;
+            s.blocked.get_or_insert_with(|| {
+                ApiError::new(
+                    atoll_types::ErrorCode::Conflict,
+                    format!("Placement blocked: {detail}"),
+                )
+            });
             effects
                 .impact
                 .warnings
@@ -1477,7 +1479,7 @@ impl BeginRollout {
         impact
             .recovery
             .push("Plan group.rollout.rollback to return to the previous revision".into());
-        let mut prepared = s.prepare(output, impact);
+        let mut prepared = s.prepare_group(output, impact);
         prepared.queues = queues;
         Ok(prepared)
     }
@@ -1524,9 +1526,7 @@ fn preflight_writer(
             .ok_or_else(|| conflict("Instance generation exhausted"))?,
         ..a.clone()
     };
-    if let Some(reason) =
-        crate::planner::restart_blocker(env.tx, env.now, &s.desired, &s.observed, &next)?
-    {
+    if let Some((reason, _)) = restart_blocker(env.tx, env.now, &s.desired, &s.observed, &next)? {
         return Err(ApiError::new(
             atoll_types::ErrorCode::Conflict,
             format!(
@@ -1741,7 +1741,7 @@ impl Change for AdvanceRollout {
             g.rollout = Some(rollout);
             let output = g.clone();
             s.dirty |= output != group;
-            return Ok(s.prepare(output.clone(), effects.finish(output.rollout.as_ref())));
+            return Ok(s.prepare_group(output.clone(), effects.finish(output.rollout.as_ref())));
         }
         if rollout.status == RolloutStatus::RollingBack {
             recovery::advance(&mut s, &env, &group, &observed, &mut rollout, &mut effects)?;
@@ -1756,7 +1756,7 @@ impl Change for AdvanceRollout {
             let output = g.clone();
             s.dirty |= output != group;
             let impact = effects.finish(output.rollout.as_ref());
-            let mut prepared = s.prepare(output, impact);
+            let mut prepared = s.prepare_group(output, impact);
             prepared.queues = queues;
             return Ok(prepared);
         }
@@ -1833,7 +1833,7 @@ impl Change for AdvanceRollout {
                         .into(),
                 );
             }
-            return Ok(s.prepare(output, impact));
+            return Ok(s.prepare_group(output, impact));
         }
         let done = |r: &Rollout| {
             r.batches.get(r.batch as usize).is_some_and(|b| {
@@ -1873,7 +1873,7 @@ impl Change for AdvanceRollout {
             s.dirty = true;
         }
         let impact = effects.finish(output.rollout.as_ref());
-        let mut prepared = s.prepare(output, impact);
+        let mut prepared = s.prepare_group(output, impact);
         prepared.queues = queues;
         Ok(prepared)
     }
@@ -2072,7 +2072,7 @@ impl Change for RollbackRollout {
                     .into(),
             );
         }
-        Ok(s.prepare(output, impact))
+        Ok(s.prepare_group(output, impact))
     }
 }
 

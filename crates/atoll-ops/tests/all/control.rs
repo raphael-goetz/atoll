@@ -19,6 +19,8 @@ mod matchmaking;
 mod placement;
 #[path = "control/player_console.rs"]
 mod player_console;
+#[path = "control/resources.rs"]
+mod resources;
 #[path = "control/results.rs"]
 mod results;
 #[path = "control/rollout.rs"]
