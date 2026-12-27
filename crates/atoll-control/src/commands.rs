@@ -1137,6 +1137,45 @@ pub struct Report {
 }
 
 impl Report {
+    const BUSY_PORT: &'static str = "port_busy_";
+
+    /// Reason code for an agent that found a spare before preparing a
+    /// launch. The next assignment poll tells it which port to use.
+    pub fn busy_port(spare: u16) -> String {
+        format!("{}{spare}", Self::BUSY_PORT)
+    }
+
+    // Both a preflight proposal and a retry after the final monitor probe
+    // are checked against all live reservations in the writer's snapshot.
+    fn spare_port(s: &Snapshot, a: &Assignment, proposal: Option<u16>) -> Option<u16> {
+        let node = s.desired.nodes.get(&a.node_id)?;
+        let held: std::collections::BTreeSet<_> = s
+            .desired
+            .assignments
+            .values()
+            .filter(|other| other.node_id == a.node_id && !other.phase(&s.observed).terminal())
+            .map(|other| other.port)
+            .collect();
+        if let Some(port) = proposal {
+            return (!held.contains(&port)
+                && node
+                    .ports
+                    .iter()
+                    .any(|r| (r.first..=r.last).contains(&port)))
+            .then_some(port);
+        }
+        // Walk forward across retries instead of bouncing between two
+        // occupied sockets. Wrap around for the last port in a range.
+        let mut free = node
+            .ports
+            .iter()
+            .flat_map(|r| r.first..=r.last)
+            .filter(|port| !held.contains(port));
+        free.clone()
+            .find(|&port| port > a.port)
+            .or_else(|| free.next())
+    }
+
     // A crash can happen before the first PID report. Only explicit failures
     // of preparation or spawn can exclude opening the world.
     fn failed_before_start(&self, before: Phase) -> bool {
@@ -1230,6 +1269,20 @@ impl Change for Report {
             }
         }
         let phase = a.phase(&s.observed);
+        let spare = if phase == Phase::Assigned
+            && self.phase == Phase::Preparing
+            && let Some(port) = self.reason.strip_prefix(Self::BUSY_PORT)
+        {
+            let port = port
+                .parse()
+                .map_err(|_| invalid("reason", "Invalid spare port"))?;
+            Some(
+                Self::spare_port(&s, a, Some(port))
+                    .ok_or_else(|| conflict("The spare port is unavailable on this node"))?,
+            )
+        } else {
+            None
+        };
         if let Some(revision) = self.map {
             if self.phase != Phase::Ready
                 || a.intent != Intent::Run
@@ -1268,6 +1321,11 @@ impl Change for Report {
                     .checked_add(1)
                     .ok_or_else(|| conflict("Instance generation exhausted"))?,
                 restarts: a.restarts + 1,
+                port: if self.reason == "port_busy" && self.failed_before_start(phase) {
+                    Self::spare_port(&s, a, None).unwrap_or(a.port)
+                } else {
+                    a.port
+                },
                 ..a.clone()
             })
         } else {
@@ -1319,9 +1377,8 @@ impl Change for Report {
             }),
         );
         effects.warnings = warnings;
-        // A report depends only on this assignment and its last observation.
-        // Other replicas can finish booting between plan and apply. The writer
-        // merges this transition into the latest network snapshot.
+        // Other replicas can finish booting between plan and apply. A
+        // proposed port is rechecked above before this transition commits.
         let observed = json!({
             "assignment": a,
             "last": s.observed.get(&self.instance_id),
@@ -1350,6 +1407,15 @@ impl Change for Report {
             s.record(self.instance_id, transition.clone());
             transition
         };
+        if let Some(port) = spare {
+            effects.changes["port"] = json!({"before": reported.port, "after": port});
+            s.desired
+                .assignments
+                .get_mut(&self.instance_id)
+                .ok_or_else(forbidden)?
+                .port = port;
+            s.dirty = true;
+        }
         if let Some(next) = replacement {
             for (phase, reason) in [
                 (Phase::Pending, "restart_requested"),

@@ -4,7 +4,6 @@
 use std::{
     fs::{self, File},
     io::{self, Write},
-    net::{Ipv4Addr, TcpListener},
     path::{Path, PathBuf},
 };
 
@@ -22,6 +21,7 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
+mod ports;
 mod resources;
 
 pub(super) const ENVIRONMENT: &str = "dev";
@@ -259,23 +259,6 @@ fn dev_manifest(store: &Store) -> Result<Manifest, ApiError> {
     })
 }
 
-// Probe both ports at once to avoid duplicate reservations. Control keeps the
-// exact choices across restarts. The agent rechecks each port before spawn.
-fn local_ports() -> io::Result<Vec<PortRange>> {
-    let probe = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
-    let listeners = [probe()?, probe()?];
-    listeners
-        .iter()
-        .map(|listener| {
-            let port = listener.local_addr()?.port();
-            Ok(PortRange {
-                first: port,
-                last: port,
-            })
-        })
-        .collect()
-}
-
 pub(super) async fn provision(
     data: &Path,
     store: &Store,
@@ -368,9 +351,8 @@ async fn provision_on(
     })
 }
 
-/// Add a port range to the local node. The first start reserves two free
-/// ports, one lobby and its replacement during a rollout. They stay, because
-/// a running lobby keeps its port. Repeating the same range changes nothing.
+/// Add a port range without dropping existing reservations. Repeating the
+/// same range changes nothing.
 pub(super) async fn add_ports(
     registry: &Registry,
     auth: &Authenticator,
@@ -445,15 +427,15 @@ async fn local_node(
         .await?;
     }
     let nodes: Vec<Node> = read(registry, setup, "node.list", scope).await?;
-    let node = match nodes.into_iter().find(|n| n.name == "local") {
+    match nodes.into_iter().find(|n| n.name == "local") {
         Some(node)
             if node.credential_id == credential_id
                 && node.environment.as_deref() == Some(ENVIRONMENT)
                 && node.enrollment_id.is_none() =>
         {
-            node
+            Ok(ports::upgrade(registry, setup, network_id, node, capacity).await)
         }
-        Some(_) => return Err(conflicting_installation()),
+        Some(_) => Err(conflicting_installation()),
         None => {
             apply(
                 registry,
@@ -467,16 +449,13 @@ async fn local_node(
                     environment: Some(ENVIRONMENT.into()),
                     capacity,
                     headroom: HEADROOM,
-                    ports: local_ports().map_err(|_| {
-                        ApiError::new(ErrorCode::Unavailable, "Cannot allocate local game ports")
-                    })?,
+                    ports: ports::local_ports(&[], capacity)?,
                     monthly_cost_cents: None,
                 },
             )
-            .await?
+            .await
         }
-    };
-    Ok(node)
+    }
 }
 
 async fn ensure_template(

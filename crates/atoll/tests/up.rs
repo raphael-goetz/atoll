@@ -475,8 +475,8 @@ async fn replanned(owner: &Client, name: &str, input: Value) -> Result<Value> {
     change(owner, name, input).await
 }
 
-/// Like [`replanned`] for a change that starts a server. The lobby follows a
-/// publication, and until its old server has stopped there is no memory left.
+/// Like [`replanned`] for a change that starts a server. A lobby rollout
+/// can hold the remaining capacity until its old server stops.
 async fn placed(owner: &Client, name: &str, input: Value) -> Result<Value> {
     timeout(WAIT * 4, async {
         loop {
@@ -2458,6 +2458,49 @@ async fn a_restart_in_the_middle_of_a_content_rollout_recovers_and_finishes_it()
 }
 
 #[tokio::test]
+async fn a_lobby_rollout_skips_ports_taken_since_setup() -> Result<()> {
+    let data = tempfile::tempdir()?;
+    let password = bootstrap(data.path(), true).await?;
+    let (network, ready) = Network::start(data.path(), true).await?;
+    let staff = ready
+        .studio(&password)
+        .await?
+        .with_scope(Scope::Network(ready.network_id));
+    let lobby = ready.instance(&staff, "ready").await?;
+    // Keep two of the three otherwise unassigned ports busy until the
+    // replacement has passed its rollout gates. Only the last one works.
+    let mut listeners = (24_580..=24_589)
+        .filter_map(|port| std::net::TcpListener::bind((Ipv4Addr::LOCALHOST, port)).ok())
+        .take(3)
+        .collect::<Vec<_>>();
+    ensure!(listeners.len() == 3, "need three loopback ports");
+    let mut ports = vec![json!({"first": lobby["port"], "last": lobby["port"]})];
+    for listener in &listeners {
+        let port = listener.local_addr()?.port();
+        ports.push(json!({"first": port, "last": port}));
+    }
+    replanned(
+        &staff,
+        "node.ports.set",
+        json!({
+            "network_id": ready.network_id, "node_id": lobby["node_id"], "ports": ports
+        }),
+    )
+    .await?;
+    let spare = listeners
+        .pop()
+        .context("missing spare")?
+        .local_addr()?
+        .port();
+    let release = publish_font(&staff).await?;
+    let replacement = ready.serving_release(&staff, &release).await?;
+    ensure!(replacement["port"] == spare, "{replacement}");
+    ensure!(replacement["node_id"] == lobby["node_id"]);
+    drop(listeners);
+    network.shutdown().await
+}
+
+#[tokio::test]
 async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;
@@ -2470,11 +2513,14 @@ async fn server_side_content_needs_no_pack_and_an_arena_group_manages_matches() 
         .with_scope(Scope::Network(ready.network_id));
     let id = json!({"network_id": ready.network_id});
     let nodes = staff.read::<Vec<Value>>("node.list", &id).await?.output;
-    // The two ports of the first start stay, because the lobby holds one.
+    // The automatically chosen ports stay, including the lobby's port.
     let ports = nodes[0]["ports"].as_array().context("no ports")?;
     let (first, last) = range.split_once('-').context("no range")?;
     let added = json!({"first": first.parse::<u16>()?, "last": last.parse::<u16>()?});
-    ensure!(ports.len() == 3 && ports.contains(&added), "{ports:?}");
+    ensure!(
+        (5..=33).contains(&ports.len()) && ports.contains(&added),
+        "{ports:?}"
+    );
 
     change(&staff, "kraken.schema.install_builtins", json!({})).await?;
     let release = publish_entry(

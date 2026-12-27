@@ -33,6 +33,88 @@ fn create(f: &Fixture, name: &str, replicas: u32) -> Value {
 }
 
 #[tokio::test]
+async fn a_busy_port_can_move_only_to_an_unused_port_of_the_same_node() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    let mut ports = f.node.reference();
+    ports["ports"] = json!([{"first":24580,"last":24583}]);
+    op.change("node.ports.set", ports).await;
+    op.change("group.scale", f.scale(1)).await;
+    let first = &f.node.poll(&host).await["assignments"][0];
+    assert_eq!(first["port"], 24580);
+    let node = f.node.client(&host);
+    let request = |port| {
+        let mut input = f.node.observation(first, "preparing");
+        input["reason"] = json!(atoll_control::Report::busy_port(port));
+        input
+    };
+    let stale = node.plan(control::NODE_REPORT, &request(24581)).await;
+    // A sibling reserves the proposed port before the report commits.
+    op.change("group.scale", f.scale(2)).await;
+    assert_eq!(
+        node.apply(control::NODE_REPORT, request(24581), &stale)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
+    for port in [24581, 24584] {
+        assert!(
+            node.preview(control::NODE_REPORT, request(port))
+                .await
+                .is_err()
+        );
+    }
+    node.change(control::NODE_REPORT, request(24582)).await;
+    let snapshot = f.node.poll(&host).await;
+    let assigned = |snapshot: &Value| {
+        snapshot["assignments"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["id"] == first["id"])
+            .unwrap()
+            .clone()
+    };
+    let changed = assigned(&snapshot);
+    assert_eq!(changed["port"], 24582);
+    assert_eq!(changed["generation"], first["generation"]);
+    assert_eq!(changed["phase"], "preparing");
+    // After preparation begins a second proposal cannot redirect the launch.
+    assert!(
+        node.preview(control::NODE_REPORT, request(24583))
+            .await
+            .is_err()
+    );
+    // The final monitor probe can still lose a race after staging.
+    let mut failure = f.node.observation(&changed, "failed");
+    failure["restart"] = json!(true);
+    failure["reason"] = json!("port_busy");
+    node.change(control::NODE_REPORT, failure).await;
+    let next = assigned(&f.node.poll(&host).await);
+    assert_eq!(next["generation"], 2);
+    assert_eq!(next["restarts"], 1);
+    assert_eq!(next["port"], 24583);
+    assert_eq!(next["node_id"], first["node_id"]);
+
+    // With no spare, the node retains its bounded retry policy and can
+    // never take the port of the sibling that is still starting.
+    let mut ports = f.node.reference();
+    ports["ports"] = json!([{"first":24581,"last":24581}, {"first":24583,"last":24583}]);
+    op.change("node.ports.set", ports).await;
+    f.node.report(&host, &next, "preparing").await;
+    let mut failure = f.node.observation(&next, "failed");
+    failure["restart"] = json!(true);
+    failure["reason"] = json!("port_busy");
+    node.change(control::NODE_REPORT, failure).await;
+    let last = assigned(&f.node.poll(&host).await);
+    assert_eq!(last["port"], 24583);
+    assert_eq!(last["restarts"], 2);
+}
+
+#[tokio::test]
 async fn cached_replicas_pack_together_until_pressure_changes_the_plan() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
