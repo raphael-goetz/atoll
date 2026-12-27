@@ -14,7 +14,7 @@ use atoll_wire::{hud::HudPacket, player::PlayerPacket};
 use serde_json::json;
 use tokio::{net::TcpListener, time::timeout};
 
-use super::{Result, Sessions, forwarded_engine, launch, offline, secret};
+use super::{Result, Sessions, forwarded_config, launch, offline, secret};
 use crate::{
     hud,
     scenes::{flight, present},
@@ -204,12 +204,17 @@ async fn change_world(nether: bool) -> Result {
         })
         .await?;
         bot.respawn().await?;
+        // The HUD is restored by a separate task during respawn.
+        let (mut respawned, mut restored) = (false, false);
         bot.wait_for(
-            |e| matches!(e, BotEvent::Player(PlayerPacket::Respawn { .. })),
+            |e| {
+                respawned |= matches!(e, BotEvent::Player(PlayerPacket::Respawn { .. }));
+                restored |= welcome(e);
+                respawned && restored
+            },
             WAIT,
         )
         .await?;
-        bot.wait_for(welcome, WAIT).await?;
         title.step(&server, &mut bot, "minecraft:overworld").await?;
     }
     bot.disconnect().await?;
@@ -232,8 +237,14 @@ async fn automatic_scene_releases_the_viewer_after_changing_servers() -> Result 
     let dir = tempfile::tempdir()?;
     let key = secret()?;
     let trusted = Ipv4Addr::LOCALHOST.into();
-    let lobby = forwarded_engine(&dir.path().join("lobby"), &key, trusted).await?;
-    let game = forwarded_engine(&dir.path().join("game"), &key, trusted).await?;
+    let terrain = |name: &str| -> Result<EngineConfig> {
+        Ok(EngineConfig {
+            world: WorldKind::Flat,
+            ..forwarded_config(&dir.path().join(name), &key, trusted)?
+        })
+    };
+    let lobby = Engine::start(terrain("lobby")?).await?;
+    let game = Engine::start(terrain("game")?).await?;
     let directory = StaticDirectory::new(vec![
         Backend::ready("lobby", 1, lobby.local_addr(), 10),
         Backend {
