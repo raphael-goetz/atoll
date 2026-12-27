@@ -196,7 +196,13 @@ pub(super) struct Deployment {
 }
 
 #[derive(Deserialize)]
+pub(super) struct BackupConfig {
+    pub enabled: bool,
+}
+
+#[derive(Deserialize)]
 pub(super) struct Backup {
+    pub config: Option<BackupConfig>,
     pub suspended: bool,
     pub unsatisfied: Vec<String>,
     pub last_failure: Option<serde::de::IgnoredAny>,

@@ -63,7 +63,7 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     );
     let html = dioxus::ssr::render_element(rsx! { Needs { items: page.needs } });
     assert!(html.contains("A player is waiting") && html.contains("2 unanswered messages"));
-    assert!(html.contains("/support?network=") && html.contains("backup.status"));
+    assert!(html.contains("/support?network=") && html.contains("/settings?network="));
     assert!(!html.contains("unknown"));
     assert_eq!(html.matches("href=").count(), 4);
 }
@@ -232,6 +232,13 @@ fn expiring_tokens_are_filtered_by_time_scope_and_revocation() {
     let page = Home::new(&facts, &Access::default(), Some(network), None, now);
     assert_eq!(page.needs.len(), 1);
     assert_eq!(page.needs[0].title, "Recorder expires within a day");
+    assert_eq!(
+        page.needs[0].href,
+        Route::TeamSettings {
+            network: Some(network.to_string())
+        }
+        .to_string()
+    );
 }
 
 #[test]
@@ -311,4 +318,30 @@ fn repeated_automatic_restarts_stop_needing_attention_after_recovery() {
     copy["runtime"] = Value::Null;
     facts.instances = Some(parse(json!([copy])));
     assert_eq!(home(&facts, network).title(), "Night road keeps restarting");
+}
+
+#[test]
+fn suspended_backups_need_configuration_but_a_failed_run_can_be_retried_in_settings() {
+    let network = NetworkId::generate();
+    let mut facts = Facts {
+        can_configure: true,
+        backup: Some(parse(
+            json!({"config":{"enabled":true}, "suspended":true,"unsatisfied":[]}),
+        )),
+        ..Default::default()
+    };
+    assert!(
+        home(&facts, network).needs[0]
+            .href
+            .contains("backup.configure")
+    );
+    facts.backup = Some(parse(json!({"config":{"enabled":true},"suspended":false,
+        "unsatisfied":["No successful backup"],"last_failure":{}})));
+    assert_eq!(
+        home(&facts, network).needs[0].href,
+        Route::Settings {
+            network: Some(network.to_string())
+        }
+        .to_string()
+    );
 }

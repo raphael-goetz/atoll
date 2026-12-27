@@ -433,10 +433,15 @@ impl Home {
                         .map_or("A backup is missing.", String::as_str),
                 )
             };
-            let op = if data.can_configure {
-                "backup.configure"
+            // Settings can start a backup immediately. Only the installation
+            // configuration can set up a repository or resume after restore.
+            let needs_setup = backup.suspended || backup.config.as_ref().is_none_or(|c| !c.enabled);
+            let route = if data.can_configure && needs_setup {
+                Route::operations(None, "backup.configure".into())
             } else {
-                "backup.status"
+                Route::Settings {
+                    network: network.map(|id| id.to_string()),
+                }
             };
             self.needs.push(Need::new(
                 priority,
@@ -444,7 +449,7 @@ impl Home {
                 title,
                 detail,
                 "Review backups",
-                Route::operations(None, op.into()),
+                route,
             ));
         }
         for token in data.tokens.iter().flatten() {
@@ -467,7 +472,9 @@ impl Home {
                 format!("{} expires {time}", token.label),
                 "Replace this token so the program that uses it can keep working.",
                 "Review tokens",
-                Route::operations(None, "token.list".into()),
+                Route::TeamSettings {
+                    network: network.map(|id| id.to_string()),
+                },
             ));
         }
     }
