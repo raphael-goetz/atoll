@@ -638,5 +638,28 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     assert!(rendered.contains(&format!("{changed} changed")));
     assert!(rendered.contains("Download size"));
     assert!(!rendered.contains(release.as_str().unwrap()));
+
+    // Refreshing Build options must not discard the selected pack or its report.
+    use dioxus::prelude::VirtualDom;
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&route));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the published pack", |html| {
+        html.contains("Ready for players") && html.contains("No player reports are available")
+    })
+    .await;
     server.abort();
+    let _ = server.await;
+    interact(&mut dom, "kr-pack-refresh", None);
+    let stale = settle(&mut dom, "the last good pack report", |html| {
+        html.contains("Couldn’t refresh")
+    })
+    .await;
+    assert!(
+        stale.contains("Ready for players") && stale.contains("No player reports are available")
+    );
 }

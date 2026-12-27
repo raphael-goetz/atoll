@@ -6,7 +6,7 @@ mod report;
 pub(super) use report::render_draft;
 
 use super::{Cms, View, back, environment_label};
-use crate::confirm::Confirm;
+use crate::{confirm::Confirm, content::use_check, live::RefreshNotice};
 use atoll_types::{ApiError, Plan};
 use atoll_ui::{
     Button, ButtonVariant, Choice, ControlSize, Glyph, Scope, Select,
@@ -26,15 +26,20 @@ fn can(cms: Cms, name: &str) -> bool {
 }
 
 fn failure(cms: Cms, error: ApiError) -> String {
+    read_error(cms, error).message
+}
+
+fn read_error(cms: Cms, mut error: ApiError) -> ApiError {
     if error.code == atoll_types::ErrorCode::Unauthorized {
         cms.session.expired.call(());
     }
-    match error.code {
-        atoll_types::ErrorCode::Unauthorized | atoll_types::ErrorCode::Forbidden => {
-            crate::words::error(error.code).into()
-        }
-        _ => error.message,
+    if matches!(
+        error.code,
+        atoll_types::ErrorCode::Unauthorized | atoll_types::ErrorCode::Forbidden
+    ) {
+        error.message = crate::words::error(error.code).into();
     }
+    error
 }
 
 #[derive(Clone, PartialEq)]
@@ -95,17 +100,15 @@ pub(super) fn Packs() -> Element {
     let mut choice = use_signal(String::new);
     let mut target = use_signal(|| JAVA.to_owned());
     let busy = use_signal(|| false);
-    let mut sources =
-        use_resource(move || async move { load(cms).await.map_err(|e| failure(cms, e)) });
+    let (library, mut sources) = use_check(move || load(cms));
     let pending = sources.state().cloned() == UseResourceState::Pending;
     let refresh = use_callback(move |_| {
         if !*busy.peek() {
-            sources.clear();
             sources.restart();
         }
     });
-    let state = sources.read();
-    let rows = state.as_ref().and_then(|r| r.as_ref().ok());
+    let state = library.read();
+    let rows = state.value.as_ref();
     let selected = rows.and_then(|rows| {
         rows.iter()
             .find(|s| s.id == choice())
@@ -120,6 +123,7 @@ pub(super) fn Packs() -> Element {
                 }
             })
         }
+        if let Some(at)=state.stale_since() { RefreshNotice {last_success:at,on_retry:refresh} }
         section { class: "k-packs", aria_label: "Resource pack",
             Details { label: "Build options", remember: "content.pack-options",
                 div { class: "k-pack-options",
@@ -136,7 +140,7 @@ pub(super) fn Packs() -> Element {
                             options: vec![Choice::new(JAVA, "Java 26.4.1"), Choice::new(COMPATIBILITY, "Java 1.21.4 · Build only")],
                             on_select: move |id| target.set(id) }
                     }
-                    Button { label: "Refresh", icon: Glyph::Retry, disabled: busy() || pending, on_press: refresh }
+                    Button { id:"kr-pack-refresh", label: "Refresh", icon: Glyph::Retry, disabled: busy() || pending, on_press: refresh }
                 }
                 if selected.is_some_and(|source| source.draft) {
                     p { class:"k-pack-note", "The preview uses the last saved changes." }
@@ -144,10 +148,11 @@ pub(super) fn Packs() -> Element {
             }
             if let Some(source) = selected {
                 for selected in [source.clone()] {
-                    Build { key: "{selected.id}/{target}", source: selected.clone(), target: target(), busy }
+                    Build { key: "{selected.id}/{target}", source: selected.clone(), target: target(), busy,
+                        checked:state.last_success, outdated:pending || state.error.is_some() }
                 }
-            } else if let Some(Err(message)) = state.as_ref() {
-                Trouble { title: "Couldn’t load the content", body: message.clone(), on_retry: refresh }
+            } else if let Some(error) = &state.error {
+                Trouble { title: "Couldn’t load the content", body: error.message.clone(), on_retry: refresh }
             } else if rows.is_none() {
                 Waiting { what: "content" }
             } else {
@@ -208,26 +213,36 @@ impl Action {
 }
 
 #[component]
-fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
+fn Build(
+    source: Source,
+    target: String,
+    mut busy: Signal<bool>,
+    checked: Option<atoll_types::Timestamp>,
+    outdated: bool,
+) -> Element {
     let cms = use_context::<Cms>();
     let notices = use_context::<crate::actions::Feedback>();
     let input = json!({"source":source.input(),"target":target});
-    let mut report = use_resource(move || {
+    let (result, mut report) = use_check(use_reactive((&checked,), move |_| {
         let input = input.clone();
         async move {
             (cms.session.client)()
                 .read::<Check>("pack.check", &input)
                 .await
                 .map(|response| Rc::new(response.output))
-                .map_err(|e| failure(cms, e))
+                .map_err(|e| read_error(cms, e))
         }
-    });
+    }));
+    let state = result.read();
+    let unchecked =
+        outdated || report.state().cloned() == UseResourceState::Pending || state.error.is_some();
     let mut review = use_signal(|| None::<(Action, Plan, Value)>);
     let mut activity = use_signal(|| "");
     let mut notice = use_signal(String::new);
     let args = json!({"release":source.id,"target":target});
     let plan = use_callback(move |action: Action| {
         if *busy.peek()
+            || unchecked
             || review.peek().is_some()
             || !cms.connected()
             || !can(cms, action.operation())
@@ -252,6 +267,7 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
             return;
         };
         if *busy.peek()
+            || unchecked
             || !cms.connected()
             || !can(cms, action.operation())
             || approved.plan_id != plan.plan_id
@@ -283,17 +299,15 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
             // Even a lost response may have committed. Inspect the selected
             // source again before offering another build or send.
             review.set(None);
-            report.clear();
             report.restart();
             busy.set(false);
             activity.set("");
         });
     };
-    let blocked = busy() || !cms.connected();
-    let state = report.read();
+    let blocked = busy() || unchecked || !cms.connected();
     let next = state
+        .value
         .as_ref()
-        .and_then(|result| result.as_ref().ok())
         .and_then(|data| data.action(&source))
         .filter(|action| !blocked && review.read().is_none() && can(cms, action.operation()));
     let start = use_callback(move |()| {
@@ -322,13 +336,14 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
                 p { role: "alert", class: "k-pack-problem", "{notice}" }
             }
         }
-        match state.as_ref() {
-            None => rsx! { Waiting { what: "the pack report" } },
-            Some(Err(message)) => rsx! {
-                Trouble { title: "Couldn’t check the pack", body: message.clone(),
-                    on_retry: move |_| { report.clear(); report.restart(); } }
+        if let Some(at)=state.stale_since() { RefreshNotice {last_success:at,on_retry:move |_|report.restart()} }
+        match (&state.value,&state.error) {
+            (None,None) => rsx! { Waiting { what: "the pack report" } },
+            (None,Some(error)) => rsx! {
+                Trouble { title: "Couldn’t check the pack", body: error.message.clone(),
+                    on_retry: move |_| report.restart() }
             },
-            Some(Ok(data)) => rsx! {
+            (Some(data),_) => rsx! {
                 Report { data: data.clone(), source: source.clone(), network: cms.network, environment: cms.env,
                     actions: rsx! {
                         if let Some(action) = data.action(&source) {
@@ -361,7 +376,7 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
                 },
                 sentences: action.sentences(&plan),
                 pending: busy().then(|| activity().to_owned()),
-                connected: cms.connected(), disabled: !can(cms, action.operation()),
+                connected: cms.connected(), disabled: unchecked || !can(cms, action.operation()),
                 on_confirm: apply, on_cancel: move |_| review.set(None)
             }
         }
