@@ -4,8 +4,8 @@
 use atoll_kraken::{
     ContentKey,
     builtin::{
-        HOLOGRAM, HOLOGRAM_VERSION, NETWORK_SETTINGS, NPC, NPC_VERSION, SOUND, SOUND_EMITTER,
-        SOUND_EMITTER_VERSION, VERSION,
+        HOLOGRAM, HOLOGRAM_VERSION, NETWORK_SETTINGS, NPC, NPC_VERSION, SCENE, SCENE_VERSION,
+        SOUND, SOUND_EMITTER, SOUND_EMITTER_VERSION, VERSION,
     },
 };
 use atoll_store::BlobId;
@@ -236,5 +236,8 @@ pub(super) fn entries(
             "interval_ticks":1400, "max_interval_ticks":2800, "delay_first":true
         }),
     )?;
+    for (path, scene) in super::scenes::scenes(world, map)? {
+        entries.push(Entry::new(target, path, SCENE, SCENE_VERSION, scene)?);
+    }
     Ok((network, entries))
 }

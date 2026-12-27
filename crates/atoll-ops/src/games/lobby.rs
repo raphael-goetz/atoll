@@ -2,6 +2,7 @@
 //! atomic. The normal content follower publishes the binding after review.
 
 mod content;
+mod scenes;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
