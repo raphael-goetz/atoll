@@ -34,6 +34,12 @@ pub enum MatchStatus {
     Ended(EndReason),
 }
 
+#[derive(Default)]
+struct Publication {
+    records: Vec<RoundRecord>,
+    ticked: bool,
+}
+
 /// A running match of one game build. Callbacks run on the caller's thread and
 /// return once the guest finished or its budget ran out.
 pub struct GameMatch {
@@ -55,7 +61,7 @@ pub struct GameMatch {
     outbox: VecDeque<RoundRecord>,
     // While an engine boundary or provisional start runs, no result may
     // reach the durable sink until the same world is still authoritative.
-    staged: Option<Vec<RoundRecord>>,
+    staged: Option<Publication>,
     writes: Arc<()>,
     awaiting_world: bool,
     reload_due: bool,
@@ -99,8 +105,23 @@ fn new_store(
     store
 }
 
-/// Run one callback. The whole batch of clicks and hits shares one fuel
-/// allowance, so a busy match cannot multiply its compute budget by 16.
+// Only the driver replenishes this allowance. The host clock advances
+// between the input callbacks and the tick, inside the same budget.
+fn available(state: &MatchState) -> u64 {
+    state
+        .budget
+        .step_fuel()
+        .saturating_sub(state.data.play.fuel_spent)
+}
+
+fn charge_fuel(store: &mut Store<MatchState>, start: u64) {
+    // Fail closed on a store that cannot report its remaining fuel.
+    let used = start.saturating_sub(store.get_fuel().unwrap_or_default());
+    let play = &mut store.data_mut().data.play;
+    play.fuel_spent = play.fuel_spent.saturating_add(used);
+}
+
+/// Run one callback within both the individual and whole-step limits.
 fn run<R>(
     store: &mut Store<MatchState>,
     instance: &Game,
@@ -108,17 +129,18 @@ fn run<R>(
     call: impl FnOnce(&Game, &mut Store<MatchState>) -> wasmtime::Result<R>,
 ) -> Result<R, EndReason> {
     store.data_mut().begin_callback();
-    let budget = store.data().budget.fuel_per_callback;
-    let fuel = if callback == INPUT_CALLBACK {
-        budget.saturating_sub(store.data().data.play.input_fuel)
-    } else {
-        budget
-    };
+    let fuel = store
+        .data()
+        .budget
+        .fuel_per_callback
+        .min(available(store.data()));
     store.set_fuel(fuel).map_err(|error| EndReason::Trap {
         callback,
         message: store.data().diagnostic(&format!("{error:#}")),
     })?;
-    let value = call(instance, store).map_err(|error| {
+    let value = call(instance, store);
+    charge_fuel(store, fuel);
+    value.map_err(|error| {
         if error.downcast_ref::<Trap>() == Some(&Trap::OutOfFuel) {
             EndReason::FuelExhausted { callback }
         } else if store.data().memory_exceeded {
@@ -135,15 +157,7 @@ fn run<R>(
                     .diagnostic(&format!("{}: {error:#}", error.root_cause())),
             }
         }
-    })?;
-    if callback == INPUT_CALLBACK {
-        let left = store.get_fuel().map_err(|error| EndReason::Trap {
-            callback,
-            message: store.data().diagnostic(&format!("{error:#}")),
-        })?;
-        store.data_mut().data.play.input_fuel = budget.saturating_sub(left);
-    }
-    Ok(value)
+    })
 }
 
 /// Instantiate a build and deliver `match-created`.
@@ -153,7 +167,11 @@ fn instantiate(
     info: &MatchInfo,
 ) -> Result<Game, MatchError> {
     store.data_mut().begin_callback();
-    let fuel = store.data().budget.fuel_per_callback;
+    let fuel = store
+        .data()
+        .budget
+        .fuel_per_callback
+        .min(available(store.data()));
     store
         .set_fuel(fuel)
         .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
@@ -177,6 +195,7 @@ fn instantiate(
             .map_err(|_| MatchError::Instantiate("events.on-input has the wrong type".into()))?;
         store.data_mut().input = Some(input);
     }
+    charge_fuel(store, fuel);
     run(store, &instance, "match-created", |game, store| {
         game.atoll_game_callbacks().call_match_created(store, info)
     })
@@ -386,11 +405,15 @@ impl GameMatch {
     }
 
     fn input_room(&self) -> bool {
-        self.data().play.input_fuel < self.budget.fuel_per_callback.div_ceil(2)
+        // Keep one full callback for the tick and one for round-ended.
+        self.room_for(3)
     }
 
-    /// Accept an observation for this round. Once half of this tick's fuel
-    /// has gone, retain the rest of the batch for the next tick.
+    fn room_for(&self, callbacks: u64) -> bool {
+        available(self.store.data()) >= self.budget.fuel_per_callback.saturating_mul(callbacks)
+    }
+
+    /// Accept an observation or retain it until a full callback fits.
     pub fn input(&mut self, input: MatchInput) -> bool {
         let play = &self.data().play;
         if !self.accepts_input() || !self.round_active() || play.inputs + play.deferred.len() >= 16
@@ -531,7 +554,7 @@ impl GameMatch {
     /// Keep a provisional start or a sampled tick private until publication.
     pub fn begin_sample(&mut self) {
         debug_assert!(self.staged.is_none());
-        self.staged = Some(Vec::new());
+        self.staged = Some(Publication::default());
     }
 
     /// Publish at the engine's generation check. Rejected starts still use
@@ -540,7 +563,7 @@ impl GameMatch {
         if !accepted && self.staged.is_some() && self.round_active() {
             self.end_round(RoundOutcome::Aborted);
         }
-        let Some(records) = self.staged.take() else {
+        let Some(Publication { records, ticked }) = self.staged.take() else {
             return false;
         };
         let valid = accepted && self.current();
@@ -554,6 +577,9 @@ impl GameMatch {
             self.reload_due = false;
         } else if std::mem::take(&mut self.reload_due) && self.status == MatchStatus::Running {
             self.safe_point();
+        }
+        if ticked {
+            self.data_mut().play.fuel_spent = 0;
         }
         valid
     }
@@ -615,8 +641,8 @@ impl GameMatch {
             result,
             stats,
         };
-        if let Some(records) = self.staged.as_mut() {
-            records.push(record);
+        if let Some(staged) = self.staged.as_mut() {
+            staged.records.push(record);
         } else {
             self.publish(record, self.current());
         }
@@ -841,6 +867,16 @@ impl GameMatch {
 
     /// Advance one match tick: deliver `tick`, then due timers in order.
     pub fn tick(&mut self) {
+        self.run_tick();
+        if let Some(staged) = &mut self.staged {
+            // A replacement may still run match-created during publication.
+            staged.ticked = true;
+        } else {
+            self.data_mut().play.fuel_spent = 0;
+        }
+    }
+
+    fn run_tick(&mut self) {
         if self.status != MatchStatus::Running {
             return;
         }
@@ -857,7 +893,8 @@ impl GameMatch {
         }
         self.settle();
         while let Some(entry) = self.data().timers.first_key_value().map(|(key, _)| *key) {
-            if entry.0 > tick {
+            // Reserve the full timer callback and a possible round end.
+            if entry.0 > tick || !self.room_for(2) {
                 break;
             }
             let Some((id, tag)) = self.data_mut().timers.remove(&entry) else {
@@ -871,8 +908,7 @@ impl GameMatch {
             }
             self.settle();
         }
-        // A tick callback reset the shared allowance. Replay only still-live
-        // connections. End, trap and reload all purge the remaining queue.
+        // Replay only live connections. End, trap and reload purge the queue.
         while self.round_active() && self.accepts_input() && self.input_room() {
             let Some(input) = self.data_mut().play.deferred.pop_front() else {
                 break;
@@ -1109,14 +1145,14 @@ fn shared_fuel_defers_the_tail_without_a_trap_or_a_reconnect_leak()
     game.take_effects();
     // Fix the boundary independently of compiler optimisations in the guest.
     let budget = game.budget.fuel_per_callback;
-    game.data_mut().play.input_fuel = budget / 2;
+    game.data_mut().play.fuel_spent = budget + 1;
     let click = |player| MatchInput::BlockUsed {
         player,
         pos: [0; 3],
     };
     assert!(game.input(click(player)));
     assert!(game.take_effects().is_empty());
-    game.data_mut().play.input_fuel = budget - 1;
+    game.data_mut().play.fuel_spent = budget * 2;
     assert!(game.input(click(gone)));
     assert!(game.input(MatchInput::Down {
         player,
@@ -1125,6 +1161,8 @@ fn shared_fuel_defers_the_tail_without_a_trap_or_a_reconnect_leak()
     assert!(!game.ready_for_input_batch());
     game.player_left(gone);
     game.player_joined(gone, "Again");
+    game.tick();
+    assert!(!game.ready_for_input_batch());
     game.tick();
     let messages: Vec<_> = game
         .take_effects()
@@ -1165,6 +1203,58 @@ mod tests {
             .ok_or("target directory")?
             .join("tmp");
         Ok(testing::fixtures(&target)?)
+    }
+
+    #[test]
+    fn a_timer_flood_shares_real_wasm_fuel_and_resumes_in_order()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::timers;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("timers", "1").with_capability(Capability::Timers),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "timers")?;
+        let mut other = host.create_match(2, 1, "timers")?;
+        // Measure the actual guest so the test need not assume a particular
+        // Wasm code generator's instruction count.
+        game.tick();
+        let tick_cost = game.budget.fuel_per_callback
+            - game.store.get_fuel().map_err(|error| error.to_string())?;
+        assert!(timers::Host::schedule(game.store.data_mut(), 1, 7).is_ok());
+        game.tick();
+        let timer_cost = game.budget.fuel_per_callback
+            - game.store.get_fuel().map_err(|error| error.to_string())?;
+        let allowance = tick_cost.max(timer_cost) * 3;
+        game.budget.fuel_per_callback = allowance;
+        game.store.data_mut().budget.fuel_per_callback = allowance;
+        for tag in 0..64 {
+            assert!(timers::Host::schedule(game.store.data_mut(), 1, tag).is_ok());
+        }
+        game.tick();
+        assert!((1..64).contains(&game.pending_timers()));
+        other.tick();
+        assert_eq!(other.tick_count(), 1);
+        while game.pending_timers() != 0 {
+            let previous = game.pending_timers();
+            game.tick();
+            assert!(game.pending_timers() < previous);
+        }
+        assert_eq!(game.status(), &MatchStatus::Running);
+        let timers: Vec<_> = game
+            .log()
+            .into_iter()
+            .filter(|line| line.starts_with("timer "))
+            .collect();
+        assert_eq!(timers.len(), 65);
+        assert!(
+            timers
+                .iter()
+                .skip(1)
+                .enumerate()
+                .all(|(i, line)| *line == format!("timer {i}"))
+        );
+        Ok(())
     }
 
     #[test]

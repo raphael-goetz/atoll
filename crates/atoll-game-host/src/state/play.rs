@@ -38,7 +38,7 @@ pub(crate) struct Play {
     last_lightning: Option<u64>,
     pub(crate) inputs: usize,
     pub(crate) deferred: std::collections::VecDeque<crate::MatchInput>,
-    pub(crate) input_fuel: u64,
+    pub(crate) fuel_spent: u64,
 }
 
 impl Play {
@@ -49,7 +49,6 @@ impl Play {
             self.tick_work.clear();
             self.recipients = 0;
             self.inputs = 0;
-            self.input_fuel = 0;
         }
     }
 
