@@ -32,7 +32,17 @@ fn the_road_leads_to_the_same_estate() -> crate::Result<()> {
     let store = Store::open(dir.path())?;
     let profile = ValidationProfile::vanilla(store.blobs().put(b"runtime")?);
     let maps = MapStore::new(store);
-    let revision = maps.stage_platform(&map)?.id();
+    let revision = maps.stage_lobby(&map)?.id();
+    // Include saved void as well as solid terrain in the delivered footprint.
+    let mut chunks = BTreeSet::new();
+    for &id in maps.manifest(revision)?.regions.values() {
+        let index = maps.index(id)?;
+        for &slot in index.slots.keys() {
+            chunks.insert(index.coordinates(slot)?);
+        }
+    }
+    let expected = (-3..=2).flat_map(|x| (-3..=4).map(move |z| [x, z]));
+    assert_eq!(chunks, expected.collect::<BTreeSet<_>>());
     maps.validate_release(revision, &profile)
 }
 
