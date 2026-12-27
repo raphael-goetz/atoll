@@ -51,6 +51,9 @@ fn role_words(role: &str) -> String {
         "developer" => "Developer · edits servers, files and content",
         "duty.audit" => "Auditor · reviews staff activity and changes",
         "duty.evidence" => "Evidence reviewer · reads preserved evidence",
+        "duty.sanctions" => "Sanctions · applies penalties to players",
+        "duty.appeals" => "Player appeals · decisions also require permission to apply penalties",
+        "duty.privacy" => "Privacy · exports and erases player data",
         "duty.identity" => "Identity reviewer · checks player identities",
         "duty.links" => "Account reviewer · checks linked players",
         "duty.social" => "Social moderator · reviews social interactions",
@@ -334,6 +337,19 @@ fn Invite(mut request: Signal<Option<Change>>, on_back: EventHandler<()>) -> Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn special_duties_explain_the_power_being_granted() {
+        for (role, wording) in [
+            ("duty.evidence", "evidence"),
+            ("duty.sanctions", "penalties"),
+            ("duty.appeals", "appeals"),
+            ("duty.privacy", "erases player data"),
+        ] {
+            let text = role_words(role);
+            assert!(text.contains(wording) && !text.contains("duty."), "{text}");
+        }
+    }
+
     #[test]
     fn lost_scope_never_grants_installation_rights() {
         assert_eq!(boundary("all"), Some(None));
