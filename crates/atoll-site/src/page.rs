@@ -97,7 +97,9 @@ pub(crate) fn render(
             main { class: "wrap notice", id: "main",
                 h1 { "Page not found" }
                 p { "We couldn’t find this page." }
-                a { href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
+                p { class: "back",
+                    a { href: "{prefix}index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
+                }
             }
         },
         _ => {

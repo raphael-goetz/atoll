@@ -82,4 +82,5 @@ pub(crate) const CSS: &str = r#"
 .site .notice address { font-size:var(--copy); font-style:normal; line-height:1.75 }
 .site .notice a { display:inline; overflow-wrap:anywhere }
 .site .notice p { max-width:none }
+.site .notice .back { margin-top:2.5rem }
 "#;
