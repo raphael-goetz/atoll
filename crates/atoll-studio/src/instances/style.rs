@@ -39,7 +39,7 @@ r#"
 .servers-table tbody .servers-name::after { content:""; position:absolute; inset:0 }
 .servers-table tbody .ui-btn { position:relative; z-index:1 }
 .servers-table tbody tr:has(.servers-name:focus-visible) { outline:2px solid var(--focus); outline-offset:-2px }
-.servers-table.queue-places tr>:last-child { text-align:left }
+.servers-table:is(.queue-places,.queue-games) tr>:last-child { text-align:left }
 .servers-waiting { margin-block-start:.5rem }
 .servers-waiting > .servers-work > div { min-width:0 }
 .servers-name { font-weight:700; color:var(--text); text-decoration:none; padding-block:.25rem }
@@ -104,7 +104,7 @@ r#"
   .servers-table tbody td:nth-child(2) { grid-column:1 / -1; grid-row:2 }
   .servers-table tbody td:nth-child(3) { grid-column:2; grid-row:1; text-align:right }
   .servers-table tbody td:last-child { text-align:right }
-  .servers-table.queue-places tbody td:last-child { grid-column:1/-1; text-align:left }
+  .servers-table:is(.queue-places,.queue-games) tbody td:last-child { grid-column:1/-1; text-align:left }
   .servers-table td[data-label]:not(:empty)::before { content:attr(data-label); display:block; color:var(--muted); font-size:.8125rem }
   .servers-table tbody td:empty { display:none }
 }
