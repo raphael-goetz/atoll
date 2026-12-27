@@ -39,6 +39,7 @@ struct House {
     waiting: bool,
     alone: Option<(PlayerId, u64)>,
     signals: Vec<house::Person>,
+    survey: pursuit::Survey,
     pending_watchers: Vec<PlayerId>,
 }
 
@@ -203,6 +204,7 @@ impl Game for House {
             body: body::Body::default(),
             present: Vec::with_capacity(17),
             signals: Vec::with_capacity(16),
+            survey: pursuit::Survey::default(),
             pending_watchers: Vec::new(),
             alone: None,
             waiting: false,
@@ -366,6 +368,7 @@ impl Game for House {
                 &self.manor,
                 &self.gear,
                 &mut self.signals,
+                &mut self.survey,
                 self.settings.face,
             );
         }
@@ -526,6 +529,7 @@ impl Game for House {
         self.body.clear(ctx);
         self.body = body::Body::default();
         self.pending_watchers.clear();
+        self.survey = pursuit::Survey::default();
         if let Some(mut round) = self.round.take() {
             abilities::end(ctx, &mut round.seats);
         }

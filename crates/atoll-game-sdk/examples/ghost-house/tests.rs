@@ -1920,3 +1920,49 @@ fn waiting_in_the_gate_is_not_an_escape_until_you_step_back_and_cross() {
     g.tick(3362);
     won(&mut g, Verdict::EscapedInTime, "haunted");
 }
+
+#[test]
+fn the_house_can_return_behind_a_wall_after_every_normal_site_is_covered() {
+    let mut g = house_hunt(Kind::Runner);
+    let at = presence(&g).unwrap();
+    move_to(&mut g, 0, at);
+    for now in 1200..=1217 {
+        g.tick(now);
+    }
+    assert!(presence(&g).is_none());
+    // Each site is 20–22 blocks away. No shorter return while visible.
+    move_to(
+        &mut g,
+        0,
+        Vec3 {
+            x: 1.,
+            y: 64.,
+            z: 10.,
+        },
+    );
+    g.tick(1457);
+    g.tick(1556);
+    assert!(presence(&g).is_none());
+    g.tick(1557);
+    assert!(presence(&g).is_none());
+    // Stepping behind the wall changes the viewing ray.
+    g.mock().obstructed = true;
+    move_to(
+        &mut g,
+        0,
+        Vec3 {
+            x: 0.,
+            y: 64.,
+            z: 10.,
+        },
+    );
+    g.tick(1558);
+    assert_eq!(
+        presence(&g),
+        Some(Vec3 {
+            x: 8.,
+            y: 64.,
+            z: -10.
+        })
+    );
+}

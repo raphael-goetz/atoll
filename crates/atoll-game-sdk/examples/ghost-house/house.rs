@@ -62,6 +62,7 @@ pub(super) struct Hunter {
     rng: Rng,
     start: u64,
     next_spawn: u64,
+    alternatives: Vec<(usize, f64)>,
     first: bool,
     intent: Intent,
     quiet_since: u64,
@@ -87,6 +88,7 @@ impl Hunter {
             rng: Rng::new(seed),
             start,
             next_spawn: start + ticks(tuning.grace_seconds),
+            alternatives: Vec::new(),
             first: true,
             intent: Intent::Roam,
             quiet_since: start,
@@ -106,8 +108,7 @@ impl Hunter {
         } else {
             self.tuning.return_range.max(self.tuning.spawn_range)
         };
-        // A spread-out group can cover every return point. Stay gone until a
-        // safe one is available. Never fall back to a closer spawn.
+        // Prefer a full-distance site even after the extra wait.
         let mut eligible = 0;
         for &at in &manor.ghosts {
             if frame
@@ -126,6 +127,48 @@ impl Hunter {
             self.intent = self.roam(manor, frame.people);
         }
         self.quiet_since = frame.now;
+    }
+
+    // Called after the ordinary spawn pass. An incomplete sight survey
+    // must not let a nearer site jump ahead of a more distant one.
+    pub(super) fn hidden_return(
+        &mut self,
+        manor: &Manor,
+        now: u64,
+        people: &[Person],
+        mut unseen: impl FnMut(usize, Vec3) -> Option<bool>,
+    ) {
+        if self.at.is_some()
+            || self.first
+            || people.is_empty()
+            || now < self.next_spawn + 5 * SECOND
+        {
+            return;
+        }
+        self.alternatives.clear();
+        for (i, &at) in manor.ghosts.iter().enumerate() {
+            let nearest = people
+                .iter()
+                .map(|p| distance2(at, p.pos))
+                .fold(f64::INFINITY, f64::min);
+            if nearest >= 12. * 12. {
+                self.alternatives.push((i, nearest));
+            }
+        }
+        self.alternatives
+            .sort_unstable_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        for &(i, _) in &self.alternatives {
+            let at = manor.ghosts[i];
+            match unseen(i, at) {
+                Some(true) => {
+                    self.at = Some(at);
+                    self.intent = self.roam(manor, people);
+                    return;
+                }
+                Some(false) => {}
+                None => return,
+            }
+        }
     }
 
     fn withdraw(&mut self, now: u64, seconds: u32) {

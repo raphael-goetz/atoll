@@ -15,6 +15,75 @@ fn eye(at: Vec3) -> Vec3 {
     }
 }
 
+// A return survey can span multiple ticks. A ray is reusable only for
+// the same endpoints during this absence. No human ghost can slam doors
+// in a house hunt and candle and lamp changes preserve collision.
+#[derive(Default)]
+pub(super) struct Survey {
+    rays: Vec<Option<Ray>>,
+}
+
+struct Ray {
+    from: Vec3,
+    next: Vec3,
+    hidden: Option<bool>,
+}
+
+impl Survey {
+    fn unseen(
+        &mut self,
+        ctx: &Ctx,
+        site: usize,
+        at: Vec3,
+        people: &[Person],
+        left: &mut u8,
+    ) -> Option<bool> {
+        let target = eye(at);
+        let start = site * 16;
+        if self.rays.len() < start + 16 {
+            self.rays.resize_with(start + 16, || None);
+        }
+        for (i, person) in people.iter().enumerate() {
+            let from = eye(person.pos);
+            let slot = &mut self.rays[start + i];
+            if slot.as_ref().is_some_and(|ray| ray.from != from) {
+                *slot = None;
+            }
+            let ray = slot.get_or_insert(Ray {
+                from,
+                next: from,
+                hidden: None,
+            });
+            while ray.hidden.is_none() {
+                let p = ray.next;
+                let d = distance2(p, target).sqrt();
+                // Stay just below the host's 32-block maximum per ray.
+                let q = if d <= 31. {
+                    target
+                } else {
+                    Vec3 {
+                        x: p.x + (target.x - p.x) * 31. / d,
+                        y: p.y + (target.y - p.y) * 31. / d,
+                        z: p.z + (target.z - p.z) * 31. / d,
+                    }
+                };
+                *left = left.checked_sub(1 + (distance2(p, q).sqrt() / 8.).ceil() as u8)?;
+                if !ctx.line_clear(p, q).ok()? {
+                    ray.hidden = Some(true);
+                } else if q == target {
+                    ray.hidden = Some(false);
+                } else {
+                    ray.next = q;
+                }
+            }
+            if ray.hidden == Some(false) {
+                return Some(false);
+            }
+        }
+        Some(true)
+    }
+}
+
 fn aimed(ctx: &Ctx, seat: &Seat, at: Vec3) -> bool {
     let d2 = distance2(seat.pos, at);
     if d2 > 3.0 * 3.0 {
@@ -182,6 +251,7 @@ pub(super) fn tick(
     manor: &Manor,
     gear: &Gear,
     people: &mut Vec<Person>,
+    survey: &mut Survey,
     face: bool,
 ) {
     let Some(hunter) = &mut r.hunter else { return };
@@ -242,9 +312,16 @@ pub(super) fn tick(
         }
     }
     frame.people = people;
-    if let Some(player) = hunter.step(manor, frame)
-        && let Some(from) = at
-    {
+    let victim = hunter.step(manor, frame);
+    if at.is_none() {
+        let mut left = 15;
+        hunter.hidden_return(manor, now, people, |site, pos| {
+            survey.unseen(ctx, site, pos, people, &mut left)
+        });
+    } else {
+        survey.rays.clear();
+    }
+    if let (Some(player), Some(from)) = (victim, at) {
         touch(ctx, r, gear, player, from, face);
     }
 }

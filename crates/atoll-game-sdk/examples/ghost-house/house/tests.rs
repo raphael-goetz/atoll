@@ -314,3 +314,33 @@ fn a_door_pause_gives_time_to_slip_past_without_building_up_a_touch() {
     }
     assert_eq!(h.step(&map, scene(297, &[person])), Some(1));
 }
+
+#[test]
+fn a_blocked_return_waits_five_more_seconds_for_the_farthest_unseen_site() {
+    let mut map = manor();
+    map.ghosts = vec![
+        point(11., 0.),
+        point(12., 0.),
+        point(23., 0.),
+        point(0., 18.),
+    ];
+    let mut h = hunter(9);
+    h.first = false;
+    h.withdraw(200, 12);
+    let people = [runner()];
+    for now in [440, 539] {
+        h.step(&map, scene(now, &people));
+        h.hidden_return(&map, now, &people, |_, _| panic!("too early"));
+        assert!(h.at.is_none());
+    }
+    h.step(&map, scene(540, &people));
+    h.hidden_return(&map, 540, &people, |_, _| None);
+    assert!(h.at.is_none());
+    h.hidden_return(&map, 541, &people, |_, p| Some(p.x == 11.));
+    assert!(h.at.is_none());
+    h.hidden_return(&map, 542, &people, |_, p| Some(p.x != 23.));
+    assert_eq!(h.at, Some(point(0., 18.)));
+    h.withdraw(543, 12);
+    h.hidden_return(&map, 883, &people, |_, p| Some(p.x == 12.));
+    assert_eq!(h.at, Some(point(12., 0.)));
+}
