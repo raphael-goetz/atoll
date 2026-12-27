@@ -964,7 +964,7 @@ fn a_catch_has_one_private_scare_and_respects_the_switch() {
         );
         assert_eq!(calls.iter().filter(|a|matches!(a,Action::Sound(Some(p),clip) if *p==id && clip.name==assets::SCREAM)).count(),usize::from(face));
         assert!(calls.contains(&Action::Watch(id, true)));
-        assert!(calls.contains(&Action::Hide(id, None, true)));
+        assert!(!calls.contains(&Action::Hide(id, None, true)));
     }
 }
 
@@ -1788,4 +1788,59 @@ fn a_turn_must_finish_before_the_bell() {
             late
         );
     }
+}
+
+#[test]
+fn late_arrivals_only_hear_about_watching_after_the_host_switches_them() {
+    let mut g = hunt(10);
+    for id in 11..=16 {
+        g.mock().refuse_next.set(Some(HostError::LimitExceeded));
+        g.player_joined(Player {
+            id,
+            name: format!("Late{id}"),
+        });
+    }
+    assert!(g.mock().take().is_empty());
+    g.player_left(16);
+    let mut confirmed = Vec::new();
+    for tick in 901..=904 {
+        g.tick(tick);
+        let mut switched = Vec::new();
+        for call in g.mock().take() {
+            match call {
+                Action::Watch(id, true) => switched.push(id),
+                Action::Message(Some(id), line) if line.contains("can watch") => {
+                    assert!(switched.contains(&id));
+                    confirmed.push(id);
+                }
+                Action::Hide(_, None, true) => panic!("a watcher was hidden twice"),
+                _ => {}
+            }
+        }
+    }
+    assert_eq!(confirmed, [11, 12, 13, 14, 15]);
+}
+
+#[test]
+fn a_caught_player_learns_to_knock_only_after_the_watcher_switch() {
+    let mut g = hunt(3);
+    let id = state(&g).seats[1].id;
+    g.mock().refuse_next.set(Some(HostError::LimitExceeded));
+    down(&mut g, 1, 0);
+    assert!(
+        !g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Message(Some(p), text)
+        if *p == id && text.contains("knock")))
+    );
+    g.tick(901);
+    let calls = g.mock().take();
+    assert!(calls.contains(&Action::Watch(id, true)));
+    assert!(
+        calls
+            .iter()
+            .any(|a| matches!(a, Action::Message(Some(p), text)
+        if *p == id && text.contains("knock")))
+    );
 }

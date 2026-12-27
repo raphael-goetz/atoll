@@ -70,12 +70,36 @@ pub(super) fn spawn(ctx: &Ctx, s: &Seat, round: &Round) {
 }
 
 pub(super) fn watch(ctx: &Ctx, id: PlayerId) -> bool {
-    if let Err(error) = ctx.watch(id, true) {
-        check(ctx, Err(error));
+    // Spectators are already invisible to anyone still playing.
+    ctx.watch(id, true).is_ok()
+}
+
+pub(super) fn watch_late(ctx: &Ctx, id: PlayerId) -> bool {
+    if !watch(ctx, id) {
         return false;
     }
-    check(ctx, ctx.hide(id, None, true));
+    check(ctx, ctx.send(id, "The round has started. You can watch."));
     true
+}
+
+fn watching(ctx: &Ctx, round: &Round, i: usize) {
+    let seat = &round.seats[i];
+    if round.phase == Phase::End
+        || !round
+            .seats
+            .iter()
+            .any(|s| s.ghost == seat.ghost && s.life == Life::Alive)
+    {
+        return;
+    }
+    let message = if seat.ghost {
+        "Your hunt is over. You can watch."
+    } else if seat.life == Life::Escaped {
+        "Escaped · Look straight down for one second to knock."
+    } else {
+        "Lost soul · Look straight down for one second to knock."
+    };
+    check(ctx, ctx.send(seat.id, message));
 }
 
 fn awaiting_click(ctx: &Ctx, id: PlayerId) -> bool {
@@ -86,7 +110,7 @@ fn awaiting_click(ctx: &Ctx, id: PlayerId) -> bool {
 // hit, in contrast, leaves one point of health and gets an immediate
 // answer. Retry a refused transition without counting another death.
 pub(super) fn resume(ctx: &Ctx, round: &mut Round, gear: &Gear) {
-    // A watch or a global hide costs eight packets per roster member.
+    // A watch costs eight packets per roster member.
     // Six such changes leave a quarter of the 1,024-recipient budget
     // for the clock and cues, even when sixteen people finish together.
     let mut remaining = 6;
@@ -100,11 +124,10 @@ pub(super) fn resume(ctx: &Ctx, round: &mut Round, gear: &Gear) {
                 break;
             }
             remaining -= 1;
-            // Spectators are already invisible to anyone still playing.
             // Escaping keeps the current kit and needs no lost-soul reset.
-            match ctx.watch(s.id, true) {
-                Ok(()) => s.pending_body = false,
-                Err(error) => check(ctx, Err(error)),
+            if watch(ctx, s.id) {
+                s.pending_body = false;
+                watching(ctx, round, i);
             }
             continue;
         }
@@ -117,6 +140,7 @@ pub(super) fn resume(ctx: &Ctx, round: &mut Round, gear: &Gear) {
                 s.pending_body = false;
                 gear.equip(ctx, s, round.phase);
                 check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
+                watching(ctx, round, i);
             }
             continue;
         }
@@ -193,20 +217,7 @@ fn eliminate(ctx: &Ctx, round: &mut Round, gear: &Gear, down: DownInfo) -> bool 
     if !s.pending_body {
         gear.equip(ctx, s, round.phase);
         check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
-    }
-    // A final catch goes straight to the results. Only teach spectator
-    // controls when there is still a hunt to watch.
-    if round
-        .seats
-        .iter()
-        .any(|other| other.ghost == ghost && other.life == Life::Alive)
-    {
-        let message = if ghost {
-            "Your hunt is over. You can watch."
-        } else {
-            "Lost soul · Look straight down for one second to knock."
-        };
-        check(ctx, ctx.send(down.player, message));
+        watching(ctx, round, i);
     }
     !ghost
 }

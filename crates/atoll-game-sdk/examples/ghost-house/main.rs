@@ -39,6 +39,7 @@ struct House {
     waiting: bool,
     alone: Option<(PlayerId, u64)>,
     signals: Vec<house::Person>,
+    pending_watchers: Vec<PlayerId>,
 }
 
 fn check(ctx: &Ctx, result: Result<(), HostError>) {
@@ -199,6 +200,7 @@ impl Game for House {
             body: body::Body::default(),
             present: Vec::with_capacity(17),
             signals: Vec::with_capacity(16),
+            pending_watchers: Vec::new(),
             alone: None,
             waiting: false,
         })
@@ -274,8 +276,9 @@ impl Game for House {
             .name(id)
             .and_then(|name| r.returning(id, name, ctx.tick()))
         else {
-            combat::watch(ctx, id);
-            check(ctx, ctx.send(id, "The round has started. You can watch."));
+            if !combat::watch_late(ctx, id) && !self.pending_watchers.contains(&id) {
+                self.pending_watchers.push(id);
+            }
             return;
         };
         if !r.seats[i].active() {
@@ -295,6 +298,7 @@ impl Game for House {
     }
 
     fn player_left(&mut self, ctx: &Ctx, id: PlayerId) {
+        self.pending_watchers.retain(|&pending| pending != id);
         if let Some(r) = &mut self.round {
             r.leave(id, ctx.tick() + self.settings.reconnect);
         }
@@ -312,6 +316,15 @@ impl Game for House {
             return;
         };
         let now = ctx.tick();
+        // Leave room for six seated transitions at a full table.
+        let mut retries = 2;
+        self.pending_watchers.retain(|&id| {
+            if retries == 0 {
+                return true;
+            }
+            retries -= 1;
+            !combat::watch_late(ctx, id)
+        });
         abilities::retry_clears(ctx, &mut r.seats);
         if !self.gear.prepared {
             self.gear.prepare(ctx);
@@ -389,22 +402,13 @@ impl Game for House {
             return;
         }
 
-        // All escapees get confirmation together, including those whose
-        // spectator change will reach the client on a following tick.
+        // Spectator controls are announced only once watching succeeds.
         if changed != 0 {
             for (i, s) in r.seats.iter_mut().enumerate() {
                 if changed & (1 << i) == 0 {
                     continue;
                 }
-                if s.life == Life::Escaped {
-                    check(
-                        ctx,
-                        ctx.send(
-                            s.id,
-                            "Escaped · Look straight down for one second to knock.",
-                        ),
-                    );
-                } else {
+                if s.life != Life::Escaped {
                     s.equipped = self.gear.equip(ctx, s, r.phase);
                     let message = if s.opened {
                         "Lock open. Help the others.".to_owned()
@@ -518,6 +522,7 @@ impl Game for House {
     fn round_ended(&mut self, ctx: &Ctx, _: RoundOutcome) {
         self.body.clear(ctx);
         self.body = body::Body::default();
+        self.pending_watchers.clear();
         if let Some(mut round) = self.round.take() {
             abilities::end(ctx, &mut round.seats);
         }
