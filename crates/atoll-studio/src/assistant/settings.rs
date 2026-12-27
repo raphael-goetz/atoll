@@ -299,7 +299,7 @@ fn SettingsContent() -> Element {
         Some((loaded, Ok(status))) => rsx! {
             for loaded in [loaded] {
                 ProviderForm { key: "{loaded}", status: status.clone(), notice, on_saved: move |_| generation += 1 }
-                super::moderation::Helper { key: "helper-{loaded}", provider: status.provider.as_ref().map(|p| p.kind.clone()) }
+                super::moderation::Helper { provider: status.provider.as_ref().map(|p| p.kind.clone()) }
             }
         },
     }
