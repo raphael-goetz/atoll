@@ -81,7 +81,7 @@ fn Studio(single: bool) -> Element {
         section { id: "studio", class: "band",
             div { class: "wrap studio",
                 h2 { "Run it all from one web app" }
-                p { "See what needs you, make a game and walk through your maps in 3D." }
+                p { "See what needs you, make a game and fly through your maps in 3D." }
                 figure {
                     div { class: if single { "shots full" } else { "shots" },
                         for (index, (file, alt)) in SHOTS.into_iter().enumerate() {
