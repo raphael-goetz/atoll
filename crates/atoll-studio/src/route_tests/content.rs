@@ -99,7 +99,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         &mut dom,
         "the chosen sword saved in the same draft",
         |html| {
-            html.contains("uses the look of iron sword")
+            html.contains("uses the look of the iron sword")
                 && html.contains("Publish 1 change")
                 && html.contains("Saved")
         },
@@ -176,7 +176,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         |html| {
             html.contains("Sun sword")
                 && html.contains("Saved")
-                && html.contains("uses the look of iron sword")
+                && html.contains("uses the look of the iron sword")
         },
     )
     .await;
