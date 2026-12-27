@@ -6,6 +6,22 @@ use pumpkin_util::math::vector3::Vector3;
 use super::*;
 use crate::{Distro, Engine, EngineConfig, WorldKind};
 
+#[test]
+fn characters_turn_to_each_visitor_and_return_to_their_authored_facing() {
+    let origin = [0., 64., 0.];
+    let step = |at, head| look_at(origin, 0., at, head);
+    let left = [-2., 64., 2.];
+    let right = [2., 64., 2.];
+    assert_eq!(step(left, 0), 5);
+    assert_eq!(step(right, 0), 251);
+    assert_eq!(step(left, 32), 32);
+    assert_eq!(step(right, 224), 224);
+    assert_eq!(step(origin, 251), 0);
+    assert_eq!(step([0., 64., 9.], 32), 27);
+    assert_eq!(step([0., 64., -1.], pack_degrees(-75.)), pack_degrees(-75.));
+    assert!(wire::head(42, 251).is_some());
+}
+
 /// A player can change worlds between the tick that showed them the figure
 /// and the tick that decides their click.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

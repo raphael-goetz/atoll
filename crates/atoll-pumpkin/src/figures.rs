@@ -35,7 +35,10 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_protocol::ConnectionState;
-use pumpkin_util::{GameMode, math::vector2::Vector2};
+use pumpkin_util::{
+    GameMode,
+    math::{pack_degrees, vector2::Vector2},
+};
 use serde_json::Value as Json;
 use tokio::sync::mpsc;
 use uuid::Uuid;
@@ -244,6 +247,24 @@ struct Paired {
     player: PlayerId,
     /// The skin was sent.
     skinned: bool,
+    /// Last head angle on this viewer's client, in protocol units.
+    head: u8,
+}
+
+/// A character looks at each nearby visitor independently. Limit the turn
+/// relative to the body, then ease towards that angle by at most 8° per tick.
+fn look_at(origin: [f64; 3], facing: f32, viewer: [f64; 3], current: u8) -> u8 {
+    let [dx, dy, dz] = std::array::from_fn(|i| viewer[i] - origin[i]);
+    let horizontal = dx * dx + dz * dz;
+    let target = if horizontal > 0.01 && horizontal + dy * dy <= 64.0 {
+        let yaw = (-dx).atan2(dz).to_degrees() as f32;
+        let offset = (yaw - facing + 180.).rem_euclid(360.) - 180.;
+        facing + offset.clamp(-75., 75.)
+    } else {
+        facing
+    };
+    let turn = pack_degrees(target).wrapping_sub(current) as i8;
+    current.wrapping_add_signed(turn.clamp(-5, 5))
 }
 
 struct Session {
@@ -371,18 +392,40 @@ impl Shown {
             }
             let player = PlayerId(session.player.gameprofile.id);
             let skinned = session.pack;
-            self.viewers.insert(viewer, Paired { player, skinned });
+            let head = pack_degrees(self.spec.yaw);
+            self.viewers.insert(
+                viewer,
+                Paired {
+                    player,
+                    skinned,
+                    head,
+                },
+            );
             events.push(FigureEvent::Paired(player, id));
         }
-        // The pack often finishes loading while the figure is in view.
-        if let Body::Character {
-            skin: Some(skin),
-            slim,
-        } = &self.spec.body
-        {
+        if let Body::Character { skin, slim } = &self.spec.body {
             for (viewer, paired) in &mut self.viewers {
-                let pack = sessions.get(viewer).is_some_and(|session| session.pack);
-                if pack != paired.skinned {
+                let Some(session) = sessions.get(viewer) else {
+                    continue;
+                };
+                let head = look_at(
+                    self.spec.position,
+                    self.spec.yaw,
+                    session.position,
+                    paired.head,
+                );
+                if head != paired.head {
+                    paired.head = head;
+                    packets
+                        .entry(*viewer)
+                        .or_default()
+                        .extend(wire::head(self.entity, head));
+                }
+                // The pack often finishes loading while the figure is in view.
+                let pack = session.pack;
+                if let Some(skin) = skin
+                    && pack != paired.skinned
+                {
                     paired.skinned = pack;
                     packets.entry(*viewer).or_default().extend(wire::skin(
                         self.entity,
