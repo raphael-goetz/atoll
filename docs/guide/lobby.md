@@ -11,8 +11,8 @@ teach the rules to anyone who comes within four blocks.
    [`game.launch`](make-a-game.md) and wait for its rollout to finish.
    The example below uses the game key `manor`.
 2. Use the same network and a staff session. Its selected lobby must be
-   read-only and follow the Kraken environment `dev`, as it does with
-   `atoll up`. Leave a port and enough memory for a replacement lobby.
+   read-only and follow a Kraken environment (`dev` with `atoll up`).
+   Leave a port and enough memory for a replacement lobby.
    If necessary, launch the game with `"replicas":0` to start the arena
    on demand.
 3. Review the plan and apply it.
@@ -23,8 +23,8 @@ teach the rules to anyone who comes within four blocks.
    ```
 
    Check the destination, the game's seed and the map. Under `groups`, check
-   every lobby that shares this template and follows `dev`. Save each group
-   ID and its `previous_revision` for rollback. If the plan says
+   which Kraken environment each lobby on this template follows.
+   Save each group ID and its `previous_revision` for rollback. If the plan says
    `on_trial: true`, Kraken is still testing the game release. You cannot
    scaffold a lobby for a withdrawn release.
 
@@ -37,8 +37,9 @@ teach the rules to anyone who comes within four blocks.
    in their `translations` fields. Keep the route in the settings, gate and
    caretaker together. You can add other routes.
    [Request review and publish](publish-content.md) with the latest
-   `edit_version`. The approved lobbies follow the release and restart
-   with the map. Check `group.get` for rollout progress.
+   `edit_version`. Each approved lobby gets the map and gate when the release
+   reaches its environment, including after promotion to `production`.
+   Check `group.get` for rollout progress.
 
 ## Visit the forecourt
 
@@ -82,7 +83,7 @@ retry the release with `group.content.set` after approving the groups.
 After publication, [roll each affected group back](publish-content.md#roll-back)
 to its saved `previous_revision` with `group.rollout.begin`. This restores
 its former map. A rollback to a different release stops following. Use
-`group.content.set` to follow `dev` again.
+`group.content.set` to follow the group's original Kraken environment again.
 
 Before publication, use `kraken.draft.discard` with `draft_id` and the
 current `edit_version` as `expected`. **Discarding the draft leaves the
