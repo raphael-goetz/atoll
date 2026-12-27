@@ -239,11 +239,14 @@ impl ClusterHandle {
         for id in players {
             let session = sessions.get(&id).ok_or(SeatError::Stale)?;
             let lease = state.owners.get(&id).ok_or(SeatError::Stale)?;
+            if !lease.owns(proxy, session.session().epoch) {
+                return Err(SeatError::Stale);
+            }
             cluster.release(lease)?;
             host.auth
-                .player_disconnect(session.subject(), lease.epoch)
+                .retire_player_session(session)
                 .map_err(|_| SeatError::Unavailable)?;
-            sessions.remove(&id);
+            host.detach(&mut sessions, id);
             state.owners.remove(&id);
         }
         Ok(())

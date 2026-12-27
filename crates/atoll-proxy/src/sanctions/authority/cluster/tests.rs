@@ -155,6 +155,69 @@ fn a_lost_login_can_be_replayed_or_cancelled_only_by_its_listener() {
 }
 
 #[test]
+fn erasing_a_player_in_limbo_does_not_leave_a_lease_on_either_listener() {
+    use atoll_auth::players::{Subject, privacy::PrivacyRegistry};
+    use atoll_store::Storage;
+
+    for retire in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let edges = [InstanceId::generate(), InstanceId::generate()];
+        let player = PlayerId(Uuid::from_u128(42));
+        let handle = startup(
+            store.clone(),
+            network,
+            edges,
+            Authority::standalone(),
+            Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+        );
+        let host = &handle.0;
+        login(host, edges[0], player).unwrap();
+        let epoch = member(host, player).epoch;
+        run(
+            host,
+            edges[0],
+            Operation::Renew {
+                records: vec![Inventory {
+                    player,
+                    epoch,
+                    occupied: None,
+                    moving: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(handle.counts().unwrap().queued, 1);
+        let privacy = PrivacyRegistry::default();
+        let subject = Subject { network, player };
+        store.write(|tx| Ok(privacy.erase(tx, subject)?)).unwrap();
+        assert!(recover_edge_sessions(&store, network).unwrap().is_empty());
+        if retire {
+            handle.retire_listener(edges[0]).unwrap();
+        } else {
+            host.respond(
+                Principal::new("fixture", [READ]),
+                edges[0],
+                Request::Disconnect { player, epoch },
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(handle.counts().unwrap().total(), 0);
+        assert!(host.sessions.lock().unwrap().is_empty());
+        assert!(host.relay.lock().unwrap().identity(player).is_none());
+        assert!(
+            store
+                .read(|tx| Ok(privacy.discover(tx, subject)?))
+                .unwrap()
+                .is_empty()
+        );
+        login(host, edges[1], PlayerId(Uuid::from_u128(43))).unwrap();
+    }
+}
+
+#[test]
 fn simultaneous_login_has_one_winner_and_rejects_late_reports() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();

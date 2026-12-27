@@ -330,9 +330,34 @@ impl Authenticator {
     /// Close only the reporting proxy's epoch. A delayed disconnect cannot
     /// evict a player who has already reconnected or moved.
     pub fn player_disconnect(&self, subject: Subject, epoch: SessionEpoch) -> Result<(), ApiError> {
+        self.disconnect(subject, epoch, false)
+    }
+
+    /// Retire the authority's exact handle. Erasure may already have removed
+    /// this visit. Never recreate erased history or close a replacement.
+    pub fn retire_player_session(&self, session: &PlayerSession) -> Result<(), ApiError> {
+        self.disconnect(session.subject(), session.session().epoch, true)
+    }
+
+    fn disconnect(
+        &self,
+        subject: Subject,
+        epoch: SessionEpoch,
+        already_closed_ok: bool,
+    ) -> Result<(), ApiError> {
         self.store
             .write(|tx| {
-                let active = current(tx, subject, epoch)?;
+                let Some(active) = tx
+                    .get(LIVE, &subject)?
+                    .map(|row| row.value.session)
+                    .filter(|s| s.epoch == epoch)
+                else {
+                    return if already_closed_ok {
+                        Ok(())
+                    } else {
+                        Err(stale().into())
+                    };
+                };
                 let now = Timestamp::now();
                 super::insights::transition(tx, subject, Some(&active), None, now)?;
                 archive(tx, subject, active, now)?;
