@@ -96,6 +96,46 @@ async fn lobby_starts_from_a_generated_platform_including_the_void_margin() -> R
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lobby_accepts_generated_light_and_sends_the_forecourt_window_on_join() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let store = MapStore::new(Store::open(root.path().join("maps"))?);
+    let forecourt = atoll_world::manor::forecourt(1);
+    let snapshot = root.path().join("forecourt");
+    store.export(store.stage_lobby(&forecourt)?.id(), &snapshot)?;
+    let server = lobby(root.path(), &snapshot, forecourt.spawn).await?;
+    let mut visitor = Bot::connect(
+        server.local_addr(),
+        BotOptions {
+            observe_chunks: true,
+            ..BotOptions::named("NightVisitor")
+        },
+    )
+    .await?;
+    let window = visitor
+        .wait_for(
+            |event| {
+                matches!(
+                    event,
+                    BotEvent::Chunk {
+                        position: [0, 1],
+                        ..
+                    }
+                )
+            },
+            WAIT,
+        )
+        .await?;
+    // The light behind the glass is in the neighbouring chunk.
+    ensure!(window.light_at([12, 71, 16], -64)?.block == Some(14));
+    ensure!(window.light_at([12, 319, 16], -64)?.sky == Some(15));
+    let work = server.subsystem_work();
+    ensure!(work.light_passes == 0 && work.stored_relights == 0);
+    visitor.disconnect().await?;
+    server.shutdown().await?;
+    Ok(())
+}
+
 async fn join(addr: SocketAddr, name: &str) -> Result<Bot> {
     let mut bot = Bot::connect(
         addr,
