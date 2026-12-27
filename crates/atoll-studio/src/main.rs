@@ -4,6 +4,7 @@
 pub mod actions;
 mod assistant;
 mod auth;
+pub mod confirm;
 mod console;
 mod content;
 mod control;
