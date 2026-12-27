@@ -133,29 +133,27 @@ pub(super) fn Status(
                 }
                 if job.read().is_some() {
                     Progress { label:"Render progress", value:f64::from(progress()), variant:ProgressVariant::Pixel }
-                    Button { label:if paused() { "Resume updates" } else { "Pause updates" },
-                        icon:if paused() { Glyph::Play } else { Glyph::Pause },
-                        on_press:move |_| { paused.toggle(); if paused() { polling.cancel(); } else { polling.restart(); } } }
+                    if paused() {
+                        Button { label:"Try again", icon:Glyph::Retry,
+                            on_press:move |_| { paused.set(false); polling.restart(); } }
+                    }
                 } else if writable && review.read().is_none() {
                     Button { label:"Render now", size:ControlSize::Small, icon:Glyph::Play,
-                        variant:ButtonVariant::Game, pending:pending().then(||"Planning".to_string()),
+                        variant:if report.is_none() { ButtonVariant::Game } else { ButtonVariant::Secondary },
+                        pending:pending().then(||"Checking".to_string()),
                         disabled:!session.connected(), on_press:plan }
                 }
                 Button { label:"Refresh preview", size:ControlSize::Small, icon:Glyph::Retry,
                     on_press:move |_| on_refresh.call(()) }
             }
             if let Some(plan) = review() {
-                Card { title:"Render {selection.branch} at {short(&selection.revision)}?",
-                    tag:rsx! { Tag { label:"Review render", tone:TagTone::Amber } },
-                    div { class:"ui-stack",
-                        if let Some(cost) = plan.impact.cost { p { {cost} } }
-                        for warning in plan.impact.warnings { p { {warning} } }
-                        div { class:"ui-row",
-                            Button { label:"Start render", variant:ButtonVariant::Primary,
-                                pending:pending().then(||"Starting".to_string()), disabled:!session.connected(), on_press:apply }
-                            Button { label:"Cancel", disabled:pending(), on_press:move |_| review.set(None) }
-                        }
-                    }
+                crate::confirm::Confirm {
+                    action: "Start render", scope: map_scope(session, &selection.branch),
+                    sentences: std::iter::once("Build a preview of this version of the map.".to_owned())
+                        .chain(plan.impact.cost.iter().map(|value| format!("Estimated cost · {value}")))
+                        .chain((!message.read().is_empty()).then(|| message())).collect::<Vec<_>>(),
+                    plan, connected: session.connected(), pending: pending().then(|| "Starting".to_string()),
+                    on_confirm: apply, on_cancel: move |_| review.set(None),
                 }
             }
             if !message.read().is_empty() { p { role:"status", "{message}" } }

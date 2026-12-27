@@ -191,7 +191,7 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         "Stage spawn",
         "A surface preview cannot set a position",
         "Export JSON",
-        "Staged map.metadata.update input (JSON)",
+        "Unsaved map changes (JSON)",
         "capacity",
     ] {
         assert!(html.contains(expected), "missing {expected}");

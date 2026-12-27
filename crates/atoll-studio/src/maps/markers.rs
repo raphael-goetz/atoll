@@ -9,8 +9,7 @@ use std::rc::Rc;
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Divider, Glyph, Modal, ModalKind, Tag, TagSize, TagTone,
-    TextField, TextKind,
+    Button, ButtonVariant, ControlSize, Divider, Glyph, Tag, TagSize, TagTone, TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -281,7 +280,7 @@ fn DraftExport(selection: Selection, metadata: Rc<Value>, layers: Signal<Layers>
             summary { "Export JSON" }
             if let Ok(value) = document {
                 TextField {
-                    id: "map-draft-export", label: "Staged map.metadata.update input (JSON)",
+                    id: "map-draft-export", label: "Unsaved map changes (JSON)",
                     value, kind: TextKind::Multiline, read_only: true, on_edit: |_| {},
                     hint: "Select all and copy the full draft, including the revision you started from.",
                 }
@@ -523,25 +522,14 @@ pub(super) fn Inspector(
                 },
             }
             if let Some(item) = review().filter(|_| writable) {
-                Modal { id: "map-marker-review", title: "Review map changes", kind: ModalKind::Confirmation,
-                    pending: pending(), on_dismiss: move |_| review.set(None),
-                    actions: rsx! {
-                        Button { label: "Save revision", disabled: !connected, variant: ButtonVariant::Primary,
-                            pending: pending().then(|| "Saving revision".to_owned()), on_press: apply }
-                    },
-                    div { class: "ui-stack",
-                        p { "Map {selection.map} · Branch {selection.branch}" }
-                        p { "Create a new revision from " code { "{selection.revision}" } ". The previous revision stays intact." }
-                        ul {
-                            for change in changes(&source.layers, &layers.read()) { li { {change} } }
-                        }
-                        for warning in &item.plan.impact.warnings { p { {warning.clone()} } }
-                        if let Some(err) = failure() {
-                            p { role: "alert", "{diagnostic(&err)} Retry this save to recover the receipt." }
-                        }
-                        if !connected { p { role: "status", "Reconnect to save." } }
-                        p { class: "ui-caption", "Expires · {item.plan.expires_at}" }
-                    }
+                crate::confirm::Confirm {
+                    plan: item.plan.clone(), action: "Save revision", connected,
+                    scope: super::map_scope(session, &selection.branch),
+                    sentences: failure().map(|err| format!("{} Retry this save to recover the receipt.", diagnostic(&err)))
+                        .into_iter().chain(["Save a new version and keep the previous one.".to_owned(),
+                            changes(&source.layers, &layers.read()).join(". ")]).collect::<Vec<_>>(),
+                    pending: pending().then(|| "Saving revision".to_owned()),
+                    on_confirm: apply, on_cancel: move |_| review.set(None),
                 }
             }
         }

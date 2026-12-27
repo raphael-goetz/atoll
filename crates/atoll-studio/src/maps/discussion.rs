@@ -148,12 +148,13 @@ pub(super) fn Threads(
                     }
                 }
             }
-            if let Some((_,input,label))=review() {
-                p {strong {"{label}"}}
-                if let Some(body)=input["change"]["text"].as_str() {p {"{body}"}}
-                div {class:"ui-row",
-                    Button {label:"Confirm",size:ControlSize::Small,loading:pending(),disabled:!session.connected(),on_press:apply}
-                    Button {label:"Cancel",size:ControlSize::Small,disabled:pending(),on_press:move |_|review.set(None)}
+            if let Some((plan, input, label)) = review() {
+                crate::confirm::Confirm {
+                    action: label, plan, scope: map_scope(session, "Comments"),
+                    sentences: input["change"]["text"].as_str().map(str::to_owned).into_iter()
+                        .chain((!notice.read().is_empty()).then(|| notice())).collect::<Vec<_>>(),
+                    connected: session.connected(), pending: pending().then(|| "Saving".to_string()),
+                    on_confirm: apply, on_cancel: move |_| review.set(None),
                 }
             }
             if !notice.read().is_empty() {p {role:"status","{notice}"}}

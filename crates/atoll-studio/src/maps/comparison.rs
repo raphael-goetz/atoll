@@ -82,7 +82,7 @@ pub(super) fn ComparePanel(
         branches
             .iter()
             .filter(|(_, r)| **r != selection.revision)
-            .map(|(b, r)| Choice::new(b, format!("{b} · {}", short(r)))),
+            .map(|(b, _)| Choice::new(b, b)),
     );
     let read = use_callback(move |cursor: Option<Value>| {
         if *pending.peek() {
@@ -144,7 +144,11 @@ pub(super) fn ComparePanel(
             if !message.read().is_empty() { p { role:"alert","{message}" } }
             if let Some(diff)=page() {
                 if let Some(base)=&diff.base {
-                    p { class:"ui-pane-meta", "From {short(base)} to {short(&diff.target)} · Page {number}" }
+                    p { class:"ui-pane-meta", "Page {number}" }
+                    atoll_ui::page::Details { label: "Technical details",
+                        atoll_ui::page::CopyField { label: "From version", value: base.clone(), compact: true }
+                        atoll_ui::page::CopyField { label: "To version", value: diff.target.clone(), compact: true }
+                    }
                     Summary {data:diff.clone(),on_locate}
                     if let Some(mark)=marks.read().get(index()) {
                         p { role:"status", "{KINDS[mark.kind].0} · {mark.dimension} · {mark.position:?}" }

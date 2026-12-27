@@ -7,12 +7,13 @@ mod camera;
 pub(super) use camera::focus;
 mod comparison;
 mod create;
-mod gallery;
 mod discussion;
+mod gallery;
 mod markers;
 mod render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
+mod versions;
 mod viewport;
 
 pub(super) use camera::reduced_motion;
@@ -23,8 +24,8 @@ use atoll_client::Client;
 use atoll_mapview::stream::Source;
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use atoll_ui::{
-    Alert, AlertTone, Banner, Button, Card, EmptyKind, EmptyState, Glyph, Icon, Reveal, Spinner,
-    Tag, TagTone, TextField, TextKind, Toggle, format_number, format_quantity,
+    Alert, AlertTone, Banner, Button, EmptyKind, EmptyState, Glyph, Icon, Spinner, Tag, TagTone,
+    TextField, Toggle, format_number, format_quantity,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -135,8 +136,11 @@ pub(super) fn Maps(network: Option<String>) -> Element {
     rsx! { gallery::Gallery {} }
 }
 
-fn short(id: &str) -> String {
-    id.chars().take(10).collect()
+fn map_scope(session: Session, target: &str) -> atoll_ui::Scope {
+    let mut scope = session.scope();
+    scope.network = crate::networks::label(session.network, &session.networks.read());
+    scope.target = target.into();
+    scope
 }
 
 #[component]
@@ -303,9 +307,10 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     });
     let mut refreshing = use_signal(|| false);
     let mut refresh_error = use_signal(|| None::<String>);
+    let mut versions = use_signal(|| false);
     if !allowed(session, "map.metadata") || !allowed(session, "tiles.status") {
         return rsx! { Alert { title:"This revision is unavailable.", tone: AlertTone::Danger,
-        body:"This scope requires maps.read." } };
+        body:"Ask an administrator for access to maps." } };
     }
     let data = page.read();
     let page_data = match data.as_ref() {
@@ -344,21 +349,27 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     };
     rsx! {
         section { class:"ui-stack map-page", aria_label:"Map revision",
-            div { class:"ui-row map-title",
-                Link { to:Route::maps(session.network), Icon { glyph:Glyph::ArrowLeft } "All maps" }
-                h2 { "{page_data.record.name}" }
-                code { "{selection.branch}" }
-                if page_data.record.archived { Tag { label:"Archived", tone:TagTone::Amber } }
-                details { class:"ui-disclosure",
-                    summary { "Revision {short(&selection.revision)}" }
-                    code { "{selection.revision}" }
+            atoll_ui::page::PageHead { title:page_data.record.name.clone(),
+                back:atoll_ui::page::BackLink { label:"Maps".into(), href:Route::maps(session.network).to_string() },
+                summary:rsx! {
+                    "{selection.branch}"
+                    if page_data.record.archived { " · Archived" }
+                },
+                actions:rsx! {
+                    Button { label:"Versions and playtest", expanded:versions(), controls:"map-versions",
+                        on_press:move |_| versions.toggle() }
                 }
             }
             if !current {
                 Banner { title:"The branch has moved.", body:"This historical preview is read only. Current markers are hidden." }
             }
-            render::Status { selection:selection.clone(), report:page_data.report.clone(),
-                writable:editable && allowed(session,"map.render"), on_refresh:refresh }
+            section { id:"map-versions", hidden:!versions() && page_data.report.is_some(), class:"ui-stack",
+                if versions() && allowed(session,"map.release.list") {
+                    versions::Versions { selection:selection.clone(), record:page_data.record.clone(), editable }
+                }
+                render::Status { selection:selection.clone(), report:page_data.report.clone(),
+                    writable:editable && allowed(session,"map.render"), on_refresh:refresh }
+            }
             if refreshing() { Spinner { label:"Refreshing preview…" } }
             if let Some(message) = refresh_error() {
                 Alert { title:"Preview refresh failed.", tone:AlertTone::Danger, body:message }
