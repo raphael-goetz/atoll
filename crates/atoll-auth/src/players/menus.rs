@@ -2436,7 +2436,7 @@ mod tests {
     async fn only_the_node_hands_over_clicks_of_its_current_servers() {
         use atoll_kraken::{
             DraftEdit,
-            builtin::{BindingCatalog, INTERACTION_VERSION, ITEM},
+            builtin::{BindingCatalog, INTERACTION_VERSION, ITEM, SCENE, SCENE_VERSION},
         };
 
         let mut host = Host::new().await;
@@ -2456,9 +2456,28 @@ mod tests {
         let menu = cms
             .create("hub:menu".parse().unwrap(), MENU, INTERACTION_VERSION, menu)
             .unwrap();
+        let arrival = |name: &str, starts: Value| {
+            cms.create(
+                name.parse().unwrap(),
+                SCENE,
+                SCENE_VERSION,
+                json!({
+                    "duration_ticks":10, "cancellation":"skippable", "starts":starts,
+                    "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Welcome"}]}]}]
+                }),
+            )
+            .unwrap()
+        };
+        let welcome = arrival("hub:welcome", json!({"arrival":"once"}));
+        let elsewhere = arrival(
+            "hub:elsewhere",
+            json!({
+                "arrival":"once", "map_revision":"ab".repeat(32)
+            }),
+        );
         let author = atoll_types::AccountId::generate();
         let draft = cms.create_draft("dev", "Menu", author).unwrap();
-        let pins = [&item, &menu].map(|row| DraftEdit::Pin(row.reference()));
+        let pins = [&item, &menu, &welcome, &elsewhere].map(|row| DraftEdit::Pin(row.reference()));
         let draft = cms.save_draft(draft.id, draft.edit_version, &pins).unwrap();
         let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
         let release = cms.publish(draft.id, candidate.digest, author).unwrap();
@@ -2590,7 +2609,7 @@ mod tests {
 
         // The nodes of a network share one reading of its players for a
         // moment. The next one has the new player.
-        host.login(2, server);
+        let (second, _) = host.login(2, server);
         let fresh = async {
             while exchange(&node, Vec::new()).await.unwrap()[0].online != 2 {
                 tokio::time::sleep(Duration::from_millis(100)).await;
@@ -2599,6 +2618,32 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(10), fresh)
             .await
             .unwrap();
+
+        // A server can request a first visit only on the release and map
+        // selected by the controller. Even two requests in one batch grant it once.
+        let request = |sequence, scene| MenuClick {
+            player: second,
+            menu: scene,
+            ..click(server, generation, sequence, DIRECT_CLICK)
+        };
+        let values = exchange(
+            &node,
+            vec![
+                request(8, welcome.id),
+                request(9, welcome.id),
+                request(10, elsewhere.id),
+            ],
+        )
+        .await
+        .unwrap();
+        assert!(values[0].answers.contains(&failed(10)));
+        assert_eq!(host.run((server, generation, 9)).await, AlreadyThere);
+        assert_eq!(host.state((server, generation, 8)), State::Ended(Done));
+        let retried = exchange(&node, vec![request(8, welcome.id)]).await.unwrap();
+        assert!(retried[0].answers.contains(&ClickAnswer {
+            sequence: 8,
+            outcome: Done
+        }));
     }
 
     #[test]
