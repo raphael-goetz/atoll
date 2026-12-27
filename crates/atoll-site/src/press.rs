@@ -3,14 +3,14 @@
 use atoll_ui::{AtollWordmark, Glyph, Icon, IslandMark};
 use dioxus::prelude::*;
 
-use crate::{art::PICTURES, facts::*, page::Brand};
+use crate::{art::PICTURES, assets::SHOTS, config::Publish, facts::*, page::Brand};
 
 const SHORT: &str = "Atoll is a free game maker and server platform for Minecraft Java Edition. One program runs a lobby, game servers, a proxy and a web app. Creators can make games from templates, test them with bots and give players custom items, mobs and sounds without asking them to install mods.";
 const LONG: [&str; 4] = [
-    "Atoll is a free game maker and server platform for Minecraft Java Edition. It brings a lobby, game servers, a proxy and a web app called Studio together in one program for Linux and macOS.",
-    "A network owner can start with a game template, change how players win and have bots play a round before anyone joins. Atoll builds a resource pack for custom mobs, items and sounds. Players can accept it inside Minecraft without installing a mod. Game makers can also write their own rules in Rust.",
-    "When an arena fills up, Atoll can start another on the same machine. Empty arenas can stop until someone queues. Staff can read reports in Studio and answer private messages that follow players from server to server.",
-    "Atoll is in pre-alpha. Its performance figures come from tests with bots on a desktop computer. No community has run a network on it yet.",
+    "Atoll is a free game maker and server platform for Minecraft Java Edition. One program for Linux and macOS runs the lobby, game servers, a proxy and Studio, the web app.",
+    "Start with a template and set the rules. Even a change to a kit needs a new bot test before the game can go live. Game makers can write new rules in Rust. Atoll turns custom items, mobs and sounds into a resource pack players can accept without installing a mod.",
+    "When an arena fills up, Atoll can start another. Players can ask staff for help in the game and take the conversation with them when they switch servers. Teams can read reports in Studio and issue bans.",
+    "Atoll builds on Pumpkin, an open-source Minecraft server written in Rust. Survival is missing the Nether and the End. The project is in pre-alpha. No community has run on it yet.",
 ];
 
 pub(crate) const LOGOS: [(&str, &str, &str); 2] = [
@@ -30,9 +30,9 @@ pub(crate) fn logo(ink: &str) -> String {
     )
 }
 
-#[component]
-pub(crate) fn Press() -> Element {
+pub(crate) fn press(publish: Option<&Publish>) -> Element {
     let memory = memory_gib();
+    let contact = publish.map(|config| config.email.clone());
     let short_words = SHORT.split_whitespace().count();
     let long_words = LONG.join(" ").split_whitespace().count();
     rsx! {
@@ -74,9 +74,9 @@ pub(crate) fn Press() -> Element {
                     dt { "Desktop test" }
                     dd {
                         "With {PLAYERS} test players, a lobby, {ARENAS} and a survival server used {CPU_THREADS} CPU threads and {memory} GiB over {LOAD_TIME}. "
-                        a { href: "index.html#load", "See the measurements" }
+                        a { href: "index.html#load", "See the network test" }
                     }
-                    if let Some(mail) = CONTACT {
+                    if let Some(mail) = contact {
                         dt { "Contact" }
                         dd { a { href: "mailto:{mail}", "{mail}" } }
                     }
@@ -89,6 +89,17 @@ pub(crate) fn Press() -> Element {
                         a { href: file, download: file,
                             img { src: file, alt: "Atoll", width: "152", height: "32" }
                             span { Icon { glyph: Glyph::Download } "{label} · SVG" }
+                        }
+                    }
+                }
+            }
+            section {
+                h2 { "Screenshots" }
+                div { class: "artwork screens",
+                    for (file, alt) in SHOTS {
+                        a { key: "{file}", href: file, download: file,
+                            img { src: file, alt, width: "1440", height: "900", loading: "lazy" }
+                            span { Icon { glyph: Glyph::Download } "{file}" }
                         }
                     }
                 }
