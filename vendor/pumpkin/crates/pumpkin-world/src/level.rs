@@ -104,6 +104,8 @@ pub struct SubsystemWork {
     pub comparator_passes: AtomicU64,
     pub light_passes: AtomicU64,
     pub stored_relights: AtomicU64,
+    /// Times a lit match retained a chunk after its final ticket expired.
+    pub light_retentions: AtomicU64,
 }
 
 /// Host-provided settings applied before opening storage or starting workers.
@@ -458,6 +460,15 @@ impl Drop for FetchTicket<'_> {
 }
 
 impl Level {
+    /// Disposable worlds with real light need every visited border to stay
+    /// connected to the flood, even when a player leaves its view radius.
+    pub(crate) fn keeps_match_light(&self) -> bool {
+        cfg!(feature = "dynamic-light")
+            && self.keep_changes
+            && self.capabilities.dynamic_light
+            && self.lighting_config == LightingEngineConfig::Default
+    }
+
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,

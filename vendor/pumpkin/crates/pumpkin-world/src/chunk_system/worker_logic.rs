@@ -148,11 +148,7 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
     }
     let pos = ChunkPos::new(chunk.x, chunk.z);
     #[cfg(feature = "dynamic-light")]
-    let rim = if level.keep_changes
-        && level.capabilities.dynamic_light
-        && level.lighting_config == pumpkin_config::lighting::LightingEngineConfig::Default
-        && !stored_light::complete(&chunk)
-    {
+    let rim = if level.keeps_match_light() && !stored_light::complete(&chunk) {
         match stored_light::neighbours(level, pos).await {
             Ok(rim) => Some(rim),
             Err(error) => return RecvChunk::Refused(error),

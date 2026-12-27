@@ -1067,6 +1067,17 @@ impl GenerationSchedule {
                 continue;
             }
 
+            if holder.public
+                && level.keeps_match_light()
+                && !level.shut_down_chunk_system.load(Relaxed)
+            {
+                // A light change can cross the border in either direction
+                // while this chunk has no viewers. Keep the same live copy.
+                self.chunk_map.insert(pos, holder);
+                level.work.light_retentions.fetch_add(1, Relaxed);
+                continue;
+            }
+
             // Keep the reservation check and unpublication atomic without
             // changing the order of task cleanup and the unload notification.
             let finishing = holder.public.then(|| {
