@@ -73,7 +73,7 @@ pub enum ClickOutcome {
     Full,
     /// The destination does not exist, does not run or refuses the player.
     Unavailable,
-    /// The destination has a queue, which a click does not bypass.
+    /// The player joined the destination's waiting room.
     Queued,
     /// No operator approved this operation with these parameters.
     NotApproved,
@@ -382,14 +382,25 @@ pub fn takes_menu_transfers(kind: GroupKind) -> bool {
     }
 }
 
-/// Why a click on a server of `from` moves nobody to `to`, whatever the
-/// routing policy says. The routing rules are checked after this.
-pub fn refused_transfer(
+/// How the proxy should handle an authorized transfer from a menu.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MenuTransfer {
+    /// Ask for an ordinary seat in the group.
+    #[default]
+    Direct,
+    /// Enter limbo and join the group's line, even at zero replicas.
+    WaitingRoom,
+}
+
+/// Resolve the group's entry point in the same snapshot as the environment
+/// and kind checks. An unavailable group has no route from this server.
+pub fn menu_transfer(
     tx: &impl ReadTransaction,
     network: NetworkId,
     from: GroupId,
     to: GroupId,
-) -> Result<Option<ClickOutcome>, ApiError> {
+) -> Result<Option<MenuTransfer>, ApiError> {
     let groups = route_targets(tx, network)?;
     let allowed = match (groups.get(&from), groups.get(&to)) {
         (Some(from), Some(to)) => {
@@ -398,13 +409,14 @@ pub fn refused_transfer(
         _ => false,
     };
     if !allowed {
-        return Ok(Some(ClickOutcome::Unavailable));
+        return Ok(None);
     }
     let rooms = crate::queues::settings(tx, network)?.policy.rooms;
-    Ok(rooms
-        .iter()
-        .any(|room| room.group == to)
-        .then_some(ClickOutcome::Queued))
+    Ok(Some(if rooms.iter().any(|room| room.group == to) {
+        MenuTransfer::WaitingRoom
+    } else {
+        MenuTransfer::Direct
+    }))
 }
 
 /// The place of every waiting player in the network's queues.

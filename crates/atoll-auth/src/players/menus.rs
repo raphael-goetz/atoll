@@ -22,7 +22,7 @@ use std::{
 
 use atoll_control::{
     Boundary, CLICK_LIFETIME_MS, CLICKS_PER_EXCHANGE, ClickAnswer, ClickOutcome, DIRECT_CLICK,
-    LiveExchange, LiveValues, MenuClick,
+    LiveExchange, LiveValues, MenuClick, MenuTransfer,
 };
 use atoll_kraken::{
     Kraken,
@@ -100,6 +100,9 @@ struct Row {
     group: GroupId,
     click: MenuClick,
     task: Option<Task>,
+    // A second click can outlive a whole trip to limbo and back to the
+    // same lobby. Remember which visit requested this move.
+    move_epoch: Option<SessionEpoch>,
     state: State,
     since: Instant,
 }
@@ -224,13 +227,17 @@ impl Clicks {
     }
 
     /// Take a click for good. A second taker gets false.
-    fn take(&self, key: Key) -> bool {
+    fn take(&self, key: Key, move_epoch: Option<SessionEpoch>) -> bool {
         let mut rows = self.lock();
         let Some(row) = rows.get_mut(&key).filter(|r| r.state == State::Waiting) else {
             return false;
         };
-        row.state = State::Running;
         row.since = Instant::now();
+        if row.move_epoch != move_epoch {
+            row.state = State::Ended(ClickOutcome::Expired);
+            return false;
+        }
+        row.state = State::Running;
         true
     }
 
@@ -391,6 +398,9 @@ pub struct MenuMove {
     pub epoch: SessionEpoch,
     /// Destination.
     pub group: GroupId,
+    /// A waiting room must go through limbo instead of a direct seat move.
+    #[serde(default)]
+    pub transfer: MenuTransfer,
 }
 
 impl Authenticator {
@@ -456,12 +466,19 @@ impl Authenticator {
             } else {
                 State::Waiting
             };
+            let move_epoch = if state == State::Waiting && matches!(task, Some(Task::Move(_))) {
+                self.present(network, click)?
+                    .map(|(_, session)| session.epoch)
+            } else {
+                None
+            };
             let row = Row {
                 network,
                 release,
                 group: server.group_id,
                 click: click.clone(),
                 task,
+                move_epoch,
                 state,
                 since: Instant::now(),
             };
@@ -569,13 +586,15 @@ impl Authenticator {
             }
             // Routing trusts a request that names a group. A menu's author is
             // not trusted to name every one.
-            let refused = self
+            let transfer = self
                 .store
-                .read(|tx| Ok(atoll_control::refused_transfer(tx, network, group, target)?))?;
-            if let Some(outcome) = refused {
-                tracing::info!(menu = %click.menu, group = %target, ?outcome, "menu transfer refused");
-                self.clicks.end(key, outcome);
-            } else if self.clicks.take(key) {
+                .read(|tx| Ok(atoll_control::menu_transfer(tx, network, group, target)?))?;
+            let Some(transfer) = transfer else {
+                tracing::info!(menu = %click.menu, group = %target, "menu transfer refused");
+                self.clicks.end(key, ClickOutcome::Unavailable);
+                continue;
+            };
+            if self.clicks.take(key, Some(session.epoch)) {
                 moves.push(MenuMove {
                     instance: key.0,
                     generation: key.1,
@@ -584,6 +603,7 @@ impl Authenticator {
                     reference,
                     epoch: session.epoch,
                     group: target,
+                    transfer,
                 });
             }
         }
@@ -617,7 +637,8 @@ impl Authenticator {
     /// The proxy's report about a move it was handed.
     pub fn menu_moved(&self, done: &MenuMove, outcome: MoveOutcome) {
         let outcome = match outcome {
-            MoveOutcome::Arrived | MoveOutcome::Queued => ClickOutcome::Done,
+            MoveOutcome::Arrived => ClickOutcome::Done,
+            MoveOutcome::Queued => ClickOutcome::Queued,
             MoveOutcome::Full => ClickOutcome::Full,
             MoveOutcome::Unavailable => ClickOutcome::Unavailable,
             MoveOutcome::Stale => ClickOutcome::Expired,
@@ -638,7 +659,7 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
             let Task::Run { operation, values } = task else {
                 continue;
             };
-            if busy.contains(&network) || !auth.clicks.take(key) {
+            if busy.contains(&network) || !auth.clicks.take(key, None) {
                 continue;
             }
             busy.insert(network);
@@ -1402,6 +1423,14 @@ mod tests {
                     network: self.network,
                     release: ReleaseId::generate(),
                     group: self.home,
+                    move_epoch: if matches!(task, Task::Move(_)) {
+                        self.auth
+                            .present(self.network, &click)
+                            .unwrap()
+                            .map(|(_, session)| session.epoch)
+                    } else {
+                        None
+                    },
                     click,
                     task: Some(task),
                     state: State::Waiting,
@@ -1948,7 +1977,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_menu_moves_nobody_to_staff_servers_other_environments_or_past_a_queue() {
+    async fn a_menu_refuses_staff_servers_and_other_environments_and_never_skips_a_queue() {
         let host = Host::new().await;
         let server = InstanceId::generate();
         let elsewhere = host.group("staging").await;
@@ -1969,19 +1998,58 @@ mod tests {
             (2, build, Unavailable),
             (3, dev, Unavailable),
             (4, GroupId::generate(), Unavailable),
-            (5, duel, ClickOutcome::Queued),
         ] {
             let (player, _) = host.login(id, server);
             let key = host.add(server, id as u64, player, Task::Move(group));
             assert!(host.moves().is_empty(), "{group}");
             assert_eq!(host.state(key), State::Ended(expected), "{id}");
         }
+        // The game has no replicas. The proxy can still put the player in
+        // its line, and only the click from the current lobby epoch can run.
+        let (player, session) = host.login(5, server);
+        let first = host.add(server, 5, player, Task::Move(duel));
+        let second = host.add(server, 6, player, Task::Move(duel));
+        let moves = host.moves();
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].transfer, MenuTransfer::WaitingRoom);
+        assert_eq!(moves[0].group, duel);
+        assert_eq!(moves[0].epoch, session.session().epoch);
+        assert!(host.moves().is_empty());
+        let proxy = PROXY.parse().unwrap();
+        let held = host
+            .auth
+            .player_transfer(
+                &session,
+                Destination {
+                    proxy,
+                    backend: proxy,
+                    world: "atoll:holding".into(),
+                },
+            )
+            .unwrap();
+        // Even a quick cancel back to the very same server cannot turn
+        // the second click into a fresh move.
+        host.auth
+            .player_transfer(
+                &held,
+                Destination {
+                    proxy,
+                    backend: server,
+                    world: "lobby".into(),
+                },
+            )
+            .unwrap();
+        host.auth.menu_moved(&moves[0], MoveOutcome::Queued);
+        assert!(host.moves().is_empty());
+        assert_eq!(host.state(first), State::Ended(ClickOutcome::Queued));
+        assert_eq!(host.state(second), State::Ended(Expired));
         // A server selector may offer a survival world.
         let (player, _) = host.login(6, server);
-        host.add(server, 6, player, Task::Move(survival));
+        host.add(server, 7, player, Task::Move(survival));
         let moves = host.moves();
         assert_eq!(moves.len(), 1);
         assert_eq!(moves[0].group, survival);
+        assert_eq!(moves[0].transfer, MenuTransfer::Direct);
     }
 
     #[tokio::test]
