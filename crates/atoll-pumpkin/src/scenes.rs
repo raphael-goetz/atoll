@@ -240,10 +240,15 @@ impl Catalog {
             }
             scenes.insert(id, Arc::new(scene));
         }
-        let starts = scenes
+        let starts: BTreeMap<_, _> = scenes
             .iter()
             .filter_map(|(&id, scene)| Some((id, scene.starts.clone()?)))
             .collect();
+        if starts.len() > atoll_content::MAX_AUTOMATIC_SCENES {
+            return Err(SceneError::Invalid(
+                "a release can have up to 32 automatic scenes",
+            ));
+        }
         Ok(Self {
             content,
             scenes,

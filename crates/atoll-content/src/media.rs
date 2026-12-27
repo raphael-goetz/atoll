@@ -274,6 +274,8 @@ const MAX_DISPLAYS: usize = 8;
 pub const MAX_SCENE_PARTICLES: u32 = 1024;
 /// Twenty seconds at the normal server tick rate, including any stalled cues.
 pub const MAX_AUTOMATIC_SCENE_TICKS: u32 = 400;
+/// Maximum number of distinct timelines polled for each viewer in a release.
+pub const MAX_AUTOMATIC_SCENES: usize = 32;
 
 /// A per-viewer timeline. Cues at the same tick run in track order.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
