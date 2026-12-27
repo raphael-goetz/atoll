@@ -50,6 +50,9 @@ pub struct MenuClick {
     pub sequence: u64,
     /// Player who clicked.
     pub player: PlayerId,
+    /// Epoch of the reservation that admitted the player to this visit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<atoll_types::players::SessionEpoch>,
     /// Menu, NPC, hologram or furniture in the server's release.
     pub menu: ContentId,
     /// Zero-based page of a menu, or node of an NPC's dialogue.

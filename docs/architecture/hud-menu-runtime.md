@@ -220,8 +220,8 @@ each server. It is one hour at most and only a brake against repeated clicks.
 ### Clicks for the control plane
 
 A server has no connection to the control plane. For `transfer` and
-`run_operation` it writes one small file that names the player, the menu, the
-page and the slot. The node that runs the server hands it over with
+`run_operation` it writes one small file that names the player, their visit,
+the menu, the page and the slot. The node that runs the server hands it over with
 `node.live` (`crates/atoll-node/src/live.rs`) and deletes it after the answer.
 The control plane does not take the action from the server: it reads it from
 the immutable release that the server's assignment names
@@ -230,9 +230,13 @@ the immutable release that the server's assignment names
 - Each click has a number that is used once per server process. A repeated
   number is the same click and never runs twice.
 - The clicks of one player run one after the other.
-- A click counts for ten seconds. It does nothing if the player is no longer
-  on that server, the server runs another release, or the control plane
-  started after the click.
+- A click counts for ten seconds. The managed server keeps the epoch from the
+  authenticated reservation on the exact Java connection. A menu, figure,
+  dialogue or furniture event carries that epoch when it leaves the engine.
+  The control plane checks it against the previous epoch recorded on entry,
+  both when the node delivers the click and when work starts. A missing or
+  older epoch expires the click, even after a return to the same process.
+  A changed release or a control plane restart also expires it.
 - Clicks and their results are in memory only, for one minute after their end.
   A control plane that restarts loses them. A click that was being carried out
   is not repeated, and the player reads that it did not work.
@@ -243,8 +247,7 @@ For `transfer`, the control plane checks the source session and resolves the
 route to a group in the same environment. It refuses `build`, `dev`, `proxy`
 and `limbo` groups. Routing excludes canaries. The proxy that holds the
 connection requests each move once and checks the source epoch again before
-switching. A second click from a previous visit cannot move the player after
-they return. A full or missing direct destination leaves the player in place.
+switching. A full or missing direct destination leaves the player in place.
 
 For a waiting room, the proxy first moves the player to limbo with the usual
 session handoff. Only the new epoch can join the line. The queue writer
@@ -252,10 +255,12 @@ resolves the group to its current room and applies the same sanctions, party
 checks, rating, latency, limits, priority and arrival order as an address
 join. A ticket creates demand even if the group has no running server. Its
 room host is used for placement. Reconnecting at the lobby address during
-grace reattaches to the same ticket.
+grace reattaches to the same ticket. A late renewal during grace keeps the
+original ticket and its place when the same visit still owns it.
 
 `/cancel`, a full or locked room, a lost ticket or a refused game sends a
-menu entrant back through normal lobby admission with a reason. The proxy
+menu entrant back through normal lobby admission with a reason. Cancellation
+still counts during a switch until the destination seat is confirmed. The proxy
 keeps limbo alive until a lobby has space. A transient lack of game capacity
 keeps the ticket in line. Withdrawing a member invalidates the party's
 unconfirmed seats. A finished match uses the usual return to a lobby. See

@@ -330,6 +330,8 @@ impl Engine {
         let saved_mobs = Arc::clone(&mobs);
         let next_local_client = Arc::new(AtomicU64::new(u64::MAX));
         let local_clients = Arc::clone(&next_local_client);
+        let visits = Arc::new(transport::Visits::default());
+        let managed_visits = Arc::clone(&visits);
         let task = tokio::spawn(async move {
             let startup = match pumpkin.start_ticker(hooks) {
                 Ok(first_tick) => first_tick.wait().await,
@@ -350,6 +352,7 @@ impl Engine {
                     gate,
                     arena,
                     Arc::clone(&local_clients),
+                    managed_visits,
                 )));
             }
             pumpkin
@@ -378,6 +381,7 @@ impl Engine {
             address,
             server,
             next_local_client,
+            visits,
             ticks,
             storage: active_storage,
             blocks,
@@ -427,6 +431,7 @@ pub struct RunningEngine {
     address: SocketAddr,
     server: Arc<Server>,
     next_local_client: Arc<AtomicU64>,
+    visits: Arc<transport::Visits>,
     ticks: tick::Ticks,
     storage: Weak<storage::Storage>,
     blocks: Arc<blocks::Slot>,

@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use atoll_content::ContentId;
 use atoll_control::{CLICKS_DIR, ClickOutcome, LIVE_FILE, LiveFile, LiveValues, MenuClick};
-use atoll_types::{InstanceId, PlayerId, Timestamp};
+use atoll_types::{InstanceId, PlayerId, Timestamp, players::SessionEpoch};
 use tracing::warn;
 
 /// Values older than this are unknown. The node asks every two seconds.
@@ -32,7 +32,13 @@ const PER_SERVER: usize = 512;
 pub(crate) struct Network {
     link: Option<Link>,
     file: Option<LiveFile>,
-    pending: BTreeMap<u64, (PlayerId, Instant)>,
+    pending: BTreeMap<u64, Pending>,
+}
+
+struct Pending {
+    player: PlayerId,
+    arrival: Option<SessionEpoch>,
+    since: Instant,
 }
 
 struct Link {
@@ -111,6 +117,7 @@ impl Network {
     pub(crate) fn click(
         &mut self,
         player: PlayerId,
+        arrival: Option<SessionEpoch>,
         release: Option<atoll_types::ReleaseId>,
         (menu, page, slot): (ContentId, u8, u8),
     ) -> Result<()> {
@@ -122,7 +129,7 @@ impl Network {
         let Some(link) = &mut self.link else {
             bail!("no node runs this server");
         };
-        let own = self.pending.values().filter(|(p, _)| *p == player).count();
+        let own = self.pending.values().filter(|p| p.player == player).count();
         ensure!(
             own < PER_PLAYER && self.pending.len() < PER_SERVER,
             "too many clicks under way"
@@ -130,6 +137,7 @@ impl Network {
         let sequence = link.next;
         link.next += 1;
         let click = MenuClick {
+            arrival,
             release,
             instance_id: link.instance,
             generation: link.generation,
@@ -145,7 +153,14 @@ impl Network {
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;
         file.write_all(&serde_json::to_vec(&click)?)?;
         file.persist(directory.join(format!("{sequence:020}.json")))?;
-        self.pending.insert(sequence, (player, Instant::now()));
+        self.pending.insert(
+            sequence,
+            Pending {
+                player,
+                arrival,
+                since: Instant::now(),
+            },
+        );
         Ok(())
     }
 
@@ -155,18 +170,22 @@ impl Network {
     }
 
     /// The clicks that ended since the last call, with the text to show.
-    pub(crate) fn answers(&mut self) -> Vec<(PlayerId, &'static str)> {
+    pub(crate) fn answers(&mut self) -> Vec<(PlayerId, Option<SessionEpoch>, &'static str)> {
         let mut texts = Vec::new();
         let ended = self.file.iter().flat_map(|file| &file.values.answers);
         for answer in ended {
-            if let Some((player, _)) = self.pending.remove(&answer.sequence) {
-                texts.push((player, text(answer.outcome)));
+            if let Some(pending) = self.pending.remove(&answer.sequence) {
+                texts.push((pending.player, pending.arrival, text(answer.outcome)));
             }
         }
-        self.pending.retain(|_, (player, since)| {
-            let waits = since.elapsed() < ANSWER;
+        self.pending.retain(|_, pending| {
+            let waits = pending.since.elapsed() < ANSWER;
             if !waits {
-                texts.push((*player, "That did not work. Please try again later."));
+                texts.push((
+                    pending.player,
+                    pending.arrival,
+                    "That did not work. Please try again later.",
+                ));
             }
             waits
         });

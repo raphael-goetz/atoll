@@ -157,11 +157,12 @@ async fn only_the_owning_listener_receives_the_api_menu_click() -> anyhow::Resul
     )?;
     let host = &cluster.0;
     let player = PlayerId(Uuid::from_u128(42));
-    let (_, _, current) = occupy(host, &backend, edges[0], player);
+    let (_, original, current) = occupy(host, &backend, edges[0], player);
     let principal =
         auth.authenticate(&token, PrincipalKind::Node, Some(Scope::Network(network)))?;
     let now = Timestamp::now();
     let click = control::MenuClick {
+        arrival: Some(original.epoch),
         instance_id: server.id,
         generation: server.generation,
         release: Some(release),

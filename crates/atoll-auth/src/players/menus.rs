@@ -100,9 +100,6 @@ struct Row {
     group: GroupId,
     click: MenuClick,
     task: Option<Task>,
-    // A second click can outlive a whole trip to limbo and back to the
-    // same lobby. Remember which visit requested this move.
-    move_epoch: Option<SessionEpoch>,
     state: State,
     since: Instant,
 }
@@ -227,16 +224,12 @@ impl Clicks {
     }
 
     /// Take a click for good. A second taker gets false.
-    fn take(&self, key: Key, move_epoch: Option<SessionEpoch>) -> bool {
+    fn take(&self, key: Key) -> bool {
         let mut rows = self.lock();
         let Some(row) = rows.get_mut(&key).filter(|r| r.state == State::Waiting) else {
             return false;
         };
         row.since = Instant::now();
-        if row.move_epoch != move_epoch {
-            row.state = State::Ended(ClickOutcome::Expired);
-            return false;
-        }
         row.state = State::Running;
         true
     }
@@ -459,18 +452,12 @@ impl Authenticator {
                     None
                 })
             };
-            let state = if stale || !timely {
+            let state = if stale || !timely || self.present(network, click)?.is_none() {
                 State::Ended(ClickOutcome::Expired)
             } else if task.is_none() {
                 State::Ended(ClickOutcome::Failed)
             } else {
                 State::Waiting
-            };
-            let move_epoch = if state == State::Waiting && matches!(task, Some(Task::Move(_))) {
-                self.present(network, click)?
-                    .map(|(_, session)| session.epoch)
-            } else {
-                None
             };
             let row = Row {
                 network,
@@ -478,7 +465,6 @@ impl Authenticator {
                 group: server.group_id,
                 click: click.clone(),
                 task,
-                move_epoch,
                 state,
                 since: Instant::now(),
             };
@@ -594,7 +580,7 @@ impl Authenticator {
                 self.clicks.end(key, ClickOutcome::Unavailable);
                 continue;
             };
-            if self.clicks.take(key, Some(session.epoch)) {
+            if self.clicks.take(key) {
                 moves.push(MenuMove {
                     instance: key.0,
                     generation: key.1,
@@ -622,15 +608,21 @@ impl Authenticator {
             player: click.player,
         };
         Ok(self.store.read(|tx| {
-            let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value.session) else {
+            let Some(live) = tx.get(LIVE, &subject)?.map(|row| row.value) else {
                 return Ok(None);
             };
-            if session.destination.backend != click.instance_id {
+            // The reservation named the epoch just before entry. The proxy
+            // rotated it when it admitted the player to this exact visit.
+            // Never stamp an old click with the epoch seen at delivery.
+            if click.arrival.is_none()
+                || live.transferred_from != click.arrival
+                || live.session.destination.backend != click.instance_id
+            {
                 return Ok(None);
             }
             Ok(tx
                 .get(PROFILES, &subject)?
-                .map(|row| (row.value.reference, session)))
+                .map(|row| (row.value.reference, live.session)))
         })?)
     }
 
@@ -659,7 +651,7 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
             let Task::Run { operation, values } = task else {
                 continue;
             };
-            if busy.contains(&network) || !auth.clicks.take(key, None) {
+            if busy.contains(&network) || !auth.clicks.take(key) {
                 continue;
             }
             busy.insert(network);
@@ -1397,16 +1389,45 @@ mod tests {
                 backend,
                 world: "lobby".into(),
             };
-            let session = self
-                .auth
-                .player_login(subject, profile, destination)
-                .unwrap();
+            let holding = Destination {
+                backend: destination.proxy,
+                proxy: destination.proxy,
+                world: "atoll:holding".into(),
+            };
+            let first = self.auth.player_login(subject, profile, holding).unwrap();
+            let session = self.auth.player_transfer(&first, destination).unwrap();
             (player, session)
         }
 
+        fn arrival(&self, player: PlayerId) -> Option<SessionEpoch> {
+            let subject = Subject {
+                network: self.network,
+                player,
+            };
+            self.store
+                .read(|tx| {
+                    Ok(tx
+                        .get(LIVE, &subject)?
+                        .and_then(|row| row.value.transferred_from))
+                })
+                .unwrap()
+        }
+
         fn add(&self, server: InstanceId, sequence: u64, player: PlayerId, task: Task) -> Key {
+            self.add_from(server, sequence, player, self.arrival(player), task)
+        }
+
+        fn add_from(
+            &self,
+            server: InstanceId,
+            sequence: u64,
+            player: PlayerId,
+            arrival: Option<SessionEpoch>,
+            task: Task,
+        ) -> Key {
             let key = (server, 1, sequence);
             let click = MenuClick {
+                arrival,
                 instance_id: server,
                 release: None,
                 generation: 1,
@@ -1423,14 +1444,6 @@ mod tests {
                     network: self.network,
                     release: ReleaseId::generate(),
                     group: self.home,
-                    move_epoch: if matches!(task, Task::Move(_)) {
-                        self.auth
-                            .present(self.network, &click)
-                            .unwrap()
-                            .map(|(_, session)| session.epoch)
-                    } else {
-                        None
-                    },
                     click,
                     task: Some(task),
                     state: State::Waiting,
@@ -1521,6 +1534,32 @@ mod tests {
         assert!(host.auth.clicks.answers(here, 2).is_empty());
     }
 
+    #[tokio::test]
+    async fn a_delayed_click_cannot_move_a_later_visit_to_the_same_lobby() {
+        let host = Host::new().await;
+        let lobby = InstanceId::generate();
+        let target = host.group_of("arcade", "hub", "lobby").await;
+        let (player, first) = host.login(1, lobby);
+        let old = first.transferred_from();
+        host.auth
+            .player_disconnect(first.subject(), first.session().epoch)
+            .unwrap();
+        let (_, second) = host.login(1, lobby);
+        assert_ne!(old, second.transferred_from());
+
+        // The node first delivers the old file after the same server has
+        // already admitted the new connection. An unpinned file is stale too.
+        for (sequence, arrival) in [(1, old), (2, None)] {
+            let key = host.add_from(lobby, sequence, player, arrival, Task::Move(target));
+            assert!(host.moves().is_empty());
+            assert_eq!(host.state(key), State::Ended(Expired));
+        }
+        host.add(lobby, 3, player, Task::Move(target));
+        let moves = host.moves();
+        assert_eq!(moves.len(), 1);
+        assert_eq!(moves[0].epoch, second.session().epoch);
+    }
+
     #[test]
     fn a_click_is_timely_by_the_nodes_clock_and_never_older_than_the_process() {
         let now = Timestamp::now();
@@ -1530,6 +1569,7 @@ mod tests {
             ..Clicks::default()
         };
         let click = |at| MenuClick {
+            arrival: None,
             release: None,
             instance_id: InstanceId::generate(),
             generation: 1,
@@ -1683,6 +1723,7 @@ mod tests {
                 release: ReleaseId::generate(),
                 group: self.home,
                 click: MenuClick {
+                    arrival: self.arrival(player),
                     release: None,
                     instance_id: server,
                     generation: 1,
@@ -2207,7 +2248,7 @@ mod tests {
         let server: InstanceId = serde_json::from_value(servers[0]["id"].clone()).unwrap();
         let generation = servers[0]["generation"].as_u64().unwrap();
         assert_eq!(servers[0]["node_id"], json!(host.node));
-        let (player, _) = host.login(1, server);
+        let (player, visit) = host.login(1, server);
 
         let principal = host
             .auth
@@ -2219,6 +2260,7 @@ mod tests {
             .unwrap();
         let node = host.auth.context(principal);
         let click = |instance_id, generation, sequence, slot| MenuClick {
+            arrival: host.arrival(player),
             release: host.release,
             instance_id,
             generation,
@@ -2316,6 +2358,27 @@ mod tests {
             outcome: ClickOutcome::Expired,
         }));
 
+        // A node cannot deliver a pending operation to a later visit or
+        // supply a click without any arrival proof.
+        let delayed = click(server, generation, 8, 0);
+        let mut unpinned = click(server, generation, 9, 0);
+        unpinned.arrival = None;
+        host.auth
+            .player_disconnect(visit.subject(), visit.session().epoch)
+            .unwrap();
+        host.login(1, server);
+        let current = click(server, generation, 10, 0);
+        let values = exchange(&node, vec![delayed, unpinned, current])
+            .await
+            .unwrap();
+        for sequence in [8, 9] {
+            assert!(values[0].answers.contains(&ClickAnswer {
+                sequence,
+                outcome: Expired
+            }));
+        }
+        assert_eq!(host.state((server, generation, 10)), State::Waiting);
+
         // The nodes of a network share one reading of its players for a
         // moment. The next one has the new player.
         host.login(2, server);
@@ -2337,6 +2400,7 @@ mod tests {
             "collision_boxes": [{"min": [0, 0, 0], "max": [1, 1, 1]}]}});
         let found = |schema, page, slot| {
             let click = MenuClick {
+                arrival: None,
                 instance_id: InstanceId::generate(),
                 release: None,
                 generation: 1,
@@ -2362,6 +2426,7 @@ mod tests {
     #[test]
     fn a_click_on_a_figure_finds_only_its_own_actions() {
         let click = |page, slot| MenuClick {
+            arrival: None,
             release: None,
             instance_id: InstanceId::generate(),
             generation: 1,

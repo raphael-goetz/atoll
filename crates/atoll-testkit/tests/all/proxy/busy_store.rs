@@ -83,6 +83,7 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
             Box::pin(async move {
                 let pending = control::handoff::accept(socket, key, target).await?;
                 Ok(ManagedArrival {
+                    epoch: pending.claim().member.epoch,
                     slot: None,
                     player: pending.claim().member.player,
                     spectator: pending.spectator(),

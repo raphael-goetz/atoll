@@ -17,7 +17,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use atoll_types::{PlayerId, ReleaseId};
+use atoll_types::{PlayerId, ReleaseId, players::SessionEpoch};
 use pumpkin_core::{entity::player::Player, server::Server};
 use pumpkin_data::{
     data_component_impl::{CustomNameImpl, ItemModelImpl},
@@ -91,6 +91,8 @@ pub enum MenuEventKind {
 pub struct MenuEvent {
     /// Viewer.
     pub player: PlayerId,
+    /// Reservation that opened this window, absent on unmanaged servers.
+    pub arrival: Option<SessionEpoch>,
     /// Server-owned view revision the event refers to. Never used twice, so
     /// a late event of a closed window cannot match a newer one.
     pub revision: u64,
@@ -209,6 +211,7 @@ impl Limits {
 #[derive(Clone)]
 pub struct Menus {
     server: Weak<Server>,
+    visits: Arc<crate::transport::Visits>,
     events: mpsc::UnboundedSender<MenuEvent>,
     open: Arc<OpenMenus>,
     revisions: Arc<AtomicU64>,
@@ -269,6 +272,7 @@ struct MenuHandler {
     rows: u8,
     title: Json,
     viewer: PlayerId,
+    arrival: Option<SessionEpoch>,
     events: mpsc::UnboundedSender<MenuEvent>,
     limits: Arc<Limits>,
     closed: bool,
@@ -366,6 +370,7 @@ impl MenuHandler {
     fn emit(&self, kind: MenuEventKind) {
         let _ = self.events.send(MenuEvent {
             player: self.viewer,
+            arrival: self.arrival,
             revision: self.revision,
             kind,
         });
@@ -457,6 +462,12 @@ impl Menus {
             .ok_or(MenuError::Offline)
     }
 
+    /// Current visit for feedback about a click, absent outside managed play.
+    pub fn arrival(&self, viewer: PlayerId) -> Option<SessionEpoch> {
+        let player = self.player(viewer).ok()?;
+        self.visits.arrival(&player)
+    }
+
     /// Current values for text bound to this viewer.
     pub fn viewer(&self, viewer: PlayerId) -> Result<MenuViewer, MenuError> {
         let player = self.player(viewer)?;
@@ -489,6 +500,15 @@ impl Menus {
     /// Send one line of system chat to a player who is still here.
     pub fn tell(&self, player: PlayerId, text: &str) {
         if let Ok(player) = self.player(player) {
+            player.send_system_message(&TextComponent::text(text.to_owned()));
+        }
+    }
+
+    /// Send a click result only to the connection that made the click.
+    pub fn tell_visit(&self, viewer: PlayerId, arrival: Option<SessionEpoch>, text: &str) {
+        if let Ok(player) = self.player(viewer)
+            && self.visits.arrival(&player) == arrival
+        {
             player.send_system_message(&TextComponent::text(text.to_owned()));
         }
     }
@@ -536,6 +556,7 @@ impl Menus {
             rows: view.rows,
             title: view.title.clone(),
             viewer,
+            arrival: self.visits.arrival(&player),
             events: self.events.clone(),
             limits: Arc::clone(&self.limits),
             closed: false,
@@ -654,6 +675,7 @@ impl RunningEngine {
         (
             Menus {
                 server: Arc::downgrade(&self.server),
+                visits: Arc::clone(&self.visits),
                 events,
                 open: Arc::default(),
                 revisions: Arc::default(),

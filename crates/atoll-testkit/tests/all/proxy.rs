@@ -724,13 +724,15 @@ async fn runtime_checks_the_forwarded_player_and_spectator_role_before_confirmat
     let gate: Arc<atoll_pumpkin::AdmissionGate> = Arc::new(move |_, _| {
         let loaded = loaded.clone();
         Box::pin(async move {
+            let epoch = atoll_types::players::SessionEpoch::generate();
             Ok(ManagedArrival {
                 slot: None,
+                epoch,
                 player: PlayerId(Profile::offline("Observer").id),
                 spectator: true,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
                 confirm: Box::pin(
-                    async move { loaded.try_send(()).map_err(std::io::Error::other) },
+                    async move { loaded.try_send(epoch).map_err(std::io::Error::other) },
                 ),
             })
         })
@@ -748,7 +750,12 @@ async fn runtime_checks_the_forwarded_player_and_spectator_role_before_confirmat
     assert!(confirmations.try_recv().is_err());
     other.disconnect().await?;
     let observer = Bot::connect(edge.addr, BotOptions::named("Observer")).await?;
-    assert_eq!(timeout(WAIT, confirmations.recv()).await?, Some(()));
+    let epoch = timeout(WAIT, confirmations.recv()).await?.unwrap();
+    let (menus, _events) = server.install_menus();
+    assert_eq!(
+        menus.arrival(PlayerId(Profile::offline("Observer").id)),
+        Some(epoch)
+    );
     let metrics = server.sample_runtime_metrics().await?;
     assert_eq!((metrics.players, metrics.participants), (1, 0));
     observer.disconnect().await?;
@@ -1162,6 +1169,7 @@ async fn managed_match_confirms_in_its_own_world_and_fences_old_reset_counters()
                 .map_err(std::io::Error::other)?;
             Ok(ManagedArrival {
                 slot: Some((id, counter)),
+                epoch: atoll_types::players::SessionEpoch::generate(),
                 player: PlayerId(Profile::offline("Entrant").id),
                 spectator: false,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),
@@ -1275,6 +1283,7 @@ async fn managed_arrivals_on_a_dev_server_get_the_mode_of_their_seat() -> Result
         Box::pin(async move {
             Ok(ManagedArrival {
                 slot,
+                epoch: atoll_types::players::SessionEpoch::generate(),
                 player: PlayerId(Profile::offline("Entrant").id),
                 spectator,
                 expires_at: Timestamp::now().checked_add(WAIT).unwrap(),

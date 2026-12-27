@@ -288,6 +288,7 @@ async fn queued_match(game_ok: bool) -> Result {
                     .ok_or(std::io::ErrorKind::PermissionDenied)?;
                 let slot = placement.slot.ok_or(std::io::ErrorKind::PermissionDenied)?;
                 Ok(ManagedArrival {
+                    epoch: pending.claim().member.epoch,
                     slot: Some((MatchId(slot), placement.resets)),
                     player: pending.claim().member.player,
                     spectator: pending.spectator(),
