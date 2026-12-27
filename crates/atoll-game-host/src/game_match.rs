@@ -66,9 +66,9 @@ pub struct GameMatch {
     writes: Arc<()>,
     awaiting_world: bool,
     reload_due: bool,
-    // Some(n) marks an ended round's first n undrained effects. Some(0)
-    // still has a batch in flight. None is fresh setup, even after reset.
-    completed_effects: Option<usize>,
+    // Closing effects occupy the first n positions and use `writes`.
+    // Later setup already owns the next round's delivery lease.
+    completed_effects: Option<(usize, Arc<()>)>,
 }
 
 /// Pause new rounds at this many waiting records. Open rounds can still finish.
@@ -770,9 +770,36 @@ impl GameMatch {
         self.data().timers.len()
     }
 
+    /// Drain the live driver's work without tying a fresh welcome or kit
+    /// to the lifetime of a previous round's closing effects.
+    pub fn take_batches(&mut self) -> Vec<(std::sync::Weak<()>, Vec<Effect>)> {
+        let mut batches = Vec::new();
+        if let Some((count, setup)) = &mut self.completed_effects {
+            let lease = Arc::downgrade(setup);
+            let fresh = self
+                .store
+                .data_mut()
+                .data
+                .effects
+                .split_off(std::mem::take(count));
+            if !self.data().effects.is_empty() {
+                batches.push((self.delivery(), self.take_effects()));
+            }
+            self.data_mut().effects = fresh;
+            if !self.data().effects.is_empty() {
+                batches.push((lease, self.take_effects()));
+            }
+        } else if !self.data().effects.is_empty() {
+            batches.push((self.delivery(), self.take_effects()));
+        }
+        batches
+    }
+
     /// Take the effects queued since the last call, in call order.
     pub fn take_effects(&mut self) -> Vec<Effect> {
-        self.completed_effects = self.completed_effects.map(|_| 0);
+        if let Some((count, _)) = &mut self.completed_effects {
+            *count = 0;
+        }
         let mut effects = std::mem::take(&mut self.store.data_mut().data.effects);
         // Keep the last complete replacement for each member at its original
         // position. Earlier commands must not trigger inventory synchronizations.
@@ -821,6 +848,7 @@ impl GameMatch {
         }
         tracing::warn!(match_id = self.id, %reason, "game match ended");
         self.writes = Arc::new(());
+        self.completed_effects = None;
         self.instance = None;
         if self.data().round_active {
             self.data_mut().round_active = false;
@@ -885,12 +913,12 @@ impl GameMatch {
         data.next_handle = data.next_handle.checked_add(1)?;
         // Keep the boundary between stale effects and new setup in sync
         // when discarding private writes for a previous connection.
-        let mut old = self.completed_effects.unwrap_or_default();
+        let mut old = self.completed_effects.as_ref().map_or(0, |(n, _)| *n);
         data.effects.retain(|effect| {
             let keep = effect.targets_current(|target| target != uuid);
             if old > 0 {
                 old -= 1;
-                if !keep && let Some(n) = &mut self.completed_effects {
+                if !keep && let Some((n, _)) = &mut self.completed_effects {
                     *n -= 1;
                 }
             }
@@ -985,8 +1013,8 @@ impl GameMatch {
             );
             return false;
         }
-        if let Some(mut remaining) = self.completed_effects.take() {
-            self.writes = Arc::new(());
+        if let Some((mut remaining, setup)) = self.completed_effects.take() {
+            self.writes = setup;
             // Only already-ended callbacks are stale. A replacement's
             // match-created and fresh joins still belong to the next start.
             self.data_mut().effects.retain(|effect| {
@@ -1100,7 +1128,7 @@ impl GameMatch {
         });
         self.seal_round(outcome);
         self.data_mut().release_round();
-        self.completed_effects = Some(self.data().effects.len());
+        self.completed_effects = Some((self.data().effects.len(), Arc::new(())));
         if delivered && (self.staged.is_some() || !self.current()) {
             self.reload_due = true;
         } else if delivered {
@@ -1213,7 +1241,7 @@ impl GameMatch {
         if let Some(outcome) = finished {
             self.seal_round(outcome);
             self.data_mut().release_round();
-            self.completed_effects = Some(self.data().effects.len());
+            self.completed_effects = Some((self.data().effects.len(), Arc::new(())));
         }
         Ok(())
     }
@@ -1736,6 +1764,32 @@ mod tests {
         assert_eq!(record.outcome, RoundOutcome::Aborted);
         assert!(record.result.is_none());
         assert!(game.take_effects().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn drained_setup_outlives_the_previous_round() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("welcome", "1").with_capability(Capability::Messages),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "welcome")?;
+        let id = Uuid::from_u128(1);
+        game.player_joined(Uuid::from_u128(2), "Old");
+        assert!(game.start_round());
+        game.end_round(RoundOutcome::Aborted);
+        game.player_joined(id, "New");
+        let batches = game.take_batches();
+        assert_eq!(batches.len(), 2);
+        assert!(game.start_round());
+        assert_eq!(batches[0].0.strong_count(), 0);
+        assert_ne!(batches[1].0.strong_count(), 0);
+        assert!(matches!(batches[1].1.as_slice(),
+            [Effect::Message { player, text }] if *player == id && text == "welcome New from build first"
+        ));
+        game.end_round(RoundOutcome::Aborted);
+        assert_eq!(batches[1].0.strong_count(), 0);
         Ok(())
     }
 

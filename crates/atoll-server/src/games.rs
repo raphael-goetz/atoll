@@ -981,7 +981,7 @@ impl MatchGames {
                 })
                 .collect();
             game.players_left(&gone);
-            let departed = gone
+            let departed: BTreeMap<_, _> = gone
                 .into_iter()
                 .filter_map(|id| {
                     members
@@ -1042,15 +1042,14 @@ impl MatchGames {
                 self.retire(*id);
                 continue;
             }
-            let changes = game.take_effects();
-            if !changes.is_empty() {
+            for (delivery, changes) in game.take_batches() {
                 effects.push(Batch {
-                    delivery: Some(game.delivery()),
+                    delivery: Some(delivery),
                     id: *id,
                     world: Some(sample.world),
                     generation: Some(sample.generation),
-                    sessions,
-                    departed,
+                    sessions: sessions.clone(),
+                    departed: departed.clone(),
                     effects: changes,
                 });
             }
