@@ -313,6 +313,83 @@ pub struct ChunkData {
 }
 
 impl ChunkData {
+    /// Return the bytes to store for an import. Pumpkin treats a missing
+    /// status or a name without its namespace as terrain to generate again.
+    /// Consume the view because changing a tag invalidates record offsets.
+    pub(crate) fn import_nbt(mut self, tags: usize) -> Result<Vec<u8>> {
+        if self.kind != ChunkKind::Terrain {
+            return Ok(self.nbt);
+        }
+        match self.status.as_deref() {
+            None if self.has_blocks() => {
+                // Keep the modern biome layout selected by the absence of Status.
+                self.nbt.pop();
+                self.nbt.extend(b"\x08\0\x06status\0\x0eminecraft:full\0");
+            }
+            Some(status) => {
+                // Match Pumpkin's Anvil reader. Unknown stages would silently
+                // start again at Empty, which is unsafe where blocks exist.
+                let stage = status.strip_prefix("minecraft:").unwrap_or(status);
+                if !matches!(
+                    stage,
+                    "empty"
+                        | "structure_starts"
+                        | "structure_references"
+                        | "noise_biomes"
+                        | "biomes"
+                        | "terrain"
+                        | "noise"
+                        | "surface"
+                        | "carvers"
+                        | "features"
+                        | "initialize_light"
+                        | "light"
+                        | "spawn"
+                        | "full"
+                ) {
+                    if self.has_blocks() {
+                        return Err(invalid(
+                            "status",
+                            "unknown generation stage in a populated chunk",
+                        ));
+                    }
+                    return Ok(self.nbt);
+                }
+                if stage != status || status == "empty" {
+                    return Ok(self.nbt);
+                }
+                let root = nbt::bounded(&self.nbt, true, tags)?;
+                let mut spans: Vec<_> = ["status", "Status"]
+                    .iter()
+                    .filter_map(|name| {
+                        root.fields
+                            .get(name.as_bytes())
+                            .map(|field| field.span.clone())
+                    })
+                    .collect();
+                // Both spellings can be present. Replace the later one first.
+                spans.sort_unstable_by_key(|span| std::cmp::Reverse(span.start));
+                let name = format!("minecraft:{status}");
+                let len =
+                    u16::try_from(name.len()).map_err(|_| invalid("status", "name too long"))?;
+                for span in spans {
+                    self.nbt
+                        .splice(span, len.to_be_bytes().into_iter().chain(name.bytes()));
+                }
+            }
+            _ => return Ok(self.nbt),
+        }
+        nbt::bounded(&self.nbt, true, tags)?;
+        Ok(self.nbt)
+    }
+
+    fn has_blocks(&self) -> bool {
+        self.sections
+            .values()
+            .filter_map(|s| s.blocks.as_ref())
+            .any(Palette::occupied)
+    }
+
     /// Whether a void world has the same biome everywhere in this chunk.
     pub(crate) fn has_void_biomes(&self) -> bool {
         self.sections.values().all(|section| {
@@ -419,12 +496,7 @@ impl Chunk {
     ) -> Self {
         match decode(nbt, position, world_version, kind, tags) {
             Ok(data) => {
-                let occupied = !data.records.is_empty()
-                    || data
-                        .sections
-                        .values()
-                        .filter_map(|s| s.blocks.as_ref())
-                        .any(Palette::occupied);
+                let occupied = !data.records.is_empty() || data.has_blocks();
                 if occupied {
                     Self::Present(data)
                 } else {

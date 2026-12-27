@@ -68,7 +68,76 @@ pub(crate) fn prepare(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use atoll_store::Store;
+    use atoll_world::{MapStore, chunk::ChunkKind};
+    use pumpkin_data::{Block, chunk::ChunkStatus};
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
     use pumpkin_world::world_info::{FlatLevelGeneratorPreset, WorldInfoReader, WorldPreset};
+
+    type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
+
+    // Import one unlit stone section and give Pumpkin the actual staged bytes.
+    fn imported_status(status: &[u8]) -> TestResult<ChunkStatus> {
+        let dir = tempfile::tempdir()?;
+        let maps = MapStore::new(Store::open(dir.path().join("store"))?);
+        let world = dir.path().join("source");
+        fs::create_dir_all(world.join("region"))?;
+        let mut nbt = b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
+        fs::write(world.join("level.dat"), [&nbt[..], &[0]].concat())?;
+        for key in ["xPos", "yPos", "zPos"] {
+            nbt.extend([3, 0, 4]);
+            nbt.extend(key.as_bytes());
+            nbt.extend([0; 4]);
+        }
+        nbt.extend(status);
+        nbt.extend(b"\x09\0\x08sections\x0a\0\0\0\x01\x01\0\x01Y\0");
+        nbt.extend(b"\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01");
+        nbt.extend(b"\x08\0\x04Name\0\x0fminecraft:stone\0\0\0\0");
+        let mut region = vec![0; 8192];
+        region[..4].copy_from_slice(&[0, 0, 2, 1]);
+        region.extend((nbt.len() as u32 + 1).to_be_bytes());
+        region.push(3);
+        region.extend(nbt);
+        region.resize(12288, 0);
+        fs::write(world.join("region/r.0.0.mca"), region)?;
+        let revision = maps.stage_directory(&world)?.id();
+        let data = maps
+            .chunk(revision, OVERWORLD, ChunkKind::Terrain, 0, 0)?
+            .into_data()?;
+        let chunk = ChunkData::internal_from_bytes(&data.nbt, Vector2::new(0, 0))?;
+        assert_eq!(
+            chunk.section.get_block_absolute_y(0, 0, 0),
+            Some(Block::STONE.default_state.id)
+        );
+        Ok(chunk.status)
+    }
+
+    #[test]
+    fn imported_bare_full_keeps_the_build() -> TestResult {
+        for key in [b"status", b"Status"] {
+            let tag = [&b"\x08\0\x06"[..], key, b"\0\x04full"].concat();
+            assert_eq!(imported_status(&tag)?, ChunkStatus::Full);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn imported_blocks_without_status_keep_the_build() -> TestResult {
+        assert_eq!(imported_status(&[])?, ChunkStatus::Full);
+        Ok(())
+    }
+
+    #[test]
+    fn imported_unfinished_terrain_keeps_its_stage() -> TestResult {
+        for tag in [
+            &b"\x08\0\x06Status\0\x12minecraft:features"[..],
+            b"\x08\0\x06status\0\x08features",
+        ] {
+            assert_eq!(imported_status(tag)?, ChunkStatus::Features);
+        }
+        Ok(())
+    }
 
     // The engine embeds these files from the vanilla datapack that its build
     // script extracts once. Damaged files still compile, and the engine then

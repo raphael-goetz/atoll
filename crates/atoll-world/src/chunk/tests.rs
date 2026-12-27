@@ -61,6 +61,21 @@ fn terrain(version: i32, status: &str, biome_words: usize, first_block: u8) -> V
 }
 
 #[test]
+fn an_unknown_generation_stage_cannot_replace_imported_blocks() -> Result<()> {
+    let mut nbt = terrain(5141, "Status", 1, 1);
+    let start = nbt
+        .windows(14)
+        .position(|part| part == b"minecraft:full")
+        .unwrap();
+    nbt[start..start + 14].copy_from_slice(b"example:custom");
+    let chunk = Chunk::decode(nbt, -33, 2, 5141, ChunkKind::Terrain).into_data()?;
+    assert!(
+        matches!(chunk.import_nbt(UPLOAD_TAGS), Err(ChunkError::Invalid { path, .. }) if path == "status")
+    );
+    Ok(())
+}
+
+#[test]
 fn mixed_version_chunks_select_biome_resolution_and_retain_unknown_tags() -> Result<()> {
     for (version, status, words, resolution) in [
         (4189, "Status", 1, 4),
