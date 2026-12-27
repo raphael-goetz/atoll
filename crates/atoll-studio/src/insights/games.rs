@@ -134,6 +134,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn one_player_fills_a_quarter_of_the_track_next_to_four() {
+        let html = dioxus::ssr::render_element(peaks(&[
+            ("Manor".into(), Some(1)),
+            ("Maze".into(), Some(4)),
+        ]));
+        assert!(html.contains(r#"<rect width="25""#));
+        assert!(html.contains(r#"<rect width="100""#));
+        assert!(!html.contains("style="));
+    }
+
+    #[test]
     fn only_observed_game_servers_are_compared_and_a_failed_read_is_not_zero() {
         let group = |name: &str, kind: &str| Group {
             id: GroupId::generate(),

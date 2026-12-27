@@ -10,7 +10,6 @@ r#"
 .studio-insights .ui-legend-item:only-child svg,
 .studio-insights [data-solo-line=true] .ui-plot:not(:hover,:focus-within) .ui-plot-dot { display:none }
 .studio-insights .ui-legend-item:only-child { color:var(--muted); font:var(--type-caption) }
-.trends-wait { display:grid; gap:var(--space-2); margin-block:var(--space-2) }
 .studio-insights :is(.ui-chart-data summary,.ui-sample-axis,.ui-data-caption,.ui-caption) {
   font:var(--type-caption); text-transform:none; letter-spacing:normal
 }
@@ -32,8 +31,8 @@ r#"
 }
 .trends-bar > span { overflow-wrap:anywhere }
 .trends-bar strong { text-align:end; overflow-wrap:anywhere }
-.trends-track { background:var(--raised); block-size:0.75rem }
-.trends-track span { display:block; block-size:100%; background:var(--series-1) }
+.trends-track { display:block; inline-size:100%; background:var(--raised); block-size:0.75rem }
+.trends-track rect { fill:var(--series-1) }
 .trends-values { margin:0; font-variant-numeric:tabular-nums }
 .trends-values > div {
   display:flex; flex-wrap:wrap; gap:var(--space-2); padding-block:var(--space-2);
@@ -45,7 +44,7 @@ r#"
   .trends-track { grid-column:1/-1; grid-row:2; margin-block-end:var(--space-2) }
 }
 @media (forced-colors:active) {
-  .trends-track span { background:CanvasText; forced-color-adjust:none }
+  .trends-track rect { fill:CanvasText; forced-color-adjust:none }
 }
 
 .studio-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:var(--ui-gap) }

@@ -83,7 +83,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         ">88</td>",
         "42 players are online, down from a peak of 93.",
         "How long do they wait?",
-        "19 got in, 7 left while waiting.",
+        "19 got in. Half immediately, nine in ten within 2 minutes 10 seconds. 7 left while waiting.",
         "How quickly does support help?",
         "First reply",
         "Conversation closed",
@@ -91,8 +91,6 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         "Median",
         "90th percentile",
         ">0s</td>",
-        "Half of them got in immediately.",
-        "9 in 10 got in within 2 minutes 10 seconds.",
         ">130s</td>",
         "2 hours",
         "1 minute 1 second",
@@ -104,20 +102,23 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
     assert_eq!(html.matches(">0s</td>").count(), 1);
     assert!(html.contains(">19</td>") && html.contains(">6</td>"));
     assert!(!html.contains("View unresolved cases"));
+    data.queue.samples = 9;
     data.queue.median_seconds = Some(90);
+    data.queue.p90_seconds = Some(180);
     data.players[0].start = "2026-02-01T23:00:00Z".parse().unwrap();
     let html = render_activity(&data, PERIODS[0], true);
     for label in [
         "01 Feb 23:00",
         "02 Feb 00:00",
         "Hourly for 24 hours",
-        "Half of them got in within 1 minute 30 seconds.",
+        "9 got in. Half within 1 minute 30 seconds, nine in ten within 3 minutes.",
         "About 88 players since midnight UTC",
         "View unresolved cases",
     ] {
         assert!(html.contains(label), "missing {label}");
     }
     assert!(!html.contains("Unique players (estimate)"));
+    assert!(!html.contains("trends-track"));
     let limited = Coverage {
         requested_from: "2025-11-05T00:00:00Z".parse().unwrap(),
         ..data.coverage

@@ -152,22 +152,19 @@ fn elapsed(seconds: u64) -> String {
     time
 }
 
-fn wait_bar(who: &str, seconds: u64, longest: u64) -> Element {
-    let sentence = if seconds == 0 {
-        format!("{who} got in immediately.")
-    } else {
-        format!("{who} got in within {}.", elapsed(seconds))
-    };
-    let width = seconds as f64 * 100.0 / longest.max(1) as f64;
-    rsx! {
-        div { class: "trends-wait",
-            p { "{sentence}" }
-            if longest > 0 {
-                div { class: "trends-track", aria_hidden: "true",
-                    span { style: "inline-size:{width}%" }
-                }
-            }
+fn timing_summary(times: Timing) -> String {
+    fn within(seconds: u64) -> String {
+        if seconds == 0 {
+            "immediately".into()
+        } else {
+            format!("within {}", elapsed(seconds))
         }
+    }
+    match (times.median_seconds, times.p90_seconds) {
+        (Some(half), Some(nine)) => format!("Half {}, nine in ten {}.", within(half), within(nine)),
+        (Some(half), None) => format!("Half {}.", within(half)),
+        (None, Some(nine)) => format!("Nine in ten {}.", within(nine)),
+        (None, None) => String::new(),
     }
 }
 
@@ -176,8 +173,9 @@ pub(super) fn bar(label: &str, value: u64, longest: u64, reading: String) -> Ele
     rsx! {
         div { class: "trends-bar",
             span { "{label}" }
-            div { class: "trends-track", aria_hidden: "true",
-                span { style: "inline-size:{width}%" }
+            svg { class: "trends-track", aria_hidden: "true", view_box: "0 0 100 1",
+                preserve_aspect_ratio: "none",
+                rect { width: "{width}", height: "1" }
             }
             strong { "{reading}" }
         }
@@ -193,35 +191,19 @@ fn waits(
     title: &str,
     context: &str,
     times: &[(&str, Timing)],
-    chart: bool,
 ) -> Element {
-    let longest = times
-        .iter()
-        .flat_map(|(_, data)| [data.median_seconds, data.p90_seconds])
-        .flatten()
-        .max();
+    let sampled = times.iter().any(|(_, data)| data.samples > 0);
     rsx! {
         figure { class: "trends-waits", aria_label: "{title}",
             figcaption {
                 h2 { "{title}" }
-                p { class: "ui-caption", "{context}" }
+                p { "{context}" }
             }
-            if let Some(longest) = longest {
-                for (name, data) in times {
-                    if data.samples > 0 {
-                        div { key: "{name}", class: "trends-measure",
-                            if times.len() > 1 {
-                                strong { "{name}" }
-                            }
-                            for (label, sample) in [("Half of them", data.median_seconds), ("9 in 10", data.p90_seconds)] {
-                                if let Some(seconds) = sample {
-                                    if chart {
-                                        {wait_bar(label, seconds, longest)}
-                                    } else {
-                                        span { "{label} within {elapsed(seconds)}" }
-                                    }
-                                }
-                            }
+            if sampled {
+                if times.len() > 1 {
+                    for (name, data) in times {
+                        if data.samples > 0 {
+                            p { strong { "{name}. " } "{timing_summary(*data)}" }
                         }
                     }
                 }
@@ -254,22 +236,27 @@ fn waits(
 }
 
 pub(super) fn activity(data: &Activity, period: Period) -> Element {
-    let admissions = match (data.queue.samples, data.abandoned) {
-        (0, n) => format!("{} left while waiting.", format_number(n)),
-        (n, 0) => format!("{} got in.", format_number(n)),
-        (n, lost) => format!(
-            "{} got in, {} left while waiting.",
-            format_number(n),
-            format_number(lost)
-        ),
-    };
+    let mut admissions = Vec::new();
+    if data.queue.samples > 0 {
+        admissions.push(format!("{} got in.", format_number(data.queue.samples)));
+        let summary = timing_summary(data.queue);
+        if !summary.is_empty() {
+            admissions.push(summary);
+        }
+    }
+    if data.abandoned > 0 {
+        admissions.push(format!(
+            "{} left while waiting.",
+            format_number(data.abandoned)
+        ));
+    }
     rsx! {
         section { class: "trends-section", aria_label: "Player activity",
             {players(data, period)}
             {window(data.coverage)}
         }
         if data.queue.samples > 0 || data.abandoned > 0 {
-            {waits("trends-joining", "How long do they wait?", &admissions, &[("To join", data.queue)], true)}
+            {waits("trends-joining", "How long do they wait?", &admissions.join(" "), &[("To join", data.queue)])}
         }
     }
 }
@@ -295,7 +282,7 @@ pub(super) fn more(data: &Activity, period: Period, cases: bool) -> Element {
                 {waits("trends-support", "How quickly does support help?", "Entire network", &[
                     ("First reply", data.first_reply),
                     ("Conversation closed", data.resolution),
-                ], false)}
+                ])}
             }
         }
         if data.unresolved > 0 {
