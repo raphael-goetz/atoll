@@ -1,91 +1,141 @@
 #![cfg(not(target_arch = "wasm32"))]
 
-use crate::route_tests::{change, open, serve_raw};
+use std::rc::Rc;
+
+use crate::{
+    App,
+    route_tests::{change, interact, open, serve_raw, settle},
+};
 use atoll_api::Limits;
 use atoll_store::Store;
+use dioxus_history::{History, MemoryHistory};
 
 use super::*;
 
-fn sample(network: NetworkId, group: GroupId, instance: InstanceId) -> Snapshot {
-    let ticket = |age, ready, detached, connecting, reason| {
+fn sample(group: GroupId, instance: InstanceId) -> Snapshot {
+    let ticket = |rank, age, ready, detached, connecting, reason| {
         json!({
-            "room":group,"age_seconds":age,"ready":ready,"detached":detached,"connecting":connecting,
+            "room":group,"rank":rank,"age_seconds":age,"ready":ready,"detached":detached,"connecting":connecting,
             "ticket":"secret-ticket","deferred":reason,"player":"secret-player"
         })
     };
     let queues: Queues = serde_json::from_value(json!({
-        "queued":2,"connecting":1,"retained":1,"oldest_seconds":63,
+        "queued":3,"connecting":1,"retained":1,"oldest_seconds":63,
         "rooms":{group.to_string():{"deadline":"2026-09-11T08:03:11Z","locked":["secret-roster"]}},
         "tickets":[
-            ticket(63,true,false,false,"capacity"),
-            ticket(42,false,false,false,"secret-future-reason"),
-            ticket(700,false,true,false,"rating"),
-            ticket(300,true,false,true,"party")
+            ticket(2,63,true,false,false,"capacity"),
+            ticket(1,42,false,false,false,"secret-future-reason"),
+            ticket(3,700,false,true,false,"rating"),
+            ticket(4,300,true,false,true,"party"),
+            {"rank":1,"age_seconds":9,"ready":true,"detached":false,"connecting":false}
         ],
         "matches":[{"group":group,"instance":instance,"generation":7,"slot":2,"phase":"running",
             "id":"seat_01ARZ3NDEKTSV4RRFFQ69G5FAV","players":4}]
     }))
     .unwrap();
     let seats: Seats = serde_json::from_value(json!({
-        "held":6,"occupied":27,"grants":1,"suspended":true,
+        "held":6,"occupied":27,"grants":1,"suspended":false,
         "reservations":[{"session":"secret-session"}]
     }))
     .unwrap();
-    let mut snapshot = queues.snapshot(
-        network,
-        seats,
-        BTreeMap::from([(group, "Harbor".to_owned())]),
-    );
-    snapshot.updated = "08:03:07 UTC".to_owned();
-    snapshot
+    queues.snapshot(seats, BTreeMap::from([(group, "Harbor".to_owned())]), None)
 }
 
 #[component]
 fn RenderSnapshot(network: NetworkId, group: GroupId, instance: InstanceId) -> Element {
-    sample(network, group, instance).render(true)
+    sample(group, instance).render(network)
 }
 
 #[test]
-fn live_room_counts_exclude_grace_and_in_flight_moves_and_links_keep_scope() {
+fn live_room_counts_exclude_lost_connections_and_moves_and_keep_links_scoped() {
     let network = NetworkId::generate();
     let group = GroupId::generate();
     let instance = InstanceId::generate();
-    let snapshot = sample(network, group, instance);
-    assert_eq!(snapshot.rooms[0].cells[..2], [number(2u32), number(1u32)]);
-    assert_eq!(
-        snapshot.rooms[0].cells[2],
-        TableCell::Number(63., "1m 3s".into())
-    );
-    assert_eq!(
-        snapshot.rooms[0].href,
-        Route::group(Some(network), group).to_string()
-    );
-    assert_eq!(
-        snapshot.matches[0].href,
-        Route::instance(Some(network), group, instance, None, None, None).to_string()
-    );
-
+    let snapshot = sample(group, instance);
+    let room = &snapshot.rooms[&Some(group)];
+    assert_eq!((room.players.len(), room.ready, room.oldest), (2, 1, 63));
+    assert_eq!(room.players[0].rank, Some(1));
+    assert_eq!(snapshot.rooms[&None].players.len(), 1);
     let html = dioxus::ssr::render_element(rsx! { RenderSnapshot { network,group,instance } });
     for label in [
-        "Last updated 08:03:07 UTC",
-        "Admission suspended",
-        "27 occupied",
-        "6 held",
+        "Waiting for 42 seconds",
+        "Waiting for 1 minute",
+        "Place 1",
+        "Place 2",
+        "Joining the network",
+        "27 seats in use",
+        "6 reserved",
         "Harbor",
-        "1 locked until 08:03:11 UTC",
-        "No capacity (1)",
-        "Other (1)",
+        "1 in the round",
+        "No server has room for another round.",
+        "Atoll hasn’t given a reason for the wait.",
         "Running",
-        "Generation",
-        "Arena slot",
-        &snapshot.rooms[0].href,
-        &snapshot.matches[0].href,
+        "copy generation 7",
+        "arena slot 2",
+        &Route::group(Some(network), group).to_string(),
+        &Route::instance(Some(network), group, instance, None, None, None).to_string(),
     ] {
-        assert!(html.contains(label), "{label}");
+        assert!(html.contains(label), "{label}: {html}");
     }
-    for private in ["secret-", "Incomplete party", "Rating window"] {
+    for private in [
+        "secret-",
+        "Place 3",
+        "Place 4",
+        "similar ratings",
+        "rest of the party",
+    ] {
         assert!(!html.contains(private), "{private}");
     }
+}
+
+#[test]
+fn the_reason_uses_live_readiness_and_never_promises_a_round_while_paused() {
+    let group = GroupId::generate();
+    let mut snapshot = sample(group, InstanceId::generate());
+    let mut room = snapshot.rooms.remove(&Some(group)).unwrap();
+    let mut ticket = room.players[1].clone();
+    ticket.deferred = None;
+    room.locked = 0;
+    room.deadline = None;
+    assert_eq!(
+        room.reason(&ticket, Some(2), false),
+        "Waiting for 1 more player."
+    );
+    assert_eq!(
+        room.reason(&ticket, Some(4), false),
+        "Waiting for 3 more players."
+    );
+    assert!(room.reason(&ticket, Some(2), true).contains("paused"));
+    room.deadline = Some(Timestamp::now());
+    assert!(room.reason(&ticket, Some(2), false).contains("countdown"));
+    room.locked = 2;
+    assert!(
+        room.reason(&ticket, Some(2), false)
+            .contains("being prepared")
+    );
+}
+
+#[test]
+fn waiting_area_names_are_separate_from_private_game_positions() {
+    let mut dom = VirtualDom::new(|| {
+        let directory: Directory = serde_json::from_value(json!({
+            "players":[{"name":"Dock_3","session":"secret-session","reference":"secret-reference"}],
+            "total":2
+        }))
+        .unwrap();
+        directory.render()
+    });
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    for label in [
+        "In the waiting area",
+        "Dock_3",
+        "still connecting",
+        "Showing 1 of 2 players",
+    ] {
+        assert!(html.contains(label), "{html}");
+    }
+    assert!(!html.contains("Place 1") && !html.contains("secret-"));
 }
 
 #[test]
@@ -96,11 +146,7 @@ fn stale_data_survives_temporary_errors_but_never_loss_of_access() {
         ErrorCode::NotFound,
     ] {
         let mut feed = Feed {
-            snapshot: Some(sample(
-                NetworkId::generate(),
-                GroupId::generate(),
-                InstanceId::generate(),
-            )),
+            snapshot: Some(sample(GroupId::generate(), InstanceId::generate())),
             failure: None,
         };
         feed.fail(ErrorCode::RateLimited);
@@ -125,16 +171,14 @@ async fn queue_deep_link_requires_a_network_and_reads_both_authorized_views() {
     open(
         &client,
         "/queues",
-        &["Select a network to inspect its queues and matches."],
+        &["Select a network to see who is waiting."],
     )
     .await;
     open(&client, "/queues?network=invalid", &["Unknown network ID"]).await;
     let network = change(
         &client,
         "network.create",
-        json!({
-            "name":"pier", "budget":{"cpu_millis":1000,"memory_mib":1024}
-        }),
+        json!({"name":"pier", "budget":{"cpu_millis":1000,"memory_mib":1024}}),
     )
     .await;
     let network: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
@@ -148,15 +192,106 @@ async fn queue_deep_link_requires_a_network_and_reads_both_authorized_views() {
         &client,
         &path,
         &[
-            "Queues and matches",
-            "Pause updates",
-            "Network admission",
-            "0 occupied",
-            "0 held",
-            "No active waiting rooms",
-            "No allocated matches",
+            "Waiting players",
+            "Nobody is waiting right now.",
+            "Queue settings",
         ],
     )
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn editing_an_empty_games_countdown_previews_the_new_rule_before_writing() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let budget = json!({"cpu_millis":1000,"memory_mib":1024});
+    let network = change(
+        &client,
+        "network.create",
+        json!({"name":"pier","budget":budget}),
+    )
+    .await;
+    let network: NetworkId = serde_json::from_value(network["id"].clone()).unwrap();
+    change(
+        &client,
+        "environment.create",
+        json!({"network_id":network,"name":"preview"}),
+    )
+    .await;
+    let template = change(
+        &client,
+        "template.create",
+        json!({"network_id":network,"name":"rounds"}),
+    )
+    .await;
+    change(
+        &client,
+        "template.publish",
+        json!({
+            "network_id":network,"template_id":template["id"],
+            "manifest":{"runtime_digest":store.blobs().put(b"runtime").unwrap(),
+                "configuration":store.blobs().put(b"config").unwrap(),
+                "protocol":779,"distro":"arena","capacity":{"players":16,"matches":1},
+                "resources":{"steady":budget,"startup":budget}}
+        }),
+    )
+    .await;
+    let game = change(
+        &client,
+        "group.create",
+        json!({
+            "network_id":network,"name":"harbor","environment":"preview","kind":"arena",
+            "template_id":template["id"],"revision":1,"policy":{"fixed":{"replicas":0}}
+        }),
+    )
+    .await;
+    change(&client, "queue.settings.set", json!({
+        "network_id":network,"expected_revision":0,"policy":{"rooms":[{
+            "group":game["id"],"host":"harbor.example","minimum":1,"capacity":8,
+            "shorten_at":8,"countdown_seconds":2,"short_seconds":0,
+            "matchmaking":{"revision":1,"teams":1,"team_size":8,"prepare_seconds":10,"round_seconds":120}
+        }]}
+    })).await;
+
+    let path = Route::queues(Some(network)).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the empty list", |html| {
+        html.contains("Nobody is waiting right now.")
+    })
+    .await;
+    interact(&mut dom, "queue-settings", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("A round starts with 1 player after 2 seconds, or at once with 8."));
+    interact(&mut dom, "queue-minimum", Some("9"));
+    assert!(dioxus::ssr::render(&dom).contains("Choose at least as many places"));
+    interact(&mut dom, "queue-minimum", Some("2"));
+    interact(&mut dom, "queue-places", Some("16"));
+    interact(&mut dom, "queue-countdown", Some("30"));
+    let html = settle(&mut dom, "the enabled review button", |html| {
+        html.split('<')
+            .filter_map(|s| s.split_once('>'))
+            .any(|(tag, _)| tag.contains("id=\"queue-review\"") && !tag.contains("disabled"))
+    })
+    .await;
+    assert!(html.contains("A round starts with 2 players after 30 seconds, or at once with 16."));
+    interact(&mut dom, "queue-review", None);
+    settle(&mut dom, "the reviewed settings", |html| {
+        html.contains("Save settings for harbor") && html.contains("Players joining harbor.example")
+    })
+    .await;
+    let live = read::<Settings>(
+        &client,
+        "queue.settings.get",
+        &json!({"network_id":network}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(live.policy.rooms[0].minimum, 1);
     server.abort();
 }

@@ -1,30 +1,36 @@
-//! Network-scoped queue and match snapshots. Keep the two admission reads
-//! together on screen, but never add their overlapping populations.
+//! Waiting players. Queue and reservation counts overlap, so never add them.
+//! Inspection deliberately omits player identities. Show the authorized
+//! waiting-area directory separately. Never infer a name from queue order.
 
-use std::collections::BTreeMap;
+mod settings;
+#[cfg(test)]
+mod tests;
+
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_client::Client;
 use atoll_types::{
     ApiError, ErrorCode, GroupId, InstanceId, NetworkId, OperationDescriptor, Timestamp,
 };
 use atoll_ui::{
-    Alert, AlertTone, Button, Card, DataTable, EmptyKind, EmptyState, ReadState, Spinner, StatTile,
-    TableCell, TableColumn, TableRow, format_number,
+    Alert, AlertTone, Button, ButtonVariant, Glyph, ReadState, format_number, format_quantity,
+    page::{Ago, Details, PageHead, Row, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
 use serde_json::json;
 
 use crate::{
-    Route, control,
-    instances::{read, short},
-    live,
-    overview::{duration, reading},
+    Route,
+    actions::{Action, use_actions},
+    control,
+    instances::{ServerTabs, read},
+    live, words,
     workspace::Session,
 };
 
-#[cfg(test)]
-mod tests;
+use settings::Settings;
+pub(crate) use settings::summary;
 
 pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
     ["queue.inspect", "reservation.inspect"].iter().all(|name| {
@@ -39,27 +45,33 @@ pub(super) fn QueuesScreen() -> Element {
     let session = use_context::<Session>();
     let Some(network) = session.network else {
         return rsx! {
-            EmptyState { title: "Choose a network", kind: EmptyKind::FirstUse,
-                guidance: "Select a network to inspect its queues and matches.",
-                action: rsx! { Button { label: "Choose network", on_press: session.switch_network } } }
+            PageHead { title: "Servers" }
+            ServerTabs { current: "/queues", network: session.network }
+            p { "Select a network to see who is waiting." }
+            Button { label: "Choose network", on_press: session.switch_network }
         };
     };
     let catalog = session.catalog.read();
     if !available(&catalog) {
         return rsx! {
-            EmptyState { title: "Queue inspection unavailable", kind: EmptyKind::MissingAccess,
-                guidance: "Ask an administrator for network read access to queues and reservations." }
+            PageHead { title: "Servers" }
+            ServerTabs { current: "/queues", network: Some(network) }
+            p { "Ask an administrator for permission to see who is waiting on this network." }
         };
     }
-    let names = catalog
-        .iter()
-        .any(|op| op.name == "group.list" && !op.supports_plan);
-    // Losing an operation unmounts the poller and its last authorized result.
-    rsx! { Monitor { key: "{network}/{names}", network, names } }
+    let has = |name: &str, write| {
+        catalog
+            .iter()
+            .any(|op| op.name == name && op.supports_plan == write)
+    };
+    let names = has("group.list", false);
+    let settings = has("queue.settings.get", false);
+    let edit = has("queue.settings.set", true);
+    let directory = has("player.directory", false) && has("player.sessions", false);
+    // Drop old data, drafts and pending reviews when scope or access changes.
+    rsx! { Monitor { key: "{network}/{names}/{settings}/{edit}", network, names, settings, edit, directory } }
 }
 
-// Decode only fields used in the operator view. In particular, do not keep
-// ticket IDs, roster membership or the per-seat list in component state.
 #[derive(Deserialize)]
 struct Queues {
     queued: u32,
@@ -71,23 +83,42 @@ struct Queues {
     matches: Vec<Allocation>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, PartialEq, Deserialize)]
 struct Ticket {
     room: Option<GroupId>,
+    rank: Option<u32>,
     age_seconds: u64,
     detached: bool,
     connecting: bool,
     ready: bool,
-    deferred: Option<String>,
+    deferred: Option<Reason>,
 }
 
-#[derive(Default, Deserialize)]
+// Keep only known, public descriptions. Unknown server text must not be
+// retained in a snapshot or shown as an explanation.
+#[derive(Clone, Copy, PartialEq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reason {
+    Party,
+    Team,
+    Rating,
+    Latency,
+    Population,
+    Budget,
+    Capacity,
+    Preparation,
+    Invalid,
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Clone, PartialEq, Default, Deserialize)]
 struct Room {
     deadline: Option<Timestamp>,
     #[serde(deserialize_with = "roster_size")]
     locked: usize,
     #[serde(skip)]
-    waiting: usize,
+    players: Vec<Ticket>,
     #[serde(skip)]
     ready: usize,
     #[serde(skip)]
@@ -102,7 +133,6 @@ fn roster_size<'de, D: Deserializer<'de>>(data: D) -> Result<usize, D::Error> {
 
 #[derive(Deserialize)]
 struct Allocation {
-    id: String,
     group: GroupId,
     instance: InstanceId,
     generation: u64,
@@ -126,158 +156,164 @@ struct Group {
 }
 
 struct Snapshot {
-    updated: String,
+    updated: Timestamp,
     queued: u32,
     connecting: u32,
     retained: u32,
     oldest_seconds: u64,
     seats: Seats,
-    rooms: Vec<TableRow>,
-    matches: Vec<TableRow>,
+    rooms: BTreeMap<Option<GroupId>, Room>,
+    busy: BTreeSet<GroupId>,
+    matches: Vec<Allocation>,
+    names: BTreeMap<GroupId, String>,
+    settings: Option<Settings>,
 }
 
-fn deferral(reason: &str) -> &'static str {
-    match reason {
-        "party" => "Incomplete party",
-        "team" => "Team size",
-        "rating" => "Rating window",
-        "latency" => "Latency",
-        "population" => "More players needed",
-        "budget" => "Search limit",
-        "capacity" => "No capacity",
-        "preparation" => "Server preparation",
-        "invalid" => "Invalid request",
-        _ => "Other",
+impl Reason {
+    fn description(self) -> &'static str {
+        match self {
+            Self::Party => "The rest of the party isn’t ready.",
+            Self::Team => "The party or team choice doesn’t fit this round.",
+            Self::Rating => "Atoll is looking for players with similar ratings.",
+            Self::Latency => "The connection is too slow or hasn’t been measured yet.",
+            Self::Population => "The game needs more players who can play together.",
+            Self::Budget => "Atoll is still looking for a round that fits.",
+            Self::Capacity => "No server has room for another round.",
+            Self::Preparation => "The server couldn’t get the round ready in time.",
+            Self::Invalid => "The request to join this game wasn’t valid.",
+            Self::Other => "Atoll hasn’t given a reason for the wait.",
+        }
     }
 }
 
 fn phase(value: &str) -> &'static str {
     match value {
-        "preparing" => "Preparing",
-        "transferring" => "Transferring",
-        "starting" => "Starting",
-        "running" => "Running",
-        "closing" => "Closing",
-        _ => "Unknown",
+        "transferring" => "Moving players",
+        "closing" => "Ending",
+        _ => words::phase(value).0,
     }
 }
 
-fn number(value: impl Into<u64>) -> TableCell {
-    let value = value.into();
-    TableCell::Number(value as f64, value.to_string())
+fn elapsed(seconds: u64) -> String {
+    let (value, unit) = match seconds {
+        0 => return "less than a second".into(),
+        1..60 => (seconds, "second"),
+        60..3600 => (seconds / 60, "minute"),
+        _ => (seconds / 3600, "hour"),
+    };
+    let suffix = if value == 1 { "" } else { "s" };
+    format!("{} {unit}{suffix}", format_number(value))
 }
 
 impl Room {
-    fn row(self, network: NetworkId, group: GroupId, label: String) -> TableRow {
-        let deadline = self
-            .deadline
-            .map(|time| time.into_jiff().strftime("%H:%M:%S UTC").to_string());
-        let clock = match (self.locked, deadline) {
-            (0, None) => "Waiting".into(),
-            (0, Some(time)) => format!("Closes at {time}"),
-            (size, None) => format!("{} locked", format_number(size)),
-            (size, Some(time)) => format!("{} locked until {time}", format_number(size)),
-        };
-        let reasons = if self.reasons.is_empty() {
-            "—".into()
-        } else {
-            self.reasons
-                .into_iter()
-                .map(|(label, count)| format!("{label} ({})", format_number(count)))
-                .collect::<Vec<_>>()
-                .join(" · ")
-        };
-        TableRow {
-            id: group.to_string(),
-            label,
-            href: Route::group(Some(network), group).to_string(),
-            cells: vec![
-                number(self.waiting as u64),
-                number(self.ready as u64),
-                if self.waiting > 0 {
-                    TableCell::Number(self.oldest as f64, duration(self.oldest))
-                } else {
-                    TableCell::Text("—".into())
-                },
-                TableCell::Text(clock),
-                TableCell::Text(reasons),
-            ],
-            selected: false,
-            actions: vec![],
+    fn reason(&self, ticket: &Ticket, minimum: Option<u32>, suspended: bool) -> String {
+        if suspended {
+            return "The network has paused new arrivals.".into();
         }
+        if !ticket.ready {
+            return "The player’s game hasn’t answered yet.".into();
+        }
+        if let Some(reason) = ticket.deferred {
+            return reason.description().into();
+        }
+        if ticket.room.is_none() {
+            return "Waiting for a place on the network.".into();
+        }
+        if self.locked > 0 {
+            return "The next round is being prepared.".into();
+        }
+        if self.deadline.is_some() {
+            return "The countdown has started.".into();
+        }
+        if let Some(needed) = minimum.map(|n| (n as usize).saturating_sub(self.ready))
+            && needed > 0
+        {
+            return format!(
+                "Waiting for {}.",
+                format_quantity(needed, "more player", "more players")
+            );
+        }
+        "Waiting for the next round.".into()
     }
 }
 
 impl Queues {
     fn snapshot(
-        mut self,
-        network: NetworkId,
+        self,
         seats: Seats,
         names: BTreeMap<GroupId, String>,
+        settings: Option<Settings>,
     ) -> Snapshot {
-        let name = |id: GroupId| {
-            names
-                .get(&id)
-                .cloned()
-                .unwrap_or_else(|| short(&id.to_string()))
-        };
-        // The global line includes unassigned tickets. Only live tickets still
-        // waiting for a seat contribute to a mode's wait and deferral totals.
+        let mut rooms: BTreeMap<_, _> = self
+            .rooms
+            .into_iter()
+            .map(|(id, room)| (Some(id), room))
+            .collect();
+        // A held place still protects the game's settings. Running rounds
+        // already have their players and can finish under their old rules.
+        let mut busy = self
+            .matches
+            .iter()
+            .filter(|game| !matches!(game.phase.as_str(), "running" | "closing"))
+            .map(|game| game.group)
+            .collect::<BTreeSet<_>>();
         for ticket in self.tickets {
-            let Some(group) = ticket.room else { continue };
+            if let Some(group) = ticket.room {
+                busy.insert(group);
+            }
             if ticket.detached || ticket.connecting {
                 continue;
             }
-            let room = self.rooms.entry(group).or_default();
-            room.waiting += 1;
+            let room = rooms.entry(ticket.room).or_default();
             room.ready += usize::from(ticket.ready);
             room.oldest = room.oldest.max(ticket.age_seconds);
             if let Some(reason) = ticket.deferred {
-                *room.reasons.entry(deferral(&reason)).or_default() += 1;
+                *room.reasons.entry(reason.description()).or_default() += 1;
             }
+            room.players.push(ticket);
         }
-        let rooms = self
-            .rooms
-            .into_iter()
-            .map(|(group, room)| room.row(network, group, name(group)))
-            .collect();
-        let matches = self
-            .matches
-            .into_iter()
-            .map(|m| TableRow {
-                id: m.id,
-                label: format!("{} · {}", name(m.group), short(&m.instance.to_string())),
-                href: Route::instance(Some(network), m.group, m.instance, None, None, None)
-                    .to_string(),
-                cells: vec![
-                    TableCell::Text(phase(&m.phase).into()),
-                    number(m.players),
-                    number(m.generation),
-                    m.slot.map_or_else(|| TableCell::Text("—".into()), number),
-                ],
-                selected: false,
-                actions: vec![],
-            })
-            .collect();
+        rooms.retain(|_, room| {
+            !room.players.is_empty() || room.locked > 0 || room.deadline.is_some()
+        });
+        for room in rooms.values_mut() {
+            room.players
+                .sort_by_key(|ticket| ticket.rank.unwrap_or(u32::MAX));
+        }
         Snapshot {
-            updated: live::now(),
+            updated: Timestamp::now(),
             queued: self.queued,
             connecting: self.connecting,
             retained: self.retained,
             oldest_seconds: self.oldest_seconds,
             seats,
             rooms,
-            matches,
+            busy,
+            matches: self.matches,
+            names,
+            settings,
         }
     }
 }
 
-async fn inspect(client: &Client, network: NetworkId, names: bool) -> Result<Snapshot, ApiError> {
+async fn inspect(
+    client: &Client,
+    network: NetworkId,
+    names: bool,
+    settings: bool,
+) -> Result<Snapshot, ApiError> {
     let input = json!({"network_id":network});
     let queues = read::<Queues>(client, "queue.inspect", &input).await?;
     let seats = read::<Seats>(client, "reservation.inspect", &input).await?;
+    let settings = if settings {
+        Some(read::<Settings>(client, "queue.settings.get", &input).await?)
+    } else {
+        None
+    };
     let names = if names
-        && (!queues.rooms.is_empty()
+        && (settings
+            .as_ref()
+            .is_some_and(|s| !s.policy.rooms.is_empty())
+            || !queues.rooms.is_empty()
             || !queues.matches.is_empty()
             || queues.tickets.iter().any(|t| t.room.is_some()))
     {
@@ -289,7 +325,7 @@ async fn inspect(client: &Client, network: NetworkId, names: bool) -> Result<Sna
     } else {
         BTreeMap::new()
     };
-    Ok(queues.snapshot(network, seats, names))
+    Ok(queues.snapshot(seats, names, settings))
 }
 
 #[derive(Default)]
@@ -307,135 +343,312 @@ impl Feed {
             self.snapshot = None;
         }
         self.failure = Some(match code {
-            ErrorCode::Unauthorized | ErrorCode::Forbidden => "Network read access is required.",
-            ErrorCode::NotFound => "The network is unavailable. Check your selection.",
-            ErrorCode::RateLimited => "Too many requests. Wait a moment before resuming.",
-            _ => "Cannot refresh queue data. Check your connection and resume updates.",
+            ErrorCode::Unauthorized | ErrorCode::Forbidden => {
+                "Ask an administrator for permission to read this network."
+            }
+            ErrorCode::NotFound => "Choose another network. This one is unavailable.",
+            ErrorCode::RateLimited => "Too many requests. Atoll will try again shortly.",
+            _ => "Check your connection. Atoll will try again shortly.",
         });
     }
 }
 
 #[component]
-fn Monitor(network: NetworkId, names: bool) -> Element {
+fn Monitor(
+    network: NetworkId,
+    names: bool,
+    settings: bool,
+    edit: bool,
+    directory: bool,
+) -> Element {
     let Session {
         client, expired, ..
     } = use_context::<Session>();
     let mut feed = use_signal(Feed::default);
-    let mut paused = use_signal(|| false);
-    let mut resuming = use_signal(|| false);
+    let notices = crate::instances::use_notices();
+    let mut open = use_signal(|| false);
     let mut polling = use_future(move || async move {
         loop {
-            let result = inspect(&client(), network, names).await;
-            resuming.set(false);
-            match result {
+            match inspect(&client(), network, names, settings).await {
                 Ok(snapshot) => feed.set(Feed {
                     snapshot: Some(snapshot),
                     failure: None,
                 }),
                 Err(error) => {
                     feed.write().fail(error.code);
-                    paused.set(true);
                     if error.code == ErrorCode::Unauthorized {
                         expired.call(());
+                        return;
                     }
-                    return;
+                    if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) {
+                        open.set(false);
+                        return;
+                    }
                 }
             }
             live::wait(5_000).await;
         }
     });
     let view = feed.read();
+    let show = use_callback(move |()| open.set(true));
+    let can_open = settings && view.snapshot.is_some() && view.failure.is_none();
+    use_actions(if can_open {
+        vec![Action::callback(
+            "Queue settings",
+            "waiting players places countdown",
+            Glyph::Settings,
+            show,
+        )]
+    } else {
+        Vec::new()
+    });
+    let actions = settings.then(|| rsx! {
+        Button { id: "queue-settings", label: "Queue settings", disabled: !can_open, on_press: show }
+    });
     rsx! {
-        div { class:"ui-stack",
-            div {class:"ui-row",
-                Button { label:if paused() {"Resume updates"} else {"Pause updates"},
-                    on_press:move |_| {
-                        paused.toggle();
-                        if paused() {
-                            polling.cancel();
-                        } else {
-                            resuming.set(true);
-                            polling.restart();
+        PageHead { title: "Servers", actions }
+        ServerTabs { current: "/queues", network: Some(network) }
+        {notices}
+        div { class: "ui-stack",
+            if let Some(message) = view.failure {
+                Trouble { title: "Couldn’t refresh waiting players", body: message, on_retry: move |_| polling.restart() }
+                if let Some(snapshot) = &view.snapshot {
+                    p { class: "ui-caption", "Showing the list from " Ago { at: snapshot.updated.to_string() } "." }
+                }
+            }
+            if let Some(snapshot) = &view.snapshot {
+                div { class: open().then_some("servers-columns"),
+                    div { class: "ui-stack",
+                        if directory && snapshot.queued > 0 && view.failure.is_none() {
+                            WaitingArea {}
+                        }
+                        {snapshot.render(network)}
+                    }
+                    if open() && let Some(data) = &snapshot.settings {
+                        settings::Panel { network, settings: data.clone(), names: snapshot.names.clone(), busy: snapshot.busy.clone(), edit,
+                            stale: view.failure.is_some(), on_close: move |_| open.set(false),
+                            on_applied: move |_| {
+                                open.set(false);
+                                polling.restart();
+                            }
                         }
                     }
                 }
-                span {class:"ui-caption",role:"status",
-                    if paused() { "Updates paused" } else if resuming() { "Refreshing…" } else { "Updates every 5 seconds" }
-                }
-                if let Some(snapshot) = &view.snapshot {
-                    span { class:"ui-caption", "Last updated {snapshot.updated}" }
-                }
-            }
-            if !resuming() && let Some(message) = view.failure {
-                Alert { title:"Queue updates interrupted", tone:AlertTone::Warning, body:message }
-            }
-            if let Some(snapshot) = &view.snapshot {
-                {snapshot.render(paused() || resuming() || view.failure.is_some())}
-            } else if !paused() && view.failure.is_none() {
-                Spinner { label:"Reading queue and match data…" }
+            } else if view.failure.is_none() {
+                Waiting { what: "waiting players" }
             }
         }
     }
 }
 
-fn column(label: &str, numeric: bool, secondary: bool) -> TableColumn {
-    TableColumn {
-        label: label.into(),
-        numeric,
-        secondary,
+// A proxy also reports this world while a player is connecting. It does
+// not tell us which waiting place (if any) belongs to that player.
+#[derive(Deserialize)]
+struct Directory {
+    players: Vec<Visitor>,
+    total: u32,
+}
+
+#[derive(Deserialize)]
+struct Visitor {
+    name: String,
+}
+
+impl Directory {
+    fn render(&self) -> Element {
+        let names = self
+            .players
+            .iter()
+            .map(|p| p.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let count = self.players.len();
+        let list = rsx! {
+            p { "{names}" }
+            if count < self.total as usize {
+                p { "Showing {format_number(count)} of {format_number(self.total)} players." }
+            }
+            p { class: "ui-caption", "This includes players who are still connecting." }
+        };
+        rsx! {
+            if count > 8 {
+                Details { label: format!("{} in the waiting area", format_number(self.total)), remember: "queues.visitors", {list} }
+            } else if count > 0 {
+                div {
+                    strong { "In the waiting area" }
+                    {list}
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn WaitingArea() -> Element {
+    let Session {
+        client, expired, ..
+    } = use_context::<Session>();
+    let mut directory = use_signal(|| ReadState::<Directory>::Loading);
+    let mut refresh = use_future(move || async move {
+        loop {
+            let input = json!({"world":"atoll:holding","limit":500});
+            match read::<Directory>(&client(), "player.directory", &input).await {
+                Ok(players) => directory.set(ReadState::Ready(players)),
+                Err(error) if error.code == ErrorCode::Unauthorized => {
+                    directory.set(ReadState::Empty);
+                    expired.call(());
+                    return;
+                }
+                Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
+                    directory.set(ReadState::Empty);
+                    return;
+                }
+                Err(_) => directory.set(ReadState::Failed {
+                    message: "The list of places is still available.".into(),
+                }),
+            }
+            live::wait(5_000).await;
+        }
+    });
+    match &*directory.read() {
+        ReadState::Loading => rsx! { Waiting { what: "players in the waiting area" } },
+        ReadState::Failed { message } => rsx! {
+            Trouble { title: "Couldn’t load player names", body: message.clone(), on_retry: move |_| refresh.restart() }
+        },
+        ReadState::Ready(list) => list.render(),
+        _ => rsx! {},
+    }
+}
+
+// A countdown is often shorter than Ago's one-minute display unit.
+#[component]
+fn Deadline(at: Timestamp, sampled: Timestamp) -> Element {
+    let Some(left) = at
+        .duration_since(sampled)
+        .filter(|time| time.as_secs() < 60)
+    else {
+        return rsx! { Ago { at: at.to_string() } };
+    };
+    let text = format!("in {}", elapsed(left.as_secs()));
+    let timestamp = at.to_string();
+    #[cfg(target_arch = "wasm32")]
+    let full = String::from(js_sys::Date::new(&timestamp.clone().into()).to_string());
+    #[cfg(not(target_arch = "wasm32"))]
+    let full = timestamp.clone();
+    rsx! { time { datetime: timestamp, title: full.clone(), aria_label: "{text}, {full}", "{text}" } }
+}
+
+#[component]
+fn Places(room: Room, minimum: Option<u32>, suspended: bool) -> Element {
+    // A network can hold tens of thousands of players. Keep the mounted list
+    // short without dropping anyone from a room's totals.
+    let mut visible = use_signal(|| 20_usize);
+    rsx! {
+        div {
+            for ticket in room.players.iter().take(visible()) {
+                Row {
+                    title: ticket.rank.map_or_else(|| "Waiting for a place".into(), |rank| format!("Place {}", format_number(rank))),
+                    detail: format!("Waiting for {}. {}", elapsed(ticket.age_seconds), room.reason(ticket, minimum, suspended)),
+                }
+            }
+        }
+        if room.players.len() > visible() {
+            Button { label: "Show more players", on_press: move |_| visible += 20 }
+        }
     }
 }
 
 impl Snapshot {
-    fn render(&self, stale: bool) -> Element {
-        let queue = if self.queued > 0 {
-            duration(self.oldest_seconds)
-        } else {
-            "—".into()
-        };
-        let state = |rows: &[TableRow]| {
-            if rows.is_empty() {
-                ReadState::Empty
-            } else if stale {
-                ReadState::Stale {
-                    data: rows.to_vec(),
-                    last_updated: self.updated.clone(),
-                }
-            } else {
-                ReadState::Ready(rows.to_vec())
-            }
-        };
+    fn game(&self, group: GroupId) -> String {
+        self.names
+            .get(&group)
+            .cloned()
+            .or_else(|| self.settings.as_ref()?.room(group).map(|r| r.host.clone()))
+            .unwrap_or_else(|| "Game".into())
+    }
+
+    fn render(&self, network: NetworkId) -> Element {
         let seats = &self.seats;
+        let details = self.queued > 0
+            || self.connecting > 0
+            || self.retained > 0
+            || seats.occupied > 0
+            || seats.held > 0
+            || !self.matches.is_empty()
+            || !self.rooms.is_empty();
         rsx! {
-            Card { title:"Network admission", last_updated:stale.then(||self.updated.clone()),
-                div { class:"ui-stack",
-                    if seats.suspended {
-                        Alert { title:"Admission suspended", tone:AlertTone::Warning,
-                            body:"The network has paused new seat reservations." }
-                    }
-                    div { class:"studio-metrics",
-                        StatTile {label:"Waiting", reading:reading(format_number(self.queued), "Across all queues")}
-                        StatTile {label:"Oldest wait", reading:reading(queue, "Among waiting players")}
-                        StatTile {label:"Connecting", reading:reading(format_number(self.connecting), "Moving to a reserved seat")}
-                        StatTile {label:"Reconnect grace", reading:reading(format_number(self.retained), "Positions held for reconnect")}
-                    }
-                    p {class:"ui-caption",
-                        "Seats · {format_number(seats.occupied)} occupied · {format_number(seats.held)} held, including {format_number(seats.grants)} protected for reconnect"
+            if seats.suspended {
+                Alert { title: "New arrivals are paused", tone: AlertTone::Warning,
+                    body: "Players can’t take a new place on the network yet." }
+            }
+            if self.queued == 0 {
+                p { "Nobody is waiting right now." }
+            } else {
+                p { class: "ui-caption", "Atoll doesn’t link player names to places in line." }
+            }
+            for (group, room) in &self.rooms {
+                if !room.players.is_empty() {
+                    section { key: "{group:?}", class: "ui-stack",
+                        div { class: "ui-row",
+                            if let Some(id) = group {
+                                h2 { "{self.game(*id)}" }
+                                Button { label: "Open server", variant: ButtonVariant::Link, shell_link: true,
+                                    href: Route::group(Some(network), *id).to_string() }
+                            } else {
+                                h2 { "Joining the network" }
+                            }
+                        }
+                        p {
+                            "{format_number(room.players.len())} waiting · {format_number(room.ready)} ready"
+                            if let Some(at) = room.deadline && room.locked == 0 {
+                                " · countdown ends " Deadline { at, sampled: self.updated }
+                            }
+                        }
+                        Places { room: room.clone(), suspended: seats.suspended,
+                            minimum: group.and_then(|id| self.settings.as_ref()?.room(id)).map(|r| r.minimum) }
                     }
                 }
             }
-            DataTable { id:"queue-rooms", title:"Waiting rooms", primary:"Server group", shell_links:true,
-                columns:vec![column("Waiting",true,false),column("Ready",true,true),column("Oldest wait",true,true),
-                    column("Roster",false,false),column("Last deferrals",false,true)],
-                rows:state(&self.rooms), on_intent: |_| {},
-                empty:rsx!{ EmptyState {kind:EmptyKind::FirstUse,compact:true,title:"No active waiting rooms",
-                    guidance:"Mode queues appear as players enter a waiting room."} }
-            }
-            DataTable { id:"queue-matches", title:"Matches", primary:"Group · instance", shell_links:true,
-                columns:vec![column("Phase",false,false),column("Players",true,false),column("Generation",true,true),column("Arena slot",true,true)],
-                rows:state(&self.matches), on_intent: |_| {},
-                empty:rsx!{ EmptyState {kind:EmptyKind::FirstUse,compact:true,title:"No allocated matches",
-                    guidance:"Matches appear when the allocator reserves a server or arena slot."} }
+            if details {
+                Details { label: "Technical details", remember: "queues.technical",
+                    if self.queued > 0 {
+                        p { "{format_number(self.queued)} waiting across the network. The longest wait is {elapsed(self.oldest_seconds)}." }
+                    }
+                    if self.connecting > 0 {
+                        p { "{format_number(self.connecting)} connecting to a reserved place." }
+                    }
+                    if self.retained > 0 {
+                        p { {format_quantity(self.retained as usize, "place", "places")} " in line kept for lost connections." }
+                    }
+                    p {
+                        {format_quantity(seats.occupied as usize, "seat in use", "seats in use")}
+                        " · {format_number(seats.held)} reserved, including {format_number(seats.grants)} for lost connections"
+                    }
+                    for (group, room) in &self.rooms {
+                        p {
+                            strong { {group.map_or_else(|| "Joining the network".into(), |id| self.game(id))} }
+                            if !room.players.is_empty() { " · longest wait of {elapsed(room.oldest)}" }
+                            if room.locked > 0 { " · {format_number(room.locked)} in the round" }
+                            if let Some(at) = room.deadline {
+                                if room.locked > 0 { " · held places expire " } else { " · countdown ends " }
+                                Deadline { at, sampled: self.updated }
+                            }
+                        }
+                        for (reason, count) in &room.reasons {
+                            p { "{format_number(count)} · {reason}" }
+                        }
+                    }
+                    for game in &self.matches {
+                        div { class: "ui-row",
+                            Button { label: self.game(game.group), variant: ButtonVariant::Link, shell_link: true,
+                                href: Route::instance(Some(network), game.group, game.instance, None, None, None).to_string() }
+                            span {
+                                "{phase(&game.phase)} · " {format_quantity(game.players as usize, "player", "players")} " · copy generation {game.generation}"
+                                if let Some(slot) = game.slot { " · arena slot {slot}" }
+                            }
+                        }
+                    }
+                }
             }
         }
     }
