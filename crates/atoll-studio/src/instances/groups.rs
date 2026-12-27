@@ -1,10 +1,11 @@
-//! Server directory. Only the list and the room estimate poll on this page.
+//! Server directory. Machine readings, servers and waiting places refresh
+//! independently, sharing the same scoped names and assignments.
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, NumberField,
     ReadState, Scope, Select, ShellNavigation, format_number,
-    page::{PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
+    page::{PageHead, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -13,38 +14,15 @@ use super::{
     GroupInfo, Proposal, Replica,
     create::AddServers,
     failure,
-    summary::{GroupRow, kind, speed_label, ticks},
+    summary::{GroupRow, ticks},
 };
 use crate::{
     Route,
     actions::{Action, use_actions},
     control::{self, Policy},
-    live, machines,
+    live, machines, queues,
     workspace::Session,
 };
-
-#[component]
-pub(crate) fn ServerTabs(current: String, network: Option<NetworkId>) -> Element {
-    let places = [
-        ("/groups", "Servers", Route::groups(network)),
-        ("/queues", "Waiting players", Route::queues(network)),
-        ("/machines", "Machines", Route::machines(network)),
-    ];
-    let current = places
-        .iter()
-        .find(|(path, _, _)| *path == current)
-        .map(|p| p.2.to_string())
-        .unwrap_or_default();
-    let tabs = places
-        .into_iter()
-        .map(|(_, label, route)| PageTab {
-            label: label.to_owned(),
-            href: route.to_string(),
-            waiting: 0,
-        })
-        .collect::<Vec<_>>();
-    rsx! { PageTabs { label: "Servers", current, tabs } }
-}
 
 pub(super) fn allowed(session: &Session, name: &str) -> bool {
     session.catalog.read().iter().any(|op| op.name == name)
@@ -69,12 +47,12 @@ pub(super) fn MissingAccess() -> Element {
 }
 
 #[component]
-pub(super) fn ServerLink(label: String, href: String) -> Element {
+pub(crate) fn ServerLink(label: String, href: String) -> Element {
     let navigate = try_consume_context::<ShellNavigation>();
     rsx! {
         a { class: "servers-name", href: href.clone(),
             onclick: move |event| {
-                if event.default_action_enabled() && event.modifiers().is_empty()
+                if !href.contains('#') && event.default_action_enabled() && event.modifiers().is_empty()
                     && event.trigger_button() == Some(dioxus_elements::input_data::MouseButton::Primary)
                     && let Some(ShellNavigation(go)) = navigate {
                     event.prevent_default();
@@ -146,6 +124,9 @@ pub(crate) fn GroupsScreen() -> Element {
         return rsx! { ChooseNetwork {} };
     };
     if !allowed(&session, "group.list") || !allowed(&session, "instance.list") {
+        if queues::available(&session.catalog.read()) {
+            return rsx! { PageHead { title:"Servers" } queues::WaitingPlayers { network, names:std::collections::BTreeMap::new() } };
+        }
         return rsx! { MissingAccess {} };
     }
     rsx! { Directory { key: "{network}", network } }
@@ -160,6 +141,7 @@ fn Directory(network: NetworkId) -> Element {
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
         loop {
+            live::wait_until_visible().await;
             match load_rows(&client(), network, allowed(&session, "game.get")).await {
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
@@ -178,7 +160,7 @@ fn Directory(network: NetworkId) -> Element {
                     rows.set(refresh_failed(previous, &updated.peek(), &error));
                 }
             }
-            live::wait(5_000).await;
+            live::wait(10_000).await;
         }
     });
     let mut adding = use_signal(|| false);
@@ -186,7 +168,7 @@ fn Directory(network: NetworkId) -> Element {
     let create = allowed(&session, "group.create")
         && allowed(&session, "template.list")
         && allowed(&session, "environment.list");
-    let estimate = ["node.list", "network.list", "template.list"]
+    let estimate = ["node.list", "network.list"]
         .iter()
         .all(|op| allowed(&session, op));
     let state = rows();
@@ -230,18 +212,21 @@ fn Directory(network: NetworkId) -> Element {
                 }
             }
         }
-        ServerTabs { current: "/groups", network: Some(network) }
         if can_restart && idle && let Some(data) = data {
             for row in data.iter().filter(|row| restartable(row)) {
                 RestartAction { key: "{row.group.id}", id:row.group.id, name:row.group.name.clone(),
                     on_open:move |id| restart.set(Some(id)) }
             }
         }
-        GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
-        if estimate && let Some(data) = data && !data.is_empty() {
+        if estimate && let Some(data) = data {
             machines::Room { network,
                 reservations: data.iter().flat_map(|row| row.replicas.iter().filter_map(|copy| machines::Reservation::new(copy, row.group.template_id))).collect::<Vec<_>>(),
                 upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
+        }
+        GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
+        if !matches!(state, ReadState::Loading) && queues::available(&session.catalog.read()) {
+            queues::WaitingPlayers { network,
+                names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
         }
         if adding() && create && !matches!(state, ReadState::Failed { .. }) {
             AddServers { network, fresh:data.is_some(), names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
@@ -330,7 +315,20 @@ pub(crate) fn GroupsPanel(
         }
     };
     let mut order = data.iter().collect::<Vec<_>>();
-    let (column, reverse) = sorting();
+    let show_speed = data
+        .iter()
+        .any(|row| row.speed().is_some_and(|rate| rate <= 19_000));
+    let show_count = data.iter().any(|row| row.running() != 1);
+    let visible = |column| match column {
+        3 => show_speed,
+        4 => show_count,
+        _ => true,
+    };
+    let (column, reverse) = if visible(sorting().0) {
+        sorting()
+    } else {
+        (0, false)
+    };
     order.sort_by(|a, b| {
         let cmp = match column {
             1 => a.state().1.cmp(b.state().1),
@@ -349,7 +347,7 @@ pub(crate) fn GroupsPanel(
         div { class: "servers-scroll", role: "region", aria_label: "Servers", tabindex: "0",
             table { class: "servers-table servers-directory", aria_label: "Servers",
                 thead { tr {
-                    for (index, label) in ["Name", "State", "Players", "Speed", "Running"].into_iter().enumerate() {
+                    for (index, label) in ["Name", "State", "Players", "Speed", "Running"].into_iter().enumerate().filter(|(index,_)|visible(*index)) {
                         th { scope: "col",
                             aria_sort: if column != index { "none" } else if reverse { "descending" } else { "ascending" },
                             button { r#type: "button", onclick: move |_| sort_by(sorting,index), "{label}" }
@@ -358,7 +356,7 @@ pub(crate) fn GroupsPanel(
                 } }
                 tbody {
                     for row in order {
-                        {server_row(network, row)}
+                        {server_row(network, row, show_speed, show_count)}
                     }
                 }
             }
@@ -366,27 +364,26 @@ pub(crate) fn GroupsPanel(
     }
 }
 
-fn server_row(network: NetworkId, row: &GroupRow) -> Element {
+fn server_row(network: NetworkId, row: &GroupRow, show_speed: bool, show_count: bool) -> Element {
     let (mood, text) = row.state();
     let running = row.running();
     let speed = row.speed();
-    let title = speed.map(|rate| format!("{} ticks per second", ticks(rate)));
     rsx! {
         tr { key: "{row.group.id}",
             th { scope: "row",
                 ServerLink { label: row.group.name.clone(), href: Route::group(Some(network), row.group.id).to_string() }
-                span { class: "servers-note", "{kind(&row.group)}" }
             }
             td { StateText { mood, text } }
             td { "data-label": "Players", "{row.occupancy()}" }
-            td { "data-label": "Speed", title,
-                if let Some(rate) = speed {
-                    if rate <= 19_000 { "{ticks(rate)} of 20 ticks" } else { "{speed_label(rate)}" }
-                } else if row.sleeping() { "Starts on demand" }
-                else if running > 0 { "Waiting for a report" }
+            if show_speed {
+                td { "data-label": "Speed",
+                    if let Some(rate) = speed.filter(|rate| *rate <= 19_000) { "{ticks(rate)} of 20 ticks" }
+                }
             }
-            td { "data-label": "Running",
-                if running == row.desired { "{running}" } else { "{running} of {row.desired}" }
+            if show_count {
+                td { "data-label": "Running",
+                    if running == row.desired { "{running}" } else { "{running} of {row.desired}" }
+                }
             }
         }
     }

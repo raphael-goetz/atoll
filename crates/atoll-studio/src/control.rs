@@ -367,6 +367,7 @@ fn Poll(targets: Targets) -> Element {
         let targets = targets.clone();
         async move {
             loop {
+                live::wait_until_visible().await;
                 let result = load(&client(), &targets).await;
                 if matches!(&result, Err(error) if error.code == ErrorCode::Unauthorized) {
                     expired.call(());

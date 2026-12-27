@@ -8,7 +8,7 @@ use atoll_types::{
         FileContent, FileEntry, FileKind, FileListing, LogCursor, LogLine, LogPage, LogStream,
     },
 };
-use atoll_ui::{LogWindow, ReadState, Scope};
+use atoll_ui::{ReadState, Scope};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -19,7 +19,9 @@ use super::{
     health::{Series, readings},
     history::{History, diagnostics},
     overview::Copies,
-    streams::{ConsoleView, Follow, Position, StreamBar, absorb, attach, data_url, export_text},
+    streams::{
+        ConsoleView, Follow, Lines, Position, StreamBar, absorb, attach, data_url, export_text,
+    },
     summary::GroupRow,
 };
 use crate::Route;
@@ -171,6 +173,7 @@ fn proposal() -> Proposal {
 
 #[component]
 fn ReviewFixture(review: Review, connected: bool, request: Option<Proposal>) -> Element {
+    use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
     rsx! { ReviewPanel { proposal: request.unwrap_or_else(proposal), review, connected, on_confirm: |_| {}, on_dismiss: |_| {} } }
 }
 
@@ -204,13 +207,8 @@ fn BarFixture(position: Position) -> Element {
 
 #[test]
 fn following_advances_the_cursor_and_keeps_gaps_visible() {
-    let scope = Scope {
-        network: "Island".into(),
-        environment: "prod".into(),
-        target: "Lobbies · 4F2A9C".into(),
-    };
     let mut position = Position::default();
-    let mut window = LogWindow::new(scope);
+    let mut window = Lines::default();
     absorb(
         &mut position,
         &mut window,
@@ -262,11 +260,7 @@ fn following_advances_the_cursor_and_keeps_gaps_visible() {
 fn downloads_are_bounded_and_encoded() {
     let url = data_url("a b/ü\n");
     assert_eq!(url, "data:text/plain;charset=utf-8,a%20b%2F%C3%BC%0A");
-    let mut window = LogWindow::new(Scope {
-        network: String::new(),
-        environment: String::new(),
-        target: String::new(),
-    });
+    let mut window = Lines::default();
     let mut position = Position::default();
     absorb(
         &mut position,
@@ -547,10 +541,8 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
     assert_eq!(ready.matches("scope=\"row\"").count(), 1);
     for cue in [
         "Lobbies",
-        "Lobby",
         "Running",
         "8 of 40",
-        "Smooth",
         &Route::group(Some(network), id)
             .to_string()
             .replace('&', "&#38;"),
@@ -558,6 +550,11 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
         assert!(ready.contains(cue), "{cue} in {ready}");
     }
     assert!(!ready.contains("Stopped"));
+    assert!(!ready.contains("Smooth") && !ready.contains("Speed"));
+    let mut single = data.clone();
+    single.replicas.truncate(1);
+    let ordinary = html(ReadState::Ready(vec![single]));
+    assert_eq!(ordinary.matches("scope=\"col\"").count(), 3);
     data.replicas[0]
         .base
         .runtime
@@ -596,7 +593,12 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     ] {
         assert!(html.contains(cue), "{cue} in {html}");
     }
-    let history = render(rsx! { History {row:data.clone(),copy:Some(copy_id)} });
+    let timeline = render(rsx! { History {network,row:data.clone(),copy:None} });
+    assert!(
+        timeline
+            .contains(&Route::instance(Some(network), id, copy_id, None, None, None).to_string())
+    );
+    let history = render(rsx! { History {network,row:data.clone(),copy:Some(copy_id)} });
     assert!(history.contains("What happened") && !history.contains("Technical details"));
     assert!(history.find("stopped.").unwrap() < history.find("got a place").unwrap());
     let details = render(diagnostics(&data, Some(copy_id)));

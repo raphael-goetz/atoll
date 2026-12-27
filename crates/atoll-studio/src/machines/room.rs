@@ -12,7 +12,6 @@ pub(crate) struct Reservation {
     template: TemplateId,
     revision: u64,
     starting: bool,
-    at: Option<Timestamp>,
 }
 
 impl Reservation {
@@ -28,7 +27,6 @@ impl Reservation {
                 phase,
                 Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
             ),
-            at: replica.base.runtime_at,
         })
     }
 }
@@ -75,7 +73,11 @@ enum Space {
 }
 
 impl Survey {
-    fn estimate(&self, reservations: &[Reservation], now: Timestamp) -> Option<Space> {
+    fn estimates(
+        &self,
+        reservations: &[Reservation],
+        now: Timestamp,
+    ) -> Option<(Space, BTreeMap<NodeId, Space>)> {
         let budget = &self.directory.network;
         let mut network = budget.budget.after(budget.headroom);
         let mut hosts = BTreeMap::new();
@@ -104,6 +106,7 @@ impl Survey {
         let mut available_ports = false;
         let mut most_memory = 0;
         let mut most_cpu = 0;
+        let mut machines = BTreeMap::new();
         for machine in &self.directory.machines {
             if machine.pending
                 || machine.cordoned
@@ -112,19 +115,42 @@ impl Survey {
                     .get(&machine.id)
                     .is_some_and(|at| recent(*at, now))
             {
+                machines.insert(machine.id, Space::NoHost);
                 continue;
             }
             ready = true;
             let &(free, ports) = hosts.get(&machine.id)?;
+            let available = slots(free).min(ports).min(slots(network));
+            let cpu = free.cpu_millis.min(network.cpu_millis);
+            let memory = free.memory_mib.min(network.memory_mib);
+            machines.insert(
+                machine.id,
+                Space::from_limits(available, true, ports > 0, cpu, memory),
+            );
             if ports > 0 {
                 available_ports = true;
-                most_memory = most_memory.max(free.memory_mib.min(network.memory_mib));
-                most_cpu = most_cpu.max(free.cpu_millis.min(network.cpu_millis));
+                most_memory = most_memory.max(memory);
+                most_cpu = most_cpu.max(cpu);
             }
             room = room.saturating_add(slots(free).min(ports));
         }
         let room = room.min(slots(network));
-        Some(if room > 0 {
+        Some((
+            Space::from_limits(room, ready, available_ports, most_cpu, most_memory),
+            machines,
+        ))
+    }
+}
+
+impl Space {
+    fn from_limits(
+        room: u32,
+        ready: bool,
+        available_ports: bool,
+        most_cpu: u32,
+        most_memory: u32,
+    ) -> Self {
+        if room > 0 {
             Space::Available(room)
         } else if !ready {
             Space::NoHost
@@ -138,41 +164,64 @@ impl Survey {
             Space::Processor
         } else {
             Space::Mixed
-        })
+        }
     }
+}
+
+struct Inventory {
+    survey: Survey,
+    usage: BTreeMap<NodeId, Usage>,
+    sizes: bool,
 }
 
 async fn survey(
     client: Client,
     network: NetworkId,
-    active: BTreeMap<NodeId, Timestamp>,
-) -> Result<Survey, ApiError> {
+    sizes: bool,
+    health: bool,
+) -> Result<Inventory, ApiError> {
+    use futures_util::{StreamExt, stream};
     let directory = directory(&client, network).await?;
-    let templates = list::<Template>(&client, "template.list", json!({"network_id":network}))
-        .await?
+    let templates = if sizes {
+        match list::<Template>(&client, "template.list", json!({"network_id":network})).await {
+            Ok(templates) => Some(templates),
+            Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let sizes = templates.is_some();
+    let templates = templates
+        .unwrap_or_default()
         .into_iter()
         .map(|t| (t.id, t.revisions))
         .collect();
-    // instance.list already proves liveness on busy machines. Only read
-    // the larger health histories for machines without a recent sample.
-    let mut reports = active;
-    for machine in &directory.machines {
-        if machine.pending
-            || machine.cordoned
-            || reports
-                .get(&machine.id)
-                .is_some_and(|at| recent(*at, Timestamp::now()))
-        {
-            continue;
-        }
-        if let Some(sample) = latest(&client, network, machine.id).await? {
-            reports.insert(machine.id, sample.at);
+    let mut reports = BTreeMap::new();
+    let mut usage = BTreeMap::new();
+    let client = &client;
+    let mut checks = stream::iter(directory.machines.iter().filter(|m| health && !m.pending))
+        .map(|machine| async move { (machine.id, latest(client, network, machine.id).await) })
+        .buffer_unordered(3);
+    while let Some((id, result)) = checks.next().await {
+        match result {
+            Ok(Some(sample)) => {
+                reports.insert(id, sample.at);
+                usage.insert(id, sample.heartbeat);
+            }
+            Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+            _ => {}
         }
     }
-    Ok(Survey {
-        directory,
-        latest: reports,
-        templates,
+    drop(checks);
+    Ok(Inventory {
+        survey: Survey {
+            directory,
+            latest: reports,
+            templates,
+        },
+        usage,
+        sizes,
     })
 }
 
@@ -222,73 +271,110 @@ impl Space {
     }
 }
 
-#[component]
-pub(crate) fn Room(network: NetworkId, reservations: Vec<Reservation>, upgrading: bool) -> Element {
-    let session = use_context::<Session>();
-    if !["node.list", "node.health", "network.list", "template.list"]
-        .iter()
-        .all(|op| allowed(session, op))
-    {
-        return rsx! { p { class: "machine-note", "Ask an administrator how much room is left on the machines." } };
+fn host_line(
+    inventory: &Inventory,
+    machine: &Machine,
+    space: Option<Space>,
+    reservations: &[Reservation],
+    now: Timestamp,
+    editable: bool,
+) -> Element {
+    let survey = &inventory.survey;
+    let network = survey.directory.network.id;
+    let fresh = survey
+        .latest
+        .get(&machine.id)
+        .is_some_and(|at| recent(*at, now));
+    let usage = inventory.usage.get(&machine.id).filter(|_| fresh);
+    // On multiple machines the shared budget can be consumed elsewhere.
+    let count = if survey.directory.machines.len() == 1 {
+        reservations.len()
+    } else {
+        0
+    };
+    let (summary, action) = if machine.pending {
+        ("Waiting for setup".into(), None)
+    } else if machine.cordoned {
+        ("No new servers".into(), None)
+    } else if let Some(Space::Available(n)) = space {
+        let text = if n == 1 {
+            "Room for one more server".into()
+        } else {
+            format!("Room for about {} more servers", format_number(n))
+        };
+        (text, None)
+    } else if let Some(limit) = space {
+        limit.explain(1, count)
+    } else {
+        (String::new(), None)
+    };
+    rsx! {
+        a { key:"{machine.id}", class:"machine-line", href:machine_link(network, machine.id),
+            strong { "{machine.name}" }
+            if let Some(usage) = usage {
+                Meter { label:"Processor", value:usage.percentages().0, unit:"%" }
+                Meter { label:"Memory", value:usage.percentages().1, unit:"%" }
+            } else if !machine.pending && !matches!(space,Some(Space::NoHost)) {
+                span { class:"machine-sample", "No recent reading" }
+            }
+            if !summary.is_empty() {
+                span { class:"machine-room",
+                    title:"Estimate for bundled servers starting one at a time. Machines share the overall allowance.",
+                    "{summary}"
+                    if let Some(action) = action && editable { " " span { "{action}" } }
+                }
+            }
+        }
     }
-    // A stopped writer can still hold a port and the replacement's startup
-    // reservation during an in-place upgrade. Do not promise this space.
-    if upgrading {
-        return rsx! { p { class: "machine-note", "Atoll will check for more room when the update finishes." } };
-    }
-    rsx! { Estimate { key: "{network}", network, reservations } }
 }
 
 #[component]
-fn Estimate(network: NetworkId, reservations: Vec<Reservation>) -> Element {
+pub(crate) fn Room(network: NetworkId, reservations: Vec<Reservation>, upgrading: bool) -> Element {
     let session = use_context::<Session>();
-    let active = use_memo(use_reactive((&reservations,), |(rows,)| {
-        let mut active = BTreeMap::new();
-        for row in rows {
-            if let Some(at) = row.at {
-                let latest = active.entry(row.node).or_insert(at);
-                *latest = at.max(*latest);
-            }
-        }
-        active
-    }));
-    let (survey, mut refresh) =
-        use_poll(move |client| survey(client, network, active.peek().clone()));
+    let sizes = allowed(session, "template.list");
+    let health = allowed(session, "node.health");
+    let (survey, mut refresh) = use_poll(move |client| survey(client, network, sizes, health));
+    let now = Timestamp::now();
+    let edit_limits =
+        allowed(session, "node.resources.set") || allowed(session, "network.resources.set");
+    let edit_ports = allowed(session, "node.ports.set");
     rsx! {
-        match &*survey.read() {
-            ReadState::Ready(data) => match data.estimate(&reservations, Timestamp::now()) {
-                Some(space) => {
-                    let (message, link) = space.explain(data.directory.machines.len(), reservations.len());
-                    let can_edit = match space {
-                        Space::Ports => allowed(session,"node.ports.set"),
-                        Space::NoHost => true,
-                        _ => allowed(session,"node.resources.set") || allowed(session,"network.resources.set"),
-                    };
+        section { aria_label:"Machines", class:"machine-lines",
+            match &*survey.read() {
+                ReadState::Ready(data) | ReadState::Stale { data, .. } => {
+                    let machines = &data.survey.directory.machines;
+                    let stale = matches!(&*survey.peek(),ReadState::Stale{..});
+                    let estimates = if upgrading || stale || !data.sizes || !health { None }
+                        else { data.survey.estimates(&reservations, now) };
                     rsx! {
-                        p { class: "machine-note",
-                            title: "Estimate for bundled servers starting one at a time, based on processor, memory and game ports. Individual server requirements can vary.",
-                            "{message}"
-                            if let Some(label) = link {
-                                " "
-                                Button { variant: ButtonVariant::Link, label: if can_edit { label } else { "View machines" },
-                                    href: Route::machines(Some(network)).to_string(), shell_link: true }
+                        if stale { Trouble { title:"Couldn’t refresh machines", body:"These are the last readings.",on_retry:move |_|refresh.restart() } }
+                        if machines.is_empty() {
+                            a { href: Route::machines(Some(network)).to_string(),
+                                if allowed(session, "node.register") { "Add a machine" } else { "Machines" }
                             }
                         }
+                        for machine in machines {
+                            {
+                                let space = estimates.as_ref().and_then(|(_,values)|values.get(&machine.id)).copied();
+                                let edit = match space {
+                                    Some(Space::Ports) => edit_ports,
+                                    Some(Space::NoHost) => true,
+                                    _ => edit_limits,
+                                };
+                                host_line(data, machine, space, &reservations, now, edit)
+                            }
+                        }
+                        if machines.len() > 1 && let Some((total, _)) = estimates {
+                            p { class:"machine-note", "{total.explain(machines.len(), reservations.len()).0}" }
+                        }
+                        if upgrading { p { class:"machine-note","Atoll will check for more room when the update finishes." } }
                     }
                 },
-                None => rsx! {
-                    p { class: "machine-note", "Waiting for the latest server sizes to estimate room." }
+                ReadState::Failed { message } => rsx! {
+                    Trouble { title:"Couldn’t load the machines", body:message.clone(),on_retry:move |_|refresh.restart() }
                 },
-            },
-            ReadState::Failed { message } => rsx! {
-                Trouble { title: "Couldn’t check how much room is left", body: message.clone(), on_retry: move |_| refresh.restart() }
-            },
-            ReadState::Stale { .. } => rsx! {
-                p { class: "machine-note", "Couldn’t refresh the room estimate. "
-                    Button { label: "Try again", variant: ButtonVariant::Link, on_press: move |_| refresh.restart() }
-                }
-            },
-            _ => rsx! { Waiting { what: "room for more servers" } }
+                _ => rsx! { Waiting { what:"machine readings" } }
+            }
         }
     }
 }
@@ -299,6 +385,12 @@ mod tests {
 
     use super::*;
     use crate::machines::tests::{budget, machine};
+
+    impl Survey {
+        fn estimate(&self, reservations: &[Reservation], now: Timestamp) -> Option<Space> {
+            self.estimates(reservations, now).map(|(total, _)| total)
+        }
+    }
 
     #[test]
     fn count_only_fresh_machines_open_to_new_servers_and_keep_the_final_startup_peak() {
@@ -317,7 +409,10 @@ mod tests {
             },
             templates: BTreeMap::new(),
         };
-        assert_eq!(survey.estimate(&[], now), Some(Space::Available(3)));
+        let (total, each) = survey.estimates(&[], now).unwrap();
+        assert_eq!(total, Space::Available(3));
+        assert_eq!(each[&a.id], Space::Available(2));
+        assert_eq!(each[&b.id], Space::Available(1));
         survey.directory.network.budget.cpu_millis = 2_000;
         assert_eq!(survey.estimate(&[], now), Some(Space::Available(2)));
         survey.directory.machines[0].cordoned = true;
