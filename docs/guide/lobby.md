@@ -22,19 +22,25 @@ teach the rules to anyone who comes within four blocks.
      --input '{"template":"ghost-house","key":"manor"}'
    ```
 
-   Check the destination, the live game's seed, the map and any entries to
-   replace. If the plan says `on_trial: true`, Kraken is still testing that
-   release. You cannot scaffold a lobby for a withdrawn release. Applying
-   approves the map with its baked light and opens a Kraken draft. Save the
-   returned `lobby` and `previous_revision`. Players still see the current lobby.
+   Check the destination, the game's seed and the map. Under `groups`, check
+   every lobby that shares this template and follows `dev`. Save each group
+   ID and its `previous_revision` for rollback. If the plan says
+   `on_trial: true`, Kraken is still testing the game release. You cannot
+   scaffold a lobby for a withdrawn release.
+
+   Applying publishes the map with its baked light and opens a separate
+   Kraken draft. The same network reuses an existing map release for the
+   same world and validation profile. Save the returned `map` and `draft_id`.
+   Players still see the current lobby.
 
 4. In Kraken, open the returned `draft_id`. Translate the caretaker and signs
    in their `translations` fields. Keep the route in the settings, gate and
-   caretaker together. [Request review and publish](publish-content.md)
-   with the latest `edit_version`. The lobby follows the release and restarts
+   caretaker together. You can add other routes.
+   [Request review and publish](publish-content.md) with the latest
+   `edit_version`. The approved lobbies follow the release and restart
    with the map. Check `group.get` for rollout progress.
 
-## Visit and restore
+## Visit the forecourt
 
 Join the proxy at its usual address and accept the pack. The first visit
 starts a seven-second flight to the lit window. Sneak to end it early.
@@ -55,10 +61,40 @@ the gate and are still in the waiting room return to a lobby. Rounds in
 progress can finish.
 Use `game.launch` with an available release to reopen the same gate.
 
-To undo a proposal, discard its draft. To bring back the former lobby
-after publication, [roll the group back](publish-content.md#roll-back)
-to `previous_revision` with `group.rollout.begin`. A rollback to a
-different release stops following. Use `group.content.set` to follow
-`dev` again. To change the destination or match a new house seed, run
-`lobby.scaffold` again after launching the game. Review any translations
-that the new draft would replace.
+## Change the lobby
+
+Later content releases keep the map and its arrival points. If a release
+doesn't fit the map, the lobby keeps its working release. Check
+`content.blocked` in `group.get` for the reason. After correcting the
+problem, publish a new release or call `group.content.set` to retry.
+
+For a new destination or house seed, launch the game and run
+`lobby.scaffold` again. Also run it to approve a new lobby group. It reuses
+your editable draft or opens a new one after publication or discard. It
+adds missing entries, updates unchanged gate and map references, and keeps
+your edits. Check `differences` in the plan, especially if you changed the
+gate route or the caretaker's dialogue.
+If the content is already published and only the group list changed,
+retry the release with `group.content.set` after approving the groups.
+
+## Restore a lobby or archive a map
+
+After publication, [roll each affected group back](publish-content.md#roll-back)
+to its saved `previous_revision` with `group.rollout.begin`. This restores
+its former map. A rollback to a different release stops following. Use
+`group.content.set` to follow `dev` again.
+
+Before publication, use `kraken.draft.discard` with `draft_id` and the
+current `edit_version` as `expected`. **Discarding the draft leaves the
+published map in the catalog.** To remove an unused map from the usual
+listing, archive it.
+
+```sh
+atoll ops call map.archive --review --scope '{"network":"<id>"}' \
+  --input '{"map":"<map>","archived":true}'
+```
+
+Archiving keeps all releases. Atoll has no permanent map deletion command.
+Find archived maps with `map.list` and `{"include_archived":true}`. To
+scaffold the same map again, first restore it with `map.archive` and
+`"archived":false`.
