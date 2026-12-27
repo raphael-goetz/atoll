@@ -198,7 +198,7 @@ pub(super) fn Reports(selected: Option<String>) -> Element {
     let explicit = selected.as_deref().and_then(|v| v.parse::<CaseId>().ok());
     let invalid = selected.is_some() && explicit.is_none();
     let current = explicit
-        .or_else(pinned)
+        .or(pinned())
         .or_else(|| list?.first().map(|view| view.case.id));
     rsx! {
         div { class: "players-inbox",
