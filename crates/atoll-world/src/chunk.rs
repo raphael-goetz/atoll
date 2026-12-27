@@ -351,6 +351,11 @@ pub struct ChunkData {
     records: Vec<Range<usize>>,
 }
 
+fn stage_payload(stage: &str) -> Result<Vec<u8>> {
+    let len = u16::try_from(stage.len()).map_err(|_| invalid("status", "name too long"))?;
+    Ok(len.to_be_bytes().into_iter().chain(stage.bytes()).collect())
+}
+
 impl ChunkData {
     /// The engine looks for the top non-air block anywhere in this column.
     pub(crate) fn column_has_block(&self, x: i32, z: i32) -> bool {
@@ -368,67 +373,99 @@ impl ChunkData {
         if self.kind != ChunkKind::Terrain {
             return Ok(self.nbt);
         }
-        match self.status.as_deref() {
-            None if self.has_blocks() => {
-                // Keep the modern biome layout selected by the absence of Status.
-                self.nbt.pop();
-                self.nbt.extend(b"\x08\0\x06status\0\x0eminecraft:full\0");
-            }
-            Some(status) => {
-                // Match Pumpkin's Anvil reader. Unknown stages would silently
-                // start again at Empty, which is unsafe where blocks exist.
-                let stage = status.strip_prefix("minecraft:").unwrap_or(status);
-                if !matches!(
-                    stage,
-                    "empty"
-                        | "structure_starts"
-                        | "structure_references"
-                        | "noise_biomes"
-                        | "biomes"
-                        | "terrain"
-                        | "noise"
-                        | "surface"
-                        | "carvers"
-                        | "features"
-                        | "initialize_light"
-                        | "light"
-                        | "spawn"
-                        | "full"
-                ) {
-                    if self.has_blocks() {
-                        return Err(invalid(
-                            "status",
-                            "unknown generation stage in a populated chunk",
-                        ));
-                    }
-                    return Ok(self.nbt);
-                }
-                if stage != status || status == "empty" {
-                    return Ok(self.nbt);
-                }
-                let root = nbt::bounded(&self.nbt, true, tags)?;
-                let mut spans: Vec<_> = ["status", "Status"]
-                    .iter()
-                    .filter_map(|name| {
-                        root.fields
-                            .get(name.as_bytes())
-                            .map(|field| field.span.clone())
-                    })
-                    .collect();
-                // Both spellings can be present. Replace the later one first.
-                spans.sort_unstable_by_key(|span| std::cmp::Reverse(span.start));
-                let name = format!("minecraft:{status}");
-                let len =
-                    u16::try_from(name.len()).map_err(|_| invalid("status", "name too long"))?;
-                for span in spans {
-                    self.nbt
-                        .splice(span, len.to_be_bytes().into_iter().chain(name.bytes()));
-                }
-            }
-            _ => return Ok(self.nbt),
+        let Some(status) = self
+            .status
+            .as_deref()
+            .or_else(|| self.has_blocks().then_some("full"))
+        else {
+            return Ok(self.nbt);
+        };
+        let Some(stage) = self.import_stage(status, "status")? else {
+            return Ok(self.nbt);
+        };
+        let old = self.data_version < 5116;
+        if !old && stage == status && stage != "minecraft:noise_biomes" {
+            return Ok(self.nbt);
         }
-        nbt::bounded(&self.nbt, true, tags)?;
+
+        let root = nbt::bounded(&self.nbt, true, tags)?;
+        let mut changes = Vec::new();
+        if stage != status {
+            for key in ["Status", "status"] {
+                if let Some(field) = root.fields.get(key.as_bytes()) {
+                    changes.push((field.span.clone(), stage_payload(&stage)?));
+                }
+            }
+        }
+        // The 5013 fix defaults a missing Status to Empty. The 5116 fix
+        // then moves that value over status. Keep any existing spelling too:
+        // Pumpkin's modern Anvil writer still uses Status with 4³ biomes.
+        let key = if old { "Status" } else { "status" };
+        if root.get(key).is_none() {
+            let mut field = vec![8, 0, 6];
+            field.extend(key.as_bytes());
+            field.extend(stage_payload(&stage)?);
+            let end = root.span.end - 1;
+            changes.push((end..end, field));
+        }
+        // Older chunks can be moved to noise_biomes during the upgrade.
+        // The engine then uses the retrogen target as the actual stage.
+        let retrogen = if old && root.get("below_zero_retrogen").is_some() {
+            "below_zero_retrogen"
+        } else {
+            "retrogen"
+        };
+        if (stage == "minecraft:noise_biomes"
+            || old
+                && !matches!(
+                    stage.as_str(),
+                    "minecraft:empty"
+                        | "minecraft:structure_starts"
+                        | "minecraft:structure_references"
+                ))
+            && let Some(data) = root.child(retrogen)?
+            && let Some(field) = data.fields.get(b"target_status".as_slice())
+        {
+            let target = field.value.text("retrogen.target_status")?;
+            if let Some(name) = self.import_stage(target, "retrogen.target_status")?
+                && name != target
+            {
+                changes.push((field.span.clone(), stage_payload(&name)?));
+            }
+        }
+        if !changes.is_empty() {
+            changes.sort_unstable_by_key(|(span, _)| std::cmp::Reverse(span.start));
+            for (span, value) in changes {
+                self.nbt.splice(span, value);
+            }
+            nbt::bounded(&self.nbt, true, tags)?;
+        }
         Ok(self.nbt)
+    }
+
+    fn import_stage(&self, status: &str, path: &str) -> Result<Option<String>> {
+        let stage = status.strip_prefix("minecraft:").unwrap_or(status);
+        match stage {
+            "empty"
+            | "structure_starts"
+            | "structure_references"
+            | "noise_biomes"
+            | "biomes"
+            | "terrain"
+            | "noise"
+            | "surface"
+            | "carvers"
+            | "features"
+            | "initialize_light"
+            | "light"
+            | "spawn"
+            | "full" => Ok(Some(format!("minecraft:{stage}"))),
+            _ if self.has_blocks() => Err(invalid(
+                path,
+                "unknown generation stage in a populated chunk",
+            )),
+            _ => Ok(None),
+        }
     }
 
     fn has_blocks(&self) -> bool {

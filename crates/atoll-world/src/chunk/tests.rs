@@ -76,6 +76,28 @@ fn an_unknown_generation_stage_cannot_replace_imported_blocks() -> Result<()> {
 }
 
 #[test]
+fn an_unknown_retrogen_target_cannot_replace_imported_blocks() -> Result<()> {
+    let mut nbt = terrain(5141, "status", 64, 1);
+    let start = nbt
+        .windows(14)
+        .position(|s| s == b"minecraft:full")
+        .unwrap();
+    let mut stage = Vec::new();
+    string(&mut stage, "minecraft:noise_biomes");
+    nbt.splice(start - 2..start + 14, stage);
+    nbt.pop();
+    tag(&mut nbt, 10, "retrogen");
+    tag(&mut nbt, 8, "target_status");
+    string(&mut nbt, "example:custom");
+    nbt.extend([0, 0]);
+    let chunk = Chunk::decode(nbt, -33, 2, 5141, ChunkKind::Terrain).into_data()?;
+    assert!(
+        matches!(chunk.import_nbt(UPLOAD_TAGS), Err(ChunkError::Invalid { path, .. }) if path == "retrogen.target_status")
+    );
+    Ok(())
+}
+
+#[test]
 fn mixed_version_chunks_select_biome_resolution_and_retain_unknown_tags() -> Result<()> {
     for (version, status, words, resolution) in [
         (4189, "Status", 1, 4),

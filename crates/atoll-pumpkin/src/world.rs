@@ -78,13 +78,16 @@ mod tests {
     type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 
     // Import one unlit stone section and give Pumpkin the actual staged bytes.
-    fn imported_status(status: &[u8]) -> TestResult<ChunkStatus> {
+    fn imported_status(version: i32, status: &[u8]) -> TestResult<ChunkStatus> {
         let dir = tempfile::tempdir()?;
         let maps = MapStore::new(Store::open(dir.path().join("store"))?);
         let world = dir.path().join("source");
         fs::create_dir_all(world.join("region"))?;
         let mut nbt = b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
         fs::write(world.join("level.dat"), [&nbt[..], &[0]].concat())?;
+        // Old chunks can remain in a world whose level.dat is already current.
+        nbt.truncate(nbt.len() - 4);
+        nbt.extend(version.to_be_bytes());
         for key in ["xPos", "yPos", "zPos"] {
             nbt.extend([3, 0, 4]);
             nbt.extend(key.as_bytes());
@@ -115,26 +118,48 @@ mod tests {
 
     #[test]
     fn imported_bare_full_keeps_the_build() -> TestResult {
-        for key in [b"status", b"Status"] {
-            let tag = [&b"\x08\0\x06"[..], key, b"\0\x04full"].concat();
-            assert_eq!(imported_status(&tag)?, ChunkStatus::Full);
+        for version in [4671, 5141] {
+            for key in [b"status", b"Status"] {
+                let tag = [&b"\x08\0\x06"[..], key, b"\0\x04full"].concat();
+                assert_eq!(imported_status(version, &tag)?, ChunkStatus::Full);
+            }
         }
         Ok(())
     }
 
     #[test]
     fn imported_blocks_without_status_keep_the_build() -> TestResult {
-        assert_eq!(imported_status(&[])?, ChunkStatus::Full);
+        for version in [4671, 5141] {
+            assert_eq!(imported_status(version, &[])?, ChunkStatus::Full);
+        }
         Ok(())
     }
 
     #[test]
     fn imported_unfinished_terrain_keeps_its_stage() -> TestResult {
-        for tag in [
-            &b"\x08\0\x06Status\0\x12minecraft:features"[..],
-            b"\x08\0\x06status\0\x08features",
+        for version in [4671, 5141] {
+            for tag in [
+                &b"\x08\0\x06Status\0\x12minecraft:features"[..],
+                b"\x08\0\x06status\0\x08features",
+            ] {
+                assert_eq!(imported_status(version, tag)?, ChunkStatus::Features);
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn imported_retrogen_uses_the_finished_target() -> TestResult {
+        for (version, key) in [
+            (4671, "below_zero_retrogen"),
+            (5115, "retrogen"),
+            (5141, "retrogen"),
         ] {
-            assert_eq!(imported_status(tag)?, ChunkStatus::Features);
+            let mut tags = b"\x08\0\x06status\0\x16minecraft:noise_biomes\x0a".to_vec();
+            tags.extend((key.len() as u16).to_be_bytes());
+            tags.extend(key.as_bytes());
+            tags.extend(b"\x08\0\x0dtarget_status\0\x04full\0");
+            assert_eq!(imported_status(version, &tags)?, ChunkStatus::Full);
         }
         Ok(())
     }
