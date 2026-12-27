@@ -50,23 +50,23 @@
   --tracking-display: -0.02rem;
   --type-metric: 400 2.25rem/0.88888889 var(--font-display);
   --tracking-metric: 0rem;
-  --type-title: 400 3.75rem/0.8 var(--font-display);
+  --type-title: 400 3rem/1 var(--font-display);
   --tracking-title: -0.02rem;
-  --type-heading: 400 3rem/0.83333333 var(--font-display);
+  --type-heading: 400 1.75rem/1 var(--font-display);
   --tracking-heading: -0.02rem;
-  --type-subhead: 400 1.875rem/0.8 var(--font-display);
+  --type-subhead: 400 1.5rem/1 var(--font-display);
   --tracking-subhead: 0rem;
   --type-lead: 400 1.25rem/1.6 var(--font-body);
   --tracking-lead: 0rem;
-  --type-body: 400 1rem/1.5 var(--font-body);
+  --type-body: 400 0.9375rem/1.46666667 var(--font-body);
   --tracking-body: 0rem;
-  --type-label: 400 1rem/1.25 var(--font-pixel);
+  --type-label: 500 0.8125rem/1.46153846 var(--font-body);
   --tracking-label: 0rem;
   --type-code: 400 0.875rem/1.42857143 var(--font-mono);
   --tracking-code: 0rem;
-  --type-caption: 400 1rem/1.25 var(--font-pixel);
+  --type-caption: 400 0.8125rem/1.46153846 var(--font-body);
   --tracking-caption: 0rem;
-  --type-eyebrow: 400 1rem/1 var(--font-pixel);
+  --type-eyebrow: 500 0.8125rem/1.46153846 var(--font-body);
   --tracking-eyebrow: 0rem;
 
   --space-1: 4px;
@@ -102,11 +102,11 @@
   --icon-nav: 20px;
   --icon-feature: 24px;
 
-  --layout-sidebar: 224px;
+  --layout-sidebar: 216px;
   --layout-rail: 64px;
   --layout-drawer: 288px;
-  --layout-bar: 60px;
-  --layout-main: 1600px;
+  --layout-bar: 56px;
+  --layout-main: 1200px;
   --layout-inspector: 320px;
   --layout-assistant: 384px;
   --layout-palette: 640px;
