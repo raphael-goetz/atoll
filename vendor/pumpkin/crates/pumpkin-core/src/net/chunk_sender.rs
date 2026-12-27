@@ -43,6 +43,8 @@ const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 const INITIAL_CHUNKS_PER_TICK: f32 = 9.0;
 const MAX_CONCURRENT_BATCHES: u16 = 10;
+/// A stale encoding yields to at most this many new candidates.
+const RETRY_AFTER_CHUNKS: u64 = 8;
 /// Encode attempts per chunk before a Bedrock dispatch is given up on.
 const MAX_ENCODE_ATTEMPTS: u8 = 3;
 /// Ticks a chunk cancelled by `ChunkSend` waits before it is offered again.
@@ -176,8 +178,9 @@ struct AwaitingDelivery {
 #[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
-    // Still pending, but behind every other ready chunk in this pass.
-    stale_chunks: FxHashSet<Vector2<i32>>,
+    // Still pending, in order of when each retry gets the next free slot.
+    stale_chunks: FxHashMap<Vector2<i32>, u64>,
+    selections: u64,
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
@@ -204,7 +207,8 @@ impl ChunkSender {
     pub fn new() -> Self {
         Self {
             pending_chunks: FxHashSet::default(),
-            stale_chunks: FxHashSet::default(),
+            stale_chunks: FxHashMap::default(),
+            selections: 0,
             sent_chunks: FxHashSet::default(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
@@ -222,6 +226,7 @@ impl ChunkSender {
     pub fn reset(&mut self) {
         self.pending_chunks.clear();
         self.stale_chunks.clear();
+        self.selections = 0;
         self.sent_chunks.clear();
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
@@ -441,7 +446,7 @@ impl ChunkSender {
             for (dx, dz) in spiral(view_distance) {
                 let position = Vector2::new(center.x + dx, center.y + dz);
                 if self.pending_chunks.contains(&position)
-                    && !self.stale_chunks.contains(&position)
+                    && !self.stale_chunks.contains_key(&position)
                     && let Some(chunk) = level.loaded_chunks.get(&position)
                 {
                     ready.push(PreparedChunk {
@@ -460,8 +465,9 @@ impl ChunkSender {
         if self.pending_chunks.len() <= 16 {
             let mut sorted: Vec<_> = self
                 .pending_chunks
-                .difference(&self.stale_chunks)
+                .iter()
                 .copied()
+                .filter(|pos| !self.stale_chunks.contains_key(pos))
                 .collect();
             sorted.sort_unstable_by_key(|pos| {
                 let dx = (pos.x - center.x).unsigned_abs() as u64;
@@ -491,7 +497,7 @@ impl ChunkSender {
 
                 let pos = Vector2::new(center.x + i32::from(dx), center.y + i32::from(dy));
                 if self.pending_chunks.contains(&pos)
-                    && !self.stale_chunks.contains(&pos)
+                    && !self.stale_chunks.contains_key(&pos)
                     && let Some(chunk) = level.loaded_chunks.get(&pos)
                 {
                     ready.push(PreparedChunk {
@@ -503,11 +509,13 @@ impl ChunkSender {
 
             // Fallback for any pending chunks outside the precomputed table
             if ready.is_empty() {
-                for &pos in self.pending_chunks.difference(&self.stale_chunks) {
+                for &pos in &self.pending_chunks {
                     if ready.len() >= quota_limit {
                         break;
                     }
-                    if let Some(chunk) = level.loaded_chunks.get(&pos) {
+                    if !self.stale_chunks.contains_key(&pos)
+                        && let Some(chunk) = level.loaded_chunks.get(&pos)
+                    {
                         ready.push(PreparedChunk {
                             position: pos,
                             chunk: chunk.value().clone(),
@@ -547,15 +555,42 @@ impl ChunkSender {
         }
 
         let mut candidates = self.collect_sorted_candidates(level, player_chunk, view_distance);
-        if candidates.is_empty() && !self.stale_chunks.is_empty() {
-            // Every other loaded chunk had a turn. A pending disk read
-            // must not delay retries of the chunks we already have.
-            self.stale_chunks.clear();
-            candidates = self.collect_sorted_candidates(level, player_chunk, view_distance);
+        if !self.stale_chunks.is_empty() {
+            // Count slots, not ticks or batches. Fill gaps early, and give
+            // overdue retries priority even if the player keeps moving.
+            let limit = self.send_quota.floor() as usize;
+            let mut retries: Vec<_> = self
+                .stale_chunks
+                .iter()
+                .map(|(&pos, &due)| (due, pos))
+                .collect();
+            retries.sort_unstable_by_key(|&(due, _)| due);
+            let mut next = 0;
+            for (due, position) in retries {
+                let at = (due.saturating_sub(self.selections) as usize)
+                    .min(candidates.len())
+                    .max(next);
+                if at >= limit {
+                    break;
+                }
+                if let Some(chunk) = level.loaded_chunks.get(&position) {
+                    candidates.insert(
+                        at,
+                        PreparedChunk {
+                            position,
+                            chunk: chunk.value().clone(),
+                        },
+                    );
+                    candidates.truncate(limit);
+                    self.stale_chunks.remove(&position);
+                    next = at + 1;
+                }
+            }
         }
         if candidates.is_empty() {
             return None;
         }
+        self.selections += candidates.len() as u64;
 
         Some(PreparedBatch {
             chunks: candidates,
@@ -685,6 +720,7 @@ impl ChunkSender {
                 && !self.record_encode_failure(pos)
             {
                 self.pending_chunks.remove(&pos);
+                self.stale_chunks.remove(&pos);
             }
         }
     }
@@ -724,7 +760,9 @@ impl ChunkSender {
                     })
             {
                 if self.pending_chunks.contains(&chunk.position) {
-                    self.stale_chunks.insert(chunk.position);
+                    self.stale_chunks
+                        .entry(chunk.position)
+                        .or_insert(self.selections + RETRY_AFTER_CHUNKS);
                 }
                 continue;
             }
@@ -1074,6 +1112,67 @@ mod tests {
         assert_eq!(prepare(&mut sender).chunks[0].position, far);
         sender.mark_sent_out_of_band(far);
         assert_eq!(prepare(&mut sender).chunks[0].position, centre);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn moving_past_new_terrain_cannot_starve_a_stale_chunk()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Stream")?;
+        player
+            .client
+            .java()
+            .ok_or("not Java")?
+            .version
+            .store(CURRENT_MC_VERSION);
+        let waiting = Vector2::new(0, 0);
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(waiting, chunk.clone());
+        let mut sender = ChunkSender::new();
+        sender.desired_rate = 1.0;
+        sender.enqueue_chunk(waiting);
+        let prepare = |sender: &mut ChunkSender, centre| {
+            sender
+                .prepare_batch(
+                    &world.level,
+                    centre,
+                    NonZero::new(12).unwrap(),
+                    0,
+                    CURRENT_MC_VERSION,
+                )
+                .unwrap()
+        };
+        let batch = prepare(&mut sender, waiting);
+        let mut cache = FxHashMap::default();
+        let encoded = ChunkSender::encode_batch(&batch, &mut cache);
+        chunk.section.invalidate_packet();
+        assert!(
+            sender
+                .commit_batch(&batch, &encoded, &player.client, 0)
+                .sent
+                .is_empty()
+        );
+
+        for x in 1..=9 {
+            let fresh = Vector2::new(x, 0);
+            world
+                .level
+                .loaded_chunks
+                .insert(fresh, ChunkData::empty_sync(x, 0));
+            sender.enqueue_chunk(fresh);
+            let batch = prepare(&mut sender, fresh);
+            let expected = if x <= 8 { fresh } else { waiting };
+            assert_eq!(batch.chunks[0].position, expected);
+            let encoded = ChunkSender::encode_batch(&batch, &mut cache);
+            sender.commit_batch(&batch, &encoded, &player.client, 0);
+            assert!(sender.is_chunk_sent(&expected));
+            assert!(sender.on_batch_acknowledged(1.0));
+        }
         server.shutdown().await;
         Ok(())
     }
