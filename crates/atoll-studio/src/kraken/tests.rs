@@ -218,7 +218,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
                     "Checks passed",
                     "Welcome aboard",
                     "Willkommen",
-                    "Prepare to publish",
+                    "Review and publish",
                     "What players will see",
                 ]
                 .iter()
@@ -229,13 +229,6 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         .await;
         assert!(!preview.contains("Who needs to review"));
         interact(&mut dom, "kr-submit", None);
-        settle(
-            &mut dom,
-            "a checked version ready for publication",
-            |html| html.contains("Publish to Development"),
-        )
-        .await;
-        interact(&mut dom, "kraken-release.publish", None);
         settle(
             &mut dom,
             "the final scope and plan before publishing",

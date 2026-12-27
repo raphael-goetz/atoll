@@ -406,6 +406,7 @@ pub(super) fn Confirm(
     action: Action,
     target: Environment,
     #[props(default)] primary: bool,
+    #[props(default)] open: bool,
     on_done: EventHandler<Value>,
 ) -> Element {
     let cms = use_context::<Cms>();
@@ -425,7 +426,7 @@ pub(super) fn Confirm(
         action,
     };
     let to_plan = request.clone();
-    let begin = move |_| {
+    let begin = use_callback(move |()| {
         if pending() || !cms.can(name) || !cms.connected() {
             return;
         }
@@ -452,7 +453,12 @@ pub(super) fn Confirm(
                 Err(e) => error.set(e.message),
             }
         });
-    };
+    });
+    use_future(move || async move {
+        if open && *serial.peek() == 0 {
+            begin.call(());
+        }
+    });
     let trigger = request.action.label(&request.target.name);
     let dialog = review().filter(|r| r.serial == serial()).map(|open| {
         let changed = !open.current(&request, serial()) || invalid();
@@ -531,12 +537,10 @@ pub(super) fn Confirm(
     rsx! {
         div { class: "ui-stack",
             div { class: "ui-row",
-                Button { id: "kraken-{name}", label: trigger, disabled: !allowed || !connected,
-                    variant: if primary { ButtonVariant::Game } else { ButtonVariant::Neutral },
+                Button { id: "kraken-{name}", label: if primary && dialog.is_some() { "Review and publish".to_owned() } else { trigger },
+                    disabled: !allowed || !connected || dialog.is_some(),
+                    variant: if primary && dialog.is_none() { ButtonVariant::Game } else { ButtonVariant::Neutral },
                     pending: pending().then(|| "Checking…".to_owned()), on_press: begin }
-            }
-            if pending() && dialog.is_none() {
-                Progress { label: "Checking…" }
             }
             if let Some(dialog) = dialog {
                 {dialog}

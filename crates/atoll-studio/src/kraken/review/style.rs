@@ -3,6 +3,7 @@ r#"
 .kr-publication > section + section,.kr-version { border-block-start:1px solid var(--border); padding-block-start:var(--space-5) }
 .kr-publication :is(h2,h3) { margin:0 }
 .kr-publication .ui-field { max-inline-size:36rem }
+.kr-publication > .ui-btn { justify-self:start }
 .kr-comparison { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:var(--space-4) }
 .kr-comparison > div { min-inline-size:0; display:grid; align-content:start; gap:var(--space-2) }
 .kr-comparison :is(img,canvas,svg) { max-inline-size:100%; max-block-size:6rem; object-fit:contain; object-position:left }

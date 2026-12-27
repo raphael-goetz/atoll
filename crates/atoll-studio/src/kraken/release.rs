@@ -356,6 +356,7 @@ fn DeliveryOptions(env: Environment, on_change: EventHandler<String>) -> Element
 pub(super) fn Publication(
     draft: String,
     candidate: String,
+    mut open_plan: Signal<bool>,
     on_reload: EventHandler<()>,
     on_publish: EventHandler<Value>,
 ) -> Element {
@@ -365,10 +366,13 @@ pub(super) fn Publication(
     let mut result = use_resource(move || async move {
         let env = Environment::load(cms, cms.env).await?;
         let current = gate(cms, &env).await?;
-        Ok::<_, ApiError>((env, current))
+        // Consume this click once. Retrying, rechecking or closing the dialog
+        // must never reopen it without another explicit action.
+        let requested = std::mem::take(&mut *open_plan.write());
+        Ok::<_, ApiError>((env, current, requested))
     });
     let state = result.read();
-    let (env, current) = match state.as_ref() {
+    let (env, current, requested) = match state.as_ref() {
         Some(Ok(data)) => data,
         Some(Err(error)) => {
             return rsx! {
@@ -379,6 +383,7 @@ pub(super) fn Publication(
         None => return rsx! { p { role: "status", "Checking who will receive this version…" } },
     };
     let reserved = !current.halted && current.candidate.as_ref().is_some_and(|c| c != &candidate);
+    let open = *requested && current.plan.is_none() && !current.halted && !current.lost(&draft);
     let action = Action::Publish {
         draft,
         candidate: candidate.clone(),
@@ -395,13 +400,10 @@ pub(super) fn Publication(
             if current.plan.is_none() && env.active.is_some() && cms.can("rollout.schedule") {
                 GuardForm { env: env.clone(), candidate, on_change: move |_| on_reload.call(()) }
             }
-            if env.active.is_some() {
-                p { class: "kr-subtle", "You can bring the previous version back from Versions." }
-            }
             if !cms.can("release.publish") {
                 p { "Ask someone with publishing access to publish these changes to {destination}." }
             } else {
-                Confirm { action, target: env.clone(), primary: true, on_done: on_publish }
+                Confirm { action, target: env.clone(), primary: true, open, on_done: on_publish }
             }
         }
     }
@@ -500,7 +502,7 @@ fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String
                     error: reject_at.is_none().then(|| "Enter a positive whole number.".to_owned()),
                     on_edit: move |value| threshold.set(value) }
                 TextField { id: "kraken-guard-start", label: "Earliest delivery",
-                    hint: "Use 2030-01-01T12:00:00Z or leave blank for delivery after publication.",
+                    hint: "Use an ISO date and time with a time zone. Leave blank to start after publication.",
                     error: invalid_time.then(|| "Include the time zone, for example +01:00.".to_owned()),
                     value: start(), on_edit: move |value| start.set(value) }
                 if let Some(at) = start_at {
@@ -579,10 +581,13 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
     };
     rsx! {
         div { class: "ui-stack",
-            StatusPill {
-                status: if blocked { Status::Blocked } else if gate.halted { Status::Degraded } else { Status::Syncing },
-                label: if blocked { "Delivery stopped" } else if gate.halted { "Checking the previous version" }
-                    else if pending { "Trial scheduled" } else { "Trial in progress" }
+            if blocked || gate.halted {
+                StatusPill {
+                    status: if blocked { Status::Blocked } else { Status::Degraded },
+                    label: if blocked { "Delivery stopped" } else { "Checking the previous version" }
+                }
+            } else {
+                span { class: "kr-subtle", if pending { "Trial scheduled" } else { "Trial in progress" } }
             }
             p { "Version {plan.generation} · {gate.rejections} rejections" }
             p { {plan.audience()} }
@@ -591,7 +596,7 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
             }
             if gate.baseline.is_some() || gate.restored.is_some() || plan.start_at.is_some() {
                 details { class: "ui-disclosure",
-                    summary { "Technical details" }
+                    summary { "Trial history" }
                     if let Some(at) = &plan.start_at { p { "Start time · " Ago { at: at.to_string() } } }
                     if let Some(baseline) = &gate.baseline {
                         CopyField { label: "Previous version", value: baseline.clone(), compact: true }
