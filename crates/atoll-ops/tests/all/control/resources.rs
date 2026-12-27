@@ -47,6 +47,8 @@ async fn resource_changes_are_scoped_reviewed_and_idempotent() {
         let error = op.preview(name, invalid).await.unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);
         assert_eq!(error.details["path"], "headroom");
+        assert!(error.message.contains("400 thousandths"));
+        assert!(error.message.contains("576 MiB"));
 
         let stale = op.plan(name, &input).await;
         let mut other = input.clone();
@@ -120,7 +122,13 @@ async fn resource_minimum_tracks_startup_steady_and_confirmed_exit() {
     op.change(NODE, small).await;
 
     f.node.report(&host, assignment, "failed").await;
-    for (name, _, input) in limits(&f, resources(101, 65)) {
+    for (name, field, input) in limits(&f, resources(101, 65)) {
+        let mut too_small = input.clone();
+        too_small[field] = resources(100, 64);
+        let error = op.preview(name, too_small).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(error.message.contains("101 thousandths"));
+        assert!(error.message.contains("65 MiB"));
         op.change(name, input).await;
     }
 }

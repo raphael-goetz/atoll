@@ -15,7 +15,7 @@ use crate::{
 mod placement;
 pub use placement::PlacementPolicy;
 use placement::Reservations;
-pub(crate) use placement::{can_restart, check_reservations, restart_blocker};
+pub(crate) use placement::{can_restart, reserved, restart_blocker};
 
 /// Bound the work and output of a single group operation.
 pub const MAX_REPLICAS: u32 = 4096;

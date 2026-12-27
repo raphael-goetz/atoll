@@ -7,7 +7,7 @@ use std::{
 };
 
 use atoll_store::ReadTransaction;
-use atoll_types::{ApiError, ErrorCode, InstanceId, NodeId, Timestamp};
+use atoll_types::{ApiError, InstanceId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -166,15 +166,13 @@ fn held(
     }))
 }
 
-pub(crate) fn check_reservations(
+/// CPU and memory held by live generations, before the proposed headroom.
+pub(crate) fn reserved(
     desired: &Desired,
     observed: &Observed,
     node: Option<NodeId>,
-    total: Resources,
-    headroom: Resources,
-) -> Result<(), ApiError> {
+) -> Result<(u64, u64), ApiError> {
     let mut used = Used::default();
-    used.reserve(headroom);
     for a in desired.assignments.values() {
         if node.is_none_or(|id| id == a.node_id)
             && let Some(resources) = held(desired, observed, a)?
@@ -182,21 +180,7 @@ pub(crate) fn check_reservations(
             used.reserve(resources);
         }
     }
-    if used.cpu > u64::from(total.cpu_millis) || used.memory > u64::from(total.memory_mib) {
-        let target = if node.is_some() {
-            "node capacity"
-        } else {
-            "network budget"
-        };
-        return Err(ApiError::new(
-            ErrorCode::Conflict,
-            format!(
-                "Current reservations and headroom require a {target} of at least {} thousandths of a CPU and {} MiB of memory.",
-                used.cpu, used.memory
-            ),
-        ));
-    }
-    Ok(())
+    Ok((used.cpu, used.memory))
 }
 
 #[derive(Default)]

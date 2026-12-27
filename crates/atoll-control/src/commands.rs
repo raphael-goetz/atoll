@@ -11,7 +11,7 @@ use crate::{
     Intent, Manifest, Network, Node, Override, Phase, Policy, PortRange, Prepared, Reconciliation,
     Resources, Revision, RuntimeOutcome, RuntimePhase, Template, Transition, WorldPolicy, child_id,
     conflict, forbidden, invalid, missing,
-    planner::{check_reservations, simulate},
+    planner::{reserved, simulate},
     repository::{NETWORKS, Snapshot},
 };
 
@@ -38,6 +38,34 @@ fn limits(total: Resources, headroom: Resources) -> Result<(), ApiError> {
         ));
     }
     Ok(())
+}
+
+fn resize_limits(
+    s: &Snapshot,
+    node: Option<NodeId>,
+    total: Resources,
+    headroom: Resources,
+) -> Result<(), ApiError> {
+    let (cpu, memory) = reserved(&s.desired, &s.observed, node)?;
+    // Even an empty host must leave positive resources after headroom.
+    let cpu = cpu.max(1) + u64::from(headroom.cpu_millis);
+    let memory = memory.max(1) + u64::from(headroom.memory_mib);
+    if cpu <= u64::from(total.cpu_millis) && memory <= u64::from(total.memory_mib) {
+        return Ok(());
+    }
+    let target = if node.is_some() {
+        "node capacity"
+    } else {
+        "network budget"
+    };
+    let minimum = format!(
+        "Current reservations and headroom require a {target} of at least {cpu} thousandths of a CPU and {memory} MiB of memory."
+    );
+    if let Err(mut error) = limits(total, headroom) {
+        error.message = format!("{}. {minimum}", error.message);
+        return Err(error);
+    }
+    Err(ApiError::new(atoll_types::ErrorCode::Conflict, minimum))
 }
 
 fn port_ranges(ports: &[PortRange]) -> Result<Vec<PortRange>, ApiError> {
@@ -140,9 +168,8 @@ impl Change for SetNetworkResources {
         _: Timestamp,
     ) -> Result<Prepared<Network>, ApiError> {
         scope.network(self.network_id)?;
-        limits(self.budget, self.headroom)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        check_reservations(&s.desired, &s.observed, None, self.budget, self.headroom)?;
+        resize_limits(&s, None, self.budget, self.headroom)?;
         let network = &mut s.desired.network;
         let effects = impact(
             self.network_id,
@@ -397,15 +424,8 @@ impl Change for SetNodeResources {
         _: Timestamp,
     ) -> Result<Prepared<Node>, ApiError> {
         scope.network(self.network_id)?;
-        limits(self.capacity, self.headroom)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        check_reservations(
-            &s.desired,
-            &s.observed,
-            Some(self.node_id),
-            self.capacity,
-            self.headroom,
-        )?;
+        resize_limits(&s, Some(self.node_id), self.capacity, self.headroom)?;
         let node = s
             .desired
             .nodes
