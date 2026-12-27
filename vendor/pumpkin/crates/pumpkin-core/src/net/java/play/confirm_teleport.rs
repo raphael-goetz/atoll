@@ -157,15 +157,8 @@ mod view_tests {
 
     type Peer = tokio::io::DuplexStream;
 
-    /// A server with one logged-in Java player. The directory holds the world.
-    async fn java_player() -> TestResult<(tempfile::TempDir, Arc<Server>, Arc<World>, Arc<Player>)>
-    {
-        let (directory, server, world, player, _peer) = java_player_with_peer().await?;
-        Ok((directory, server, world, player))
-    }
-
-    /// [`java_player`] with the other end of the player's connection, which reads what
-    /// the client would receive.
+    /// A server with one logged-in Java player. The directory holds the world and the
+    /// other end of the connection reads what the client would receive.
     async fn java_player_with_peer() -> TestResult<(
         tempfile::TempDir,
         Arc<Server>,
@@ -1466,7 +1459,8 @@ mod view_tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_teleport_moves_the_view_once_confirmed_without_a_client_move() -> TestResult<()> {
-        let (_directory, _server, world, player) = java_player().await?;
+        // A dropped peer closes the client, which then keeps its old view.
+        let (_directory, _server, world, player, _peer) = java_player_with_peer().await?;
         player.get_entity().set_pos(Vector3::new(0.5, 100.0, 0.5));
         chunker::update_position(&player);
         assert_eq!(player.watched_section.load().center, Vector2::new(0, 0));
