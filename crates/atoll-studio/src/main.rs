@@ -15,6 +15,7 @@ mod integrations;
 mod kraken;
 mod library;
 mod live;
+mod machines;
 mod maps;
 mod networks;
 mod overview;
@@ -384,12 +385,7 @@ fn Reports(network: Option<String>) -> Element {
 
 #[component]
 fn Machines(network: Option<String>) -> Element {
-    let href = Route::Operation {
-        network,
-        name: OperationName("node.list".into()),
-    }
-    .to_string();
-    rsx! { Button { label: "View machines in the developer console", href, shell_link: true } }
+    rsx! { machines::MachinesScreen {} }
 }
 
 #[component]
@@ -475,7 +471,7 @@ fn Groups(network: Option<String>) -> Element {
 
 #[component]
 fn Group(group: instances::Ident, network: Option<String>, tab: Option<String>) -> Element {
-    rsx! { instances::GroupScreen { group: group.to_string() } }
+    rsx! { instances::GroupScreen { group: group.to_string(), tab } }
 }
 
 #[component]
