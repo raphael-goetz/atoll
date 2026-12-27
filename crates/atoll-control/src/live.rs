@@ -271,6 +271,8 @@ pub struct LiveFile {
 /// One running server of a node.
 #[derive(Clone, Debug)]
 pub struct LiveInstance {
+    /// Immutable world selected for this generation, if any.
+    pub map: Option<atoll_store::BlobId>,
     /// Server.
     pub id: InstanceId,
     /// Current process lifetime.
@@ -323,6 +325,8 @@ pub fn live_instances(
             None
         };
         running.push(LiveInstance {
+            map: atoll_world::MapStore::instance_pin(tx, a.id, a.generation)?
+                .map(|pin| pin.revision),
             pending_release,
             id: *id,
             generation: a.generation,

@@ -8,8 +8,8 @@
 //! | `menu.actions.approve` | `network.write` and the operation's own grant | Staff, confirmed |
 //! | `menu.actions.revoke` | `network.write` | Staff, confirmed |
 //!
-//! A click names a slot of a menu, or an NPC, a reply in its dialogue or a
-//! hologram. The action comes from the immutable release that the
+//! A click names a slot of a menu, an NPC, a reply in its dialogue, a
+//! hologram, or a request for a first-visit scene. The action comes from the immutable release that the
 //! server's assignment pins, so a server cannot invent one. Clicks live in
 //! memory only: they are worthless after ten seconds, and a click from before
 //! this process started is refused, so a restart cannot run one twice.
@@ -85,6 +85,75 @@ type Key = (InstanceId, u64, u64);
 enum Task {
     Move(GroupId),
     Run { operation: String, values: Values },
+    FirstVisit(Visit),
+}
+
+/// A request on the same spool as a direct click. The authority reads
+/// the schedule and map restriction from the pinned scene, never the node.
+#[derive(Clone, Debug)]
+struct Visit {
+    scope: Boundary,
+    node: atoll_types::NodeId,
+    map: Option<atoll_store::BlobId>,
+    epoch: Option<SessionEpoch>,
+}
+
+impl Visit {
+    fn claim(
+        &self,
+        store: &Store,
+        network: NetworkId,
+        release: ReleaseId,
+        click: &MenuClick,
+    ) -> Result<ClickOutcome, ApiError> {
+        Ok(store.write(|tx| {
+            let (running, _) = atoll_control::live_instances(tx, self.scope, network, self.node)?;
+            if !running.iter().any(|server| {
+                server.id == click.instance_id
+                    && server.generation == click.generation
+                    && server.release == Some(release)
+                    && server.map == self.map
+            }) {
+                return Ok(ClickOutcome::Expired);
+            }
+            first_visit(
+                tx,
+                Subject {
+                    network,
+                    player: click.player,
+                },
+                self.epoch,
+                click,
+            )
+        })?)
+    }
+}
+
+fn first_visit(
+    tx: &mut WriteTx,
+    subject: Subject,
+    epoch: Option<SessionEpoch>,
+    click: &MenuClick,
+) -> atoll_store::Result<ClickOutcome> {
+    if !tx.get(LIVE, &subject)?.is_some_and(|row| {
+        Some(row.value.epoch) == epoch && row.value.destination.backend == click.instance_id
+    }) {
+        return Ok(ClickOutcome::Expired);
+    }
+    let Some(mut profile) = tx.get(PROFILES, &subject)? else {
+        return Ok(ClickOutcome::Expired);
+    };
+    if !profile.value.arrival_scenes.insert(click.menu) {
+        return Ok(ClickOutcome::AlreadyThere);
+    }
+    // Keep an oversized catalog from filling a player profile. Never evict
+    // an older grant and accidentally play a first-visit scene again.
+    if profile.value.arrival_scenes.len() > 1024 {
+        return Ok(ClickOutcome::Full);
+    }
+    tx.put(PROFILES, &subject, &profile.value, Some(profile.version))?;
+    super::record(tx, subject, "player.scene.arrival")?;
+    Ok(ClickOutcome::Done)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -311,7 +380,12 @@ fn bound(schema: &str, payload: Value, click: &MenuClick) -> Option<Action> {
 }
 
 /// The action of the clicked place, from the release and nothing else.
-fn action(cms: &Kraken, release: ReleaseId, click: &MenuClick) -> Result<Option<Task>, ApiError> {
+fn action(
+    cms: &Kraken,
+    release: ReleaseId,
+    click: &MenuClick,
+    visit: Visit,
+) -> Result<Option<Task>, ApiError> {
     let manifest = cms.release(release)?;
     let entry = |id, schema: &str| -> Result<Option<Value>, ApiError> {
         let Some(row) = manifest.content.get(&id).filter(|row| row.schema == schema) else {
@@ -322,6 +396,22 @@ fn action(cms: &Kraken, release: ReleaseId, click: &MenuClick) -> Result<Option<
     let Some(row) = manifest.content.get(&click.menu) else {
         return Ok(None);
     };
+    if row.schema == atoll_kraken::builtin::SCENE
+        && row.schema_version == atoll_kraken::builtin::SCENE_VERSION
+        && click.release == Some(release)
+        && click.slot == DIRECT_CLICK
+        && click.page == 0
+    {
+        let Some(scene) = entry(click.menu, &row.schema)? else {
+            return Ok(None);
+        };
+        let starts = &scene["starts"];
+        let matches = starts["map_revision"].is_null()
+            || visit
+                .map
+                .is_some_and(|revision| starts["map_revision"] == json!(revision));
+        return Ok((matches && starts["arrival"] == "once").then_some(Task::FirstVisit(visit)));
+    }
     let action =
         entry(click.menu, &row.schema)?.and_then(|payload| bound(&row.schema, payload, click));
     Ok(match action {
@@ -451,10 +541,16 @@ impl Authenticator {
                         .reload
                         .as_ref()
                         .is_some_and(|r| r.strategy == atoll_control::Strategy::Live));
-            let task = if stale {
+            let mut task = if stale {
                 None
             } else {
-                action(&cms, release, click).unwrap_or_else(|error| {
+                let visit = Visit {
+                    scope,
+                    node: input.node_id,
+                    map: server.map,
+                    epoch: None,
+                };
+                action(&cms, release, click, visit).unwrap_or_else(|error| {
                     tracing::warn!(code = ?error.code, menu = %click.menu, "menu action not read");
                     None
                 })
@@ -472,6 +568,20 @@ impl Authenticator {
             } else {
                 None
             };
+            if state == State::Waiting
+                && let Some(Task::FirstVisit(visit)) = &mut task
+            {
+                // The client can finish loading a moment before the proxy
+                // confirms the destination. Retry only within the click TTL.
+                let Some((_, session)) = self.present(network, click)? else {
+                    deferred
+                        .entry((server.id, server.generation))
+                        .or_default()
+                        .push(click.sequence);
+                    continue;
+                };
+                visit.epoch = Some(session.epoch);
+            }
             let row = Row {
                 network,
                 release,
@@ -656,26 +766,43 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
     let mut running = FuturesUnordered::new();
     loop {
         for (key, network, release, group, click, task) in auth.clicks.next() {
-            let Task::Run { operation, values } = task else {
+            if matches!(task, Task::Move(_)) {
                 continue;
-            };
+            }
             if busy.contains(&network) || !auth.clicks.take(key, None) {
                 continue;
             }
             busy.insert(network);
-            let job = Job {
-                network,
-                release,
-                group,
-                click,
-                operation,
-                values,
-                until: Instant::now() + OPERATING,
-                pending: Mutex::default(),
-            };
             let auth = &auth;
             running.push(async move {
-                let outcome = job.finish(registry, auth).await;
+                let outcome = match task {
+                    Task::Run { operation, values } => {
+                        Job {
+                            network,
+                            release,
+                            group,
+                            click,
+                            operation,
+                            values,
+                            until: Instant::now() + OPERATING,
+                            pending: Mutex::default(),
+                        }
+                        .finish(registry, auth)
+                        .await
+                    }
+                    Task::FirstVisit(visit) => {
+                        let store = auth.store.clone();
+                        match tokio::task::spawn_blocking(move || {
+                            visit.claim(&store, network, release, &click)
+                        })
+                        .await
+                        {
+                            Ok(Ok(outcome)) => outcome,
+                            _ => ClickOutcome::Failed,
+                        }
+                    }
+                    Task::Move(_) => unreachable!(),
+                };
                 auth.clicks.end(key, outcome);
                 network
             });
@@ -1486,6 +1613,42 @@ mod tests {
             "bind":{"network_id":"network"},
             "player_wait_seconds":player_wait_seconds,"runs_per_minute":runs_per_minute,
             "parameters":{"replicas":{"kind":"integer","min":0,"max":1}}}})
+    }
+
+    #[tokio::test]
+    async fn first_scene_visit_survives_reconnect_and_rejects_a_stale_route() {
+        let host = Host::new().await;
+        let here = InstanceId::generate();
+        let (player, old) = host.login(1, here);
+        let (_, new) = host.login(1, here);
+        let mut click = MenuClick {
+            instance_id: here,
+            release: Some(ReleaseId::generate()),
+            generation: 1,
+            sequence: 1,
+            player,
+            menu: ContentId::generate(),
+            page: 0,
+            slot: DIRECT_CLICK,
+            at: Timestamp::now(),
+        };
+        let claim = |session: &PlayerSession, click: &MenuClick| {
+            host.store
+                .write(|tx| {
+                    first_visit(tx, session.subject(), Some(session.session().epoch), click)
+                })
+                .unwrap()
+        };
+        assert_eq!(claim(&old, &click), Expired);
+        assert_eq!(claim(&new, &click), Done);
+        assert_eq!(claim(&new, &click), AlreadyThere);
+        let replica = InstanceId::generate();
+        let (_, next) = host.login(1, replica);
+        assert_eq!(claim(&next, &click), Expired);
+        click.instance_id = replica;
+        assert_eq!(claim(&next, &click), AlreadyThere);
+        click.menu = ContentId::generate();
+        assert_eq!(claim(&next, &click), Done);
     }
 
     #[tokio::test]

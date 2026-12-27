@@ -488,11 +488,15 @@ fn profiles() -> PrivacySource {
         },
         // Exclude lookup references and never join later owners of reused names.
         redact: |subject, row| {
-            Ok(json!({
+            let mut export = json!({
                 "player": subject.player,
                 "profile": row["profile"],
                 "history": row["history"],
-            }))
+            });
+            if let Some(scenes) = row.get("arrival_scenes") {
+                export["arrival_scenes"] = scenes.clone();
+            }
+            Ok(export)
         },
         erase: |tx, subject| {
             if let Some(row) = tx.get(PROFILES, &subject)? {
