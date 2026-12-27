@@ -363,7 +363,8 @@ mod tests {
     fn tables_keep_native_semantics_and_only_show_the_current_page() {
         let html = dioxus::ssr::render_element(rsx! { TableFixture {} });
         assert!(html.contains("<caption"));
-        assert!(html.contains("Last updated 16:00 UTC"));
+        assert!(html.contains("Showing the last rows we could load."));
+        assert!(html.contains("title=\"16:00 UTC\""));
         assert!(html.contains("aria-sort=\"descending\""));
         assert!(html.contains("Select all Groups on this page"));
         assert!(html.contains("href=\"#group-26\""));
