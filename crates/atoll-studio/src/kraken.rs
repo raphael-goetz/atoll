@@ -188,6 +188,14 @@ impl Route {
     pub(super) fn kraken(id: Option<NetworkId>) -> Self {
         View::Explorer.route(id, "dev")
     }
+
+    pub(super) fn new_item(network: NetworkId, version: u32) -> Self {
+        View::New {
+            schema: "atoll.item".into(),
+            version,
+        }
+        .route(Some(network), "dev")
+    }
 }
 
 #[derive(Clone, Copy)]

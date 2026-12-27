@@ -36,6 +36,15 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
             && !html.contains("Install built-in types")
     })
     .await;
+    // The global palette arrives on the same form as the library button.
+    let new_item = Route::new_item(network, 1).to_string();
+    assert!(new_item.contains("screen=new"));
+    open(
+        &client,
+        &new_item,
+        &["New item", "Name", "Start with", "Create item"],
+    )
+    .await;
     interact(&mut dom, "kr-new", None);
     settle(&mut dom, "a name and starting point", |html| {
         html.contains("Start with") && html.contains("From the asset library")
