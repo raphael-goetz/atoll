@@ -613,7 +613,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let mut sending = use_signal(|| false);
     let mut unsent = use_signal(|| None::<String>);
     // Kept until the server answered, so that a retry is the same message.
-    let mut key = use_signal(|| None::<(OperationId, String)>);
+    let mut key = use_signal(|| None::<OperationId>);
     let target = id.clone();
     let (mut thread, delay) = use_kept(move || {
         let id = target.clone();
@@ -711,18 +711,23 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             if body.is_empty() || body.encode_utf16().count() > reply::LIMIT {
                 return;
             }
-            let kept = key.peek().clone().filter(|(_, same)| *same == body);
-            let Some(chosen) = kept.map(|(id, _)| id).or_else(new_key) else {
+            let previous = *key.peek();
+            let Some(chosen) = previous.or_else(new_key) else {
                 unsent.set(Some("Couldn’t prepare this reply. Try again.".into()));
                 return;
             };
-            key.set(Some((chosen, body.clone())));
+            key.set(Some(chosen));
             sending.set(true);
             unsent.set(None);
             let ticket = ticket.clone();
             spawn(async move {
-                match reply::send(client(), &ticket, route, chosen, &body).await {
-                    Ok(()) => {
+                match reply::send(client(), &ticket, route, chosen, &body, previous.is_some()).await
+                {
+                    Ok(reply::Outcome::EarlierVersion) => {
+                        key.set(None);
+                        unsent.set(Some("The earlier reply is already in this conversation. Your edit is still here. Send again to post it separately.".into()));
+                    }
+                    Ok(reply::Outcome::Queued) => {
                         feedback.saved("Reply queued.", ticket_link(roster.network, ticket.id));
                         draft.set(String::new());
                         key.set(None);

@@ -1,7 +1,7 @@
 //! Sending is the staff member's confirmation. The server requires ownership
 //! before it will even plan a reply, and verifies it again when sending.
 use atoll_client::Client;
-use atoll_types::{ErrorCode, OperationId};
+use atoll_types::{ApiError, ErrorCode, OperationId, TicketId};
 use atoll_ui::{Button, ButtonVariant, Glyph, TextArea};
 use dioxus::prelude::*;
 use serde_json::json;
@@ -33,6 +33,57 @@ pub(super) fn path(thread: &Thread, answers: bool) -> Option<Path> {
     }
 }
 
+#[derive(serde::Deserialize)]
+struct Receipt {
+    ticket: TicketId,
+    seq: u64,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Outcome {
+    Queued,
+    EarlierVersion,
+}
+
+/// Reusing a key acknowledges the original message even when the text
+/// changed. Check its exact sequence before clearing an edited draft.
+async fn deliver(
+    client: Client,
+    id: TicketId,
+    key: OperationId,
+    body: &str,
+    retry: bool,
+) -> Result<Outcome, ApiError> {
+    let reply = json!({"id":id, "key":key, "body":body});
+    let plan = client.plan(REPLY, &reply).await?;
+    let sent = client
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Receipt>(REPLY, &reply, plan.plan_id, None)
+        .await?
+        .output;
+    let missing = || ApiError::new(ErrorCode::Unavailable, "Couldn’t verify the stored reply.");
+    if sent.ticket != id {
+        return Err(missing());
+    }
+    if retry {
+        let before = sent.seq.checked_add(1).ok_or_else(missing)?;
+        let thread = client
+            .read::<Thread>("support.get", &json!({"id":id, "before":before,"limit":1}))
+            .await?
+            .output;
+        let stored = thread
+            .messages
+            .iter()
+            .find(|line| line.seq == sent.seq)
+            .ok_or_else(missing)?;
+        if stored.body != body {
+            return Ok(Outcome::EarlierVersion);
+        }
+    }
+    Ok(Outcome::Queued)
+}
+
 /// Keep the same network client, ticket and deduplication key throughout.
 /// A lost claim race must stop before any reply is sent. A later failure
 /// keeps the draft and the claim, so the owner can safely retry the reply.
@@ -42,26 +93,28 @@ pub(super) async fn send(
     path: Path,
     key: OperationId,
     body: &str,
-) -> Result<(), String> {
+    retry: bool,
+) -> Result<Outcome, String> {
     if path == Path::ClaimFirst {
         apply(client.clone(), "support.claim", input(ticket, "claim", ""))
             .await
             .map_err(|error| format!("Your reply wasn’t sent. {}", refused(&error)))?;
     }
-    let reply = json!({"id":ticket.id, "key":key, "body":body});
-    apply(client, REPLY, reply).await.map_err(|error| {
-        let progress = match path {
-            Path::ClaimFirst => "You took this conversation. Your reply wasn’t confirmed.",
-            Path::Owned => "Your reply wasn’t confirmed.",
-        };
-        let guidance = match error.code {
-            ErrorCode::InvalidInput => {
-                "Remove formatting or direction changes and send plain text.".into()
-            }
-            _ => refused(&error),
-        };
-        format!("{progress} {guidance}")
-    })
+    deliver(client, ticket.id, key, body, retry)
+        .await
+        .map_err(|error| {
+            let progress = match path {
+                Path::ClaimFirst => "You took this conversation. Your reply wasn’t confirmed.",
+                Path::Owned => "Your reply wasn’t confirmed.",
+            };
+            let guidance = match error.code {
+                ErrorCode::InvalidInput => {
+                    "Remove formatting or direction changes and send plain text.".into()
+                }
+                _ => refused(&error),
+            };
+            format!("{progress} {guidance}")
+        })
 }
 
 #[component]
@@ -188,6 +241,7 @@ mod tests {
             route,
             OperationId::generate(),
             "§aHi",
+            false,
         )
         .await
         .unwrap_err();
@@ -198,6 +252,7 @@ mod tests {
             route,
             OperationId::generate(),
             "Other reply",
+            false,
         )
         .await
         .unwrap_err();
@@ -207,12 +262,40 @@ mod tests {
         assert_eq!(path(&get(&other, id).await, true), None);
         assert_eq!(claimed.messages.len(), 1);
         let key = OperationId::generate();
-        send(owner.clone(), &claimed.ticket, Path::Owned, key, "Yes")
-            .await
-            .unwrap();
-        send(owner.clone(), &claimed.ticket, Path::Owned, key, "Yes")
-            .await
-            .unwrap();
+        // Treat the first receipt as lost. Edits are checked with the same
+        // key and cannot silently post another message or discard the draft.
+        send(
+            owner.clone(),
+            &claimed.ticket,
+            Path::Owned,
+            key,
+            "Yes",
+            false,
+        )
+        .await
+        .unwrap();
+        let reply = send(
+            owner.clone(),
+            &claimed.ticket,
+            Path::Owned,
+            key,
+            "Yes, tomorrow",
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(reply, Outcome::EarlierVersion);
+        let same = send(
+            owner.clone(),
+            &claimed.ticket,
+            Path::Owned,
+            key,
+            "Yes",
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(same, Outcome::Queued);
         let delivered = get(&owner, id).await;
         assert_eq!(delivered.messages.len(), 2);
         assert_eq!(delivered.messages[1].body, "Yes");
