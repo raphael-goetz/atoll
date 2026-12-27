@@ -344,6 +344,52 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_failed_refresh_blocks_review_without_resetting_the_edited_count() {
+        use crate::route_tests::interact;
+        use atoll_types::{ApiError, ErrorCode};
+
+        let mut dom = VirtualDom::new(|| {
+            let network = use_hook(NetworkId::generate);
+            let saved = use_hook(super::super::tests::row);
+            let mut answer = use_signal(|| {
+                let mut data = live::Kept::default();
+                data.update(Ok(saved.clone()));
+                data
+            });
+            let mut reviewed = use_signal(String::new);
+            let current = answer.read();
+            rsx! {
+                button { id:"lose-connection", onclick:move |_| {
+                    answer.write().update(Err(ApiError::new(ErrorCode::Unavailable,"Offline")));
+                }, "Disconnect" }
+                if let Some(at)=current.stale_since() {
+                    live::RefreshNotice { last_success:at, on_retry:move |_|answer.write().update(Ok(saved.clone())) }
+                }
+                if let Some(row)=&current.value {
+                    PolicyEditor { network,row:row.clone(),enabled:current.error.is_none(),
+                        on_review:move |change:Proposal| reviewed.set(change.input["policy"]["fixed"]["replicas"].to_string()) }
+                }
+                output { "Reviewed {reviewed}" }
+            }
+        });
+        dom.rebuild_in_place();
+        interact(&mut dom, "server-usual", Some("17"));
+        interact(&mut dom, "lose-connection", None);
+        let stale = dioxus::ssr::render(&dom);
+        assert!(stale.contains("Couldn’t refresh"));
+        assert!(
+            stale
+                .split('<')
+                .any(|tag| tag.contains("id=\"server-save\"")
+                    && tag.split('>').next().unwrap().contains("disabled"))
+        );
+        crate::machines::tests::press(&mut dom, "Try again");
+        interact(&mut dom, "server-save", None);
+        let recovered = dioxus::ssr::render(&dom);
+        assert!(recovered.contains("Reviewed 17") && !recovered.contains("Couldn’t refresh"));
+    }
+
+    #[test]
     fn changing_the_buffer_preserves_the_counter_and_scheduled_minimums() {
         let network = NetworkId::generate();
         let mut info = group(GroupId::generate());
