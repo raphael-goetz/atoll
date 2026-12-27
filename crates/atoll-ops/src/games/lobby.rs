@@ -28,7 +28,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use self::content::Entry;
-use super::{Template, conflict, consent, definition, hash, launch, operations, record};
+use super::{Template, conflict, consent, hash, launch, operations, record};
 use crate::{
     Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
     WriteServices,
@@ -95,6 +95,7 @@ fn target(
     let missing = || conflict("Open a Ghost House game with game.launch first");
     let live = game
         .live
+        .as_ref()
         .filter(|_| game.template == Template::GhostHouse)
         .ok_or_else(missing)?;
     let queue = GetQueueSettings { network_id }.query(tx, scope)?;
@@ -132,28 +133,23 @@ fn target(
             .and_then(|t| t.revisions.get(&group.revision))
             .ok_or_else(missing)
     };
-    let release = manifest(arena)?.content_release.ok_or_else(missing)?;
+    let arena = manifest(arena)?;
+    let release = arena.content_release.ok_or_else(missing)?;
     let room = queue
         .policy
         .rooms
         .iter()
-        .find(|room| room.group == arena.id)
+        .find(|room| room.group == live.group_id)
         .and_then(|room| room.matchmaking.as_ref())
         .ok_or_else(missing)?;
     // game.launch pins the seed of the chosen publication in its room.
     // The draft may already describe a different house.
     let cms = kraken::service(ctx)?;
-    let store = &ctx.service::<WriteServices>()?.store;
-    let rows = definition::published_rows(store, &input.key, &cms.release(release)?)?;
-    let digest = definition::definition_digest(&rows)?;
-    let published = game
-        .published
-        .iter()
-        .find(|p| p.release_id == release)
-        .or_else(|| game.published.iter().find(|p| p.definition == digest))
-        .filter(|p| p.definition == digest)
-        .ok_or_else(missing)?;
-    let seed = published.seed.unwrap_or(room.seed);
+    let (published, _) = launch::publication(ctx, tx, &cms, &game, &input.key, release)?;
+    if arena.game != Some(published.component) {
+        return Err(missing());
+    }
+    let seed = game.published_seed(published).unwrap_or(room.seed);
     if room.seed != seed {
         return Err(conflict(
             "Launch the game again to restore its waiting room seed",
@@ -185,7 +181,7 @@ fn target(
         template: lobby.template_id,
         previous_revision: lobby.revision,
         previous_draft,
-        destination: arena.id,
+        destination: live.group_id,
         release,
         queue_revision: queue.revision,
         profile,

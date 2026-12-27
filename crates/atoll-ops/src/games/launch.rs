@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    Record, Servers, conflict, consent,
+    Published, Record, Servers, conflict, consent,
     definition::{self, Definition},
     deploy, hash, lab, record, save,
     template::refuse,
@@ -84,6 +84,43 @@ impl Operation for Launch {
     const IDEMPOTENT: bool = false;
 }
 
+fn unpublished() -> ApiError {
+    conflict("This game has no matching published release").with_guidance(
+        "Run game.test and game.publish. Finish any required review before opening the game.",
+    )
+}
+
+/// Open the same immutable game for a launch and for a lobby that leads to it.
+/// A later content release can carry that game unchanged.
+pub(super) fn publication<'a>(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    cms: &atoll_kraken::Kraken,
+    known: &'a Record,
+    key: &str,
+    id: ReleaseId,
+) -> Result<(&'a Published, definition::Rows), ApiError> {
+    let request: GetRelease = deploy::input(json!({"release_id": id}))?;
+    let release = request.query(tx, cms, None).map_err(|error| {
+        if error.code == ErrorCode::NotFound {
+            unpublished()
+        } else {
+            error
+        }
+    })?;
+    let store = &ctx.service::<WriteServices>()?.store;
+    let rows = definition::published_rows(store, key, &release)?;
+    let digest = definition::definition_digest(&rows)?;
+    let published = known
+        .published
+        .iter()
+        .find(|p| p.release_id == id)
+        .or_else(|| known.published.iter().find(|p| p.definition == digest))
+        .filter(|p| p.definition == digest)
+        .ok_or_else(unpublished)?;
+    Ok((published, rows))
+}
+
 /// Resolve only immutable rows. In particular, a new push may have changed
 /// the capabilities or the scenario even if its component bytes are the same.
 fn tested_release(
@@ -92,49 +129,17 @@ fn tested_release(
     known: &Record,
     input: &LaunchInput,
 ) -> Result<(ReleaseId, Definition), ApiError> {
-    let unpublished = || {
-        conflict("This game has no matching published release").with_guidance(
-            "Run game.test and game.publish. Finish any required review before opening the game.",
-        )
-    };
     let id = input
         .release
         .or_else(|| known.published.first().map(|p| p.release_id))
         .ok_or_else(unpublished)?;
     let cms = kraken::service(ctx)?;
-    let request: GetRelease = deploy::input(json!({"release_id": id}))?;
-    let release = request.query(tx, &cms, None).map_err(|error| {
-        if error.code == ErrorCode::NotFound {
-            unpublished()
-        } else {
-            error
-        }
-    })?;
+    let (published, rows) = publication(ctx, tx, &cms, known, &input.key, id)?;
     let store = &ctx.service::<WriteServices>()?.store;
-    let rows = definition::published_rows(store, &input.key, &release)?;
-    let digest = definition::definition_digest(&rows)?;
-    // A later Kraken release can carry the same game unchanged.
-    let published = known
-        .published
-        .iter()
-        .find(|p| p.release_id == id)
-        .or_else(|| known.published.iter().find(|p| p.definition == digest))
-        .filter(|p| p.definition == digest)
-        .ok_or_else(unpublished)?;
     let mut frozen = known.clone();
     frozen.component = published.component;
     frozen.pushed.clone_from(&published.pushed);
-    frozen.seed = published
-        .seed
-        .or_else(|| {
-            known
-                .reports
-                .iter()
-                .filter_map(|r| r.candidate.as_ref())
-                .find(|c| c.definition == digest)
-                .map(|c| c.seed)
-        })
-        .unwrap_or(known.seed);
+    frozen.seed = known.published_seed(published).unwrap_or(known.seed);
     let game = definition::resolve(
         tx,
         store,

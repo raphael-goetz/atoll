@@ -229,6 +229,17 @@ struct Record {
 }
 
 impl Record {
+    /// Old publications kept their seed only in the corresponding test report.
+    fn published_seed(&self, published: &Published) -> Option<u64> {
+        published.seed.or_else(|| {
+            self.reports
+                .iter()
+                .filter_map(|r| r.candidate.as_ref())
+                .find(|c| c.definition == published.definition)
+                .map(|c| c.seed)
+        })
+    }
+
     /// What the author of a component stated, for the development build or an
     /// earlier published one. `None` for a component of the template.
     fn author(&self, component: BlobId) -> Option<&Pushed> {
