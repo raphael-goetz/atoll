@@ -241,6 +241,7 @@ impl RegionIndex {
             let [x, z] = self.coordinates(slot)?;
             let label = format!("{path}[{x},{z}]");
             let mut nbt = expand(&label, compression, &payload)?;
+            let mut reduced = false;
             *remaining = remaining
                 .checked_sub(nbt.len() as u64)
                 .ok_or_else(|| invalid(&label, "world expansion limit exceeded"))?;
@@ -254,13 +255,8 @@ impl RegionIndex {
                     }
                 })?;
                 if let Some(clean) = clean {
-                    let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
-                    out.write_all(&clean)?;
-                    payload = out.finish()?;
-                    compression = 2;
-                    // Another compressor may need more than a region can hold.
-                    external |= (payload.len() + 5).div_ceil(SECTOR) > 255;
                     nbt = clean;
+                    reduced = true;
                     contents.reduced = true;
                 }
             }
@@ -291,15 +287,28 @@ impl RegionIndex {
                 }
                 let chunk = Chunk::decode_within(nbt, [x, z], version, self.kind, tags);
                 let empty = intake == Intake::Writable && matches!(chunk, Chunk::Empty(_));
-                let data = chunk.into_data().map_err(|source| WorldError::Nbt {
-                    path: label,
+                let error = |source| WorldError::Nbt {
+                    path: label.clone(),
                     source,
-                })?;
+                };
+                let data = chunk.into_data().map_err(error)?;
                 if empty && self.kind == ChunkKind::Entities {
                     return Ok(());
                 }
                 if empty && self.kind == ChunkKind::Terrain && data.has_void_biomes() {
                     contents.vacant.insert(slot);
+                }
+                if foreign {
+                    let before = data.nbt.len();
+                    let nbt = data.import_nbt(tags).map_err(error)?;
+                    if reduced || nbt.len() != before {
+                        let mut out = ZlibEncoder::new(Vec::new(), Compression::default());
+                        out.write_all(&nbt)?;
+                        payload = out.finish()?;
+                        compression = 2;
+                        // Another compressor may need more than a region can hold.
+                        external |= (payload.len() + 5).div_ceil(SECTOR) > 255;
+                    }
                 }
             }
             slots.insert(

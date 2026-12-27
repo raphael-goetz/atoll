@@ -273,7 +273,11 @@ impl SwitchHandle {
     }
 
     pub(crate) fn fence(&self, player: PlayerId, epoch: SessionEpoch) {
+        // A reply to a confirmed inventory can race the move that
+        // superseded it. The listener still has the old epoch until the
+        // transfer answer arrives. Let the move settle under its own checks.
         if let Some(entry) = self.sessions().active.get(&player.0)
+            && entry.confirmed
             && entry.identity.is_some_and(|(_, current)| current == epoch)
         {
             entry.fence.send_replace(true);
@@ -822,6 +826,30 @@ mod tests {
     use super::*;
     use atoll_types::InstanceId;
     use atoll_types::social::{FollowRequest, PartyId};
+
+    #[test]
+    fn a_late_inventory_reply_cannot_end_a_move_waiting_for_its_epoch() -> anyhow::Result<()> {
+        let switches = SwitchHandle::default();
+        let mut session = switches.register(&Profile::offline("Visitor"))?;
+        let player = PlayerId(session.id);
+        let reference = PlayerRef::generate();
+        let before = SessionEpoch::generate();
+        let after = SessionEpoch::generate();
+        session.publish(reference, before);
+        session.confirm(None);
+        // A report left while still confirmed. The authority then committed
+        // the move and rejected that report before answering the transfer.
+        session.moving();
+        switches.fence(player, before);
+        assert!(!*session.stale.borrow());
+        session.publish(reference, after);
+        session.confirm(None);
+        switches.fence(player, before);
+        assert!(!*session.stale.borrow());
+        switches.fence(player, after);
+        assert!(*session.stale.borrow());
+        Ok(())
+    }
 
     #[tokio::test]
     async fn a_menu_room_move_requires_the_confirmed_source_epoch_even_after_waiting_in_the_inbox()

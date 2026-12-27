@@ -208,14 +208,21 @@ impl Book {
             return Err(SeatError::Ineligible);
         }
         if prior.is_none() {
+            if self.entries.len() >= 65536 {
+                return Err(SeatError::GlobalFull);
+            }
             let capacity = room.map_or(policy.capacity, |r| r.capacity);
-            if self.entries.len() >= 65536
-                || self.entries.values().filter(|t| t.room == group).count() >= capacity as usize
+            if self.entries.values().filter(|t| t.room == group).count() >= capacity as usize
                 || group
                     .and_then(|id| self.rooms.get(&id))
                     .is_some_and(|r| !r.locked.is_empty())
             {
-                return Err(SeatError::Full);
+                // Only a mode refusal can fall back to the network queue.
+                return Err(if room.is_some() {
+                    SeatError::Full
+                } else {
+                    SeatError::GlobalFull
+                });
             }
             self.sequence = self.sequence.checked_add(1).ok_or(SeatError::Unavailable)?;
         }

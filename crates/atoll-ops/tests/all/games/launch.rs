@@ -79,6 +79,163 @@ impl Fixture {
         self.read("queue.settings.get", json!({"network_id":self.network()}))
             .await
     }
+
+    /// Publish the second generation under a real Kraken trial.
+    async fn trial_publication(&self) -> Value {
+        let hill = self
+            .change("game.scaffold", capture(json!({"numbers":{"target":5}})))
+            .await;
+        self.test("hill").await;
+        let publish = self.submit(&hill["draft_id"]).await;
+        self.change(
+            "kraken.rollout.schedule",
+            json!({
+                "environment":"dev", "candidate":publish["candidate"],
+                "plan":{"generation":2,"groups":["canary"],"reject_at":1}
+            }),
+        )
+        .await;
+        self.change("kraken.release.publish", publish).await["release_id"].clone()
+    }
+
+    fn end_untried_publication(&self) {
+        use atoll_kraken::distribution::{Controller, NO_CONSUMER_GRACE, SettleReason};
+        use atoll_types::Timestamp;
+
+        let mut controller = Controller::new();
+        let now = Timestamp::now();
+        let start = controller
+            .pass(&self.store, std::time::Duration::ZERO, now)
+            .unwrap();
+        assert!(start.is_empty());
+        let mut ended = controller
+            .pass(&self.store, NO_CONSUMER_GRACE, now)
+            .unwrap();
+        assert_eq!(ended.len(), 1);
+        let decision = ended.remove(0).2.unwrap();
+        assert_eq!(decision.reason, SettleReason::NoConsumer);
+        assert!(decision.restored.is_some());
+    }
+
+    async fn stale_launch(&self, input: Value, plan: Plan) {
+        let apply = Call {
+            input,
+            mode: Mode::Apply,
+            plan_id: Some(plan.plan_id),
+        };
+        let error = self
+            .ops
+            .dispatch(&self.ctx.fresh(), LAUNCH, apply)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+    }
+}
+
+#[tokio::test]
+async fn a_withdrawn_trial_cannot_open_or_be_a_rollback_target() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let key = json!({"key":"hill"});
+    let launch = json!({"key":"hill","replicas":0});
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let first = f.change("game.publish", key.clone()).await;
+    let trial = f.trial_publication().await;
+    let named = json!({"key":"hill","release":trial,"replicas":0});
+    let plan: Plan =
+        serde_json::from_value(f.call(LAUNCH, Mode::Plan, &launch).await.unwrap()).unwrap();
+    assert_eq!(plan.impact.changes["release_id"], trial);
+    assert_eq!(plan.impact.changes["on_trial"], true);
+    assert!(plan.impact.warnings.iter().any(|w| w.contains("on trial")));
+    let opened = f.change(LAUNCH, named.clone()).await;
+    assert_eq!(opened["release_id"], trial);
+    let automatic: Plan =
+        serde_json::from_value(f.call(LAUNCH, Mode::Plan, &launch).await.unwrap()).unwrap();
+    let explicit: Plan =
+        serde_json::from_value(f.call(LAUNCH, Mode::Plan, &named).await.unwrap()).unwrap();
+
+    f.end_untried_publication();
+    f.stale_launch(launch.clone(), automatic).await;
+    f.stale_launch(named.clone(), explicit).await;
+    assert_eq!(f.read("game.get", key).await["live"]["release_id"], trial);
+    let back = f.call(LAUNCH, Mode::DryRun, &launch).await.unwrap();
+    assert_eq!(back["changes"]["release_id"], first["release_id"]);
+    assert_eq!(back["changes"]["on_trial"], false);
+    assert!(
+        back["warnings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|w| w.as_str().unwrap().contains("newer publication"))
+    );
+    assert!(back["recovery"][0].as_str().unwrap().contains("withdrew"));
+    let restored = f.change(LAUNCH, launch).await;
+    assert_eq!(restored["group_id"], opened["group_id"]);
+    assert_eq!(restored["release_id"], first["release_id"]);
+    let refused = f.refused(LAUNCH, named).await;
+    assert!(refused.message.contains("withdrawn"));
+    assert!(refused.guidance().is_some());
+}
+
+#[tokio::test]
+async fn when_every_publication_was_withdrawn_a_new_review_can_release_the_same_game() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    // The baseline has no hill game.
+    f.change("game.scaffold", ring()).await;
+    f.test("arena").await;
+    f.change("game.publish", json!({"key":"arena"})).await;
+    let trial = f.trial_publication().await;
+    f.end_untried_publication();
+    let key = json!({"key":"hill"});
+    let error = f.refused(LAUNCH, key.clone()).await;
+    assert!(error.message.contains("withdrawn"));
+    assert!(error.guidance().unwrap().contains("game.publish"));
+    assert_eq!(f.groups().await.as_array().unwrap().len(), 1);
+    let draft = f
+        .change("kraken.release.restore", json!({"release_id":trial}))
+        .await;
+    let new = f
+        .change(
+            "kraken.release.publish",
+            json!({
+                "draft_id":draft["draft_id"],"candidate":draft["candidate"]
+            }),
+        )
+        .await;
+    assert_ne!(new["release_id"], trial);
+    assert_eq!(f.change(LAUNCH, key).await["release_id"], new["release_id"]);
+    let refused = f
+        .refused(LAUNCH, json!({"key":"hill","release":trial}))
+        .await;
+    assert!(refused.message.contains("withdrawn"));
+}
+
+#[tokio::test]
+async fn widening_a_trial_requires_a_new_launch_plan_for_the_same_release() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", json!({"key":"hill"})).await;
+    let trial = f.trial_publication().await;
+    let input = json!({"key":"hill","release":trial});
+    let plan: Plan =
+        serde_json::from_value(f.call(LAUNCH, Mode::Plan, &input).await.unwrap()).unwrap();
+    assert_eq!(plan.impact.changes["on_trial"], true);
+    f.change(
+        "kraken.rollout.finish",
+        json!({"environment":"dev","generation":2}),
+    )
+    .await;
+    f.stale_launch(input.clone(), plan).await;
+    let next = f.call(LAUNCH, Mode::DryRun, &input).await.unwrap();
+    assert_eq!(next["changes"]["on_trial"], false);
+    assert_eq!(f.change(LAUNCH, input).await["release_id"], trial);
 }
 
 #[tokio::test]

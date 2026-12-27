@@ -229,8 +229,8 @@ impl GenerationCache for Cache {
         }
 
         match &mut self.chunks[(dx * self.size + dz) as usize] {
-            Chunk::Proto(chunk) => Some(chunk),
-            Chunk::Level(_) => None,
+            Chunk::Proto(chunk) if !chunk.finished => Some(chunk),
+            _ => None,
         }
     }
 
@@ -311,18 +311,12 @@ impl GenerationCache for Cache {
             );
             return;
         }
-        match &mut self.chunks[(dx * self.size + dz) as usize] {
-            Chunk::Level(data) => {
-                data.set_block_absolute_y(
-                    (pos.x & 15) as usize,
-                    pos.y,
-                    (pos.z & 15) as usize,
-                    block_state.id,
-                );
-            }
-            Chunk::Proto(data) => {
-                data.set_block_state(pos.x, pos.y, pos.z, block_state);
-            }
+        // A finished chunk belongs to its players. The trees and ores of new terrain
+        // beside it end at its edge.
+        if let Chunk::Proto(data) = &mut self.chunks[(dx * self.size + dz) as usize]
+            && !data.finished
+        {
+            data.set_block_state(pos.x, pos.y, pos.z, block_state);
         }
     }
 
@@ -338,11 +332,11 @@ impl GenerationCache for Cache {
         }
 
         match &mut self.chunks[(dx * self.size + dz) as usize] {
-            Chunk::Level(_) => {
-                debug!("add_block_entity on non-proto chunk at {pos:?}");
-            }
-            Chunk::Proto(data) => {
+            Chunk::Proto(data) if !data.finished => {
                 data.add_block_entity(nbt);
+            }
+            _ => {
+                debug!("add_block_entity on a finished chunk at {pos:?}");
             }
         }
     }

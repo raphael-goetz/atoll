@@ -4,6 +4,7 @@
 use std::collections::BTreeSet;
 
 use atoll_testkit::InteractionChange;
+use atoll_types::instances::LogPage;
 use atoll_wire::{
     items::{ItemPacket, SlotStack},
     menus::WindowPacket,
@@ -576,6 +577,35 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
     follow["accept_replacement"] = json!(true);
     replanned(&staff, "group.content.set", follow).await?;
     route_joins(&staff, &world, data.path()).await?;
+    // The ground is low enough for slimes, which come by day and can kill a
+    // player who stands still. Keep them away before anybody joins.
+    let ready = world
+        .until(&staff, "the survival server", |row, _| {
+            row["phase"] == "ready"
+        })
+        .await?;
+    let mut logs = world.group();
+    logs["instance_id"] = ready["id"].clone();
+    logs["generation"] = ready["generation"].clone();
+    let mut rule = logs.clone();
+    rule["command"] = json!("gamerule spawn_monsters false");
+    replanned(&owner, "instance.console.send", rule).await?;
+    // The receipt only confirms queuing. Pumpkin prints this after changing the rule.
+    logs["filter"] = json!({"contains": "Game rule spawn_monsters is now set to false"});
+    timeout(WAIT, async {
+        while owner
+            .read::<LogPage>("instance.logs", &logs)
+            .await?
+            .output
+            .lines
+            .is_empty()
+        {
+            sleep(Duration::from_millis(250)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for survival to disable monster spawning")??;
     let mut fast = Viewer::join(&world, "Builder", false, &baseline).await?;
     let mut slow = Viewer::join(&world, "Guest", true, &baseline).await?;
     let initial = world

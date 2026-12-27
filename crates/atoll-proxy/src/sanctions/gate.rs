@@ -1,7 +1,7 @@
 //! Verified connection facts stay with the socket. Each candidate gets a
 //! separate gate so preparing a move cannot change the active route.
 
-use std::{net::IpAddr, sync::Arc};
+use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
 
 use atoll_moderation::{edge::EdgeDecision, policy};
 use atoll_types::{
@@ -37,8 +37,9 @@ pub(crate) struct Identity {
     player: PlayerId,
     holding: InstanceId,
     context: CheckContext,
-    // The transfer that the authority has not answered. It may have happened.
-    unanswered: Option<CheckContext>,
+    // The server and its fallback can both lose their answer for the same
+    // epoch. Keep one candidate per destination, even when limbo retries.
+    unanswered: BTreeMap<InstanceId, CheckContext>,
 }
 
 /// What a player reads when nobody can say whether they may go on.
@@ -147,7 +148,7 @@ impl Edge {
             player,
             holding,
             context,
-            unanswered: None,
+            unanswered: BTreeMap::new(),
         };
         identity.remember().await;
         identity.checkpoint().await?;
@@ -176,30 +177,37 @@ impl Identity {
     /// authority knows a newer epoch, ask for that answer once more.
     pub(crate) async fn settle(&mut self) -> Result<(), ProxyError> {
         let epoch = self.context.epoch.ok_or_else(unavailable)?;
-        let mut context = match self.shared.checkpoint(self.player, epoch).await {
-            Err(Failure::Gap) if let Some(context) = self.unanswered.clone() => context,
+        match self.shared.checkpoint(self.player, epoch).await {
+            Err(Failure::Gap) => {}
             result => return result.map_err(failed),
-        };
-        let (subject, epoch, proxy) = self
-            .shared
-            .remote
-            .request::<Binding>(Request::Transfer {
-                follow: None,
-                player: self.player,
-                epoch,
-                server: context.server.ok_or_else(unavailable)?,
-                addresses: context.addresses.clone(),
-            })
-            .await
-            .map_err(failed)?;
-        if subject != context.subject || proxy != self.holding {
-            return Err(unavailable());
         }
-        context.epoch = Some(epoch);
-        self.context = context.clone();
-        self.live.send_replace(context);
-        self.unanswered = None;
-        self.checkpoint().await
+        // Only the destination that won this epoch can replay its binding.
+        for (&server, context) in &self.unanswered {
+            let answer = self
+                .shared
+                .remote
+                .request::<Binding>(Request::Transfer {
+                    follow: None,
+                    player: self.player,
+                    epoch,
+                    server,
+                    addresses: context.addresses.clone(),
+                })
+                .await;
+            let (subject, epoch, proxy) = match answer {
+                Err(Failure::Gap) => continue,
+                result => result.map_err(failed)?,
+            };
+            if subject != context.subject || proxy != self.holding {
+                return Err(unavailable());
+            }
+            self.context = context.clone();
+            self.context.epoch = Some(epoch);
+            self.live.send_replace(self.context.clone());
+            self.unanswered.clear();
+            return self.checkpoint().await;
+        }
+        Err(unavailable())
     }
 
     async fn remember(&self) {
@@ -386,7 +394,12 @@ impl Gate {
         let identity = registration.identity.as_mut().ok_or(ProxyError::Denied)?;
         let context = &mut route.context;
         let server = context.server.ok_or_else(unavailable)?;
-        if server != identity.holding || identity.context.server.is_some() {
+        // Only a fresh login is already in limbo. A pending first transfer
+        // can still run after the last checkpoint, so fence it with a new epoch.
+        if server != identity.holding
+            || identity.context.server.is_some()
+            || !identity.unanswered.is_empty()
+        {
             let (player, follow) = (identity.player, route.follow);
             let addresses = context.addresses.clone();
             let transfer = |epoch| Request::Transfer {
@@ -397,15 +410,16 @@ impl Gate {
                 addresses: addresses.clone(),
             };
             let remote = &route.shared.remote;
-            let earlier = identity.unanswered.replace(context.clone());
+            let earlier = !identity.unanswered.is_empty();
+            identity.unanswered.insert(server, context.clone());
             let epoch = identity.context.epoch.ok_or_else(unavailable)?;
             let mut answer = remote.request::<Binding>(transfer(epoch)).await;
             // An earlier transfer without an answer can be carried out late,
             // after the checkpoint has still seen the old epoch.
-            if matches!(answer, Err(Failure::Gap)) && earlier.is_some() {
-                identity.unanswered = earlier;
+            if matches!(answer, Err(Failure::Gap)) && earlier {
+                identity.unanswered.remove(&server);
                 identity.settle().await?;
-                identity.unanswered = Some(context.clone());
+                identity.unanswered.insert(server, context.clone());
                 let epoch = identity.context.epoch.ok_or_else(unavailable)?;
                 answer = remote.request::<Binding>(transfer(epoch)).await;
             }
@@ -415,7 +429,7 @@ impl Gate {
             }
             context.epoch = Some(epoch);
         }
-        identity.unanswered = None;
+        identity.unanswered.clear();
         identity.context = context.clone();
         identity.live.send_replace(context.clone());
         identity.remember().await;

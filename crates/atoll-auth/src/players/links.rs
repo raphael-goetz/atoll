@@ -430,7 +430,7 @@ fn start_state<'a>(
     let subject = resolve(tx, network, input.reference)?;
     let epoch = tx
         .get(LIVE, &subject)?
-        .map(|row| row.value)
+        .map(|row| row.value.session)
         .ok_or_else(|| conflict("Player must be connected"))?
         .epoch;
     check_proof(tx, &external.account, external.staff.as_ref())?;

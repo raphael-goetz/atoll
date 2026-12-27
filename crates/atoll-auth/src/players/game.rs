@@ -369,12 +369,12 @@ impl Authenticator {
                     let request = FollowRequest {
                         follower_epoch: epoch,
                         leader,
-                        leader_epoch: row.value.epoch,
+                        leader_epoch: row.value.session.epoch,
                         party: party.party,
                         membership_revision: party.revision,
                     };
-                    let server = row.value.destination.backend;
-                    if server != row.value.destination.proxy
+                    let server = row.value.session.destination.backend;
+                    if server != row.value.session.destination.proxy
                         && matches!(
                             atoll_social::follow(tx, network, player, request, now)?,
                             FollowOutcome::Eligible(_)

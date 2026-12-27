@@ -562,8 +562,13 @@ pub(crate) fn deploy(
     check_target(proposal, env)?;
     let manifest = &proposal.manifest;
     let release = manifest.release;
+    let replaced_halted = recovery.is_none()
+        && crate::distribution::rollout::Policy::load(tx, &(network, env.name.clone()))?
+            .rollout
+            .is_some_and(|gate| gate.plan.generation == env.generation && gate.halted());
     let audit = ReleaseAudit {
         guard_recovery: recovery.is_some(),
+        replaced_halted,
         automatic_rejections: recovery.and_then(|recovery| recovery.rejections),
         network,
         release,

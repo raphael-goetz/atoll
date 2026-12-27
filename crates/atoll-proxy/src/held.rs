@@ -1,6 +1,5 @@
 //! What a client says between the load of its world and the server's proof.
-//! The server gets it at once when the seat is confirmed, so the queue has to
-//! stay below what its packet limiter takes in one go.
+//! Once the seat is confirmed, drain the queue before reading the socket.
 
 use std::collections::VecDeque;
 
@@ -11,8 +10,6 @@ use atoll_wire::{
 };
 use uuid::Uuid;
 
-/// Pumpkin kicks a client after a burst of 500 packets. The rest is for what
-/// arrives while the queue is being emptied.
 const PACKETS: usize = 400;
 const BYTES: usize = 1 << 20;
 
@@ -42,7 +39,6 @@ impl Held {
         let replaced = match kind {
             Hold::Pass => return Some(packet),
             Hold::Drop => return None,
-            Hold::Latest(_) => self.packets.iter().rposition(|(k, _)| *k == kind),
             Hold::Move(..) => self.previous_step(kind),
             Hold::Keep => None,
         };
@@ -56,23 +52,18 @@ impl Held {
 
     /// The step that this one continues. An action in between was meant for the
     /// place where the player stood then. A change between ground and air ends a
-    /// fall, which would otherwise go on for the whole way down. From half of the
-    /// room on, actions no longer keep the steps between them: whoever clicks while
-    /// walking would soon fill the queue, and emptying it would end in a kick.
+    /// fall, which would otherwise go on for the whole way down.
     fn previous_step(&self, step: Hold) -> Option<usize> {
         let Hold::Move(_, ground) = step else {
             return None;
         };
-        let crowded = self.packets.len() >= PACKETS / 2;
         for (at, (kind, _)) in self.packets.iter().enumerate().rev() {
             match kind {
-                Hold::Latest(_) => {}
                 Hold::Move(_, end) if *end == ground => {
                     if *kind == step {
                         return Some(at);
                     }
                 }
-                Hold::Keep if crowded => {}
                 _ => return None,
             }
         }
@@ -109,12 +100,12 @@ impl Held {
 
 #[cfg(test)]
 mod tests {
-    use atoll_wire::{serverbound, switch::registration};
+    use atoll_wire::{items, serverbound, switch::registration};
 
     use super::*;
 
     #[test]
-    fn half_a_minute_of_walking_stays_below_the_packet_limiter() -> Result<(), WireError> {
+    fn a_long_walk_keeps_the_position_and_aim_of_each_swing() -> Result<(), WireError> {
         // The packet carries the time at which it was built.
         let chat = serverbound::chat("hello")?;
         let mut held = Held::default();
@@ -123,7 +114,9 @@ mod tests {
             assert!(held.hold(serverbound::client_tick_end()?).is_none());
             held.hold(serverbound::move_player([x, 0.0, 0.0], true)?);
             held.hold(serverbound::look(f32::from(tick), 0.0, true)?);
-            held.hold(serverbound::swing()?);
+            if matches!(tick, 125 | 425) {
+                held.hold(serverbound::swing()?);
+            }
             if tick == 300 {
                 held.hold(chat.clone());
             }
@@ -132,12 +125,17 @@ mod tests {
         assert_eq!(
             sent,
             [
+                serverbound::move_player([125.0, 0.0, 0.0], true)?,
+                serverbound::look(125.0, 0.0, true)?,
+                serverbound::swing()?,
                 serverbound::move_player([300.0, 0.0, 0.0], true)?,
                 serverbound::look(300.0, 0.0, true)?,
                 chat,
+                serverbound::move_player([425.0, 0.0, 0.0], true)?,
+                serverbound::look(425.0, 0.0, true)?,
+                serverbound::swing()?,
                 serverbound::move_player([599.0, 0.0, 0.0], true)?,
                 serverbound::look(599.0, 0.0, true)?,
-                serverbound::swing()?,
             ]
         );
         assert_eq!(held.bytes, 0);
@@ -173,51 +171,43 @@ mod tests {
     }
 
     #[test]
-    fn clicking_while_walking_does_not_fill_the_queue_with_steps() -> Result<(), WireError> {
-        let step = |x: u8, ground| serverbound::move_player([f64::from(x), 64.0, 0.0], ground);
+    fn every_action_keeps_the_last_step_before_it_even_in_a_full_queue() -> Result<(), WireError> {
+        let actions = [
+            items::click(1, 0, items::Click::Pickup)?,
+            serverbound::attack(7)?,
+            serverbound::swing()?,
+            items::use_item(0, 1, 0.0, 0.0)?,
+            serverbound::confirm_teleport(1, [0.0; 3], 0.0, 0.0)?,
+            serverbound::interact(7, [0.0; 3], false)?,
+            serverbound::input(serverbound::SNEAK)?,
+            serverbound::input(0)?,
+        ];
         let mut held = Held::default();
-        for tick in 0..250 {
+        let mut expected = Vec::new();
+        for (tick, action) in (0_u32..).zip(actions.iter().cycle()).take(PACKETS / 2) {
             assert!(held.has_room());
-            held.hold(step(tick, true)?);
-            held.hold(serverbound::attack(7)?);
+            let x = f64::from(tick);
+            held.hold(serverbound::move_player([x - 0.5, 64.0, 0.0], true)?);
+            let step = serverbound::move_player([x, 64.0, 0.0], true)?;
+            held.hold(step.clone());
+            held.hold(action.clone());
+            expected.extend([step, action.clone()]);
         }
-        // The way through the air and the landing stay.
-        held.hold(step(251, false)?);
-        held.hold(serverbound::attack(7)?);
-        held.hold(step(252, true)?);
+        assert!(!held.has_room());
         let sent: Vec<_> = std::iter::from_fn(|| held.next()).collect();
-        let attack = serverbound::attack(7)?;
-        assert_eq!(sent.iter().filter(|p| **p == attack).count(), 251);
-        assert_eq!(sent.len(), PACKETS / 4 + 251 + 2);
-        assert_eq!(
-            sent[sent.len() - 5..],
-            [
-                step(249, true)?,
-                attack.clone(),
-                step(251, false)?,
-                attack,
-                step(252, true)?,
-            ]
-        );
+        assert_eq!(sent, expected);
         assert_eq!(held.bytes, 0);
         Ok(())
     }
 
     #[test]
-    fn a_flood_fills_the_queue_and_no_more() -> Result<(), WireError> {
+    fn large_packets_fill_the_byte_budget_first() {
         let mut held = Held::default();
         while held.has_room() {
             held.hold(vec![0x7f; 32 * 1024]);
         }
         assert_eq!(held.bytes, BYTES);
-        let mut held = Held::default();
-        while held.has_room() {
-            held.hold(serverbound::attack(1)?);
-        }
-        assert_eq!(held.packets.len(), PACKETS);
-        let loaded = serverbound::player_loaded()?;
-        assert_eq!(held.hold(loaded.clone()), Some(loaded));
-        Ok(())
+        assert!(held.packets.len() < PACKETS);
     }
 
     #[test]

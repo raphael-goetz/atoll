@@ -17,12 +17,14 @@ use crate::{
     SkipReason, Skipped, WorldError,
     archive::{self, MAX_BYTES, MAX_FILES, safe_path},
     chunk::{self, ChunkKind, MAX_NBT_BYTES},
-    invalid, metadata, region,
+    invalid, metadata, platform, region,
 };
 
 const OVERWORLD: &str = "minecraft:overworld";
 /// Where the engine looks for the generator of the missing terrain.
 pub(crate) const GENERATOR_SETTINGS: &str = "data/minecraft/world_gen_settings.dat";
+const OVERWORLD_SETTINGS: &str =
+    "dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat";
 // Independent from the archive and on-disk budgets. Process a chunk at a time.
 const MAX_EXPANDED_WORLD: u64 = 8 << 30;
 
@@ -483,26 +485,7 @@ impl MapStore {
             })?;
         let blobs = self.store.blobs();
         let mut files = BTreeMap::from([("level.dat".into(), blobs.put(&bytes)?)]);
-        // Paper keeps the same file with the overworld.
-        let settled = [
-            GENERATOR_SETTINGS.to_owned(),
-            format!("dimensions/minecraft/overworld/{GENERATOR_SETTINGS}"),
-        ]
-        .iter()
-        .any(|path| tree.files.contains_key(path));
-        if foreign && !settled {
-            let settings = chunk::generator_settings(&level, data_version).map_err(|source| {
-                WorldError::Nbt {
-                    path: "level.dat".into(),
-                    source,
-                }
-            })?;
-            if let Some(nbt) = settings {
-                let bytes = gzip(&nbt)?;
-                let bytes = own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?;
-                files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
-            }
-        }
+        let mut settled = false;
         let mut dimensions = base.map(|m| m.dimensions.clone()).unwrap_or_default();
         let mut regions = base.map(|m| m.regions.clone()).unwrap_or_default();
         let mut sidecars: BTreeSet<_> = tree
@@ -532,11 +515,25 @@ impl MapStore {
         let mut terrain = Vec::new();
         for (path, &length) in &tree.files {
             if world_data(path) {
-                let (bytes, nbt) = read_nbt(root, path, &mut remaining)?;
-                chunk::validate_nbt(&nbt).map_err(|source| WorldError::Nbt {
+                let (mut bytes, mut nbt) = read_nbt(root, path, &mut remaining)?;
+                let error = |source| WorldError::Nbt {
                     path: path.clone(),
                     source,
-                })?;
+                };
+                // In file order the root settings precede Paper's overworld
+                // copy. Like the engine, use the first one with a seed.
+                if foreign
+                    && !settled
+                    && matches!(path.as_str(), GENERATOR_SETTINGS | OVERWORLD_SETTINGS)
+                {
+                    let before = nbt.len();
+                    settled = chunk::complete_generator(&mut nbt).map_err(error)?;
+                    if settled && (nbt.len() != before || !bytes.starts_with(&[0x1f, 0x8b])) {
+                        bytes = gzip(&nbt)?;
+                    }
+                } else {
+                    chunk::validate_nbt(&nbt).map_err(error)?;
+                }
                 if path == GENERATOR_SETTINGS {
                     void = chunk::void_dimensions(&nbt).unwrap_or_default();
                 }
@@ -600,6 +597,24 @@ impl MapStore {
                 }
             }
         }
+        if foreign && !settled {
+            let settings = chunk::generator_settings(&level, data_version).map_err(|source| {
+                WorldError::Nbt {
+                    path: "level.dat".into(),
+                    source,
+                }
+            })?;
+            let bytes = match settings {
+                Some(nbt) => {
+                    let bytes = gzip(&nbt)?;
+                    own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?
+                }
+                // No file or seed. Without settings the engine would grow a
+                // normal landscape around these chunks.
+                None => platform::void_settings()?,
+            };
+            files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
+        }
         terrain.retain(|(_, index, _)| void.contains(&index.dimension));
         for (name, index) in without_distant_void(terrain)? {
             if index.slots.is_empty() {
@@ -638,6 +653,59 @@ impl MapStore {
             dependencies,
         })?;
         Ok(prepared.with_skipped(skipped))
+    }
+
+    /// Check only the spawn column and the generator that would fill it.
+    /// A finished chunk stays as it is even in a world with normal terrain.
+    pub(crate) fn empty_spawn(&self, revision: BlobId) -> Result<Option<[i32; 3]>> {
+        let manifest = self.manifest(revision)?;
+        let read = |path: &str, id| {
+            let bytes = self.store.blobs().get(id)?;
+            if bytes.starts_with(&[0x1f, 0x8b]) {
+                region::expand(path, 1, &bytes)
+            } else {
+                Ok(bytes)
+            }
+        };
+        let Some(&level) = manifest.files.get("level.dat") else {
+            return Ok(None);
+        };
+        let pos @ [x, _, z] =
+            chunk::level_spawn(&read("level.dat", level)?).map_err(|source| WorldError::Nbt {
+                path: "level.dat".into(),
+                source,
+            })?;
+        // Atoll loads only the Overworld. Pumpkin falls back to it at the
+        // same coordinates even when the import contains other dimensions.
+        let [cx, cz] = [x, z].map(|v| v.div_euclid(16));
+        let terrain = self.lookup(&manifest, OVERWORLD, ChunkKind::Terrain, cx, cz)?;
+        if !matches!(terrain, chunk::Chunk::Absent) {
+            let error = |source| WorldError::Nbt {
+                path: format!("region[{cx},{cz}]"),
+                source,
+            };
+            let data = terrain.into_data().map_err(error)?;
+            if data.column_has_block(x, z) {
+                return Ok(None);
+            }
+            if data.spawn_terrain_finished().map_err(error)? {
+                return Ok(Some(pos));
+            }
+        }
+        for path in [GENERATOR_SETTINGS, OVERWORLD_SETTINGS] {
+            if let Some(&id) = manifest.files.get(path)
+                && let Some(air) =
+                    chunk::overworld_generates_only_air(&read(path, id)?).map_err(|source| {
+                        WorldError::Nbt {
+                            path: path.into(),
+                            source,
+                        }
+                    })?
+            {
+                return Ok(air.then_some(pos));
+            }
+        }
+        Ok(None)
     }
 
     /// Materialize a complete snapshot in a new private directory. Anvil imports
@@ -819,6 +887,149 @@ mod tests {
             region.resize(8192 + 4096 * (at + 1), 0);
         }
         region
+    }
+
+    #[test]
+    fn the_spawn_check_ignores_floors_in_unloaded_dimensions() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let source = temp.path().join("source");
+        let mut stone = b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
+        stone.extend(b"\x08\0\x06status\0\x0eminecraft:full");
+        stone.extend(b"\x09\0\x08sections\x0a\0\0\0\x01\x01\0\x01Y\x04");
+        stone.extend(b"\x0a\0\x0cblock_states\x09\0\x07palette\x0a\0\0\0\x01");
+        stone.extend(b"\x08\0\x04Name\0\x0fminecraft:stone\0\0\0\0");
+        let floor = region(&[(0, stone)]);
+        for (dir, dimension) in [
+            ("DIM-1", "minecraft:the_nether"),
+            ("DIM1", "minecraft:the_end"),
+        ] {
+            let folder = source.join(dir).join("region");
+            fs::create_dir_all(&folder)?;
+            fs::write(folder.join("r.0.0.mca"), &floor)?;
+            let mut level = b"\x0a\0\0\x0a\0\x04Data\x03\0\x0bDataVersion\0\0\x14\x15".to_vec();
+            level.extend(b"\x0a\0\x05spawn\x08\0\x09dimension");
+            level.extend((dimension.len() as u16).to_be_bytes());
+            level.extend(dimension.as_bytes());
+            level.extend(b"\x0b\0\x03pos\0\0\0\x03");
+            let spawn = [3_i32, 80, 5];
+            for axis in spawn {
+                level.extend(axis.to_be_bytes());
+            }
+            level.extend([0; 3]);
+            fs::write(source.join("level.dat"), gzip(&level)?)?;
+            let revision = maps.stage_directory(&source)?.id();
+            let saved = maps.chunk(revision, dimension, ChunkKind::Terrain, 0, 0)?;
+            assert!(saved.into_data().unwrap().column_has_block(3, 5));
+            assert_eq!(maps.empty_spawn(revision)?, Some(spawn));
+        }
+        Ok(())
+    }
+
+    /// An import with the default spawn and the settings up to the generator type.
+    fn spawn_settings_prefix(source: &Path) -> Result<Vec<u8>> {
+        fs::create_dir_all(source.join("data/minecraft"))?;
+        fs::write(
+            source.join("level.dat"),
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
+        )?;
+        let mut start = b"\x0a\0\0\x04\0\x04seed\0\0\0\0\0\0\0\x07".to_vec();
+        start.extend(b"\x0a\0\x0adimensions\x0a\0\x13minecraft:overworld");
+        start.extend(b"\x08\0\x04type\0\x13minecraft:overworld");
+        start.extend(b"\x0a\0\x09generator\x08\0\x04type");
+        Ok(start)
+    }
+
+    #[test]
+    fn the_spawn_check_looks_in_the_exact_column_and_allows_new_terrain() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let mut platform = crate::Platform {
+            blocks: vec![crate::Cuboid {
+                min: [-17, 12, 34],
+                max: [-17, 12, 34],
+                block: "minecraft:stone",
+            }],
+            metadata: MapMetadata::default(),
+            spawn: [-17, 83, 34],
+        };
+        assert_eq!(
+            maps.empty_spawn(maps.stage_platform(&platform)?.id())?,
+            None
+        );
+        platform.spawn[0] -= 1;
+        assert_eq!(
+            maps.empty_spawn(maps.stage_platform(&platform)?.id())?,
+            Some(platform.spawn)
+        );
+
+        let source = temp.path().join("source");
+        let mut noise = spawn_settings_prefix(&source)?;
+        noise.extend(b"\0\x0fminecraft:noise\0\0\0\0");
+        fs::write(source.join(GENERATOR_SETTINGS), gzip(&noise)?)?;
+        assert_eq!(maps.empty_spawn(maps.stage_directory(&source)?.id())?, None);
+
+        // The engine resumes at the retrogen target. A finished chunk
+        // cannot rely on its noise generator to fill the empty column.
+        fs::create_dir_all(source.join("region"))?;
+        for (version, key) in [(4671_i32, "below_zero_retrogen"), (5141, "retrogen")] {
+            for (target, warning) in [("full", Some([0, 200, 0])), ("biomes", None)] {
+                let mut terrain = b"\x0a\0\0\x03\0\x0bDataVersion".to_vec();
+                terrain.extend(version.to_be_bytes());
+                terrain.extend(b"\x08\0\x06status\0\x16minecraft:noise_biomes\x0a");
+                terrain.extend((key.len() as u16).to_be_bytes());
+                terrain.extend(key.as_bytes());
+                terrain.extend(b"\x08\0\x0dtarget_status");
+                terrain.extend((target.len() as u16).to_be_bytes());
+                terrain.extend(target.as_bytes());
+                terrain.extend([0, 0]);
+                fs::write(source.join("region/r.0.0.mca"), region(&[(0, terrain)]))?;
+                assert_eq!(
+                    maps.empty_spawn(maps.stage_directory(&source)?.id())?,
+                    warning
+                );
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn the_spawn_check_follows_flat_layer_heights_and_air_blocks() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let source = temp.path().join("source");
+        // A flat world can have the plains biome but no ground at all.
+        let mut plains = spawn_settings_prefix(&source)?;
+        plains
+            .extend(b"\0\x0eminecraft:flat\x0a\0\x08settings\x08\0\x05biome\0\x10minecraft:plains");
+        plains.extend(b"\x09\0\x06layers\x0a");
+        let check = |layers: &[(&str, Option<i32>)]| -> Result<Option<[i32; 3]>> {
+            let mut settings = plains.clone();
+            settings.extend((layers.len() as i32).to_be_bytes());
+            for &(block, height) in layers {
+                settings.extend(b"\x08\0\x05block");
+                settings.extend((block.len() as u16).to_be_bytes());
+                settings.extend(block.as_bytes());
+                if let Some(height) = height {
+                    settings.extend(b"\x03\0\x06height");
+                    settings.extend(height.to_be_bytes());
+                }
+                settings.push(0);
+            }
+            settings.extend([0; 5]);
+            assert!(chunk::void_dimensions(&settings).unwrap().is_empty());
+            fs::write(source.join(GENERATOR_SETTINGS), gzip(&settings)?)?;
+            maps.empty_spawn(maps.stage_directory(&source)?.id())
+        };
+        let warning = Some([0, 200, 0]);
+        assert_eq!(check(&[])?, warning);
+        assert_eq!(check(&[("minecraft:stone", Some(0))])?, warning);
+        assert_eq!(check(&[("minecraft:cave_air", Some(1))])?, warning);
+        assert_eq!(check(&[("void_air", None), ("stone", Some(-1))])?, warning);
+        assert_eq!(check(&[("unknown:block", None)])?, warning);
+        assert_eq!(check(&[("air", Some(384)), ("stone", None)])?, warning);
+        assert_eq!(check(&[("air", Some(383)), ("stone", None)])?, None);
+        Ok(())
     }
 
     #[test]

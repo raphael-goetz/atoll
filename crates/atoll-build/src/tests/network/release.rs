@@ -32,8 +32,8 @@ fn region(nbt: &[u8]) -> Vec<u8> {
     region
 }
 
-/// An Anvil world with one chunk. Only a `void` one says that it has no
-/// landscape around it.
+/// An Anvil world with one chunk. A `void` one brings the settings of a world
+/// without a landscape, the other brings none and must end up the same.
 fn import(store: &Store, maps: &MapStore, void: bool) -> Result<Prepared> {
     let dir = tempfile::tempdir()?;
     let root = dir.path();

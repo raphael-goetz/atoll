@@ -559,7 +559,7 @@ fn sessions() -> PrivacySource {
                 super::insights::transition(
                     tx,
                     subject,
-                    Some(&live.value),
+                    Some(&live.value.session),
                     None,
                     Timestamp::now(),
                 )?;
@@ -1002,7 +1002,7 @@ mod tests {
                 assert_eq!(profile.history.skins.len(), 1);
                 assert!(profile.history.skins[0].valid_until.is_none());
                 assert!(tx.get(SESSIONS, &subject)?.is_none());
-                assert!(tx.get(LIVE, &subject)?.unwrap().value == *live.session());
+                assert!(tx.get(LIVE, &subject)?.unwrap().value.session == *live.session());
                 assert!(tx.get(LINKS, &subject)?.unwrap().value == [link]);
                 assert_eq!(
                     tx.get(EXTERNAL, &external_key)?.unwrap().value,

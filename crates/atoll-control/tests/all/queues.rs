@@ -294,7 +294,7 @@ fn countdown_shortens_cancels_then_closes_before_a_late_join_and_times_out() {
     a.enqueue(player(10), "", &[]).unwrap();
     assert!(matches!(
         a.enqueue(player(20), "", &[]),
-        Err(SeatError::Full)
+        Err(SeatError::GlobalFull)
     ));
     let join = |id| a.enqueue(player(id), "PLAY.example.", &[]);
     let first = join(1).unwrap();

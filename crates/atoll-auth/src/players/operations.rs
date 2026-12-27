@@ -207,7 +207,7 @@ pub(super) fn summary(
     let mut live = Vec::new();
     tx.visit(LIVE, |subject, row| {
         if subject.network == network {
-            live.push((subject, row.value));
+            live.push((subject, row.value.session));
         }
         Ok(())
     })?;

@@ -93,10 +93,17 @@ update of Atoll, a game needs a new test before its next change is published.
 
 ## Let players in
 
-`game.launch` opens the latest published version of the game. Newer edits
-stay in the draft. The published build, map, light setting and content must
-still match a passing test on this version of Atoll. If a kit uses custom
-items, build and publish the Java pack for that release first.
+`game.launch` opens the newest publication of the game that Kraken has not
+withdrawn. Newer edits stay in the draft. The published build, map, light
+setting and content must still match a passing test on this version of
+Atoll. If a kit uses custom items, build and publish the Java pack for
+that release first.
+
+Check the release ID in the plan. The plan warns you when it skips a
+withdrawn publication. You can open a release that is **still on trial**.
+The plan shows `on_trial: true` and explains the risk. The arena keeps
+that release even if Kraken later withdraws it. Launch another release to
+replace it. If the trial ends before you apply the plan, make a new plan.
 
 For `hill`, the first launch creates the arena group `play-hill` in the
 lobby's environment. With several lobbies, choose one in `queue.settings.set`.
@@ -135,8 +142,10 @@ With `network.read`, `game.get` shows the current revision, content release
 and state under `development` and `live`. A development build can run without
 a content release. The top-level `release_id` is the latest publication, so it
 can differ from `live.release_id`. To go back, run `game.launch` with
-`{"key":"hill","release":"<earlier release ID>"}`. The same group and lobby
-route stay in use. Atoll remembers the last 20 published game definitions.
+`{"key":"hill","release":"<earlier release ID>"}`. You cannot open a withdrawn
+release by naming it, even to go back. If all the recorded publications were
+withdrawn, test and publish again. The same group and lobby route stay in
+use. Atoll remembers the last 20 published game definitions.
 For versions published before this feature, the matching test report must
 still be available.
 

@@ -311,8 +311,6 @@ pub enum Hold {
     Pass,
     /// It says nothing once its moment has passed.
     Drop,
-    /// Only the newest packet with this number matters.
-    Latest(i32),
     /// A step of the player, by packet number and whether it ends on the
     /// ground. Only the newest one of an unbroken way matters.
     Move(i32, bool),
@@ -393,13 +391,11 @@ impl ClientState {
                 id @ (sb::play::MOVE_PLAYER_POS
                 | sb::play::MOVE_PLAYER_POS_ROT
                 | sb::play::MOVE_PLAYER_ROT
-                | sb::play::MOVE_PLAYER_STATUS_ONLY
-                | sb::play::MOVE_VEHICLE),
+                | sb::play::MOVE_PLAYER_STATUS_ONLY),
                 // All of them end with the flags. The lowest bit is the ground.
             ) => Hold::Move(id.0, packet.last().is_some_and(|flags| flags & 1 != 0)),
-            Ok(id @ (sb::play::PADDLE_BOAT | sb::play::PLAYER_INPUT | sb::play::SWING)) => {
-                Hold::Latest(id.0)
-            }
+            // A swing uses the player's position and aim to detect an air
+            // click. Keep it in order, just like a dismount between steps.
             _ => Hold::Keep,
         }
     }
@@ -611,6 +607,34 @@ mod tests {
             start_configuration()?,
         ] {
             assert!(valid_start(&packet).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn digging_and_vehicle_moves_keep_their_place_in_the_walk() -> Result<(), WireError> {
+        let dig = encode(&play::SPlayerAction {
+            status: VarInt(0),
+            position: pumpkin_util::math::position::BlockPos::new(0, 64, 0),
+            face: 1,
+            sequence: VarInt(1),
+        })?;
+        let ride = encode(&play::SMoveVehicle {
+            x: 1.0,
+            y: 64.0,
+            z: 0.0,
+            yaw: 0.0,
+            pitch: 0.0,
+            on_ground: true,
+        })?;
+        for packet in [
+            dig,
+            ride,
+            serverbound::swing()?,
+            serverbound::input(serverbound::SNEAK)?,
+            serverbound::input(0)?,
+        ] {
+            assert_eq!(ClientState::hold(&packet), Hold::Keep);
         }
         Ok(())
     }

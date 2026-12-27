@@ -136,6 +136,9 @@ struct Lease {
     grant: Option<Box<Claim>>,
     proxy: InstanceId,
     epoch: SessionEpoch,
+    // At startup a listener entering limbo may still be waiting for this
+    // move's answer. It can prove liveness, never a seat or a new operation.
+    recovering_from: Option<SessionEpoch>,
     until: Timestamp,
     occupied: Option<Claim>,
     pending: Option<Claim>,
@@ -148,6 +151,7 @@ impl Lease {
             grant: None,
             proxy: session.session().destination.proxy,
             epoch: session.session().epoch,
+            recovering_from: None,
             until,
             occupied: None,
             pending: None,
@@ -267,7 +271,11 @@ pub fn cluster_authority(
     let now = Timestamp::now();
     for session in recover_edge_sessions(&host.store, network).map_err(|_| ProxyError::Cache)? {
         let id = session.subject().player;
-        state.owners.insert(id, Lease::new(&session, now));
+        let mut lease = Lease::new(&session, now);
+        if session.session().destination.backend == lease.proxy {
+            lease.recovering_from = session.transferred_from();
+        }
+        state.owners.insert(id, lease);
         host.sessions
             .get_mut()
             .map_err(|_| ProxyError::Cache)?
@@ -386,6 +394,7 @@ impl Cluster {
             .or_insert_with(|| Lease::new(session, until));
         lease.grant = grant;
         lease.epoch = session.session().epoch;
+        lease.recovering_from = None;
         lease.until = until;
         Ok(())
     }
@@ -411,12 +420,16 @@ impl Cluster {
         player: PlayerId,
         proxy: InstanceId,
         epoch: SessionEpoch,
+        close: impl FnOnce() -> Result<(), StatusCode>,
     ) -> Result<(), StatusCode> {
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
         let lease = state
             .current(proxy, player, epoch)
             .map_err(|_| StatusCode::CONFLICT)?;
         self.release(lease).map_err(|_| UNAVAILABLE)?;
+        // Seat retirement is idempotent. Keep the owner until the live
+        // session is durably closed, so a failed write can be retried.
+        close()?;
         state.owners.remove(&player);
         Ok(())
     }
@@ -434,7 +447,13 @@ impl Cluster {
         let until = now.checked_add(LEASE).ok_or(SeatError::Unavailable)?;
         let mut stale = Vec::new();
         for record in records {
-            let Ok(lease) = state.current(proxy, record.player, record.epoch) else {
+            let Some(lease) = state.owners.get_mut(&record.player).filter(|lease| {
+                lease.owns(proxy, record.epoch)
+                    || (record.moving
+                        && record.occupied.is_none()
+                        && lease.proxy == proxy
+                        && lease.recovering_from == Some(record.epoch))
+            }) else {
                 if !record.moving {
                     stale.push((record.player, record.epoch));
                 }
@@ -448,6 +467,9 @@ impl Cluster {
                 && self.seats.status(claim)? != Status::Occupied
             {
                 continue;
+            }
+            if lease.epoch == record.epoch {
+                lease.recovering_from = None;
             }
             if record.moving {
                 // The time to prepare a destination is longer than a lease.

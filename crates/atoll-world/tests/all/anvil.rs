@@ -88,7 +88,7 @@ fn region(slot: usize, compression: u8, payload: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Read a whole document of compounds, strings and integers.
+/// Read a whole generator document, including the list of flat layers.
 fn document(nbt: &[u8]) -> Value {
     fn take<'a>(input: &mut &'a [u8], count: usize) -> &'a [u8] {
         let (taken, rest) = input.split_at(count);
@@ -99,12 +99,17 @@ fn document(nbt: &[u8]) -> Value {
         let count = u16::from_be_bytes(take(input, 2).try_into().unwrap());
         String::from_utf8(take(input, count.into()).to_vec()).unwrap()
     }
-    fn field(input: &mut &[u8], tag: u8) -> (String, Value) {
-        let name = text(input);
-        let value = match tag {
+    fn value(input: &mut &[u8], tag: u8) -> Value {
+        match tag {
+            1 => take(input, 1)[0].into(),
             3 => i32::from_be_bytes(take(input, 4).try_into().unwrap()).into(),
             4 => i64::from_be_bytes(take(input, 8).try_into().unwrap()).into(),
             8 => text(input).into(),
+            9 => {
+                let kind = take(input, 1)[0];
+                let count = u32::from_be_bytes(take(input, 4).try_into().unwrap());
+                Value::Array((0..count).map(|_| value(input, kind)).collect())
+            }
             10 => {
                 let mut fields = serde_json::Map::new();
                 loop {
@@ -112,20 +117,37 @@ fn document(nbt: &[u8]) -> Value {
                     if tag == 0 {
                         break;
                     }
-                    let (name, value) = field(input, tag);
-                    assert!(fields.insert(name, value).is_none());
+                    let name = text(input);
+                    assert!(fields.insert(name, value(input, tag)).is_none());
                 }
                 fields.into()
             }
             tag => panic!("unexpected tag {tag}"),
-        };
-        (name, value)
+        }
     }
     let mut input = nbt;
     let tag = take(&mut input, 1)[0];
-    let (name, value) = field(&mut input, tag);
+    let name = text(&mut input);
+    let value = value(&mut input, tag);
     assert!(input.is_empty(), "bytes after the document");
     json!({ name: value })
+}
+
+fn check_void(file: &Path, seed: i64) -> Result {
+    let mut nbt = Vec::new();
+    flate2::read::GzDecoder::new(fs::File::open(file)?).read_to_end(&mut nbt)?;
+    atoll_world::chunk::validate_nbt(&nbt)?;
+    let doc = document(&nbt);
+    let settings = doc[""].get("data").unwrap_or(&doc[""]);
+    assert_eq!(settings["seed"], seed);
+    let generator = &settings["dimensions"]["minecraft:overworld"]["generator"];
+    assert_eq!(generator["type"], "minecraft:flat");
+    assert_eq!(generator["settings"]["biome"], "minecraft:the_void");
+    assert_eq!(
+        generator["settings"]["layers"],
+        json!([{"height": 1, "block": "minecraft:air"}])
+    );
+    Ok(())
 }
 
 #[test]
@@ -175,13 +197,15 @@ fn an_older_world_keeps_the_generator_named_in_its_level() -> Result {
     }});
     assert_eq!(document(&nbt), expected);
 
-    // A seed alone says nothing about the terrain.
+    // A seed alone says nothing about the terrain. Nothing grows around it.
     fs::write(
         source.join("level.dat"),
         level(b"\x04\0\x04seed\0\0\0\0\0\0\0\x07\0")?,
     )?;
     let id = maps.stage_directory(&source)?.id();
-    assert!(!maps.manifest(id)?.files.contains_key(FILE));
+    let copy = temp.path().join("seed");
+    maps.export(id, &copy)?;
+    check_void(&copy.join(FILE), 7)?;
 
     // A newer world has the file already, and the level is only a leftover.
     fs::write(source.join("level.dat"), level(&settings)?)?;
@@ -191,7 +215,23 @@ fn an_older_world_keeps_the_generator_named_in_its_level() -> Result {
     let id = maps.stage_directory(&source)?.id();
     let copy = temp.path().join("newer");
     maps.export(id, &copy)?;
-    assert_eq!(fs::read(copy.join(FILE))?, own);
+    check_void(&copy.join(FILE), 9)?;
+    Ok(())
+}
+
+#[test]
+fn a_seed_only_settings_file_beside_the_overworld_gets_empty_terrain() -> Result {
+    let temp = tempfile::tempdir()?;
+    let maps = world(temp.path())?;
+    let source = temp.path().join("source");
+    let file = Path::new("dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat");
+    fs::create_dir_all(source.join(file.parent().unwrap()))?;
+    let own = gzip(b"\x0a\0\0\x0a\0\x04data\x04\0\x04seed\xff\xff\xff\xff\xff\xff\xff\xf9\0\0")?;
+    fs::write(source.join(file), own)?;
+    let copy = temp.path().join("copy");
+    maps.export(maps.stage_directory(&source)?.id(), &copy)?;
+    assert!(!copy.join("data/minecraft/world_gen_settings.dat").exists());
+    check_void(&copy.join(file), -7)?;
     Ok(())
 }
 

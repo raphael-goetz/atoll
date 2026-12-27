@@ -8,7 +8,11 @@ use atoll_control::{
     ListGroups, ListTemplates, MAX_REPLICAS, Policy, Query as _, RolloutStatus,
     queues::{GetQueueSettings, InspectQueues, QueueSettings, RoomPolicy, SetQueueSettings},
 };
-use atoll_kraken::operations::{GetRelease, Query as _};
+use atoll_kraken::{
+    Kraken,
+    distribution::ReleaseTrial,
+    operations::{GetRelease, Query as _},
+};
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, ReleaseId, Timestamp};
 use schemars::JsonSchema;
@@ -31,7 +35,7 @@ use crate::{
 struct LaunchInput {
     /// Key given to `game.scaffold`.
     key: String,
-    /// Published release to open. Omit for the latest publication of this game.
+    /// Published release to open. Omit for the newest publication that Kraken has not withdrawn.
     #[serde(default)]
     release: Option<ReleaseId>,
     /// Waiting room settings within the published player bounds.
@@ -78,7 +82,7 @@ impl Operation for Launch {
     type Output = LaunchOutput;
     const NAME: &'static str = "game.launch";
     const SUMMARY: &'static str = "Open a published game to players";
-    const DESCRIPTION: &'static str = "Open a tested release in an arena group in the lobby's environment. Return its group ID for transfer routes. Later launches roll out to the same group while current matches finish. Choose an earlier published release to go back.";
+    const DESCRIPTION: &'static str = "Open a tested release in an arena group in the lobby's environment. Return its group ID for transfer routes. Later launches roll out to the same group while current matches finish. Choose an earlier published release to go back. The plan flags a release still on trial. Withdrawn releases cannot be opened.";
     const CAPABILITY: &'static str = "network.write";
     const RISK: Risk = Risk::Write;
     const IDEMPOTENT: bool = false;
@@ -95,7 +99,7 @@ fn unpublished() -> ApiError {
 pub(super) fn publication<'a>(
     ctx: &Context,
     tx: &impl ReadTransaction,
-    cms: &atoll_kraken::Kraken,
+    cms: &Kraken,
     known: &'a Record,
     key: &str,
     id: ReleaseId,
@@ -121,6 +125,40 @@ pub(super) fn publication<'a>(
     Ok((published, rows))
 }
 
+fn select_release(
+    cms: &Kraken,
+    tx: &impl ReadTransaction,
+    known: &Record,
+    requested: Option<ReleaseId>,
+) -> Result<(ReleaseId, ReleaseTrial), ApiError> {
+    if let Some(id) = requested {
+        return match cms.release_trial(tx, id) {
+            Ok(ReleaseTrial::Withdrawn) => Err(conflict("This release was withdrawn by Kraken")
+                .with_guidance(
+                    "Choose a different published release or run game.test and game.publish again.",
+                )),
+            Ok(trial) => Ok((id, trial)),
+            Err(error) if error.code == ErrorCode::NotFound => Err(unpublished()),
+            Err(error) => Err(error),
+        };
+    }
+    // Only skip withdrawals. Missing evidence or a failed test on the newest
+    // remaining publication must stop the launch instead of choosing another.
+    for published in &known.published {
+        let trial = cms.release_trial(tx, published.release_id)?;
+        if trial != ReleaseTrial::Withdrawn {
+            return Ok((published.release_id, trial));
+        }
+    }
+    if known.published.is_empty() {
+        return Err(unpublished());
+    }
+    Err(
+        conflict("Every recorded publication of this game was withdrawn by Kraken")
+            .with_guidance("Run game.test and game.publish before opening the game again."),
+    )
+}
+
 /// Resolve only immutable rows. In particular, a new push may have changed
 /// the capabilities or the scenario even if its component bytes are the same.
 fn tested_release(
@@ -128,12 +166,9 @@ fn tested_release(
     tx: &impl ReadTransaction,
     known: &Record,
     input: &LaunchInput,
-) -> Result<(ReleaseId, Definition), ApiError> {
-    let id = input
-        .release
-        .or_else(|| known.published.first().map(|p| p.release_id))
-        .ok_or_else(unpublished)?;
+) -> Result<(ReleaseId, Definition, ReleaseTrial), ApiError> {
     let cms = kraken::service(ctx)?;
+    let (id, trial) = select_release(&cms, tx, known, input.release)?;
     let (published, rows) = publication(ctx, tx, &cms, known, &input.key, id)?;
     let store = &ctx.service::<WriteServices>()?.store;
     let mut frozen = known.clone();
@@ -164,7 +199,7 @@ fn tested_release(
                 .with_guidance("Restore the component or push, test and publish a new build."),
         );
     }
-    Ok((id, game))
+    Ok((id, game, trial))
 }
 
 pub(super) fn lobby(groups: &[Group], selected: Option<GroupId>) -> Result<&Group, ApiError> {
@@ -301,11 +336,27 @@ impl Mutation for Launch {
         let network_id = super::network(ctx)?;
         let scope = boundary(ctx)?;
         let known = record(tx, network_id, &input.key)?;
-        let (release, game) = tested_release(ctx, tx, &known, input)?;
+        let (release, game, trial) = tested_release(ctx, tx, &known, input)?;
         deploy::authorize_map(ctx, tx, &game)?;
         deploy::check_secrets(&input.secrets, &game)?;
         let store = &ctx.service::<WriteServices>()?.store;
         let mut warnings = Vec::new();
+        if input.release.is_none()
+            && known
+                .published
+                .first()
+                .is_some_and(|p| p.release_id != release)
+        {
+            warnings.push(format!(
+                "Kraken withdrew a newer publication. This plan opens release {release}."
+            ));
+        }
+        let on_trial = trial == ReleaseTrial::OnTrial;
+        if on_trial {
+            warnings.push(format!(
+                "Release {release} is still on trial in Kraken. This arena will keep using it even if Kraken later withdraws it. Launch another release to replace it."
+            ));
+        }
         if (!game.items.is_empty() || !game.resources.is_empty())
             && deploy::verified_pack(ctx, tx, &game, release)?.is_none()
         {
@@ -375,6 +426,12 @@ impl Mutation for Launch {
         let old_room = current.policy.rooms.iter().find(|r| r.group == id);
         let room = waiting_room(input, &game, id, old_room)?;
         let change = room_change(ctx, tx, network_id, &current, &room)?;
+        let recovery = match previous_release {
+            None => "Remove the room in queue.settings.set and scale the group to zero to close it.".into(),
+            Some(id) if kraken::service(ctx)?.release_trial(tx, id)? == ReleaseTrial::Withdrawn =>
+                "Kraken withdrew the previous release. Run game.launch with a different published release to go back.".into(),
+            Some(id) => format!("Run game.launch with release {id} to go back. Review the room and grant any needed secrets again."),
+        };
         let mut approvals = consent(ctx);
         if (ListEnvironments { network_id })
             .query(tx, scope)?
@@ -387,13 +444,17 @@ impl Mutation for Launch {
             observed: json!({
                 "known": hash(&known)?, "candidate": game.digest, "lobby": lobby.id,
                 "previous": previous, "template_revisions": template.map(|t| t.revisions.len()),
-                "queue_revision": current.revision,
+                "queue_revision": current.revision, "release_id": release, "on_trial": on_trial,
             }),
             impact: Impact {
-                resources: vec![format!("game:{}", input.key), network_id.to_string(), id.to_string()],
+                resources: vec![
+                    format!("game:{}", input.key),
+                    network_id.to_string(),
+                    id.to_string(),
+                ],
                 changes: json!({
                     "game": input.key, "group": name, "group_id": id, "environment": lobby.environment,
-                    "release_id": release, "previous_release": previous_release,
+                    "release_id": release, "on_trial": on_trial, "previous_release": previous_release,
                     "component": game.candidate.component, "world": game.candidate.world,
                     "dynamic_light": game.dynamic_light, "room": room, "previous_room": old_room,
                     "policy": policy, "replicas": match policy {
@@ -404,10 +465,7 @@ impl Mutation for Launch {
                 }),
                 approvals,
                 warnings,
-                recovery: vec![previous_release.map_or_else(
-                    || "Remove the room in queue.settings.set and scale the group to zero to close it.".into(),
-                    |id| format!("Run game.launch with release {id} to go back. Review the room and grant any needed secrets again."),
-                )],
+                recovery: vec![recovery],
                 ..Impact::default()
             },
         };

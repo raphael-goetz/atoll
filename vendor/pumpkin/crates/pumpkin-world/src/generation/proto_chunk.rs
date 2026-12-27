@@ -1,8 +1,8 @@
 use crate::generation::structure::placement::StructureStartLookup;
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, LazyLock, Mutex, atomic::Ordering};
 
 use pumpkin_data::block_properties::is_air;
-use pumpkin_data::chunk::DoublePerlinNoiseParameters;
+use pumpkin_data::chunk::{ChunkStatus, DoublePerlinNoiseParameters};
 use pumpkin_data::fluid::{Fluid, FluidState};
 use pumpkin_data::structures::{
     Structure, StructureKeys, StructurePlacementType, StructureSet, WeightedEntry,
@@ -179,12 +179,17 @@ pub struct ProtoChunk {
     generation_bottom_y: i8,
     sea_level: i32,
     pub stage: StagedChunkEnum,
+    /// Loaded as a full chunk and only back here to be lit again. Its blocks, block entities
+    /// and mobs belong to the players, so generation may read it but not write to it.
+    pub(crate) finished: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
     pending_template_entities: Vec<(NbtCompound, bool)>,
+    pub(crate) block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    pub(crate) inhabited_time: u64,
     pub sky_light_height: u32,
     /// `PumpkinCustomData` carried through generation so a chunk that is loaded, demoted
     /// to a proto chunk and rebuilt does not silently lose it. Plugins own most of what
@@ -436,7 +441,7 @@ impl ProtoChunk {
         let dimension = generator.dimension();
         let height = dimension.height as u16;
         let bottom_y = dimension.min_y as i8;
-        let section_count = (height as usize) / 16;
+        let section_count = usize::from(height) / BlockPalette::SIZE;
 
         let (generation_height, generation_bottom_y, sea_level) = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => {
@@ -514,25 +519,33 @@ impl ProtoChunk {
             generation_bottom_y,
             sea_level,
             stage: StagedChunkEnum::Empty,
+            finished: false,
             light: ChunkLight {
-                sky_light: (0..section_count)
-                    .map(|_| LightContainer::new_empty(0))
-                    .collect(),
-                block_light: (0..section_count)
-                    .map(|_| LightContainer::new_empty(0))
-                    .collect(),
+                sky_light: vec![LightContainer::Empty(0); section_count].into_boxed_slice(),
+                block_light: vec![LightContainer::Empty(0); section_count].into_boxed_slice(),
             },
             blending_data: None,
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
             pending_template_entities: Vec::new(),
+            block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
+            inhabited_time: 0,
             sky_light_height: 0,
             custom_data: NbtCompound::new(),
             preserved_tags: NbtCompound::new(),
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
+    }
+
+    // The worker returns a finished chunk to Features and can save it at any
+    // of these stages before Full. Earlier terrain still needs decoration.
+    const fn can_have_finished_marker(status: ChunkStatus) -> bool {
+        matches!(
+            status,
+            ChunkStatus::Features | ChunkStatus::Light | ChunkStatus::Spawn
+        )
     }
 
     pub(crate) fn store_generation_metadata(&mut self) {
@@ -545,6 +558,10 @@ impl ProtoChunk {
         if let Some(stage) = stage {
             self.preserved_tags
                 .put_string("PumpkinTerrainStage", stage.into());
+        }
+        // A save can come before the new light is ready.
+        if self.finished && Self::can_have_finished_marker(self.stage.into()) {
+            self.preserved_tags.put_bool("PumpkinFinished", true);
         }
         let entities = self.take_pending_structure_entities();
         if !entities.is_empty() {
@@ -562,11 +579,10 @@ impl ProtoChunk {
     ) -> Self {
         let mut proto_chunk = Self::new(chunk_data.x, chunk_data.z, generator);
 
-        proto_chunk.light = chunk_data
-            .light_engine
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        proto_chunk.copy_light_from(chunk_data);
+        proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
+        proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
+        proto_chunk.inhabited_time = chunk_data.inhabited_time.load(Ordering::Relaxed);
         proto_chunk
             .blending_data
             .clone_from(&chunk_data.blending_data);
@@ -598,6 +614,13 @@ impl ProtoChunk {
         proto_chunk.copy_sections_from(&chunk_data.section);
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
+        proto_chunk.finished = saved_stage == StagedChunkEnum::Full
+            || (Self::can_have_finished_marker(chunk_data.status)
+                && proto_chunk.preserved_tags.get_bool("PumpkinFinished") == Some(true));
+        proto_chunk
+            .preserved_tags
+            .child_tags
+            .remove("PumpkinFinished");
         if saved_stage == StagedChunkEnum::Noise {
             saved_stage = match proto_chunk.preserved_tags.get_string("PumpkinTerrainStage") {
                 Some("surface") => StagedChunkEnum::Surface,
@@ -644,6 +667,27 @@ impl ProtoChunk {
         proto_chunk
     }
 
+    // Sparse saves can start above the dimension floor and end below its ceiling.
+    // Keep the full allocation from Self::new, with missing sections initially dark.
+    fn copy_light_from(&mut self, data: &ChunkData) {
+        let light = data
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let first = section_coords::block_to_section(data.section.min_y);
+        for section in 0..self.light.sky_light.len() {
+            let Ok(saved) = usize::try_from(self.section_index_to_coord(section) - first) else {
+                continue;
+            };
+            if let Some(sky) = light.sky_light.get(saved) {
+                self.light.sky_light[section].clone_from(sky);
+            }
+            if let Some(block) = light.block_light.get(saved) {
+                self.light.block_light[section].clone_from(block);
+            }
+        }
+    }
+
     /// Copies block states and biomes of every section below `height`.
     pub(crate) fn copy_sections_from(&mut self, section_data: &ChunkSections) {
         let block_sections_guard = section_data
@@ -656,9 +700,11 @@ impl ProtoChunk {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         let height = i32::from(self.height());
-        let y_offset = section_data.min_y - i32::from(self.bottom_y());
+        let y_offset = section_data
+            .min_y
+            .saturating_sub(i32::from(self.bottom_y()));
         for (section_idx, block_palette) in block_sections_guard.iter().enumerate() {
-            let section_base_y = section_idx as i32 * 16;
+            let section_base_y = section_to_block(section_idx as i32).saturating_add(y_offset);
 
             if section_base_y >= height {
                 continue;
@@ -672,7 +718,7 @@ impl ProtoChunk {
                 let emits = block_palette.max_luminance() > 0;
                 for x in 0..16 {
                     for y in 0..16 {
-                        let local_y = section_base_y + y as i32 + y_offset;
+                        let local_y = section_base_y + y as i32;
                         if !(0..height).contains(&local_y) {
                             continue;
                         }
@@ -697,14 +743,14 @@ impl ProtoChunk {
             if let Some(biome_palette) = biome_sections_guard.get(section_idx) {
                 for x in 0..4 {
                     for y in 0..4 {
+                        let biome_y = biome_coords::from_block(section_base_y) + y as i32;
+                        if !(0..biome_coords::from_block(height)).contains(&biome_y) {
+                            continue;
+                        }
                         for z in 0..4 {
                             let biome_id = biome_palette.get(x, y, z);
-                            let biome_y_idx = (section_idx * 4) + y;
-                            let index = self.local_biome_pos_to_biome_index(
-                                x as i32,
-                                biome_y_idx as i32,
-                                z as i32,
-                            );
+                            let index =
+                                self.local_biome_pos_to_biome_index(x as i32, biome_y, z as i32);
                             self.flat_biome_map[index] = biome_id;
                         }
                     }
@@ -1605,6 +1651,11 @@ impl ProtoChunk {
             return;
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
+        if chunk.finished {
+            // It got its animals when it was generated.
+            cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+            return;
+        }
 
         let biome = cache.get_biome_for_terrain_gen(
             section_to_block(chunk.x),

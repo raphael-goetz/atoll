@@ -174,7 +174,12 @@ pub(super) fn verified_pack(
         .map_err(|_| invalid())?;
     for item in now.items.keys() {
         if registry.get(*item).is_none() {
-            return Err(missing(*item));
+            return Err(conflict(format!(
+                "The published Java pack for release {id} is missing kit item {item}"
+            ))
+            .with_guidance(
+                "Build and publish a Java pack that includes this item, then try again.",
+            ));
         }
     }
     Ok(Some(id))
