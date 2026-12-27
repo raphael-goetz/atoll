@@ -1,5 +1,114 @@
 use super::*;
 
+#[tokio::test]
+async fn console_index_does_not_run_or_select_an_operation() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path("/operations"));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the operation search", |html| {
+        html.contains("Find an operation") && html.contains("system.info")
+    })
+    .await;
+    assert!(!html.contains("Run query") && !html.contains("Review change"));
+    interact(&mut dom, "filter-operations", Some("system.info"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("system.info") && !html.contains("role.create"));
+    open(
+        &owner,
+        "/operations/system.info",
+        &["Run query", "atoll ops call system.info", "MCP"],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_scoped_builder_changes_display_choices_without_installation_access() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let builder = member(&owner, &store, &base, network, "builder").await;
+    let path = format!("/settings/appearance?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(builder);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "browser appearance controls", |html| {
+        html.contains("settings-size-option-large")
+            && html.contains("settings-motion-option-reduce")
+    })
+    .await;
+    for path in [
+        "/settings/team",
+        "/settings/retention",
+        "/settings/tern",
+        "/settings/integrations",
+        "/settings/networks",
+    ] {
+        assert!(!html.contains(path), "unexpected settings link {path}");
+    }
+    interact(&mut dom, "settings-motion-option-reduce", None);
+    assert!(dioxus::ssr::render(&dom).contains("Saved in this browser."));
+    server.abort();
+}
+
+#[tokio::test]
+async fn invitations_require_review_and_create_no_implicit_role() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let path = format!("/settings/team?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the installation team", |html| {
+        html.contains("team-invite") && html.contains("Tokens for programs")
+    })
+    .await;
+    interact(&mut dom, "team-invite", None);
+    interact(&mut dom, "invite-name", Some("Workshop builder"));
+    interact(&mut dom, "invite-handle", Some("workshop"));
+    let password = OperationId::generate().to_string();
+    interact(&mut dom, "invite-password", Some(&password));
+    interact(&mut dom, "invite-save", None);
+    let review = settle(&mut dom, "a private invitation review", |html| {
+        html.contains("What will happen") && html.contains("Create local sign-in")
+    })
+    .await;
+    assert!(!review.contains(&password));
+    let accounts = || async {
+        owner
+            .read::<Vec<Value>>("account.list", &json!({}))
+            .await
+            .unwrap()
+            .output
+    };
+    assert!(!accounts().await.iter().any(|a| a["handle"] == "workshop"));
+    press(&mut dom, "Create local sign-in");
+    let html = settle(&mut dom, "a new sign-in awaiting a role", |html| {
+        html.contains("Workshop builder") && html.contains("No rights yet.")
+    })
+    .await;
+    assert!(!html.contains(&password));
+    let created = accounts()
+        .await
+        .into_iter()
+        .find(|a| a["handle"] == "workshop")
+        .unwrap();
+    assert_eq!(created["assignments"], json!([]));
+    server.abort();
+}
+
 // Shared dialogs deliberately have no action-specific IDs. Click the mounted
 // button carrying this label, the same way a person identifies the action.
 fn press(dom: &mut VirtualDom, label: &str) {
