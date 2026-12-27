@@ -79,7 +79,7 @@ pub(super) struct Navigation {
     pub links: Vec<Destination>,
     pub settings: Destination,
     pub current: String,
-    pub commands: Vec<Command>,
+    pub pages: Vec<Destination>,
 }
 
 fn page(name: &str, route: Route, icon: Glyph) -> Destination {
@@ -274,6 +274,21 @@ pub(super) fn destinations(
         }
     }
 
+    Navigation {
+        links,
+        settings,
+        current,
+        pages,
+    }
+}
+
+/// Project the catalog into search results only while the palette is open.
+pub(super) fn commands(
+    pages: Vec<Destination>,
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+    route: &Route,
+) -> Vec<Command> {
     let mut commands: Vec<_> = pages
         .into_iter()
         .map(|p| Command {
@@ -308,12 +323,7 @@ pub(super) fn destinations(
                 ),
             }),
     );
-    Navigation {
-        links,
-        settings,
-        current,
-        commands,
-    }
+    commands
 }
 
 #[cfg(test)]
@@ -330,13 +340,10 @@ mod tests {
             .collect::<Vec<_>>();
         assert_eq!(names, ["Appearance", "Networks", "Developer console"]);
         let nav = destinations(network, &[], &Route::overview(network), 0);
+        let results = commands(nav.pages, network, &[], &Route::overview(network));
         for section in sections {
-            assert!(
-                nav.commands
-                    .iter()
-                    .any(|command| command.label == section.name
-                        && command.intent == CommandIntent::Navigate(section.href.clone()))
-            );
+            assert!(results.iter().any(|command| command.label == section.name
+                && command.intent == CommandIntent::Navigate(section.href.clone())));
         }
     }
 
@@ -394,11 +401,11 @@ mod tests {
 
     #[test]
     fn missing_permissions_hide_places_and_their_counts() {
-        let pages = destinations(Some(NetworkId::generate()), &[], &Route::overview(None), 8);
-        assert_eq!(pages.links.len(), 1);
-        assert_eq!(pages.links[0].name, "Home");
-        assert_eq!(pages.settings.name, "Settings");
-        assert!(pages.links[0].count.is_none());
-        assert!(!pages.commands.iter().any(|c| c.label == "Online"));
+        let nav = destinations(Some(NetworkId::generate()), &[], &Route::overview(None), 8);
+        assert_eq!(nav.links.len(), 1);
+        assert_eq!(nav.links[0].name, "Home");
+        assert_eq!(nav.settings.name, "Settings");
+        assert!(nav.links[0].count.is_none());
+        assert!(!nav.pages.iter().any(|page| page.name == "Online"));
     }
 }
