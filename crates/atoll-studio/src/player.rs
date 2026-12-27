@@ -17,6 +17,7 @@ use serde_json::json;
 use crate::{
     control,
     instances::read,
+    players_board::{KnownPlayer, cached_visit, lookup_visit},
     staff::{
         Move, Privacy, Roster, Tab,
         history::History,
@@ -51,23 +52,48 @@ fn absolute_link(path: String) -> String {
     path
 }
 
-/// Coalesce repeated authors in a stream. Read at most one offline name at
-/// a time. The queue and the bounded name cache die with the network and tab.
+/// One lookup per offline author, even when the name occurs in several
+/// chat lines and an open profile. Keep the queue local to this desk.
 #[derive(Clone, Copy)]
 pub(crate) struct Names {
-    loaded: Signal<BTreeMap<PlayerRef, Option<String>>>,
-    pending: Signal<VecDeque<PlayerRef>>,
+    loaded: Signal<BTreeMap<PlayerRef, Option<Label>>>,
+    pending: Signal<VecDeque<Lookup>>,
+    deferred: Signal<BTreeMap<PlayerRef, Option<String>>>,
+    access: Memo<(bool, bool)>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Lookup {
+    reference: PlayerRef,
+    hint: Option<String>,
+}
+
+#[derive(Clone)]
+struct Label {
+    name: String,
+    visit: Option<KnownPlayer>,
 }
 
 impl Names {
     pub(crate) fn get(self, reference: PlayerRef) -> Option<String> {
-        self.loaded.read().get(&reference).cloned().flatten()
+        self.loaded
+            .read()
+            .get(&reference)?
+            .as_ref()
+            .map(|label| label.name.clone())
     }
 
-    fn request(mut self, reference: PlayerRef) {
-        if !self.loaded.peek().contains_key(&reference) && !self.pending.peek().contains(&reference)
+    fn visit(self, reference: PlayerRef) -> Option<KnownPlayer> {
+        self.loaded.read().get(&reference)?.as_ref()?.visit.clone()
+    }
+
+    fn request(mut self, reference: PlayerRef, hint: Option<String>) {
+        if (self.access)() != (false, false)
+            && !self.loaded.peek().contains_key(&reference)
+            && !self.deferred.peek().contains_key(&reference)
+            && !self.pending.peek().iter().any(|q| q.reference == reference)
         {
-            self.pending.write().push_back(reference);
+            self.pending.write().push_back(Lookup { reference, hint });
         }
     }
 }
@@ -76,53 +102,114 @@ async fn resolve(client: &Client, reference: PlayerRef) -> Result<Identity, ApiE
     read(client, "player.resolve", &json!({"reference":reference})).await
 }
 
+async fn lookup(
+    client: &Client,
+    request: &Lookup,
+    access: (bool, bool),
+) -> Result<Label, ApiError> {
+    if access.0 {
+        match lookup_visit(client, request.reference, request.hint.as_deref()).await {
+            Ok(visit) => {
+                return Ok(Label {
+                    name: visit.name.clone(),
+                    visit: Some(visit),
+                });
+            }
+            Err(error) if error.code == ErrorCode::InvalidInput && access.1 => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let identity = resolve(client, request.reference).await?;
+    Ok(Label {
+        name: identity.profile.name,
+        visit: None,
+    })
+}
+
 pub(crate) fn use_names() -> Names {
     let workspace = use_context::<Workspace>();
     let mut loaded = use_signal(BTreeMap::new);
-    let mut pending = use_signal(VecDeque::<PlayerRef>::new);
-    let mut revoked = use_signal(|| false);
-    let can_resolve = crate::staff::use_allowed("player.resolve");
-    let next = use_memo(move || pending.read().front().copied());
-    use_resource(move || async move {
-        let Some(reference) = next() else { return };
-        if *revoked.peek() || !can_resolve() {
+    let mut pending = use_signal(VecDeque::<Lookup>::new);
+    let mut deferred = use_signal(BTreeMap::new);
+    let access = use_memo(move || {
+        let catalog = workspace.catalog.read();
+        (
+            offers(&catalog, "player.list"),
+            offers(&catalog, "player.resolve"),
+        )
+    });
+    let mut previous = use_signal(|| access());
+    use_effect(move || {
+        let allowed = access();
+        if allowed != *previous.peek() {
+            previous.set(allowed);
+            loaded.write().clear();
             pending.write().clear();
+            deferred.write().clear();
+        }
+    });
+    let next = use_memo(move || pending.read().front().cloned());
+    use_resource(move || async move {
+        let Some(request) = next() else { return };
+        let allowed = access();
+        if allowed == (false, false) {
             return;
         }
-        let name = match resolve(&(workspace.client)(), reference).await {
-            Ok(identity) => Some(identity.profile.name),
+        let reference = request.reference;
+        let result = lookup(&(workspace.client)(), &request, allowed).await;
+        let label = match result {
+            Ok(label) => Some(label),
+            Err(error) if error.code == ErrorCode::NotFound => None,
             Err(error) if error.code == ErrorCode::Unauthorized => {
                 workspace.expired.call(());
                 return;
             }
-            Err(error) if error.code == ErrorCode::Forbidden => {
-                revoked.set(true);
-                loaded.write().clear();
-                pending.write().clear();
+            Err(error) => {
+                // A failed read is not proof of absence. Do not retry on
+                // every render or catalog heartbeat while the host is busy.
+                deferred.write().insert(reference, request.hint);
+                pending.write().pop_front();
+                if error.code == ErrorCode::Forbidden {
+                    loaded.write().clear();
+                    pending.write().clear();
+                }
                 return;
             }
-            Err(_) => None,
         };
         let mut names = loaded.write();
         if names.len() >= 512 {
             names.pop_first();
         }
-        names.insert(reference, name);
+        names.insert(reference, label);
         pending.write().pop_front();
     });
-    Names { loaded, pending }
+    use_future(move || async move {
+        loop {
+            crate::staff::minute().await;
+            if !deferred.peek().is_empty() {
+                let retry = std::mem::take(&mut *deferred.write());
+                pending.write().extend(
+                    retry
+                        .into_iter()
+                        .map(|(reference, hint)| Lookup { reference, hint }),
+                );
+            }
+        }
+    });
+    Names {
+        loaded,
+        pending,
+        deferred,
+        access,
+    }
 }
 
 #[component]
 pub(crate) fn NameText(reference: PlayerRef) -> Element {
     let roster = use_context::<Roster>();
-    let workspace = use_context::<Workspace>();
     use_effect(use_reactive!(|reference| {
-        if roster.entries.read().is_some()
-            && roster.name(reference).is_none()
-            && offers(&workspace.catalog.read(), "player.resolve")
-        {
-            roster.names.request(reference);
+        if roster.entries.read().is_some() && roster.name(reference).is_none() {
+            roster.names.request(reference, None);
         }
     }));
     let name = roster.name(reference).unwrap_or_else(|| "Player".into());
@@ -243,8 +330,23 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .and_then(Option::as_ref);
+    // A reviewer can read a retained name without the separate identity
+    // grant. Use this same reference for both last-seen and visit figures.
+    let can_read_names = crate::staff::use_allowed("player.list");
+    let cached = use_hook(move || cached_visit(reference));
+    let visit = can_read_names()
+        .then(|| cached.or_else(|| roster.names.visit(reference)))
+        .flatten();
+    let hint = roster.name(reference);
+    let needs_visit = visit.is_none() && can_read_names();
+    use_effect(use_reactive!(|needs_visit, hint| {
+        if needs_visit {
+            roster.names.request(reference, hint);
+        }
+    }));
     let known = person
         .map(|p| p.profile.name.clone())
+        .or_else(|| visit.as_ref().map(|row| row.name.clone()))
         .or_else(|| roster.name(reference));
     let name = known.clone().unwrap_or_else(|| "Player".into());
     let entry = roster.entry(reference);
@@ -326,6 +428,11 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         span { class: "players-muted", "Last here " Ago { at: end.to_string() } }
                     } else if let Some(live) = last {
                         span { class: "players-muted", "Last confirmed on {roster.where_now(live.destination.backend)} " Ago { at: live.backend_confirmed_at.to_string() } }
+                    } else if let Some(row) = &visit {
+                        if row.online { span { class: "players-muted", "Online" } }
+                        else if let Some(at) = row.last_seen {
+                            span { class: "players-muted", "Last here " Ago { at: at.to_string() } }
+                        } else { span { class: "players-muted", "No visits retained" } }
                     } else if data.is_none() {
                         Waiting { what: "sessions" }
                     } else if can("player.sessions") && history.is_some() {
@@ -394,7 +501,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     }
                 }
             }
-            if let Some(name) = known.clone() { crate::players_board::VisitInfo { reference, name } }
+            crate::players_board::VisitInfo { reference, row: visit }
             History { sessions: history.cloned().unwrap_or_default(),
                 player: person.map(|p| p.player), activity: events }
             if let Some(id) = open {

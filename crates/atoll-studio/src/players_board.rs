@@ -22,8 +22,8 @@ use crate::{
 };
 
 use activity::{Activity, Sort};
-pub(crate) use visits::VisitInfo;
 use visits::{CachedVisits, visit_date};
+pub(crate) use visits::{VisitInfo, cached_visit, lookup_visit};
 
 #[component]
 pub(crate) fn PlayerStats(network: Option<String>) -> Element {
@@ -37,15 +37,15 @@ pub(crate) fn Players() -> Element {
     rsx! { Desk { tab: Tab::Players, Directory {} } }
 }
 
-#[derive(Clone, Deserialize)]
-struct KnownPlayer {
-    reference: PlayerRef,
-    name: String,
-    online: bool,
-    last_seen: Option<Timestamp>,
+#[derive(Clone, PartialEq, Deserialize)]
+pub(crate) struct KnownPlayer {
+    pub reference: PlayerRef,
+    pub name: String,
+    pub online: bool,
+    pub last_seen: Option<Timestamp>,
     first_seen: Option<Timestamp>,
-    visits: u64,
-    seconds: u64,
+    visits: Option<u64>,
+    seconds: Option<u64>,
 }
 
 #[component]
@@ -480,8 +480,8 @@ mod tests {
             online,
             first_seen: Some(entry.online_since),
             last_seen: Some(entry.online_since),
-            visits: 1,
-            seconds: 60,
+            visits: Some(1),
+            seconds: Some(60),
         }
     }
 

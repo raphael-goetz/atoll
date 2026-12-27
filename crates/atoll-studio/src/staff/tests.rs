@@ -220,6 +220,78 @@ async fn inbox_fixture(store: &Store) -> (Served, PlayerRef) {
 }
 
 #[tokio::test]
+async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_visits() {
+    use crate::route_tests::{interact, settle};
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (host, reference) = inbox_fixture(&store).await;
+    let network = host.network;
+    let owner = host
+        .owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    let live = listing(&owner, "Diver", "").await.unwrap();
+    let epoch = live.players[0].session.as_ref().unwrap().epoch;
+    Authenticator::new(store.clone())
+        .player_disconnect(
+            Subject {
+                network,
+                player: "00000000-0000-4000-8000-000000000033".parse().unwrap(),
+            },
+            epoch,
+        )
+        .unwrap();
+    assert!(
+        listing(&owner, "Diver", "")
+            .await
+            .unwrap()
+            .players
+            .is_empty()
+    );
+    let moderator = host.staff("reviewer", "moderator").await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/support?network={network}"
+    )));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(moderator);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the offline player in the Inbox", |s| {
+        s.contains("Diver") && s.contains("Check the pier")
+    })
+    .await;
+    let id = html
+        .split("id=\"")
+        .filter_map(|s| s.split_once('"').map(|(id, _)| id))
+        .find(|id| id.starts_with("open-player-"))
+        .unwrap();
+    interact(&mut dom, id, None);
+    settle(&mut dom, "the offline name and moderation action", |s| {
+        s.contains("<h2>Diver</h2>") && s.contains("profile-sanction") && s.contains("Last here")
+    })
+    .await;
+    let supporter = host.staff("answerer", "supporter").await;
+    let page = render(
+        &supporter,
+        &crate::player::permalink(network, reference),
+        "Last here",
+    )
+    .await;
+    assert!(page.contains("Diver"));
+    for hidden in [
+        "First here",
+        "connected</p>",
+        "profile-sanction",
+        "harbor_world",
+    ] {
+        assert!(!page.contains(hidden), "{hidden}");
+    }
+    host.server.abort();
+}
+
+#[tokio::test]
 async fn inbox_only_shows_work_the_reader_may_see() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
