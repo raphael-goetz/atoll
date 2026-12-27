@@ -6,6 +6,7 @@ pub(crate) const CSS: &str = r#"
 .ui-page-head .ui-page-link { color:var(--muted); font-size:.875rem; white-space:pre; margin-block-end:var(--space-1) }
 .ui-page-summary { color:var(--muted); margin-block-start:var(--space-2) }
 .ui-page-actions { gap:var(--space-2) }
+.ui-page-head > .ui-page-actions:has(.ui-btn[data-square]) { margin-inline-start:auto }
 .ui-page-link { color:inherit; text-decoration:none; max-inline-size:100% }
 .ui-page-link:hover { text-decoration:underline }
 .ui-page-tabs { gap:0 var(--space-6); border-block-end:1px solid var(--border); margin-block-end:var(--space-6) }

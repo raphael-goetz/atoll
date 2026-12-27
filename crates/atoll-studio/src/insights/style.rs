@@ -1,9 +1,6 @@
 r#"
 .studio-insights { gap:var(--space-8) }
 .studio-insights .insights-filters { align-items:center }
-#insights-group-trigger { color:var(--text); inline-size:2.5rem; justify-content:center; padding-inline:0 }
-#insights-group-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
-#insights-group-trigger > svg:last-child { display:none }
 .studio-insights .ui-chart { border:0; background:transparent; padding:0 }
 /* Trends supplies a level-two heading, including when there are no samples. */
 .studio-insights .ui-chart-head,
