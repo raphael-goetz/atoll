@@ -200,6 +200,9 @@ pub enum Entrance {
         /// Exact destination, even if a different game now uses its address.
         group: GroupId,
     },
+    /// A world ended. Resume a retained pre-start ticket, otherwise wait
+    /// for a lobby regardless of the original Java address.
+    Fallback {},
 }
 
 /// A position comes from the last shared ranking. None means a new ticket

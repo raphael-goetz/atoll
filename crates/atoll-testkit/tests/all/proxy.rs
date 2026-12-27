@@ -443,6 +443,72 @@ async fn lost_game_link_falls_back_then_limbo_retries_a_new_lobby_generation() -
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_game_address_waits_for_a_lobby_instead_of_starting_another_round() -> Result {
+    use atoll_control::{
+        admission::Authority,
+        queues::{QueuePolicy, RoomPolicy},
+    };
+
+    let dir = tempfile::tempdir()?;
+    let key = secret()?;
+    let game = forwarded_engine(dir.path(), &key, Ipv4Addr::LOCALHOST.into()).await?;
+    let group = atoll_types::GroupId::generate();
+    let authority = Authority::standalone();
+    authority.configure_queues(QueuePolicy {
+        rooms: vec![RoomPolicy {
+            host: "arena.example".into(),
+            group,
+            minimum: 1,
+            shorten_at: 1,
+            capacity: 1,
+            countdown_seconds: 0,
+            short_seconds: 0,
+            matchmaking: None,
+        }],
+        ..Default::default()
+    })?;
+    let backend = Backend {
+        lobby: false,
+        routing_group: group.to_string(),
+        ..Backend::ready("arena", 1, game.local_addr(), 1)
+    };
+    let config = offline();
+    let listener = TcpListener::bind(config.listen).await?;
+    let proxy = Proxy::new(
+        config,
+        key,
+        Arc::new(StaticDirectory::new(vec![backend])?),
+        Arc::new(Sessions::default()),
+    )
+    .await?
+    .with_authority(authority.clone());
+    let edge = launch(listener, proxy)?;
+    let mut bot = Bot::connect(
+        edge.addr,
+        BotOptions {
+            host: Some("arena.example".into()),
+            ..BotOptions::named("Visitor")
+        },
+    )
+    .await?;
+    switched(&mut bot, &game).await?;
+    chat_echo(&mut bot, "in the game").await?;
+    assert!(authority.inspect_queues()?.tickets.is_empty());
+    // The game releases the player, with no free lobby anywhere.
+    timeout(Duration::from_secs(10), game.shutdown()).await??;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        WAIT,
+    )
+    .await?;
+    let queues = authority.inspect_queues()?;
+    assert_eq!(queues.tickets.len(), 1);
+    assert_eq!(queues.tickets[0].room, None);
+    bot.disconnect().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn live_policy_and_directory_changes_gate_new_and_existing_sessions() -> Result {
     struct Access(watch::Receiver<bool>);
     impl AdmissionPolicy for Access {

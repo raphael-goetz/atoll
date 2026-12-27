@@ -151,7 +151,7 @@ impl Book {
 
     /// Resolve under the queue writer before checking sanctions or parties.
     /// A player reconnecting at the lobby address still owns their menu
-    /// ticket until grace expires. An explicit fallback never selects a room.
+    /// ticket until grace expires. An empty address always asks for a lobby.
     pub(crate) fn address<'a>(
         &self,
         policy: &'a QueuePolicy,
@@ -161,6 +161,19 @@ impl Book {
     ) -> Result<&'a str, SeatError> {
         let group = match entrance {
             Entrance::Menu { group } => *group,
+            Entrance::Fallback {} => {
+                // A failed handoff keeps the original ticket. Once play
+                // began the ticket is spent, even if its lease has closed.
+                let Some(group) = self
+                    .entries
+                    .get(&player)
+                    .filter(|t| t.expires > now && !self.started(t.id))
+                    .and_then(|t| t.room)
+                else {
+                    return Ok("");
+                };
+                group
+            }
             Entrance::Address(host) => {
                 if host.is_empty() || policy.room(host).is_some() {
                     return Ok(host);

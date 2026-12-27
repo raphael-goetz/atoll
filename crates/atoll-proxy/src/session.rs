@@ -17,7 +17,7 @@ use atoll_routing::{
     Purpose,
     seats::{Member, RequestId, SeatError},
 };
-use atoll_types::{GroupId, Timestamp, moderation::Check};
+use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
     WireError, limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
@@ -274,7 +274,7 @@ impl<'a> Session<'a> {
     async fn join(&mut self) -> Result<(), ProxyError> {
         match self
             .play
-            .enter(&mut self.registration, &self.host, None)
+            .enter(&mut self.registration, Entrance::Address(self.host.clone()))
             .await
         {
             Err(ProxyError::Backend) => self.recover(true).await,
@@ -737,12 +737,11 @@ impl<'a> Session<'a> {
         }
         self.play.departing();
         self.play.target = target;
-        let room = request.as_ref().and_then(Request::room);
-        match self
-            .play
-            .enter(&mut self.registration, &self.host, room)
-            .await
-        {
+        let entrance = match request.as_ref().and_then(Request::room) {
+            Some(group) => Entrance::Menu { group },
+            None => Entrance::Fallback {},
+        };
+        match self.play.enter(&mut self.registration, entrance).await {
             Ok(()) => {
                 self.confirm();
                 self.since = Instant::now();
@@ -987,7 +986,7 @@ impl<'a> Session<'a> {
             self.play.target = target;
             match self
                 .play
-                .enter(&mut self.registration, &self.host, None)
+                .enter(&mut self.registration, Entrance::Fallback {})
                 .await
             {
                 Err(ProxyError::Backend) => self.abandon(true).await?,
@@ -1142,15 +1141,10 @@ impl Play<'_> {
     async fn enter(
         &mut self,
         registration: &mut Registration,
-        host: &str,
-        room: Option<GroupId>,
+        entrance: Entrance,
     ) -> Result<(), ProxyError> {
         self.configure(registration).await?;
         if self.target.server.is_none() {
-            let entrance = match room {
-                Some(group) => Entrance::Menu { group },
-                None => Entrance::Address(host.into()),
-            };
             self.wait(Some(entrance), registration).await?;
         } else if let Some(mut waiting) = self.waiting.take() {
             waiting.confirmed();
@@ -1186,7 +1180,7 @@ impl Play<'_> {
         if let Some(waiting) = &mut self.waiting {
             waiting.lost();
         }
-        let lobby = self.waiting.as_ref().is_some_and(Waiting::returning);
+        let lobby = self.waiting.as_ref().is_some_and(Waiting::admission);
         let address = if lobby { "" } else { host };
         self.enqueue(registration.member()?, Entrance::Address(address.into()))
             .await

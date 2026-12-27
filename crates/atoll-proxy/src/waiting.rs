@@ -101,7 +101,7 @@ pub(super) async fn enqueue(
 ) -> Result<(Attachment, Position), SeatError> {
     let host = match entrance {
         Entrance::Address(host) => host.as_str(),
-        Entrance::Menu { .. } => "",
+        Entrance::Menu { .. } | Entrance::Fallback {} => "",
     };
     let route = proxy.route_request(id, host, Purpose::Join);
     let local = entrance.clone();
@@ -174,6 +174,7 @@ impl QueueEnd {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Line {
     Address,
+    Admission,
     Menu,
     Cancelled,
     Lobby(QueueEnd),
@@ -227,6 +228,10 @@ impl<'a> Waiting<'a> {
         // A reconnect through a lobby address can recover a menu ticket.
         if self.line == Line::Address && position.menu_host.is_some() {
             self.line = Line::Menu;
+        } else if self.line == Line::Address && !position.room {
+            // A late renewal must keep this player in lobby admission,
+            // even when the original handshake named a game.
+            self.line = Line::Admission;
         }
         self.proxy.waiters.lock().insert(
             key,
@@ -378,6 +383,10 @@ impl<'a> Waiting<'a> {
         matches!(self.line, Line::Lobby(_))
     }
 
+    pub(super) fn admission(&self) -> bool {
+        self.returning() || self.line == Line::Admission
+    }
+
     pub(super) fn cancelled(&self) -> bool {
         self.line == Line::Cancelled
     }
@@ -385,7 +394,7 @@ impl<'a> Waiting<'a> {
     /// Let the socket owner abandon any in-flight offer before it changes
     /// lines. Repeated commands must not cancel the return journey itself.
     pub(super) fn request_return(&mut self) -> bool {
-        if self.line == Line::Address {
+        if matches!(self.line, Line::Address | Line::Admission) {
             return false;
         }
         if self.line == Line::Menu {
