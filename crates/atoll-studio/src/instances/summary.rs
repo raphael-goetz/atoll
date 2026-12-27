@@ -1,0 +1,215 @@
+//! A server's current state is about the copies still doing work. Historical
+//! assignments stay addressable and in history, but contribute no load.
+use atoll_types::Timestamp;
+use atoll_ui::{Status, format_number, page::Mood};
+
+use super::{GroupInfo, Replica};
+use crate::{
+    control::{self, Intent, Phase, Policy},
+    words,
+};
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct GroupRow {
+    pub group: GroupInfo,
+    pub replicas: Vec<Replica>,
+    pub desired: u32,
+}
+
+impl GroupRow {
+    pub(crate) fn new(group: GroupInfo, mut replicas: Vec<Replica>, now: Timestamp) -> Self {
+        // A retired assignment must not take the first active copy's number.
+        replicas.sort_by_key(|r| r.base.phase.terminal());
+        let allocated = replicas
+            .iter()
+            .filter(|r| r.running() && r.base.phase == Phase::Allocated)
+            .count() as u32;
+        let desired = group
+            .target
+            .unwrap_or_else(|| control::desired(group.policy, group.manual, allocated, now));
+        Self {
+            group,
+            replicas,
+            desired,
+        }
+    }
+
+    pub(super) fn running(&self) -> u32 {
+        self.replicas
+            .iter()
+            .filter(|r| r.running() && !r.canary && !r.retiring)
+            .count() as u32
+    }
+
+    pub(super) fn idle_seats(&self) -> Option<u64> {
+        self.replicas
+            .iter()
+            .filter(|r| r.status() == Status::Healthy && !r.canary && !r.retiring)
+            .map(|r| {
+                Some(u64::from(
+                    self.group.capacity.players.saturating_sub(r.connections()?),
+                ))
+            })
+            .sum()
+    }
+
+    pub(super) fn players(&self) -> Option<u64> {
+        self.replicas
+            .iter()
+            .filter(|r| !r.base.phase.terminal())
+            .map(|r| r.connections().map(u64::from))
+            .sum()
+    }
+
+    pub(super) fn occupancy(&self) -> String {
+        occupancy(
+            self.players(),
+            u64::from(self.running()) * u64::from(self.group.capacity.players),
+        )
+    }
+
+    // A slow copy must be visible even when the average looks healthy.
+    pub(super) fn speed(&self) -> Option<u32> {
+        self.replicas.iter().filter_map(Replica::speed).min()
+    }
+
+    pub(super) fn sleeping(&self) -> bool {
+        self.desired == 0
+            && self.replicas.iter().all(|r| r.base.phase.terminal())
+            && matches!(self.group.policy, Policy::ReadyBuffer { ready: 0, .. })
+            && !self
+                .group
+                .manual
+                .is_some_and(|m| m.expires_at > Timestamp::now())
+    }
+
+    pub(super) fn status(&self) -> Status {
+        let healthy = self
+            .replicas
+            .iter()
+            .filter(|r| r.status() == Status::Healthy && !r.canary && !r.retiring)
+            .count() as u32;
+        if self.desired == 0 && self.replicas.iter().all(|r| r.base.phase.terminal()) {
+            Status::Offline
+        } else if healthy >= self.desired && healthy > 0 {
+            Status::Healthy
+        } else if self.replicas.iter().any(|r| r.status() == Status::Starting) {
+            Status::Starting
+        } else if self
+            .replicas
+            .iter()
+            .any(|r| !r.base.phase.terminal() && r.base.intent != Intent::Run)
+        {
+            Status::Syncing
+        } else if self
+            .replicas
+            .iter()
+            .any(|r| r.status() == Status::Failed && r.revision == self.group.revision)
+        {
+            Status::Failed
+        } else {
+            Status::Degraded
+        }
+    }
+
+    pub(super) fn state(&self) -> (Mood, &'static str) {
+        if let Some(update) = self.group.rollout.as_ref().filter(|u| u.pending()) {
+            return match update.status.as_str() {
+                "halted" => (Mood::Bad, "Update stopped"),
+                "rolling_back" | "restoring" => (Mood::Attention, "Going back to the last version"),
+                _ => (Mood::Idle, "Updating"),
+            };
+        }
+        match self.status() {
+            Status::Offline if self.sleeping() => (Mood::Idle, "Asleep"),
+            Status::Offline => phase("stopped"),
+            Status::Healthy => running_state(self.players(), self.speed()),
+            Status::Starting => phase("starting"),
+            Status::Syncing => phase("draining"),
+            Status::Failed => (Mood::Bad, "Failed to start"),
+            _ if self.running() == 0 => (Mood::Attention, "Waiting to start"),
+            _ => (Mood::Attention, "Missing a report"),
+        }
+    }
+
+    pub(super) fn name(&self, copy: &Replica) -> String {
+        // Use the full list, including stopped copies, on both routes.
+        let number = self
+            .replicas
+            .iter()
+            .position(|r| r.base.id == copy.base.id)
+            .unwrap_or_default()
+            + 1;
+        crate::words::copy(&self.group.name, number)
+    }
+}
+
+pub(super) fn occupancy(players: Option<u64>, seats: u64) -> String {
+    match players {
+        None => "Unknown".into(),
+        Some(n) if seats == 0 => format_number(n),
+        Some(n) => format!("{} of {}", format_number(n), format_number(seats)),
+    }
+}
+
+impl Replica {
+    pub(super) fn speed(&self) -> Option<u32> {
+        let metrics = &self.base.runtime.as_ref()?.metrics;
+        (self.status() == Status::Healthy && metrics.tick_count >= 2).then_some(metrics.tps_milli)
+    }
+
+    pub(super) fn state(&self) -> (Mood, &'static str) {
+        if !self.base.phase.terminal() {
+            if self.base.intent == Intent::Stop {
+                return (Mood::Idle, "Stopping");
+            }
+            if self.retiring || self.base.intent == Intent::Drain {
+                return phase("draining");
+            }
+        }
+        if self.canary && self.running() {
+            return (Mood::Idle, "Checking the new version");
+        }
+        match self.status() {
+            Status::Healthy => running_state(self.connections().map(u64::from), self.speed()),
+            Status::Failed => phase("failed"),
+            Status::Offline => phase("stopped"),
+            Status::Unknown => (Mood::Attention, "No current report"),
+            _ if self.base.phase == Phase::Saving => phase("saving"),
+            Status::Syncing => phase("draining"),
+            _ if self.base.phase == Phase::Pending => phase("pending"),
+            _ if matches!(self.base.phase, Phase::Assigned | Phase::Preparing) => {
+                phase("preparing")
+            }
+            _ => phase("starting"),
+        }
+    }
+}
+
+fn phase(key: &str) -> (Mood, &'static str) {
+    let (label, mood) = words::phase(key);
+    (mood, label)
+}
+
+fn running_state(players: Option<u64>, speed: Option<u32>) -> (Mood, &'static str) {
+    if let Some(rate) = speed.filter(|rate| *rate <= 19_000) {
+        (Mood::Attention, speed_label(rate))
+    } else if players == Some(0) {
+        phase("ready")
+    } else {
+        phase("running")
+    }
+}
+
+pub(super) fn speed_label(milli: u32) -> &'static str {
+    crate::words::speed(f64::from(milli) / 1000.)
+}
+
+pub(super) fn ticks(milli: u32) -> String {
+    let ticks = format!("{:.1}", f64::from(milli) / 1000.);
+    ticks.trim_end_matches(".0").to_owned()
+}
+
+pub(super) fn kind(group: &GroupInfo) -> &str {
+    crate::words::kind(group.kind.as_deref().unwrap_or("Server"))
+}
