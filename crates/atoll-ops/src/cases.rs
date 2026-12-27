@@ -298,6 +298,12 @@ struct Lookup {
 struct ListCases {
     #[serde(default)]
     status: Option<Status>,
+    /// Only cases assigned to the authenticated account.
+    #[serde(default)]
+    mine: bool,
+    /// Start with the longest wait. An appeal starts a new wait.
+    #[serde(default)]
+    oldest_first: bool,
     #[schemars(range(min = 1, max = 100))]
     limit: u16,
 }
@@ -347,9 +353,8 @@ impl Operation for List {
     type Input = ListCases;
     type Output = Vec<CaseView>;
     const NAME: &'static str = "moderation.case.list";
-    const SUMMARY: &'static str = "List the newest cases";
-    const DESCRIPTION: &'static str =
-        "Optionally filter by status. Evidence is always withheld from listings.";
+    const SUMMARY: &'static str = "List moderation cases";
+    const DESCRIPTION: &'static str = "Filter by status or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "moderation.read";
     const IDEMPOTENT: bool = true;
@@ -357,12 +362,56 @@ impl Operation for List {
 
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, input: ListCases) -> Result<Vec<CaseView>, ApiError> {
-        let (network, _) = staff(ctx)?;
+        let (network, actor) = staff(ctx)?;
         let services = ctx.service::<WriteServices>()?;
-        let found = services
-            .store
-            .read(|tx| Ok(cases::list(tx, network, input.status, input.limit)?))?;
-        Ok(found.into_iter().map(|case| view(case, false)).collect())
+        if !(1..=100).contains(&input.limit) {
+            return Err(ApiError::new(
+                ErrorCode::InvalidInput,
+                "Choose a limit from 1 to 100.",
+            ));
+        }
+        let limit = usize::from(input.limit);
+        // Select before limiting. A busy network must not crowd the oldest
+        // report or the reader's own cases out of the result. Keep only the
+        // bounded set of keys while scanning, never a copy of every snapshot.
+        let found = services.store.read(|tx| {
+            let mut selected = std::collections::BTreeSet::new();
+            cases::visit(tx, network, |case| {
+                if input.status.is_some_and(|s| s != case.status)
+                    || (input.mine && case.assignee != Some(actor))
+                {
+                    return;
+                }
+                let since = if input.oldest_first {
+                    case.timeline
+                        .iter()
+                        .rev()
+                        .find_map(|event| {
+                            matches!(event.kind, EventKind::AppealFiled { .. }).then_some(event.at)
+                        })
+                        .unwrap_or(case.created_at)
+                } else {
+                    case.created_at
+                };
+                selected.insert((since, case.id));
+                if selected.len() > limit {
+                    if input.oldest_first {
+                        selected.pop_last();
+                    } else {
+                        selected.pop_first();
+                    }
+                }
+            })?;
+            let mut rows = Vec::with_capacity(selected.len());
+            for (_, id) in selected {
+                rows.push(view(cases::get(tx, network, id)?, false));
+            }
+            if !input.oldest_first {
+                rows.reverse();
+            }
+            Ok(rows)
+        })?;
+        Ok(found)
     }
 }
 
