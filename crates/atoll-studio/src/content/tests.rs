@@ -383,7 +383,10 @@ fn the_generated_sample_imports_cleanly_and_animates() {
 #[test]
 fn an_item_without_a_model_says_which_look_it_uses() {
     let text = super::base_look("atoll.item", &json!({"material":"minecraft:iron_sword"})).unwrap();
-    assert_eq!(text, "This item uses the look of the iron sword.");
+    assert_eq!(
+        text,
+        "This item uses the look of the iron sword until you add a model."
+    );
     let custom = super::base_look("atoll.item", &json!({"material":"demo:iron_sword"})).unwrap();
     assert!(custom.contains("demo:iron_sword"));
     let new = super::base_look("atoll.item", &json!({"material":""})).unwrap();

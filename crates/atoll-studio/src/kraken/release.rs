@@ -8,8 +8,8 @@ mod versions;
 
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, Glyph, Progress, ProgressVariant, Select, Status, StatusPill,
-    TextField, TextKind,
+    Button, ButtonVariant, Choice, DropdownMenu, MenuItem, Progress, ProgressVariant, Select,
+    Status, StatusPill, TextField, TextKind,
     page::{Ago, CopyField, Details, PageHead},
 };
 use dioxus::prelude::*;
@@ -21,6 +21,23 @@ use atoll_ui::Switch;
 use confirm::{Action, Confirm};
 pub(super) use consumers::Consumers;
 pub(super) use versions::staff_names;
+
+pub(super) fn change_counts(entries: &Value) -> String {
+    let counts = ["added", "changed", "updated", "removed"]
+        .into_iter()
+        .filter_map(|kind| {
+            entries[kind]
+                .as_u64()
+                .filter(|n| *n > 0)
+                .map(|n| format!("{n} {kind}"))
+        })
+        .collect::<Vec<_>>();
+    if counts.is_empty() {
+        "No entries changed".into()
+    } else {
+        counts.join(", ")
+    }
+}
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value).map_err(|_| {
@@ -194,9 +211,9 @@ struct Schedule {
 impl Schedule {
     fn audience(&self) -> String {
         let groups = if self.groups.is_empty() {
-            "All servers and proxies".into()
+            "all servers and proxies".into()
         } else {
-            format!("Servers · {}", self.groups.join(", "))
+            format!("servers in {}", self.groups.join(", "))
         };
         let start = self.start_at.map_or_else(
             || "after publication".into(),
@@ -211,7 +228,7 @@ impl Schedule {
             "rejections"
         };
         format!(
-            "{groups} · {start} · Bring the previous version back after {} {noun}",
+            "Send to {groups} {start}. Bring the previous version back after {} {noun}.",
             self.reject_at
         )
     }
@@ -235,6 +252,39 @@ pub(super) fn DestinationPicker(versions: bool) -> Element {
 }
 
 #[component]
+pub(super) fn More(on_refresh: EventHandler<()>, #[props(default)] versions: bool) -> Element {
+    let cms = use_context::<Cms>();
+    let (page, view) = if versions {
+        (
+            "Unpublished changes",
+            View::Review {
+                draft: String::new(),
+            },
+        )
+    } else {
+        (
+            "Versions",
+            View::Release {
+                draft: String::new(),
+            },
+        )
+    };
+    rsx! {
+        DropdownMenu { id: "kr-publish-options", label: "⋯", subject: if versions { "Versions" } else { "Publish" },
+            items: vec![
+                MenuItem::new("other", page),
+                MenuItem::new("refresh", if versions { "Refresh" } else { "Refresh and run checks again" }),
+            ],
+            on_select: move |action: String| match action.as_str() {
+                "other" => cms.go(view.clone()),
+                "refresh" => on_refresh.call(()),
+                _ => {}
+            }
+        }
+    }
+}
+
+#[component]
 pub(super) fn Release(draft: String) -> Element {
     if draft.is_empty() {
         rsx! { Versions {} }
@@ -251,7 +301,7 @@ fn Versions() -> Element {
     rsx! {
         div { class: "kr-publication",
             PageHead { title: "Versions", back: back(cms),
-                actions: rsx! { Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| refresh += 1 } }
+                actions: rsx! { More { versions: true, on_refresh: move |_| refresh += 1 } }
             }
             DestinationPicker { versions: true }
             if !notice.read().is_empty() {
@@ -320,16 +370,14 @@ fn Workspace(on_change: EventHandler<String>) -> Element {
         } else {
             versions::History { env: env.clone(), history: history.clone() }
             Consumers { environment: cms.environment() }
-            Details { label: "Compare versions", remember: "content.versions.comparison",
-                review::Comparison { draft: String::new(), baseline: String::new(), changes: vec![] }
-            }
+            review::Comparison { draft: String::new(), baseline: String::new(), changes: vec![] }
         }
         DeliveryOptions { env: env.clone(), on_change }
+        if cms.can("environment.configure") {
+            PolicyForm { key: "{env.settings_version}", env: env.clone(), on_change }
+        }
         Details { label: "Technical details", remember: "content.versions.settings",
             {env.summary()}
-            if cms.can("environment.configure") {
-                PolicyForm { key: "{env.settings_version}", env: env.clone(), on_change }
-            }
         }
     }
 }
@@ -595,8 +643,7 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
                 p { class: "ui-field-help", "The trial ends automatically " Ago { at: at.to_string() } "." }
             }
             if gate.baseline.is_some() || gate.restored.is_some() || plan.start_at.is_some() {
-                details { class: "ui-disclosure",
-                    summary { "Trial history" }
+                super::Diagnostics { label:"Trial history",
                     if let Some(at) = &plan.start_at { p { "Start time · " Ago { at: at.to_string() } } }
                     if let Some(baseline) = &gate.baseline {
                         CopyField { label: "Previous version", value: baseline.clone(), compact: true }

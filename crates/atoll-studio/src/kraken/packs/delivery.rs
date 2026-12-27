@@ -12,7 +12,6 @@ struct Download {
     name: String,
     url: String,
     size: u64,
-    sha1: String,
 }
 
 #[derive(Deserialize, PartialEq)]
@@ -75,10 +74,10 @@ impl Sessions {
         }
         let mut text = format!("{loaded} loaded");
         if waiting > 0 {
-            text.push_str(&format!(" · {waiting} waiting"));
+            text.push_str(&format!(", {waiting} waiting"));
         }
         if other > 0 {
-            text.push_str(&format!(" · {other} didn’t load"));
+            text.push_str(&format!(", {other} didn’t load"));
         }
         text
     }
@@ -106,7 +105,7 @@ impl Sessions {
                 ul { class: "k-pack-history", aria_label: "Connection records",
                     for (number, item) in self.numbered(all) {
                         li { key: "{item.session}/{item.push}",
-                            p { "Connection {number} · {item.phase} · {item.outcome}" }
+                            p { "Connection {number} · {item.phase}, {item.outcome}" }
                             CopyField { label: "Connection", value: item.session.clone(), compact: true }
                             CopyField { label: "Offer", value: item.push.clone(), compact: true }
                         }
@@ -125,26 +124,26 @@ fn Applications(log: Rc<Sessions>, mut show_all: Signal<bool>) -> Element {
         } else if log.rows.is_empty() {
             p { "No recent offers for this version." }
         } else {
-            strong { "{log.summary()}" }
-            p { class: "k-pack-note",
-                "Each report covers one file offered to a player. Player names stay private."
-            }
-            ul { class: "k-pack-history",
-                for (number, item) in log.numbered(show_all()) {
-                    li { key: "{item.session}/{item.push}",
-                        div { class: "k-pack-info",
-                            strong { "Connection {number}" }
-                            StateText { mood: item.mood(), text: item.outcome() }
-                            span { class: "k-pack-note", "{item.phase()}" }
-                            Ago { at: item.updated.to_string() }
+            strong { "Files · {log.summary()}" }
+            Details { label: "Connection reports", remember: "content.pack-reports",
+                p { class: "k-pack-note", "Each report covers one file. Player names stay private." }
+                ul { class: "k-pack-history",
+                    for (number, item) in log.numbered(show_all()) {
+                        li { key: "{item.session}/{item.push}",
+                            div { class: "k-pack-info",
+                                strong { "Connection {number}" }
+                                StateText { mood: item.mood(), text: item.outcome() }
+                                span { class: "k-pack-note", "{item.phase()}" }
+                                Ago { at: item.updated.to_string() }
+                            }
                         }
                     }
                 }
-            }
-            if log.rows.len() > 8 {
-                div { class: "ui-row",
-                    Button { label: if show_all() { "Show fewer reports".to_owned() } else { format!("Show all {} reports",log.rows.len()) },
-                        size: ControlSize::Small, on_press: move |_| show_all.toggle() }
+                if log.rows.len() > 8 {
+                    div { class: "ui-row",
+                        Button { label: if show_all() { "Show fewer reports".to_owned() } else { format!("Show all {} reports",log.rows.len()) },
+                            size: ControlSize::Small, on_press: move |_| show_all.toggle() }
+                    }
                 }
             }
         }
@@ -157,16 +156,6 @@ pub(super) fn Delivery(source: Source, data: Rc<Check>, target: String) -> Eleme
     let input = json!({"release":source.id,"target":target});
     let show_all = use_signal(|| false);
     let args = input.clone();
-    let mut delivery = use_resource(move || {
-        let input = input.clone();
-        async move {
-            (cms.session.client)()
-                .read::<Offer>("pack.delivery", &input)
-                .await
-                .map(|r| r.output)
-                .map_err(|e| failure(cms, e))
-        }
-    });
     let enabled = target == JAVA && can(cms, "pack.sessions");
     let mut sessions = use_resource(move || {
         let args = args.clone();
@@ -209,6 +198,27 @@ pub(super) fn Delivery(source: Source, data: Rc<Check>, target: String) -> Eleme
                 }
             }
         }
+        crate::content::OnDemand { id:"pack-links", label:"Download links",
+            DownloadLinks { input }
+        }
+        {report::technical(&data, &source, connections)}
+    }
+}
+
+#[component]
+fn DownloadLinks(input: Value) -> Element {
+    let cms = use_context::<Cms>();
+    let mut delivery = use_resource(move || {
+        let input = input.clone();
+        async move {
+            (cms.session.client)()
+                .read::<Offer>("pack.delivery", &input)
+                .await
+                .map(|r| r.output)
+                .map_err(|e| failure(cms, e))
+        }
+    });
+    rsx! {
         match delivery.read().as_ref() {
             None => rsx! { Waiting { what: "download links" } },
             Some(Err(message)) => rsx! {
@@ -216,19 +226,17 @@ pub(super) fn Delivery(source: Source, data: Rc<Check>, target: String) -> Eleme
                     on_retry: move |_| delivery.restart() }
             },
             Some(Ok(info)) => rsx! {
-                Details { label: "Download links", remember: "content.pack-links",
+                div { class: "k-stack",
                     p { "Anyone with a link can download that file." }
                     for layer in &info.packs {
                         div { class: "k-stack",
                             strong { "{layer.name} · {report::size(layer.size)}" }
                             CopyField { label: "Download link", value: layer.url.clone(), compact: true }
-                            CopyField { label: "Java SHA-1", value: layer.sha1.clone(), compact: true }
                         }
                     }
                 }
             },
         }
-        {report::technical(&data, &source, connections)}
     }
 }
 
@@ -297,7 +305,7 @@ mod tests {
                 response("three", "Application failed", "base"),
             ],
         };
-        assert_eq!(log.summary(), "1 loaded · 2 waiting · 1 didn’t load");
+        assert_eq!(log.summary(), "1 loaded, 2 waiting, 1 didn’t load");
         let labels: Vec<_> = log.numbered(false).into_iter().map(|(n, _)| n).collect();
         assert_eq!(labels, [3, 3, 2, 1]);
     }

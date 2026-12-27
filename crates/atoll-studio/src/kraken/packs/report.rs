@@ -130,7 +130,8 @@ impl Issue {
 pub(super) fn Report(
     data: Rc<Check>,
     source: Source,
-    on_open: EventHandler<View>,
+    network: Option<atoll_types::NetworkId>,
+    environment: String,
     actions: Option<Element>,
 ) -> Element {
     let profile = &data.profile;
@@ -142,33 +143,34 @@ pub(super) fn Report(
                 {actions}
             }
             if !profile.playable {
-                p { "You can test a build for this Minecraft version, but you can’t send it to players." }
+                p { "This Minecraft version supports test builds only." }
             }
             if source.draft {
-                p { class: "k-pack-note", "This preview uses the last saved changes." }
                 if data.summary.is_some() && profile.playable {
                     div { class: "ui-row",
-                        Button { label: "Review changes", on_press: {
-                            let draft = source.id.clone();
-                            move |_| on_open.call(View::Review { draft: draft.clone() })
-                        } }
+                        Button { label: "Review changes", shell_link:true,
+                            href: View::Review { draft:source.id.clone() }.route(network,&environment).to_string() }
                     }
                 }
             } else if data.published {
                 p { class: "k-pack-note", "Servers on this version offer the pack when players join." }
-            } else if data.summary.is_some() && profile.playable {
-                p { class: "k-pack-note", "The files stay private until you send the pack." }
             }
         }
         if !data.diagnostics.is_empty() {
             section { class: "k-stack k-pack-section",
                 h2 { if data.summary.is_some() { "Worth checking" } else { "What needs fixing" } }
                 for issue in &data.diagnostics {
-                    div { class: "k-pack-result",
+                    if let Some(view) = issue.destination(&source) {
+                        atoll_ui::page::Row { title:issue.message.clone(),
+                            href:view.route(network,&environment).to_string() }
+                    } else {
                         p { "{issue.message}" }
-                        if let Some(view) = issue.destination(&source) {
-                            Button { label: if source.draft { "Fix this in Content" } else { "Open in Content" },
-                                size: ControlSize::Small, on_press: move |_| on_open.call(view.clone()) }
+                    }
+                }
+                if data.diagnostics.iter().any(|issue| !issue.path.is_empty()) {
+                    Details { label:"Affected fields",
+                        for issue in data.diagnostics.iter().filter(|issue| !issue.path.is_empty()) {
+                            p { code { "{issue.path}" } " · {issue.message}" }
                         }
                     }
                 }
@@ -176,20 +178,17 @@ pub(super) fn Report(
         }
         if let Some(summary) = &data.summary {
             if let Some(diff) = &summary.diff {
-                section { class: "k-stack k-pack-section",
-                    h2 { "Compared with the previous build" }
+                Details { label: "Changes since the previous build", remember: "content.pack-changes",
                     if diff.paths.is_empty() {
                         p { "All files are unchanged." }
                     } else {
-                        p { "{format_number(diff.added)} added · {format_number(diff.modified)} changed · {format_number(diff.removed)} removed" }
+                        p { "{format_number(diff.added)} added, {format_number(diff.modified)} changed, {format_number(diff.removed)} removed" }
                     }
                     p { "Download size · {size(diff.bytes_before)} → {size(summary.bytes)}" }
                     if !diff.paths.is_empty() {
-                        Details { label: "Changed files", remember: "content.pack-changes",
-                            ul { for path in &diff.paths { li { code { "{path}" } } } }
-                            if diff.paths.len() < diff.added + diff.removed + diff.modified {
-                                p { class: "k-pack-note", "Showing the first {diff.paths.len()} changes." }
-                            }
+                        ul { for path in &diff.paths { li { code { "{path}" } } } }
+                        if diff.paths.len() < diff.added + diff.removed + diff.modified {
+                            p { class: "k-pack-note", "Showing the first {diff.paths.len()} changes." }
                         }
                     }
                 }
@@ -203,18 +202,16 @@ pub(super) fn technical(data: &Check, source: &Source, connections: Element) -> 
     rsx! {
         Details { label: "Technical details", remember: "content.pack-details",
             div { class: "k-stack",
-                p { "{profile.target} · Format {profile.format} · Limit of {exact(profile.max_bytes)} and {format_number(profile.max_files)} files" }
+                p { "{profile.target} · Format {profile.format}" }
+                p { "Limit of {exact(profile.max_bytes)} and {format_number(profile.max_files)} files" }
                 CopyField { label: if source.draft { "Draft ID" } else { "Version ID" }, value: source.id.clone(), compact: true }
                 if let Some(version) = data.edit_version { p { "Saved edit {version}" } }
-                for issue in &data.diagnostics {
-                    p { code { "{issue.path}" } " · {issue.message}" }
-                }
                 if let Some(summary) = &data.summary {
                     CopyField { label: "Source", value: summary.source.clone(), compact: true }
                     p {
                         "{exact(summary.bytes)} · " {format_quantity(summary.files, "file", "files")}
-                        " · " {format_quantity(summary.items, "item", "items")}
-                        " · " {format_quantity(summary.rigs, "rig", "rigs")}
+                        ", " {format_quantity(summary.items, "item", "items")}
+                        ", " {format_quantity(summary.rigs, "rig", "rigs")}
                     }
                     if let Some(diff) = &summary.diff {
                         CopyField { label: "Previous build", value: diff.base.clone(), compact: true }
@@ -226,7 +223,7 @@ pub(super) fn technical(data: &Check, source: &Source, connections: Element) -> 
                     }
                     for layer in &summary.packs {
                         div { class: "k-stack",
-                            strong { "{layer.name} · {exact(layer.pack.size)} · " if layer.required { "Required" } else { "Optional" } }
+                            strong { "{layer.name} · {exact(layer.pack.size)}, " if layer.required { "required" } else { "optional" } }
                             CopyField { label: "BLAKE3", value: layer.pack.blake3.clone(), compact: true }
                             CopyField { label: "Java SHA-1", value: layer.sha1.clone(), compact: true }
                         }
@@ -256,7 +253,7 @@ pub(in crate::kraken) fn render_draft(
     #[component]
     fn Preview(data: Rc<Check>, source: Source) -> Element {
         rsx! {
-            Report { data: data.clone(), source: source.clone(), on_open: move |_| {} }
+            Report { data: data.clone(), source: source.clone(), environment:"dev" }
             {technical(&data, &source, rsx! {})}
         }
     }

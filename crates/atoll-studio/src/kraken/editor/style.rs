@@ -1,6 +1,8 @@
 r#"
 .ce-editor { display:grid; grid-template-columns:minmax(0,5fr) minmax(0,6fr); align-items:start; gap:var(--space-10,2.5rem) }
 .ce-editor > *, .ce-models > *, .ce-designer > *, .ce-preview-column > * { min-inline-size:0; overflow-wrap:anywhere }
+.ce-editor > :only-child { grid-column:1/-1 }
+.ce-section > .ui-btn[aria-expanded] { justify-content:start; justify-self:stretch; inline-size:100% }
 .ce-editor .ce-canvas { max-inline-size:100% }
 .ce-section + .ce-section, .ce-editor .ui-disclosure, .ce-designer .ui-disclosure, .ce-models > section + section {
     border-block-start:1px solid var(--border); padding-block-start:var(--space-4);

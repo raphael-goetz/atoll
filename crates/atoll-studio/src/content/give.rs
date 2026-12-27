@@ -14,7 +14,7 @@ use atoll_ui::{Button, ButtonVariant, Choice, Glyph, NumberField, Select, TextFi
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use crate::{Route, control, kraken::environment_label, live, workspace::Session};
+use crate::{Route, kraken::environment_label, live, workspace::Session};
 
 const NEEDED: [&str; 4] = ["item.deliver", "item.get", "group.list", "instance.list"];
 
@@ -110,45 +110,31 @@ async fn published(
 }
 
 async fn find(
-    client: &Client,
+    session: Session,
     network: NetworkId,
     block: bool,
     id: &str,
 ) -> Result<Found, ApiError> {
-    let scope = json!({"network_id": network});
-    let groups: Vec<Value> = control::list(client, "group.list", scope.clone()).await?;
-    let groups: BTreeMap<String, Value> = groups
-        .into_iter()
-        .filter(|group| group["content"]["follow"].is_string())
-        .map(|group| (text(&group["id"]), group))
-        .collect();
+    let client = &(session.client)();
+    let super::servers::Directory { groups, running } =
+        super::servers::Directory::load(session, network, true).await?;
     if groups.is_empty() {
         return Ok(Found::NoGroup);
     }
-    let instances: Vec<Value> = control::list(client, "instance.list", scope).await?;
     let mut releases = BTreeMap::new();
     let mut servers = Vec::new();
-    let mut copies = BTreeMap::<String, usize>::new();
     let mut without_item = false;
-    for instance in &instances {
-        let (Some(group), Some(release)) = (
-            groups.get(&text(&instance["group_id"])),
-            instance["runtime"]["release"].as_str(),
-        ) else {
+    for (label, instance) in running {
+        let Some(release) = instance["runtime"]["release"].as_str() else {
             continue;
         };
-        if instance["intent"] != "run" || instance["retiring"] == true {
-            continue;
-        }
-        let copy = copies.entry(text(&instance["group_id"])).or_default();
-        *copy += 1;
         if !releases.contains_key(release) {
             let row = published(client, release, block, id).await?;
             releases.insert(release.to_owned(), row);
         }
         match releases.get(release) {
             Some(Published::Item(item, limit)) => servers.push(Server {
-                label: crate::words::copy(&text(&group["name"]), *copy),
+                label,
                 deployment: json!({
                     "network_id": network, "group_id": instance["group_id"],
                     "instance_id": instance["id"], "generation": instance["generation"],
@@ -355,7 +341,7 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
             if id.is_empty() || !allowed {
                 return None;
             }
-            Some(find(&(session.client)(), network, block, &id).await)
+            Some(find(session, network, block, &id).await)
         },
     ));
     let body = if !allowed {
