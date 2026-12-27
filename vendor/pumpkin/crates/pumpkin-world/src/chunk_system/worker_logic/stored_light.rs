@@ -114,10 +114,14 @@ pub(super) async fn neighbours(level: &Level, center: ChunkPos) -> Result<Rim, B
             if pos == center {
                 continue;
             }
-            if let Some(chunk) = level
-                .read_chunk_sync(&pos, Arc::clone)
-                .or_else(|| level.kept_chunk(&pos))
-            {
+            if let Some(chunk) = level.read_chunk_sync(&pos, Arc::clone) {
+                rim.insert(pos, chunk);
+                continue;
+            }
+            // Unload registers the handoff before unpublishing. Wait after
+            // observing absence, then prefer the kept override over the map.
+            super::wait_for_write(&level.io_lock, &pos).await;
+            if let Some(chunk) = level.kept_chunk(&pos) {
                 rim.insert(pos, chunk);
             } else {
                 missing.push(pos);
@@ -147,7 +151,69 @@ pub(super) async fn neighbours(level: &Level, center: ChunkPos) -> Result<Rim, B
     Ok(rim)
 }
 
-pub(super) fn initialize(level: &Level, chunk: &ChunkData, rim: Rim) {
+/// The scheduler may publish another neighbour between the private read and
+/// our turn. Keep the inputs until the centre is visible to the runtime flood.
+pub struct Prepared {
+    level: Arc<Level>,
+    rim: Rim,
+    revisions: HashMapType<ChunkPos, u64>,
+}
+
+impl Prepared {
+    pub(super) fn new(level: Arc<Level>, chunk: &ChunkData, rim: Rim) -> Self {
+        let revisions = rim
+            .iter()
+            .map(|(&pos, source)| (pos, source.section.packet_revision()))
+            .collect();
+        initialize(&level, chunk, &rim);
+        Self {
+            level,
+            rim,
+            revisions,
+        }
+    }
+
+    pub(crate) fn publish<R>(mut self, chunk: &ChunkData, publish: impl FnOnce() -> R) -> R {
+        let center = ChunkPos::new(chunk.x, chunk.z);
+        self.level.light_engine.with_publication(|| {
+            let mut stale = false;
+            for dx in -1..=1 {
+                for dz in -1..=1 {
+                    let pos = center.add_raw(dx, dz);
+                    if pos == center {
+                        continue;
+                    }
+                    let Some(current) = self
+                        .level
+                        .read_chunk_sync(&pos, Arc::clone)
+                        .or_else(|| self.level.kept_chunk(&pos))
+                    else {
+                        continue;
+                    };
+                    let revision = current.section.packet_revision();
+                    // A concurrently decoded, unedited copy of the same
+                    // immutable map (including empty air) has revision zero.
+                    let replaced = self
+                        .rim
+                        .get(&pos)
+                        .is_none_or(|old| !Arc::ptr_eq(old, &current));
+                    stale |= self.revisions.get(&pos).copied().unwrap_or(0) != revision
+                        || (revision != 0 && replaced);
+                    self.rim.insert(pos, current);
+                }
+            }
+            // One bounded retry from the latest blocks. Later edits can
+            // enqueue, but cannot finish a flood until the centre is public.
+            if stale {
+                initialize(&self.level, chunk, &self.rim);
+            }
+            self.level.work.stored_relights.fetch_add(1, Relaxed);
+            publish()
+        })
+    }
+}
+
+fn initialize(level: &Level, chunk: &ChunkData, rim: &Rim) {
     let generator = level.world_gen.load();
     let sky = generator.dimension().has_skylight;
     let mut cache = Cache::new(chunk.x - 1, chunk.z - 1, 3);
@@ -181,5 +247,4 @@ pub(super) fn initialize(level: &Level, chunk: &ChunkData, rim: Rim) {
         .unwrap_or_else(PoisonError::into_inner) = light;
     SkyLightHeightMigration::discard_persisted(chunk);
     chunk.light_populated.store(true, Relaxed);
-    level.work.stored_relights.fetch_add(1, Relaxed);
 }

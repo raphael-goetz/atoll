@@ -28,6 +28,8 @@ mod stored_light;
 
 pub enum RecvChunk {
     IO(Chunk),
+    #[cfg(feature = "dynamic-light")]
+    Repaired(Arc<ChunkData>, Box<stored_light::Prepared>),
     MissingCustomBiome(Box<str>),
     Generation(Cache),
     NoiseFailed(
@@ -162,12 +164,14 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
     let work = move || {
         #[cfg(feature = "dynamic-light")]
         if let Some(rim) = rim {
-            stored_light::initialize(&worker_level, &chunk, rim);
+            refresh_heightmaps(&chunk);
+            let prepared = stored_light::Prepared::new(worker_level, &chunk, rim);
+            return RecvChunk::Repaired(chunk, Box::new(prepared));
         }
-        process_loaded_chunk(chunk, &worker_level)
+        RecvChunk::IO(process_loaded_chunk(chunk, &worker_level))
     };
     match run_cpu(&level.executors, work).await {
-        Ok(processed) => RecvChunk::IO(processed),
+        Ok(processed) => processed,
         Err(err)
             if level.level_folder.managed
                 || level.missing_chunks != MissingChunkPolicy::Generate =>
@@ -218,6 +222,21 @@ fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
     }
 }
 
+async fn wait_for_write(lock: &IOLock, pos: &ChunkPos) {
+    loop {
+        let notified = lock.1.notified();
+        if !lock
+            .0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_key(pos)
+        {
+            return;
+        }
+        notified.await;
+    }
+}
+
 pub async fn io_read_work(
     recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
@@ -236,19 +255,7 @@ pub async fn io_read_work(
             break;
         };
         for pos in &batch {
-            // Lock handling
-            loop {
-                let notified = lock.1.notified();
-                if !lock
-                    .0
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .contains_key(pos)
-                {
-                    break;
-                }
-                notified.await;
-            }
+            wait_for_write(&lock, pos).await;
         }
 
         if level.keep_changes {
@@ -527,6 +534,73 @@ mod tests {
         )
         .expect("open test level");
         (level, dir)
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test]
+    async fn a_border_edit_after_repair_wins_before_publication() {
+        use crate::chunk_system::HashMapType;
+        use pumpkin_data::Block;
+        use pumpkin_util::math::position::BlockPos;
+
+        let (level, _dir) = overworld_level();
+        let west = ChunkData::empty_sync(-1, 0);
+        let pos = ChunkPos::new(-1, 0);
+        west.set_block_absolute_y(15, 64, 8, Block::GLOWSTONE.default_state.id);
+        {
+            let mut light = west.light_engine.lock().unwrap();
+            light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
+            light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
+            light.block_light[8].set(15, 0, 8, 15);
+        }
+        level.loaded_chunks.insert(pos, west.clone());
+        let center = ChunkData::empty_sync(0, 0);
+        let sample = || center.light_engine.lock().unwrap().block_light[8].get(0, 0, 8);
+        let mut rim = HashMapType::default();
+        rim.insert(pos, west.clone());
+        let prepared = stored_light::Prepared::new(level.clone(), &center, rim);
+        assert_eq!(sample(), 14);
+
+        // The worker has handed back its result. Complete the removal flood
+        // before letting the scheduler publish it, while the centre is absent.
+        west.set_block_absolute_y(15, 64, 8, BlockStateId::AIR);
+        level.light_engine.update_lighting_at(BlockPos::new(-1, 64, 8));
+        let changes = level.light_engine.drain_queued(&level);
+        assert!(changes.contains_key(&pos));
+        let origin = ChunkPos::new(0, 0);
+        assert!(!level.is_chunk_loaded(&origin));
+        prepared.publish(&center, || {
+            assert_eq!(sample(), 0);
+            level.loaded_chunks.insert(origin, center.clone());
+        });
+        assert!(level.is_chunk_loaded(&origin));
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test]
+    async fn private_light_reads_wait_for_the_kept_override() {
+        let (level, _dir) = overworld_level();
+        let pos = ChunkPos::new(-1, -1);
+        let kept = ChunkData::empty_sync(pos.x, pos.y);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                if (x, z) != (-1, -1) && (x, z) != (0, 0) {
+                    level.loaded_chunks.insert(ChunkPos::new(x, z), ChunkData::empty_sync(x, z));
+                }
+            }
+        }
+        level.io_lock.0.lock().unwrap().insert(pos, 1);
+        let read = stored_light::neighbours(&level, ChunkPos::new(0, 0));
+        tokio::pin!(read);
+        tokio::select! {
+            biased;
+            _ = &mut read => panic!("read crossed an unfinished unload"),
+            () = std::future::ready(()) => {}
+        }
+        level.keep_chunk(pos, kept.clone());
+        release_chunk_writes(&level.io_lock, [pos]);
+        let rim = read.await.unwrap();
+        assert!(Arc::ptr_eq(&rim[&pos], &kept));
     }
 
     /// A stone roof over empty air, saved with heightmaps that put every column top below
