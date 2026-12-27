@@ -406,7 +406,11 @@ pub(crate) mod fixture {
                 for (section, (a, b)) in saved.iter().zip(fresh.iter()).enumerate() {
                     for i in 0..4096 {
                         let at = |s: &LightContainer| s.get(i % 16, i / 256, i / 16 % 16);
-                        assert_eq!(at(a), at(b), "{layer} chunk {x}, section {section}, cell {i}");
+                        assert_eq!(
+                            at(a),
+                            at(b),
+                            "{layer} chunk {x}, section {section}, cell {i}"
+                        );
                     }
                 }
             }

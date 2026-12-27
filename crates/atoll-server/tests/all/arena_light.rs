@@ -328,7 +328,7 @@ async fn the_first_chunk_then_candle_lamps_and_reset_are_private_to_a_match() ->
     let mut second = join(addr, "Second").await?;
     let mut other = join(addr, "Other").await?;
     // The first packets checked in `join` already contain the baked torch
-    // light across the seam. The arena should not have recomputed it.
+    // light across the seam. The arena kept the stored layers intact.
     ensure!(server.subsystem_work().stored_relights == 0);
     for (lit, expected) in [(true, 2), (false, 0)] {
         let state = game_block_state(&format!("minecraft:candle[lit={lit}]")).context("candle")?;
