@@ -199,9 +199,10 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
     let InstallationClient(client) = use_context::<InstallationClient>();
     // Keep the address and frame on this network. Only installation controls
     // use the unscoped catalog and client supplied by the signed-in session.
+    let mut catalog = use_signal(Vec::new);
     let mut access = use_resource(move || async move {
-        if session.network.is_none() {
-            Ok(session.catalog.peek().clone())
+        let grants = if session.network.is_none() {
+            Ok(session.catalog.read().clone())
         } else if matches!(
             section,
             Section::Tern | Section::Integrations | Section::Appearance
@@ -212,14 +213,21 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                 Err(error) if error.code == ErrorCode::Forbidden => Ok(Vec::new()),
                 result => result,
             }
+        };
+        match grants {
+            Ok(items) => {
+                catalog.set(items);
+                Ok(())
+            }
+            Err(error) => {
+                catalog.set(Vec::new());
+                Err(error)
+            }
         }
     });
     let permissions = access.read();
-    let global = permissions
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let granted = catalog.read();
+    let global = granted.as_slice();
     let several = crate::networks::multiple(&session.networks.read());
     let local = session.catalog.read();
     let allowed = sections(session.network, several, &local, global);
@@ -280,7 +288,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                         directory::Networks { client, create:offers(global,"network.create") }
                     }
                     if system || backups {
-                        about::Installation { client, catalog:global.to_vec(), system, backups, create }
+                        about::Installation { client, catalog, system, backups, create }
                     }
                 } else if !allowed.contains(&section) {
                     EmptyState { kind:EmptyKind::MissingAccess, title:"These settings aren’t available",

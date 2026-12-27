@@ -16,6 +16,7 @@ mod kraken;
 mod library;
 mod live;
 mod machines;
+mod map_picture;
 mod maps;
 mod networks;
 mod overview;

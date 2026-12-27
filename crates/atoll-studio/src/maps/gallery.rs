@@ -203,7 +203,7 @@ fn Card(item: Record, selection: Selection, names: Vec<String>, isometric: bool)
         ThingCard { title:item.name.clone(),
             href:selection.route(session.network, None).to_string(),
             picture:rsx! {
-                Thumbnail { key:"{isometric}/{generation}", isometric, map:item.id.clone(),
+                Thumbnail { generation:generation(), isometric, map:item.id.clone(),
                     revision:selection.revision.clone(), state:picture }
             },
             state:rsx! {
