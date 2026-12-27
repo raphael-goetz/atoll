@@ -281,6 +281,7 @@ fn Library(
         use_signal(|| create && !map && cms.can("draft.add") && cms.can("draft.create"));
     let selected_version = use_signal(|| initial_version);
     let target = use_signal(String::new);
+    let mut filtering = use_signal(|| preferences::read("details", "content.options") == Some(1));
     let faces = use_signal(Faces::new);
     let label = kind_name(&schema);
     let heading = format!("New {label}");
@@ -376,7 +377,17 @@ fn Library(
                     if matches!(schema.as_str(),"atoll.rig" | "atoll.mob") {
                         Link { to: View::Models.route(Some(cms.network),cms.env), "Model editor" }
                     }
-                    options::Options { data:data.clone(), kind:kind.clone(), selected_version, target, on_refresh }
+                    Button { id:"kr-filter", label:if kind.count > 0 { "Filter" } else { "Options" },
+                        variant:ButtonVariant::Quiet, expanded:filtering(),
+                        on_press:move |_| {
+                            filtering.toggle();
+                            preferences::write("details","content.options",usize::from(filtering()));
+                        } }
+                    if filtering() {
+                        div {class:"k-advanced",
+                            options::Preferences { data:data.clone(), kind:kind.clone(), selected_version, target, on_refresh }
+                        }
+                    }
                 }
                 if active_filters {
                     div { class: "ui-row", role: "status",
@@ -393,6 +404,9 @@ fn Library(
                     p { class:"ui-field-help", "Choose “{heading}” to start your first {label}." }
                 } else {
                     p { class:"ui-field-help", "There’s no content of this kind yet." }
+                }
+                if filtering() {
+                    options::Technical { data:data.clone(), schema:schema.clone(), version:selected_version(), target:target() }
                 }
             }
         }

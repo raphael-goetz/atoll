@@ -102,9 +102,17 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
             && html.contains("Publish 1 change")
             && html.contains("Sorted by name")
             && html.contains("Last changed first")
+            && html.contains("Filter")
             && !html.contains("Used in or status")
     })
     .await;
+    interact(&mut dom, "kr-filter", None);
+    let filtered = settle(&mut dom, "status and destination filters", |html| {
+        html.contains("All states") && html.contains("View content in")
+    })
+    .await;
+    assert_eq!(filtered.matches("Technical details").count(), 1);
+    interact(&mut dom, "kr-filter", None);
     interact(&mut dom, "kr-find", Some("missing"));
     settle(&mut dom, "no results in this kind", |html| {
         html.contains("No matches")
