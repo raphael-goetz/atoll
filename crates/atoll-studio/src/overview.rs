@@ -1,214 +1,160 @@
-//! Installation readings, server group capacity and committed changes.
+//! Home shows the state of this network and the next actions the operator can take.
 
 mod about;
-#[allow(unused_imports, reason = "The Settings page mounts this component")]
-pub(crate) use about::AboutInstallation;
-use about::{InstallationMetrics, listing};
-pub(crate) use about::{duration, reading};
+mod changes;
+mod data;
+mod model;
+mod places;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
+use atoll_types::Timestamp;
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, Connection, EmptyKind, EmptyState, Glyph, Icon,
-    ReadState, Skeleton, Status, StatusPill, Tag, TagTone, Timeline, TimelineEvent, format_number,
+    Button, ButtonVariant, Glyph, Icon, ReadState, format_number, format_quantity,
+    page::{Ago, Figure, PageHead, PageTab, PageTabs, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 
 use crate::{
     Route,
-    live::{self, Info, Snapshot},
+    actions::{self, Action},
+    insights,
+    live::{self, Snapshot},
     workspace::Session,
 };
 
+#[allow(unused_imports, reason = "The Settings page mounts this component")]
+pub(crate) use about::AboutInstallation;
+pub(crate) use about::{duration, reading};
+use data::{Access, Facts};
+use model::{Home, Need};
+use places::OpenPlaces;
+
+#[component]
+pub(super) fn HomeTabs(trends: bool) -> Element {
+    let Session {
+        network, catalog, ..
+    } = use_context::<Session>();
+    if network.is_none() || !insights::available(&catalog.read()) {
+        return rsx! {};
+    }
+    let now = Route::overview(network).to_string();
+    let history = Route::insights(network).to_string();
+    rsx! {
+        PageTabs {
+            label: "Home", current: if trends { history.clone() } else { now.clone() },
+            tabs: vec![
+                PageTab { label: "Now".into(), href: now, waiting: 0 },
+                PageTab { label: "Trends".into(), href: history, waiting: 0 },
+            ],
+        }
+    }
+}
+
 #[component]
 pub(super) fn OverviewScreen() -> Element {
-    let Session {
-        catalog,
-        network,
-        mut live,
-        retry,
-        client,
-        expired,
-        ..
-    } = use_context::<Session>();
-    let topics = live::topics(&catalog.read());
-    let can_check_sessions = network.is_some()
-        && ["player.lookup", "player.sessions"].iter().all(|name| {
-            catalog
-                .read()
-                .iter()
-                .any(|op| op.name == *name && !op.supports_plan)
-        });
-    let state = live.read();
-    let operations = listing(&catalog.read());
-    rsx! {
-        if network.is_none() && catalog.read().iter().any(|op| op.name == "backup.status") {
-            BackupNotice {}
-        }
-        OverviewPanel {
-            data: state.visible().clone(), connection: state.connection(&topics), topics, operations,
-            paused: state.paused.is_some(), pending: state.pending(), on_pause: move |_| live.write().toggle(),
-            on_retry: retry, groups: rsx! { crate::control::ServerGroups {} },
-        }
-        if can_check_sessions {
-            crate::player::PlayerLookup { client, paused: state.paused.is_some(), on_expired: expired }
-        }
-        div { class: "ui-row",
-            Button { label: "Open operations console", variant: ButtonVariant::Primary, icon: Glyph::Terminal,
-                shell_link: true, href: Route::operations(network, String::new()).to_string() }
-        }
-    }
+    let session = use_context::<Session>();
+    // Losing a grant also drops its cached readings and outstanding requests.
+    let access = Access::new(&session.catalog.read());
+    let key = format!("{:?}/{access:?}", session.network);
+    rsx! { for key in [key] { Now { key: "{key}", access: access.clone() } } }
 }
 
 #[component]
-fn BackupNotice() -> Element {
-    let Session {
-        client, catalog, ..
-    } = use_context::<Session>();
-    let mut status = use_resource(move || async move {
-        client()
-            .read::<serde_json::Value>("backup.status", &serde_json::json!({}))
-            .await
+fn Now(access: Access) -> Element {
+    let session = use_context::<Session>();
+    let installation = use_hook(crate::origin_client);
+    let facts = use_signal(Facts::default);
+    let permissions = access.clone();
+    let mut refresh = use_future(move || {
+        let access = permissions.clone();
+        let installation = installation.clone();
+        async move {
+            loop {
+                if data::refresh(session, installation.clone(), &access, facts)
+                    .await
+                    .is_err()
+                {
+                    session.expired.call(());
+                    return;
+                }
+                live::wait(20_000).await;
+            }
+        }
     });
-    let view = status.read();
-    let manage = catalog
-        .read()
-        .iter()
-        .any(|op| op.name == "backup.configure");
-    rsx! {
-        match &*view {
-            Some(Ok(response)) if response.output["suspended"] == true => rsx! {
-                Alert {
-                    tone: AlertTone::Warning,
-                    title: "Backups suspended after restore",
-                    body: "This installation will not write backups, prune generations or expire erased data until an owner reviews and applies the backup settings.",
-                    actions: rsx! {
-                        if manage {
-                            Button { label: "Review backup settings", shell_link: true,
-                                href: Route::operations(None, "backup.configure".into()).to_string() }
-                        }
-                    }
-                }
-            },
-            Some(Err(_)) => rsx! {
-                Alert { title: "Backup status unavailable", tone: AlertTone::Warning,
-                    body: "Check the connection and try again.",
-                    actions: rsx! { Button { label: "Retry", on_press: move |_| status.restart() } }
-                }
-            },
-            _ => rsx! {},
-        }
-    }
-}
+    let facts = facts.read();
+    let live = session.live.read();
+    let join = live.join.as_ref();
+    let home = Home::new(&facts, &access, session.network, join, Timestamp::now());
+    actions::use_actions(
+        home.open
+            .iter()
+            .map(|place| {
+                Action::link(
+                    format!("Open {}", place.name),
+                    "players game server",
+                    Glyph::Play,
+                    &place.href,
+                )
+            })
+            .collect(),
+    );
 
-fn activity(data: &Snapshot) -> Element {
-    let events = data
-        .events
-        .iter()
-        .rev()
-        .map(|(cursor, name)| TimelineEvent {
-            id: cursor.to_string(),
-            title: name.clone(),
-            subtitle: None,
-            stamp: None,
-            detail: format!("Cursor {cursor}"),
-            icon: Some(match name.split_once('.').map(|(domain, _)| domain) {
-                Some("group" | "instance") => Glyph::Servers,
-                Some("role" | "account") => Glyph::Shield,
-                _ => Glyph::Activity,
-            }),
-            action: None,
-        })
-        .collect();
-    rsx! {
-        div { class: "studio-events", role: "region", aria_label: "Recent events", tabindex: "0",
-            Timeline { label: "Last 50 authorized events, newest first", stacked: true,
-                events: ReadState::Ready(events) }
-        }
-    }
-}
-
-#[component]
-fn OverviewPanel(
-    data: Snapshot,
-    connection: Connection,
-    topics: Vec<String>,
-    paused: bool,
-    pending: usize,
-    on_pause: EventHandler<()>,
-    on_retry: EventHandler<()>,
-    groups: Option<Element>,
-    operations: Option<String>,
-) -> Element {
-    let stale = !connection.is_connected() || paused;
-    let loading = matches!(data.system, ReadState::Loading);
-    let status = match (&connection, paused) {
-        (_, true) => "Paused",
-        (Connection::Connected, _) => "Live",
-        (Connection::Reconnecting { .. }, _) if loading => "Connecting",
-        _ => "Stale",
-    };
-    let tone = if loading {
-        Status::Syncing
-    } else if stale {
-        Status::Stale
+    let local = join.is_some_and(|j| j.local_only && j.address.is_some());
+    let title = if !facts.complete && home.needs.is_empty() {
+        "Checking your network".into()
     } else {
-        Status::Healthy
+        home.title()
     };
+    let mut summary = vec![];
+    if let Some(count) = home.servers {
+        summary.push(format_quantity(count, "server", "servers"));
+    }
+    if local {
+        summary.push("Only from this computer".into());
+    }
+    let summary = summary.join(" · ");
+    let summary = (!summary.is_empty()).then(|| rsx! { "{summary}" });
+    let choose = session.network.is_none();
+    let create = matches!(&*session.networks.read(), ReadState::Empty)
+        && session
+            .catalog
+            .read()
+            .iter()
+            .any(|op| op.name == "network.create");
     rsx! {
-        div { class: "ui-row studio-freshness",
-            span { role: "status", StatusPill { status: tone, label: status } }
-            if let Some(time) = &data.updated {
-                span { class: "ui-caption", "Last updated " time { "{time}" } }
-            }
-            if paused { span { class: "ui-caption", "{format_number(pending)} new events" } }
-            div { class: "ui-row",
-                if !connection.is_connected() && !loading {
-                    Button { label: "Retry", icon: Glyph::Retry, on_press: on_retry }
-                }
-                Button { label: if paused { "Resume updates" } else { "Pause updates" },
-                    icon: if paused { Glyph::Play } else { Glyph::Pause }, disabled: loading, on_press: on_pause }
-            }
-        }
-        section { aria_label: "Installation", aria_busy: "{loading}",
-            match &data.system {
-                ReadState::Loading => rsx! {
-                    div { class: "studio-metrics",
-                        for i in 0..3 {
-                            div { key: "{i}", class: "ui-stat", Skeleton {} Skeleton {} Skeleton {} }
-                        }
-                    }
-                },
-                ReadState::Empty => rsx! {
-                    EmptyState { title: "Installation details restricted", kind: EmptyKind::MissingAccess,
-                        compact: true, guidance: "Ask an administrator for access to installation details." }
-                },
-                ReadState::Failed {message} => rsx! {
-                    Alert { tone: AlertTone::Danger, title: "Installation details unavailable", body: message.clone() }
-                },
-                ReadState::Ready(info) | ReadState::Stale {data: info, ..} => rsx! {
-                    InstallationMetrics { info: info.clone(), operations: operations.clone() }
-                },
-            }
-        }
-        {groups}
-        Card { title: "Committed changes", tag: rsx! { Tag { label: "Activity", tone: TagTone::Pink } },
-            div { class: "ui-stack",
-                if topics.is_empty() {
-                    p { "Your current role has no changes to follow here." }
-                } else {
-                    details { class: "ui-disclosure",
-                        summary { "Following {topics.len()} operations" }
-                        ul { class: "studio-topics",
-                            for name in topics { li { key: "{name}", code { "{name}" } } }
-                        }
-                    }
-                    if data.events.is_empty() {
-                        p { class: "studio-waiting",
-                            Icon { glyph: Glyph::Activity, size: 24 }
-                            if paused { "Updates paused" }
-                            else if connection.is_connected() { "Waiting for committed changes" }
-                            else { "Waiting for the event stream" }
+        section { class: "studio-home", aria_label: "Network overview",
+            PageHead { title, summary }
+            HomeTabs { trends: false }
+            div { class: "home-sections",
+                if choose {
+                    if create {
+                        section {
+                            h2 { "No networks yet" }
+                            p { "Create a network to start your first lobby." }
+                            Button { label: "Create a network", shell_link: true,
+                                href: Route::NetworkSettings { network: None }.to_string() }
                         }
                     } else {
-                        {activity(&data)}
+                        div { Button { label: "Choose a network", on_press: session.switch_network } }
+                    }
+                }
+                {figures(&facts, &home)}
+                    if !home.needs.is_empty() { Needs { items: home.needs } }
+                    if !home.open.is_empty() { OpenPlaces { items: home.open } }
+                    else if !choose && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
+                        div { Button { label: "Add servers", shell_link: true,
+                            href: Route::groups(session.network).to_string() } }
+                    }
+                {latest(&facts, live.visible())}
+                if !facts.complete {
+                    Waiting { what: "your network" }
+                }
+                if !facts.failures.is_empty() {
+                    Trouble {
+                        title: "Some information is missing",
+                        body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
+                        on_retry: move |_| refresh.restart(),
                     }
                 }
             }
@@ -216,98 +162,101 @@ fn OverviewPanel(
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[component]
-    fn OverviewFixture(system: ReadState<Info>, paused: bool) -> Element {
-        let data = Snapshot {
-            system,
-            updated: Some("12:30 UTC".to_string()),
-            ..Snapshot::default()
-        };
-        rsx! {
-            OverviewPanel { data, connection: Connection::Offline {last_updated: "12:30 UTC".into()},
-                topics: vec!["role.create".into()], paused, pending: 2, on_pause: |_| {}, on_retry: |_| {} }
-        }
+fn figures(facts: &Facts, home: &Home) -> Element {
+    let activity = facts.activity.as_ref();
+    let online = activity
+        .map(|a| a.online)
+        .or_else(|| facts.directory.as_ref().map(|d| d.total));
+    let today = activity
+        .and_then(|a| a.unique.last())
+        .map(|day| day.estimated);
+    if online.is_none() && home.games.is_none() && today.is_none() {
+        return rsx! {};
     }
-
-    fn render(system: ReadState<Info>, paused: bool) -> String {
-        dioxus::ssr::render_element(rsx! { OverviewFixture { system, paused } })
-    }
-
-    #[test]
-    fn disconnected_and_paused_views_keep_the_last_sample_and_offer_recovery() {
-        let info = Info {
-            version: "test".into(),
-            build: "debug".into(),
-            uptime_seconds: 65,
-            operation_count: 7,
-        };
-        let html = render(
-            ReadState::Stale {
-                data: info.clone(),
-                last_updated: "12:30 UTC".into(),
-            },
-            false,
-        );
-        for cue in [
-            "Stale",
-            "Retry",
-            "Last updated",
-            "12:30 UTC",
-            "1m 5s",
-            "Committed changes",
-        ] {
-            assert!(html.contains(cue), "{cue}");
-        }
-        let paused = render(ReadState::Ready(info), true);
-        assert!(paused.contains("Resume updates") && paused.contains("2 new events"));
-    }
-
-    #[test]
-    fn waiting_missing_access_and_failures_are_distinct() {
-        assert!(render(ReadState::Loading, false).contains("aria-busy=\"true\""));
-        assert!(render(ReadState::Empty, false).contains("access to installation details"));
-        assert!(
-            render(
-                ReadState::Failed {
-                    message: "Refresh failed".into()
-                },
-                false
-            )
-            .contains("Refresh failed")
-        );
-    }
-
-    #[component]
-    fn ActivityFixture() -> Element {
-        rsx! {
-            OverviewPanel {
-                data: Snapshot {
-                    system: ReadState::Ready(Info {
-                        version: "1.2.3".into(), build: "test".into(),
-                        uptime_seconds: 65, operation_count: 12345,
-                    }),
-                    updated: None,
-                    events: [(1010, "group.create".into()), (1020, "group.scale".into())].into(),
-                },
-                connection: Connection::Connected, paused: false, pending: 0,
-                topics: vec!["group.create".into(), "group.scale".into()],
-                on_pause: |_| {}, on_retry: |_| {},
+    let trend: Vec<f64> = activity
+        .into_iter()
+        .flat_map(|a| &a.players)
+        .map(|p| p.peak as f64)
+        .collect();
+    rsx! {
+        div { class: "home-figures",
+            if let Some(players) = online {
+                div { title: "Online now and hourly peaks over the last 24 hours",
+                    Figure { value: format_number(players), label: if players == 1 { "player online" } else { "players online" }, trend }
+                }
+            }
+            if let Some(games) = home.games {
+                Figure { value: format_number(games), label: if games == 1 { "game open" } else { "games open" } }
+            }
+            if let Some(players) = today {
+                div { title: "Estimated number of different players since midnight UTC",
+                    Figure { value: format_number(players), label: if players == 1 { "player today" } else { "players today" } }
+                    span { class: "ui-sr-only", "Estimated since midnight UTC" }
+                }
             }
         }
     }
+}
 
-    #[test]
-    fn metrics_group_counts_and_activity_preserves_raw_cursors_newest_first() {
-        let html = dioxus::ssr::render_element(rsx! { ActivityFixture {} });
-        assert_eq!(html.matches("class=\"ui-stat\"").count(), 3);
-        assert!(html.contains("12,345") && html.contains("1.2.3"));
-        let feed = html.split_once("aria-label=\"Recent events\"").unwrap().1;
-        assert!(feed.contains("class=\"ui-timeline\""));
-        assert!(feed.find("Cursor 1020").unwrap() < feed.find("Cursor 1010").unwrap());
-        assert!(feed.find("group.scale").unwrap() < feed.find("group.create").unwrap());
+#[component]
+fn Needs(items: Vec<Need>) -> Element {
+    rsx! {
+        section { class: "home-needs",
+            h2 { "Needs you" }
+            for (index, item) in items.into_iter().enumerate() {
+                div { class: "ui-page-row", key: "{index}/{item.href}",
+                    Icon { glyph: item.icon, size: 18 }
+                    div { class: "ui-row-text",
+                        strong { "{item.title}" }
+                        div { class: "ui-page-detail",
+                            "{item.detail}"
+                            if let Some(since) = item.since { " · " Ago { at: since.to_string() } }
+                        }
+                    }
+                    Button { label: item.button, shell_link: true, href: item.href }
+                }
+            }
+        }
+    }
+}
+
+fn latest(facts: &Facts, snapshot: &Snapshot) -> Element {
+    let accounts = facts.accounts.as_deref().unwrap_or_default();
+    let mut items: Vec<_> = facts
+        .changes
+        .iter()
+        .flatten()
+        .map(|change| (change.sentence(accounts), change.timestamp))
+        .collect();
+    if items.is_empty() {
+        items.extend(snapshot.events.iter().rev().filter_map(|(cursor, name)| {
+            Some((
+                format!("Someone {}", changes::action(name)),
+                *snapshot.occurred.get(cursor)?,
+            ))
+        }));
+    }
+    if items.is_empty() {
+        return rsx! {};
+    }
+    let audit = facts.changes.is_some();
+    rsx! {
+        section {
+            h2 { "Latest changes" }
+            for (action, at) in items.iter().take(5) {
+                div { class: "home-change", span { "{action}" } Ago { at: at.to_string() } }
+            }
+            if audit {
+                Button { label: "All changes", variant: ButtonVariant::Quiet, shell_link: true,
+                    href: Route::operations(None, "audit.query".into()).to_string() }
+            } else if items.len() > 5 {
+                details { class: "ui-page-details",
+                    summary { "All changes" }
+                    for (action, at) in items.iter().skip(5) {
+                        div { class: "home-change", span { "{action}" } Ago { at: at.to_string() } }
+                    }
+                }
+            }
+        }
     }
 }

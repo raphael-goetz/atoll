@@ -1,14 +1,22 @@
 //! Installation facts are loaded on demand in Settings.
 
-use crate::live::Info;
 use atoll_types::{ErrorCode, OperationDescriptor};
 use atoll_ui::{
     Reading, StatTile, format_number,
     page::{Trouble, Waiting},
 };
 use dioxus::prelude::*;
+use serde::Deserialize;
 
 use crate::{console, instances::read, workspace::Session};
+
+#[derive(Clone, Deserialize, PartialEq)]
+struct Info {
+    version: String,
+    build: String,
+    uptime_seconds: u64,
+    operation_count: usize,
+}
 
 #[component]
 pub(crate) fn AboutInstallation() -> Element {
@@ -65,7 +73,7 @@ pub(crate) fn duration(seconds: u64) -> String {
 
 // The console omits operations that have their own controls. Count the same
 // catalog so both views agree, and name what the authorized total adds.
-pub(super) fn listing(catalog: &[OperationDescriptor]) -> Option<String> {
+fn listing(catalog: &[OperationDescriptor]) -> Option<String> {
     if catalog.is_empty() {
         return None;
     }
@@ -94,7 +102,7 @@ pub(crate) fn reading(value: String, comparison: &str) -> Reading {
 }
 
 #[component]
-pub(super) fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
+fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
     let operations = operations.as_deref().unwrap_or("Visible in this scope");
     rsx! {
         div { class: "studio-metrics",

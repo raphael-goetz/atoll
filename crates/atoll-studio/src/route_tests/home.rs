@@ -18,7 +18,12 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
         &["Developer console", "No networks yet", "Create a network"],
     )
     .await;
-    open(&client, "/overview", &["Server groups", "No networks yet"]).await;
+    open(
+        &client,
+        "/overview",
+        &["Create a network", "No networks yet"],
+    )
+    .await;
     let id = sample_network(&client, &store).await;
     let lookup = "/operations/player.lookup".parse::<Route>().unwrap();
     assert_eq!(
@@ -30,18 +35,15 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
             .map(|id| format!("?network={id}"))
             .unwrap_or_default();
         for path in ["/", "/index.html", "/overview"] {
+            let path = format!("{path}{query}");
             open(
                 &client,
-                &format!("{path}{query}"),
+                &path,
                 &[
-                    "Network overview",
-                    "harbor",
-                    "1 Assigned",
                     "lagoon",
+                    "Now",
+                    "Trends",
                     "aria-label=\"Find a page, a player or an action\"",
-                    "id=\"studio-notifications-trigger\"",
-                    "id=\"server-topology\"",
-                    "class=\"ui-instance-card\"",
                 ],
             )
             .await;

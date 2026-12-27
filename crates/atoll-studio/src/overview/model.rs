@@ -1,0 +1,542 @@
+//! Derive Home from authorized observations. Missing readings are not zeroes.
+
+use std::{collections::BTreeMap, time::Duration};
+
+use atoll_types::{GroupId, NetworkId, Scope, Timestamp};
+use atoll_ui::{Glyph, format_number, format_quantity};
+
+use super::data::{Access, Facts, Game, Group, Instance, Runtime};
+use crate::{Route, live::JoinAddress};
+
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub(super) enum Priority {
+    Waiting,
+    Broken,
+    Slow,
+    Other,
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Need {
+    pub priority: Priority,
+    pub icon: Glyph,
+    pub title: String,
+    pub detail: String,
+    pub button: &'static str,
+    pub href: String,
+    pub since: Option<Timestamp>,
+}
+
+impl Need {
+    fn new(
+        priority: Priority,
+        icon: Glyph,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+        button: &'static str,
+        route: Route,
+    ) -> Self {
+        Self {
+            priority,
+            icon,
+            title: title.into(),
+            detail: detail.into(),
+            button,
+            href: route.to_string(),
+            since: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) struct Place {
+    pub lobby: bool,
+    pub name: String,
+    pub href: String,
+    pub detail: String,
+    pub address: Option<String>,
+    pub local_only: bool,
+    pub picture: Option<(String, String)>,
+}
+
+#[derive(Default)]
+pub(super) struct Home {
+    pub needs: Vec<Need>,
+    pub open: Vec<Place>,
+    pub servers: Option<usize>,
+    pub games: Option<usize>,
+    pub starting: bool,
+    pub running: usize,
+    pub unknown: bool,
+}
+
+impl Home {
+    pub fn title(&self) -> String {
+        match self.needs.as_slice() {
+            [one] if matches!(one.priority, Priority::Broken | Priority::Slow) => one.title.clone(),
+            [one] if one.priority == Priority::Waiting => "A player needs you".into(),
+            [..] if self.needs.len() > 1 => {
+                format!("{} things need you", format_number(self.needs.len()))
+            }
+            [_] => "One thing needs you".into(),
+            [] if self.starting => "Atoll is starting your servers".into(),
+            [] if self.servers == Some(0) => "Start your first server".into(),
+            [] if self.unknown => "Some updates are missing".into(),
+            [] if self.running > 0 => "Everything is running".into(),
+            [] if self.servers.is_some() => "Your servers are asleep".into(),
+            [] => "Home".into(),
+        }
+    }
+
+    pub fn new(
+        facts: &Facts,
+        access: &Access,
+        network: Option<NetworkId>,
+        join: Option<&JoinAddress>,
+        now: Timestamp,
+    ) -> Self {
+        let mut home = Self {
+            unknown: !facts.failures.is_empty(),
+            ..Default::default()
+        };
+        if let Some(id) = network {
+            home.staff(facts, access, id);
+            home.servers(facts, id, join);
+            home.content(facts, id);
+        }
+        home.installation(facts, network, now);
+        home.needs.sort_by_key(|need| (need.priority, need.since));
+        home.open
+            .sort_by(|a, b| (a.lobby, &a.name).cmp(&(b.lobby, &b.name)));
+        home
+    }
+
+    fn staff(&mut self, data: &Facts, access: &Access, network: NetworkId) {
+        let players: BTreeMap<_, _> = data
+            .directory
+            .iter()
+            .flat_map(|d| &d.players)
+            .map(|p| (p.reference.as_str(), p.name.as_str()))
+            .collect();
+        for ticket in data.support.iter().flatten() {
+            let Some(since) = ticket.waiting_since else {
+                continue;
+            };
+            let name = players
+                .get(ticket.player.as_str())
+                .copied()
+                .unwrap_or("A player");
+            let mut item = Need::new(
+                Priority::Waiting,
+                Glyph::Bell,
+                format!("{name} is waiting for an answer"),
+                format_quantity(
+                    ticket.unanswered as usize,
+                    "unanswered message",
+                    "unanswered messages",
+                ),
+                if access.actions.contains("support.reply") {
+                    "Answer"
+                } else {
+                    "View support"
+                },
+                Route::Support {
+                    network: Some(network.to_string()),
+                    case: None,
+                },
+            );
+            item.since = Some(since);
+            self.needs.push(item);
+        }
+        if let Some(reports) = &data.reports {
+            for report in reports.iter().filter(|case| !case.claimed) {
+                let mut item = Need::new(
+                    Priority::Waiting,
+                    Glyph::Shield,
+                    "A player’s report needs review",
+                    "Nobody has taken this report yet",
+                    "Review",
+                    Route::Support {
+                        network: Some(network.to_string()),
+                        case: Some(report.id.to_string()),
+                    },
+                );
+                item.since = Some(report.opened);
+                self.needs.push(item);
+            }
+        }
+    }
+
+    fn servers(&mut self, data: &Facts, network: NetworkId, join: Option<&JoinAddress>) {
+        let Some(groups) = &data.groups else {
+            return;
+        };
+        self.servers = Some(groups.len());
+        let Some(instances) = &data.instances else {
+            self.unknown = true;
+            return;
+        };
+        let mut by_group: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        for instance in instances {
+            by_group
+                .entry(instance.group_id)
+                .or_default()
+                .push(instance);
+        }
+        for group in groups {
+            let copies = by_group
+                .get(&group.id)
+                .map(Vec::as_slice)
+                .unwrap_or_default();
+            let serving: Vec<_> = copies.iter().filter_map(|i| i.serving()).collect();
+            let game = data
+                .games
+                .iter()
+                .flatten()
+                .find(|g| g.group() == Some(group.id));
+            let name = game.map_or(&group.name, |g| &g.name);
+            let broken = self.health(data, network, group, name, copies, &serving);
+            let lobby = group.kind == "lobby";
+            if !lobby && !matches!(group.kind.as_str(), "game" | "arena") {
+                continue;
+            }
+            let host = join.and_then(|j| j.for_group(group.id));
+            let waiting_room =
+                host.is_some_and(|h| h.room) || join.is_none() && game.is_some_and(Game::has_room);
+            // A sleeping game with a real waiting room accepts players and
+            // starts on demand. A stopped lobby or failed deployment doesn't.
+            let waking = waiting_room && !broken && game.is_some_and(Game::starts_on_join);
+            if serving.is_empty() && !waking {
+                continue;
+            }
+            if !lobby
+                && host.is_none()
+                && join.is_some_and(|j| j.hosts.iter().any(|h| h.group_id == Some(group.id)))
+            {
+                continue;
+            }
+            let address = host.and_then(|h| h.address.clone()).or_else(|| {
+                if lobby {
+                    join.and_then(|j| j.address.clone())
+                } else {
+                    None
+                }
+            });
+            let local_only =
+                host.map_or_else(|| join.is_some_and(|j| j.local_only), |h| h.local_only);
+            let players = serving
+                .iter()
+                .map(|r| {
+                    if lobby {
+                        r.connections
+                    } else {
+                        r.participants.or(r.connections)
+                    }
+                    .map(u64::from)
+                })
+                .sum::<Option<u64>>();
+            let waiting = data.queues.as_ref().map(|q| {
+                q.tickets
+                    .iter()
+                    .filter(|t| t.room == Some(group.id) && !t.detached && !t.connecting)
+                    .count()
+            });
+            let picture = serving.iter().find_map(|r| {
+                let revision = r.map.as_ref()?;
+                let map = data
+                    .maps
+                    .as_ref()?
+                    .iter()
+                    .find(|m| m.branches.values().any(|v| v == revision))?;
+                Some((map.id.clone(), revision.clone()))
+            });
+            let route = game.map_or_else(
+                || Route::group(Some(network), group.id),
+                |g| g.route(network),
+            );
+            self.open.push(Place {
+                lobby,
+                name: name.clone(),
+                href: route.to_string(),
+                picture,
+                address,
+                local_only,
+                detail: place_detail(&serving, players, waiting, lobby),
+            });
+        }
+        self.games = Some(self.open.iter().filter(|p| !p.lobby).count());
+    }
+
+    fn health(
+        &mut self,
+        data: &Facts,
+        network: NetworkId,
+        group: &Group,
+        name: &str,
+        copies: &[&Instance],
+        serving: &[&Runtime],
+    ) -> bool {
+        let link = Route::group(Some(network), group.id);
+        self.running += usize::from(!serving.is_empty());
+        let missing = serving.len() < group.target as usize;
+        let failed = copies.iter().any(|i| {
+            !i.canary
+                && !i.retiring
+                && i.intent == "run"
+                && (i.phase == "failed" || i.runtime.as_ref().is_some_and(|r| r.phase == "failed"))
+        });
+        let starting = copies.iter().any(|i| {
+            i.assigned()
+                && matches!(
+                    i.phase.as_str(),
+                    "pending" | "assigned" | "preparing" | "starting"
+                )
+        });
+        let issue = if data
+            .queues
+            .as_ref()
+            .is_some_and(|q| q.failures.contains_key(&group.id))
+        {
+            Some((
+                "can’t start a round",
+                "The last round could not start. Check the game and server settings.",
+            ))
+        } else if missing && data.blocked.contains(&group.id) {
+            Some((
+                "can’t start",
+                "Check the space on your machines and the server’s requirements.",
+            ))
+        } else if missing && failed && !starting {
+            Some((
+                "failed to start",
+                "Players may have to wait. Check what happened on the server.",
+            ))
+        } else if missing && !starting && copies.iter().any(|i| i.assigned() && i.runtime.is_none())
+        {
+            Some((
+                "isn’t responding",
+                "Atoll has no recent health reading from this server.",
+            ))
+        } else {
+            None
+        };
+        if let Some((title, reason)) = issue {
+            self.needs.push(Need::new(
+                Priority::Broken,
+                Glyph::Warning,
+                format!("{name} {title}"),
+                reason,
+                "Check server",
+                link,
+            ));
+            return true;
+        }
+        self.starting |= missing;
+        if let Some(rate) = serving
+            .iter()
+            .filter(|r| r.metrics.tick_count > 0)
+            .map(|r| r.metrics.tps_milli)
+            .min()
+            .filter(|tps| *tps <= 19_000)
+        {
+            let state = crate::words::speed(f64::from(rate) / 1000.0).to_lowercase();
+            self.needs.push(Need::new(
+                Priority::Slow,
+                Glyph::Activity,
+                format!("{name} is {state}"),
+                format!("{:.1} of 20 ticks per second", f64::from(rate) / 1000.0),
+                "Check server",
+                link,
+            ));
+        }
+        false
+    }
+
+    fn content(&mut self, data: &Facts, network: NetworkId) {
+        for review in data.reviews.iter().flatten() {
+            self.needs.push(Need::new(
+                Priority::Other,
+                Glyph::Files,
+                format!("{} is waiting for review", review.name),
+                format!("A change to {} is ready to check.", review.environment),
+                "Review",
+                Route::Kraken {
+                    network: Some(network.to_string()),
+                    environment: Some(review.environment.clone()),
+                    screen: Some("review".into()),
+                    schema: None,
+                    version: None,
+                    entry: None,
+                    draft: Some(review.draft_id.clone()),
+                },
+            ));
+        }
+        for game in data.games.iter().flatten() {
+            if game.ready_for_review() {
+                self.needs.push(Need::new(
+                    Priority::Other,
+                    Glyph::Play,
+                    format!("{} has a version that passed its tests", game.name),
+                    "Players can’t enter this version yet.",
+                    "Look at it",
+                    game.route(network),
+                ));
+            }
+        }
+    }
+
+    fn installation(&mut self, data: &Facts, network: Option<NetworkId>, now: Timestamp) {
+        if let Some(backup) = &data.backup
+            && (backup.suspended || !backup.unsatisfied.is_empty() || backup.last_failure.is_some())
+        {
+            let (priority, title, detail) = if backup.suspended {
+                (
+                    Priority::Broken,
+                    "Backups are paused after a restore",
+                    "Review backup settings to resume backups, removal of old copies and expiry of erased data.",
+                )
+            } else if backup.last_failure.is_some() {
+                (
+                    Priority::Broken,
+                    "The latest backup failed",
+                    "Check the backup location and available space.",
+                )
+            } else {
+                (
+                    Priority::Other,
+                    "Check your backups",
+                    backup
+                        .unsatisfied
+                        .first()
+                        .map_or("A backup is missing.", String::as_str),
+                )
+            };
+            let op = if data.can_configure {
+                "backup.configure"
+            } else {
+                "backup.status"
+            };
+            self.needs.push(Need::new(
+                priority,
+                Glyph::Warning,
+                title,
+                detail,
+                "Review backups",
+                Route::operations(None, op.into()),
+            ));
+        }
+        for token in data.tokens.iter().flatten() {
+            if token.revoked_at.is_some() || !applies(token.scope.as_ref(), network) {
+                continue;
+            }
+            let Some(left) = token.expires_at.duration_since(now) else {
+                continue;
+            };
+            if left > Duration::from_secs(7 * 86400) {
+                continue;
+            }
+            let time = match left.as_secs().div_ceil(86400) {
+                0 | 1 => "within a day".to_owned(),
+                days => format!("in {days} days"),
+            };
+            self.needs.push(Need::new(
+                Priority::Other,
+                Glyph::Lock,
+                format!("{} expires {time}", token.label),
+                "Replace this token so the program that uses it can keep working.",
+                "Review tokens",
+                Route::operations(None, "token.list".into()),
+            ));
+        }
+    }
+}
+
+fn applies(scope: Option<&Scope>, network: Option<NetworkId>) -> bool {
+    scope.is_none() || scope == network.map(Scope::Network).as_ref()
+}
+
+impl Game {
+    pub fn route(&self, network: NetworkId) -> Route {
+        Route::Game {
+            game_key: self.key.clone(),
+            network: Some(network.to_string()),
+            tab: None,
+        }
+    }
+
+    fn group(&self) -> Option<GroupId> {
+        self.detail.as_ref()?.live.as_ref().map(|d| d.group_id)
+    }
+
+    fn has_room(&self) -> bool {
+        self.detail
+            .as_ref()
+            .and_then(|d| d.live.as_ref())
+            .is_some_and(|l| l.host.is_some())
+    }
+
+    fn starts_on_join(&self) -> bool {
+        self.detail
+            .as_ref()
+            .and_then(|d| d.live.as_ref())
+            .is_some_and(|l| matches!(l.state.as_str(), "waiting" | "starting"))
+    }
+
+    fn ready_for_review(&self) -> bool {
+        self.tested == Some(true)
+            && self.detail.as_ref().is_some_and(|detail| {
+                detail.releasable
+                    && (detail.draft_id.is_some()
+                        || detail.live.as_ref().is_none_or(|live| {
+                            detail.release_id != live.release_id
+                                || matches!(live.state.as_str(), "stopped" | "failed" | "halted")
+                        }))
+            })
+    }
+}
+
+fn place_detail(
+    serving: &[&Runtime],
+    players: Option<u64>,
+    waiting: Option<usize>,
+    lobby: bool,
+) -> String {
+    let mut parts = vec![];
+    if serving.is_empty() {
+        parts.push("Starts when players join".to_owned());
+    }
+    if !lobby {
+        let mut rounds = serving
+            .iter()
+            .filter_map(|r| r.arena.as_ref())
+            .flat_map(|a| &a.matches)
+            .filter(|m| m.state == "running");
+        if let Some(first) = rounds.next() {
+            let others = rounds.count();
+            parts.push(if others == 0 {
+                format!("Round {}", format_number(first.resets.saturating_add(1)))
+            } else {
+                format!("{} rounds in progress", others + 1)
+            });
+        } else if serving
+            .iter()
+            .any(|r| matches!(r.game_phase.as_deref(), Some("playing" | "running")))
+        {
+            parts.push("Round in progress".to_owned());
+        }
+    }
+    if let Some(count) = players {
+        let unit = if !lobby {
+            "playing"
+        } else if count == 1 {
+            "player"
+        } else {
+            "players"
+        };
+        parts.push(format!("{} {unit}", format_number(count)));
+    }
+    if !lobby && let Some(n @ 1..) = waiting {
+        parts.push(format!("{} waiting", format_number(n)));
+    }
+    parts.join(", ")
+}

@@ -1,0 +1,257 @@
+use super::*;
+use atoll_types::{GroupId, NetworkId};
+use serde::de::DeserializeOwned;
+use serde_json::{Value, json};
+
+fn parse<T: DeserializeOwned>(value: Value) -> T {
+    serde_json::from_value(value).unwrap()
+}
+
+fn home(data: &Facts, network: NetworkId) -> Home {
+    Home::new(
+        data,
+        &Access::default(),
+        Some(network),
+        None,
+        Timestamp::now(),
+    )
+}
+
+fn server(group: GroupId, rate: u32) -> Value {
+    json!({
+        "group_id":group, "phase":"allocated", "intent":"run",
+        "runtime":{"phase":"serving","connections":3,"metrics":{"tick_count":30,"tps_milli":rate}}
+    })
+}
+
+fn network_with_lobby(group: GroupId) -> Facts {
+    Facts {
+        groups: Some(parse(
+            json!([{"id":group,"name":"Night road","kind":"lobby","target":1}]),
+        )),
+        instances: Some(parse(json!([server(group, 19_997)]))),
+        complete: true,
+        ..Default::default()
+    }
+}
+
+#[test]
+fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
+    let group = GroupId::generate();
+    let network = NetworkId::generate();
+    let mut facts = network_with_lobby(group);
+    assert_eq!(home(&facts, network).title(), "Everything is running");
+    facts.instances = Some(parse(json!([server(group, 19_000)])));
+    assert_eq!(home(&facts, network).title(), "Night road is a little slow");
+    facts.instances = Some(parse(json!([server(group, 14_999)])));
+    assert_eq!(home(&facts, network).title(), "Night road is slow");
+    facts.backup = Some(parse(json!({"suspended":true,"unsatisfied":[]})));
+    assert_eq!(home(&facts, network).title(), "2 things need you");
+    facts.support = Some(parse(
+        json!([{"player":"unknown","waiting_since":Timestamp::now(),"unanswered":2}]),
+    ));
+    facts.reviews = Some(parse(
+        json!([{"draft_id":"draft","name":"Rules","environment":"live"}]),
+    ));
+    let page = home(&facts, network);
+    assert_eq!(
+        page.needs
+            .iter()
+            .map(|need| need.button)
+            .collect::<Vec<_>>(),
+        ["View support", "Review backups", "Check server", "Review"]
+    );
+    let html = dioxus::ssr::render_element(rsx! { Needs { items: page.needs } });
+    assert!(html.contains("A player is waiting") && html.contains("2 unanswered messages"));
+    assert!(html.contains("/support?network=") && html.contains("backup.status"));
+    assert!(!html.contains("unknown"));
+    assert_eq!(html.matches("href=").count(), 4);
+}
+
+#[test]
+fn stale_draining_and_canary_copies_do_not_open_a_lobby() {
+    let group = GroupId::generate();
+    let network = NetworkId::generate();
+    let mut facts = network_with_lobby(group);
+    let mut canary = server(group, 20_000);
+    canary["canary"] = json!(true);
+    let mut old = server(group, 20_000);
+    old["phase"] = json!("draining");
+    let mut stale = server(group, 20_000);
+    stale["runtime"] = Value::Null;
+    facts.instances = Some(parse(json!([old, canary, stale])));
+    let page = home(&facts, network);
+    assert!(page.open.is_empty());
+    assert_eq!(page.title(), "Night road isn’t responding");
+    facts.instances = Some(parse(
+        json!([{"group_id":group,"intent":"run","phase":"assigned"}]),
+    ));
+    assert_eq!(
+        home(&facts, network).title(),
+        "Atoll is starting your servers"
+    );
+    facts.instances = Some(vec![]);
+    facts.blocked.insert(group);
+    assert_eq!(home(&facts, network).title(), "Night road can’t start");
+    facts.instances = None;
+    let page = home(&facts, network);
+    assert_eq!(page.title(), "Some updates are missing");
+    assert!(page.games.is_none() && page.open.is_empty());
+    assert!(dioxus::ssr::render_element(figures(&facts, &page)).is_empty());
+}
+
+#[test]
+fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
+    let network = NetworkId::generate();
+    let id = GroupId::generate();
+    let mut instance = server(id, 20_000);
+    instance["runtime"]["arena"] = json!({"matches":[{"state":"running","resets":3}]});
+    instance["runtime"]["map"] = json!("revision");
+    let mut game: data::Game =
+        parse(json!({"key":"manor","name":"Ghost House","published":true,"tested":true}));
+    game.detail = Some(parse(
+        json!({"live":{"group_id":id,"state":"running","release_id":"same"},
+        "release_id":"same","releasable":true}),
+    ));
+    let facts = Facts {
+        groups: Some(parse(
+            json!([{"id":id,"name":"play-manor","kind":"game","target":1}]),
+        )),
+        instances: Some(parse(json!([instance]))),
+        games: Some(vec![game]),
+        queues: Some(parse(
+            json!({"tickets":[{"room":id,"detached":false,"connecting":false},
+            {"room":id,"detached":true,"connecting":false}],"failures":{}}),
+        )),
+        maps: Some(parse(
+            json!([{"id":"house","branches":{"main":"revision"}}]),
+        )),
+        ..Default::default()
+    };
+    let join = parse(json!({"address":"localhost","local_only":true,"hosts":[
+        {"address":"manor.localhost:25566","group_id":id,"local_only":true,"selection":"group","room":true}
+    ]}));
+    let page = Home::new(
+        &facts,
+        &Access::default(),
+        Some(network),
+        Some(&join),
+        Timestamp::now(),
+    );
+    assert_eq!(page.games, Some(1));
+    assert!(page.needs.is_empty());
+    let place = &page.open[0];
+    assert_eq!(place.name, "Ghost House");
+    assert_eq!(place.picture, Some(("house".into(), "revision".into())));
+    assert_eq!(place.address.as_deref(), Some("manor.localhost:25566"));
+    assert_eq!(place.detail, "Round 4, 3 playing, 1 waiting");
+    let html = dioxus::ssr::render_element(rsx! { OpenPlaces { items: page.open } });
+    assert!(html.contains("Only from this computer") && html.contains("Copy address"));
+    assert!(html.contains("/games/manor?network="));
+}
+
+#[test]
+fn latest_changes_limit_replay_and_never_expose_cursors_or_raw_names() {
+    let mut snapshot = Snapshot::default();
+    for cursor in 1..=7 {
+        snapshot.events.insert(
+            cursor,
+            if cursor == 1 {
+                "role.create".into()
+            } else {
+                "game.publish".into()
+            },
+        );
+        snapshot.occurred.insert(cursor, Timestamp::now());
+    }
+    let html = dioxus::ssr::render_element(latest(&Facts::default(), &snapshot));
+    assert_eq!(
+        html.split("All changes")
+            .next()
+            .unwrap()
+            .matches("published a game")
+            .count(),
+        5
+    );
+    assert!(html.contains("created a role"));
+    assert!(!html.contains("role.create") && !html.contains("Cursor"));
+}
+
+#[test]
+fn expiring_tokens_are_filtered_by_time_scope_and_revocation() {
+    use std::time::Duration;
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    let soon = now.checked_add(Duration::from_secs(86_400)).unwrap();
+    let later = now.checked_add(Duration::from_secs(8 * 86_400)).unwrap();
+    let facts = Facts {
+        tokens: Some(parse(json!([
+            {"label":"Recorder","expires_at":soon,"scope":{"network":network}},
+            {"label":"Another network","expires_at":soon,"scope":{"network":NetworkId::generate()}},
+            {"label":"Later","expires_at":later},
+            {"label":"Revoked","expires_at":soon,"revoked_at":now}
+        ]))),
+        ..Default::default()
+    };
+    let page = Home::new(&facts, &Access::default(), Some(network), None, now);
+    assert_eq!(page.needs.len(), 1);
+    assert_eq!(page.needs[0].title, "Recorder expires within a day");
+}
+
+#[test]
+fn a_new_passing_draft_can_be_reviewed_while_the_old_version_is_open() {
+    let network = NetworkId::generate();
+    let group = GroupId::generate();
+    let mut game: data::Game =
+        parse(json!({"key":"race","name":"Race","published":true,"tested":true}));
+    game.detail = Some(parse(
+        json!({"draft_id":"draft","release_id":"old","releasable":true,
+        "live":{"group_id":group,"release_id":"old","state":"ready"}}),
+    ));
+    let mut facts = Facts {
+        games: Some(vec![game]),
+        ..Default::default()
+    };
+    let page = home(&facts, network);
+    assert_eq!(page.needs[0].button, "Look at it");
+    assert!(page.needs[0].href.contains("/games/race"));
+    facts.games.as_mut().unwrap()[0]
+        .detail
+        .as_mut()
+        .unwrap()
+        .releasable = false;
+    assert!(home(&facts, network).needs.is_empty());
+}
+
+#[test]
+fn only_a_routable_waiting_room_is_open_without_a_running_copy() {
+    let network = NetworkId::generate();
+    let id = GroupId::generate();
+    let mut game: data::Game =
+        parse(json!({"key":"race","name":"Race","published":true,"tested":true}));
+    game.detail = Some(parse(json!({"releasable":true,
+        "live":{"group_id":id,"host":"race.localhost","state":"waiting"}})));
+    let facts = Facts {
+        groups: Some(parse(
+            json!([{"id":id,"name":"race","kind":"arena","target":0}]),
+        )),
+        instances: Some(vec![]),
+        games: Some(vec![game]),
+        ..Default::default()
+    };
+    let mut join: live::JoinAddress = parse(json!({"address":"localhost","local_only":true,
+        "hosts":[{"group_id":id,"selection":"game","address":"race.localhost","local_only":true,"room":true}]}));
+    let open = |join: &live::JoinAddress| {
+        Home::new(
+            &facts,
+            &Access::default(),
+            Some(network),
+            Some(join),
+            Timestamp::now(),
+        )
+        .open
+    };
+    assert!(open(&join)[0].detail.contains("Starts when players join"));
+    join.hosts[0].selection = "deny".into();
+    assert!(open(&join).is_empty());
+}
