@@ -541,7 +541,6 @@ fn ProviderForm(
                 {
                     let disabling = item.input["provider"].is_null();
                     let mut scope = session.scope();
-                    scope.network = crate::networks::label(session.network, &session.networks.read());
                     scope.target = ASSISTANT_NAME.into();
                     let lines = vec![if disabling {
                         "Turn off Tern and remove any saved key.".to_owned()

@@ -93,7 +93,6 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
         message.set(String::new());
     });
     let mut scope = session.scope();
-    scope.network = crate::networks::label(session.network, &session.networks.read());
     scope.target = "Moderation helper".into();
     rsx! {
         section { class: "settings-block ui-stack",

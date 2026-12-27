@@ -260,7 +260,6 @@ fn NewWebhook(mut request: Signal<Option<Change>>, on_close: EventHandler<()>) -
 
 fn network_scope(session: Session, target: &str) -> atoll_ui::Scope {
     let mut scope = session.scope();
-    scope.network = crate::networks::label(session.network, &session.networks.read());
     scope.target = target.into();
     scope
 }

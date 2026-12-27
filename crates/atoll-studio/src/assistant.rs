@@ -948,7 +948,6 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                         if let (Some(mut plan), Some(active)) = (proposal, session) {
                             {
                                 let mut scope = active.scope();
-                                scope.network = crate::networks::label(active.network, &active.networks.read());
                                 scope.target = ASSISTANT_NAME.into();
                                 let action = if view.step == "Change" { "Confirm change".to_owned() } else { view.step.clone() };
                                 let destructive = active.catalog.read().iter().any(|op| op.name == view.operation
