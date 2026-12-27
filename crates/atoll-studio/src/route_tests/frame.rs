@@ -225,10 +225,18 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
     }
     assert!(!nav.contains("Players join at"));
     interact(&mut dom, "ui-find", None);
-    settle(&mut dom, "Chat in the command palette", |html| {
-        html.contains(">Chat<")
+    let results = settle(&mut dom, "Chat and a server in search", |html| {
+        html.contains(">Chat<") && html.contains("Open harbor")
     })
     .await;
+    assert!(!results.contains("ui-commands-option-group.scale"));
+    interact(&mut dom, "ui-commands-search", Some("group."));
+    let results = settle(&mut dom, "technical search", |html| {
+        html.contains("ui-commands-option-group.scale")
+    })
+    .await;
+    assert!(!results.contains("ui-commands-option-page-chat"));
+    interact(&mut dom, "ui-commands-search", Some(""));
     interact(&mut dom, "ui-commands-option-page-chat", None);
     settle(&mut dom, "Chat", |html| html.contains("Chat filters")).await;
     interact(&mut dom, "studio-account-trigger", None);

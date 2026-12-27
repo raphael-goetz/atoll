@@ -150,7 +150,9 @@ fn use_text_actions(
     (actions, feedback)
 }
 
-pub(crate) fn use_copy(text: String) -> (EventHandler<()>, Signal<&'static str>) {
+/// Copy the current text on activation. Feedback describes the last completed
+/// attempt so a toolbar, field or command can announce success or failure.
+pub fn use_copy(text: String) -> (EventHandler<()>, Signal<&'static str>) {
     let mut feedback = use_signal(|| "");
     let mut attempt = use_signal(|| 0u64);
     let copy_text = use_callback(move |()| {
