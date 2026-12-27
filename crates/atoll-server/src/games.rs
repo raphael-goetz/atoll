@@ -1451,6 +1451,76 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_refused_revive_blocks_input_until_the_arena_confirms_the_retry() -> anyhow::Result<()>
+    {
+        use atoll_game_host::{Capability, MatchInput, testing};
+
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        let mut manifest = GameManifest::new("watch", "1");
+        manifest.capabilities.extend(Capability::ALL);
+        games.host().activate(manifest, &fs::read(guests.play)?)?;
+        let id = MatchId(1);
+        let player = Uuid::from_u128(1);
+        games.attach(id, 1, "watch")?;
+        let step = |click: bool, returned| {
+            let sample = Sample {
+                owner: Some((1, 0)),
+                players: vec![MatchPlayer {
+                    uuid: player,
+                    name: "One".into(),
+                    entity: 7,
+                    health: [20.; 2],
+                    look: [0., 0., 1.],
+                    position: [0.; 3],
+                }],
+                captured: [(player, 7)].into(),
+                inputs: if click {
+                    vec![MatchInput::BlockUsed {
+                        player,
+                        pos: [0; 3],
+                    }]
+                } else {
+                    Vec::new()
+                },
+                returned,
+                ..Sample::default()
+            };
+            games.run(&HashMap::from([(id, sample)]));
+            std::mem::take(&mut *games.pending())
+                .into_iter()
+                .flat_map(|batch| batch.effects)
+                .collect::<Vec<_>>()
+        };
+        step(false, BTreeMap::new());
+        assert!(games.start_round(id));
+        games.signal(id, "watch", "One");
+        step(false, BTreeMap::new());
+        games.signal(id, "revive", "One");
+        let request = step(false, BTreeMap::new());
+        let [Effect::Player(revive @ PlayerAction::Revive { .. })] = request.as_slice() else {
+            anyhow::bail!("missing revive request");
+        };
+        // The first delivery was refused. Only the retry should be queued,
+        // even though the same sample also carried a click for this player.
+        assert_eq!(step(true, BTreeMap::new()), request);
+        let accepted = step(true, [(player, revive.clone())].into());
+        assert!(matches!(accepted.as_slice(),
+            [Effect::Message { player: recipient, text }] if *recipient == player && text == "block used"
+        ));
+        assert!(step(false, BTreeMap::new()).is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn scene_signals_stay_in_order_and_in_the_declared_match() -> anyhow::Result<()> {
         use atoll_game_host::testing;
         use atoll_types::ContentId;
