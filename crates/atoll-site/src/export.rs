@@ -7,7 +7,7 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tempfile::Builder;
 
-use crate::{art::PICTURES, page, style};
+use crate::{art::PICTURES, page, press, style};
 
 fn write(path: &Path, bytes: &[u8]) -> Result<()> {
     let parent = path
@@ -40,6 +40,9 @@ pub(crate) fn directory(root: &Path, dir: &Path) -> Result<()> {
     for picture in PICTURES {
         write(&dir.join(picture.file()), picture.svg().as_bytes())?;
     }
+    for (name, _, ink) in press::LOGOS {
+        write(&dir.join(name), press::logo(ink).as_bytes())?;
+    }
     write(&dir.join("site.css"), css.as_bytes())?;
     let home = page::render(page::Page::Home, None, has_photo);
     ensure!(
@@ -49,6 +52,10 @@ pub(crate) fn directory(root: &Path, dir: &Path) -> Result<()> {
     write(
         &dir.join("preview.html"),
         page::render(page::Page::Preview, None, false).as_bytes(),
+    )?;
+    write(
+        &dir.join("press.html"),
+        page::render(page::Page::Press, None, has_photo).as_bytes(),
     )?;
     write(&dir.join("index.html"), home.as_bytes())?;
     println!("Wrote {}", dir.display());
@@ -73,6 +80,9 @@ pub(crate) fn single(root: &Path, file: &Path) -> Result<()> {
 fn stylesheet(root: &Path, dir: Option<&Path>) -> Result<String> {
     let mut css = atoll_ui::stylesheet();
     css.push_str(style::CSS);
+    if dir.is_some() {
+        css.push_str(press::CSS);
+    }
     // Follow the generated token sheet, including every font's own OFL.
     let design = root.join("design");
     let tokens = include_str!("../../../design/tokens.css");

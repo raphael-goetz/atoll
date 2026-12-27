@@ -71,7 +71,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     let css = fs::read_to_string(path.join("site.css"))?;
     assert!(home.len() + css.len() < 300_000);
     assert!(home.contains("href=\"#main\""));
-    assert!(home.contains("href=\"#status\""));
+    assert!(home.contains("href=\"press.html\""));
     if REPOSITORY.is_none() {
         assert!(home.contains("isn’t public yet"));
         assert!(home.contains("href=\"#status\""));
@@ -81,7 +81,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
     assert!(home.contains(&format!("Studio: {STUDIO}")));
     assert!(home.contains(&format!("Minecraft: {MINECRAFT}")));
-    for file in ["index.html", "preview.html"] {
+    for file in ["index.html", "preview.html", "press.html"] {
         let html = fs::read_to_string(path.join(file))?;
         check_document(&html);
         if SITE.is_none() || file == "preview.html" {
@@ -92,8 +92,18 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
             .filter(|url| !configured_link(url))
             .chain(attributes(&html, "src=\""))
         {
+            if SITE.is_some_and(|site| url == format!("{site}/press.html")) {
+                continue;
+            }
             assert!(!url.contains(':') && !url.starts_with('/'), "{url}");
-            assert!(url.starts_with('#') || path.join(url).is_file(), "{url}");
+            if let Some((other, fragment)) = url.split_once('#') {
+                if !other.is_empty() {
+                    let linked = fs::read_to_string(path.join(other))?;
+                    assert!(linked.contains(&format!("id=\"{fragment}\"")), "{url}");
+                }
+            } else {
+                assert!(path.join(url).is_file(), "{url}");
+            }
         }
     }
     assert!(!css.contains("@import") && !css.contains("://"));
@@ -110,6 +120,13 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         if art.contains("@keyframes") {
             assert!(art.contains("prefers-reduced-motion:no-preference"));
         }
+    }
+    let press = fs::read_to_string(path.join("press.html"))?;
+    for (name, _, colour) in crate::press::LOGOS {
+        let vector = fs::read_to_string(path.join(name))?;
+        assert!(vector.contains(colour) && vector.contains("<title>Atoll</title>"));
+        assert!(vector.contains("ui-mark") && vector.contains("ui-wordmark"));
+        assert!(press.contains(&format!("href=\"{name}\"")));
     }
     Ok(())
 }

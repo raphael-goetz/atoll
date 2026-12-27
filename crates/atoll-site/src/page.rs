@@ -19,26 +19,36 @@ const LEGAL: &str = "Atoll is not affiliated with Mojang or Microsoft.";
 pub(crate) enum Page {
     Home,
     Preview,
+    Press,
 }
 
 pub(crate) fn render(page: Page, inline: Option<&str>, has_photo: bool) -> String {
     let preview = page == Page::Preview;
     let theme = if preview { "dark" } else { "system" };
+    let heading = if page == Page::Press {
+        "Atoll press kit"
+    } else {
+        TITLE
+    };
+    let url = SITE.map(|site| match page {
+        Page::Press => format!("{site}/press.html"),
+        _ => site.to_owned(),
+    });
     let body = dioxus::ssr::render_element(rsx! {
         html { lang: "en", "data-theme": theme,
             head {
                 meta { charset: "utf-8" }
                 meta { name: "viewport", content: "width=device-width, initial-scale=1" }
                 meta { name: "color-scheme", content: "dark light" }
-                title { "{TITLE}" }
+                title { "{heading}" }
                 meta { name: "description", content: INTRO }
                 meta { "property": "og:type", content: "website" }
                 meta { "property": "og:site_name", content: "Atoll" }
-                meta { "property": "og:title", content: TITLE }
+                meta { "property": "og:title", content: heading }
                 meta { "property": "og:description", content: INTRO }
                 if let Some(site) = SITE.filter(|_| !preview) {
-                    link { rel: "canonical", href: site }
-                    meta { "property": "og:url", content: site }
+                    link { rel: "canonical", href: url.clone() }
+                    meta { "property": "og:url", content: url }
                     if has_photo {
                         meta { "property": "og:image", content: "{site}/preview.webp" }
                         meta { "property": "og:image:width", content: "1200" }
@@ -65,6 +75,9 @@ pub(crate) fn render(page: Page, inline: Option<&str>, has_photo: bool) -> Strin
                         }
                         Sea {}
                     }
+                } else if page == Page::Press {
+                    crate::press::Press {}
+                    Footer { brand: rsx! { Brand {} }, columns: vec![], legal: LEGAL, reveal: false }
                 } else {
                     a { class: "ui-skip", href: "#main", "Skip to content" }
                     header { class: "mast wide",
@@ -86,7 +99,15 @@ pub(crate) fn render(page: Page, inline: Option<&str>, has_photo: bool) -> Strin
                         Status {}
                         Questions {}
                     }
-                    Footer { brand: rsx! { Brand {} }, columns: vec![], legal: LEGAL, reveal: false }
+                    Footer {
+                        brand: rsx! {
+                            Brand {}
+                            if inline.is_none() {
+                                a { href: "press.html", "Press kit" }
+                            }
+                        },
+                        columns: vec![], legal: LEGAL, reveal: false
+                    }
                 }
             }
         }
@@ -95,7 +116,7 @@ pub(crate) fn render(page: Page, inline: Option<&str>, has_photo: bool) -> Strin
 }
 
 #[component]
-fn Brand() -> Element {
+pub(crate) fn Brand() -> Element {
     rsx! {
         span { class: "brand",
             IslandMark { size: 32 }

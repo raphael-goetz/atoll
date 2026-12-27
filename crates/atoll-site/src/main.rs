@@ -5,6 +5,7 @@ mod export;
 mod facts;
 mod islands;
 mod page;
+mod press;
 mod style;
 #[cfg(test)]
 mod tests;
