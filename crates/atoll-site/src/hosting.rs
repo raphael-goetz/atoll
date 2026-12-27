@@ -21,7 +21,12 @@ pub(crate) fn add(files: &mut Files, config: &Publish, pages: &[Page]) -> Result
     let mut sitemap = String::from(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<urlset xmlns=\"http://www.sitemaps.org/schemas/sitemap/0.9\">\n",
     );
-    for page in pages.iter().filter(|page| **page != Page::Missing) {
+    // robots.txt must not block the personal pages. A search engine that
+    // cannot read them never sees that they ask to be left out.
+    for page in pages
+        .iter()
+        .filter(|page| **page != Page::Missing && !page.personal())
+    {
         sitemap.push_str(&format!(
             "  <url><loc>{}</loc></url>\n",
             escape(&page.canonical(config))

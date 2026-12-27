@@ -40,6 +40,12 @@ impl Page {
         }
     }
 
+    /// Pages with the owner's name or address. An address in a search index or
+    /// an archive cannot be called back.
+    pub(crate) fn personal(self) -> bool {
+        matches!(self, Self::Imprint | Self::Privacy)
+    }
+
     fn title(self) -> &'static str {
         match self {
             Self::Home | Self::Preview => "Atoll · Make Minecraft networks affordable again",
@@ -183,8 +189,13 @@ fn metadata(page: Page, publish: Option<&Publish>) -> String {
     let canonical = escape(&page.canonical(config));
     let image = escape(&format!("{}/preview.png", config.address));
     let alt = escape(Picture::Map.alt());
+    let robots = if page.personal() {
+        "<meta name=\"robots\" content=\"noindex\">\n"
+    } else {
+        ""
+    };
     format!(
-        r#"<link rel="canonical" href="{canonical}">
+        r#"{robots}<link rel="canonical" href="{canonical}">
 <meta property="og:url" content="{canonical}">
 <meta property="og:image" content="{image}">
 <meta property="og:image:type" content="image/png">

@@ -415,6 +415,7 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     let read = |file: &str| fs::read_to_string(dir.join(file));
     let sitemap = read("sitemap.xml")?;
     let robots = read("robots.txt")?;
+    assert!(!robots.contains("Disallow"));
     assert!(robots.contains(&format!("Sitemap: {}/sitemap.xml", config.address)));
     for page in [
         Page::Home,
@@ -428,7 +429,6 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         check_document(&html);
         assert!(html.contains(page::LEGAL));
         for forbidden in [
-            "noindex",
             "TODO",
             "Preview. Not published.",
             " style=",
@@ -445,7 +445,13 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         assert!(html.contains(&format!("rel=\"canonical\" href=\"{canonical}\"")));
         assert_eq!(
             sitemap.contains(&format!("<loc>{canonical}</loc>")),
-            page != Page::Missing
+            !matches!(page, Page::Missing | Page::Imprint | Page::Privacy)
+        );
+        assert_eq!(
+            html.contains("<meta name=\"robots\" content=\"noindex\">"),
+            page.personal(),
+            "{}",
+            page.file()
         );
         for text in [
             "icon.svg",
@@ -644,11 +650,17 @@ fn the_rendered_site_is_audited_before_it_can_be_installed() -> Result<()> {
 "##,
     );
     html.extend_from_slice(format!("{}/{}", env!("CARGO_MANIFEST_DIR"), "local-test").as_bytes());
+    let imprint = String::from_utf8(files["imprint.html"].clone())?;
+    files.insert(
+        "imprint.html".into(),
+        imprint.replace("noindex", "all").into_bytes(),
+    );
     let mut issues = Vec::new();
     audit::inspect(&files, Some(&config), &mut issues);
     let all = issues.join("\n");
     for problem in [
-        "noindex",
+        "index.html still contains noindex",
+        "imprint.html needs noindex",
         "TODO",
         "local path",
         "#absent",

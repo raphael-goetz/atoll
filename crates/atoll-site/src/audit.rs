@@ -169,8 +169,13 @@ pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec
         };
         if publish.is_some() {
             let lower = body.to_ascii_lowercase();
-            if lower.contains("noindex") {
-                issues.push(format!("{name} still contains noindex."));
+            let personal = [Page::Imprint, Page::Privacy]
+                .iter()
+                .any(|page| page.file() == name);
+            match (personal, lower.contains("noindex")) {
+                (false, true) => issues.push(format!("{name} still contains noindex.")),
+                (true, false) => issues.push(format!("{name} needs noindex.")),
+                _ => {}
             }
             if config::has_todo(body) {
                 issues.push(format!("{name} still contains TODO."));
