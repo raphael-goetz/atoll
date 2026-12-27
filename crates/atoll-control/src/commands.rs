@@ -447,8 +447,16 @@ impl Change for PublishTemplate {
         tx: &impl ReadTransaction,
         store: &Store,
         scope: Boundary,
-        _: Timestamp,
+        now: Timestamp,
     ) -> Result<Prepared<Revision>, ApiError> {
+        scope.network(self.network_id)?;
+        if self.manifest.distro == "lobby"
+            && let Some(bound) = crate::maps::published_lobby(tx, store, self)?
+        {
+            return bound
+                .preview(tx, store, Boundary::Network(self.network_id), now)
+                .map(|prepared| prepared.map(|output| output.template));
+        }
         let (s, output, _) = self.publication(tx, store, scope)?;
         let effects = impact(self.template_id, &output);
         Ok(s.prepare(output, effects))

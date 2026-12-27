@@ -3,9 +3,10 @@
 
 use std::collections::BTreeMap;
 
+use atoll_kraken::Kraken;
 use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
+    ApiError, ContentId, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
 };
 use atoll_world::{ChannelChange, MapId, MapSelector, MapSource, MapStore, ResolvedMap, Roster};
 use schemars::JsonSchema;
@@ -21,6 +22,95 @@ use crate::{
 type Key = (NetworkId, TemplateId, u64);
 type Lifetime = (InstanceId, u64);
 const BINDINGS: Table<Key, Binding> = Table::new("control.map_bindings", 1);
+
+// A draft may be discarded, superseded or restored. Only the exact settings
+// payload approved with the map can select it, in this network and template.
+type Lobby = (NetworkId, TemplateId);
+const SETTINGS: Table<Lobby, ContentId> = Table::new("control.lobby_settings", 1);
+const SELECTIONS: Table<(Lobby, BlobId), MapSource> = Table::new("control.lobby_maps", 1);
+
+/// Associate a reviewed network map with a proposed lobby settings entry.
+/// The caller must authorize the map publication in this same transaction.
+/// This does not change any running group or publish the content proposal.
+pub fn bind_lobby_map(
+    tx: &mut WriteTx,
+    network: NetworkId,
+    template: TemplateId,
+    settings: &atoll_kraken::RevisionMetadata,
+    release: &atoll_world::MapRelease,
+) -> Result<(), ApiError> {
+    let lobby = (network, template);
+    match tx.get(SETTINGS, &lobby)? {
+        None => {
+            tx.put(SETTINGS, &lobby, &settings.id, Some(0))?;
+        }
+        Some(row) if row.value != settings.id => {
+            return Err(conflict("The lobby settings entry has changed"));
+        }
+        Some(_) => {}
+    }
+    let source = MapSource {
+        map: release.candidate.map,
+        selector: MapSelector::Release(release.id),
+    };
+    tx.put(SELECTIONS, &(lobby, settings.digest), &source, Some(0))?;
+    Ok(())
+}
+
+/// Return the previous approval of this exact proposal, if any.
+pub fn lobby_map(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    template: TemplateId,
+    settings: &atoll_kraken::RevisionMetadata,
+) -> Result<Option<MapSource>, ApiError> {
+    let lobby = (network, template);
+    if tx
+        .get(SETTINGS, &lobby)?
+        .is_some_and(|row| row.value == settings.id)
+    {
+        return Ok(tx
+            .get(SELECTIONS, &(lobby, settings.digest))?
+            .map(|row| row.value));
+    }
+    Ok(None)
+}
+
+/// Content followers use the same publication path as an explicit pin.
+/// An older release without the settings entry keeps the original platform.
+pub(crate) fn published_lobby(
+    tx: &impl ReadTransaction,
+    store: &Store,
+    template: &PublishTemplate,
+) -> Result<Option<PublishMapTemplate>, ApiError> {
+    let network = template.network_id;
+    let id = template.template_id;
+    let Some(release) = template.manifest.content_release else {
+        return Ok(None);
+    };
+    let Some(settings) = tx.get(SETTINGS, &(network, id))? else {
+        return Ok(None);
+    };
+    let release = Kraken::new(store.clone(), network).release(release)?;
+    let Some(row) = release.content.get(&settings.value) else {
+        return Ok(None);
+    };
+    let source = lobby_map(tx, network, id, row)?
+        .ok_or_else(|| conflict("Review the map for these lobby settings before deployment"))?;
+    Ok(Some(PublishMapTemplate {
+        template: PublishTemplate {
+            network_id: network,
+            template_id: id,
+            manifest: template.manifest.clone(),
+        },
+        sources: vec![source],
+        roster: Roster {
+            players: 1,
+            teams: BTreeMap::new(),
+            capabilities: Default::default(),
+        },
+    }))
+}
 
 /// Check the sparse revision index before allocating a lit match. No chunk
 /// payloads need to be decoded or materialized to determine the footprint.
