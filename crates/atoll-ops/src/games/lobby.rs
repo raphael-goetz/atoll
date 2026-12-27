@@ -20,7 +20,7 @@ use atoll_kraken::{
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId};
 use atoll_world::{
-    GameField, MapAction, MapId, MapRelease, MapReleaseId, MapSelector, MapStore, PortableWorld,
+    MapAction, MapId, MapRelease, MapReleaseId, MapSelector, MapStore, PortableWorld,
     ValidationProfile, manor,
 };
 use schemars::JsonSchema;
@@ -195,7 +195,7 @@ fn target(
 struct Staged {
     target: Target,
     world: PortableWorld,
-    time: Option<i64>,
+    time: Option<u32>,
     settings: ContentId,
     entries: Vec<Entry>,
 }
@@ -220,10 +220,7 @@ fn stage(store: &Store, input: &LobbyInput, target: Target) -> Result<Staged, Ap
         world = maps.stage_dependencies(world.id(), dependencies.clone())?;
     }
     let world = maps.portable(&world)?;
-    let time = match platform.metadata.fields.get("lobby_time") {
-        Some(GameField::Integer(ticks)) => Some(*ticks),
-        _ => None,
-    };
+    let time = atoll_world::lobby_time(&platform.metadata.fields)?;
     let (settings, entries) = content::entries(&target, world.id(), &platform.metadata)?;
     Ok(Staged {
         target,

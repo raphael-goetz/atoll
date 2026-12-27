@@ -105,6 +105,13 @@ pub struct Spawn {
     pub team: Option<String>,
 }
 
+impl Spawn {
+    /// A lobby rotates through neutral player starts in map key order.
+    pub fn is_lobby_start(&self) -> bool {
+        self.team.is_none() && matches!(self.purpose.as_str(), "start" | "player")
+    }
+}
+
 /// A team. Its spawns point back to its ID, so there is one source of membership.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -201,6 +208,18 @@ pub type Placements = BTreeMap<String, Placement>;
 
 /// Parameters are ordered by field name for reproducible snapshot bytes.
 pub type GameFields = BTreeMap<String, GameField>;
+
+/// Read a map's optional frozen clock. Without an override the group sets it.
+pub fn lobby_time(fields: &GameFields) -> crate::Result<Option<u32>> {
+    match fields.get("lobby_time") {
+        None => Ok(None),
+        Some(GameField::Integer(ticks)) if (0..24_000).contains(ticks) => Ok(Some(*ticks as u32)),
+        Some(_) => Err(crate::invalid(
+            "/fields/lobby_time",
+            "lobby_time must be an integer from 0 to 23999",
+        )),
+    }
+}
 
 /// A typed game parameter. Each reference resolves in its own ID namespace.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]

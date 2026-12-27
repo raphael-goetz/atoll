@@ -318,6 +318,11 @@ impl MapStore {
     ) -> Result<ResolvedMap> {
         self.resolve_checked(tx, scope, sources, roster, runtime, |selection| {
             let source = selection.revision;
+            let metadata = self.metadata(source)?;
+            crate::lobby_time(&metadata.fields)?;
+            if !metadata.spawns.values().any(crate::Spawn::is_lobby_start) {
+                return Err(invalid("spawns", "the lobby needs a neutral player start"));
+            }
             self.check_arena_delivery(source)?;
             let delivery = self.lobby_revision(source)?;
             if source != delivery {

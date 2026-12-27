@@ -129,15 +129,8 @@ fn mount_lobby(server: &mut EngineConfig, map: &ArenaMap) -> Result<()> {
         .first()
         .context("the lobby needs a neutral player start")?;
     lobby.spawn = first.position.xyz.map(|value| value.floor() as i32);
-    if let Some(time) = map.fields.get("lobby_time") {
-        let atoll_world::GameField::Integer(time) = time else {
-            bail!("lobby_time must be an integer from 0 to 23999");
-        };
-        ensure!(
-            (0..24_000).contains(time),
-            "lobby_time must be between 0 and 23999"
-        );
-        lobby.time = *time as u32;
+    if let Some(time) = atoll_world::lobby_time(&map.fields)? {
+        lobby.time = time;
     }
     server.storage.source = Some(map.snapshot());
     // The map release checked ground and headroom at every start. Outside

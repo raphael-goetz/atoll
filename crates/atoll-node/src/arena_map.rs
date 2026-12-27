@@ -102,9 +102,7 @@ impl ArenaMap {
             arrivals: metadata
                 .spawns
                 .into_values()
-                .filter(|spawn| {
-                    spawn.team.is_none() && matches!(spawn.purpose.as_str(), "start" | "player")
-                })
+                .filter(atoll_world::Spawn::is_lobby_start)
                 .collect(),
             fields: metadata.fields,
             markers: metadata.markers,

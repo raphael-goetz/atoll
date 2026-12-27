@@ -209,6 +209,30 @@ fn roster(players: u32) -> Roster {
 }
 
 #[test]
+fn a_bad_clock_is_refused_when_selecting_a_lobby_but_has_no_meaning_in_an_arena() {
+    let world = TestWorld::managed();
+    let mut metadata = world.maps.metadata(world.base.id()).unwrap();
+    metadata
+        .fields
+        .insert("lobby_time".into(), atoll_world::GameField::Integer(24_000));
+    let sources = [channel(&world.deploy(&metadata, None))];
+    let players = roster(1);
+    world.resolve_arena(&sources, &players).unwrap();
+    let refusal = world
+        .store
+        .read(|tx| {
+            Ok(world
+                .maps
+                .resolve_lobby(tx, "test", &sources, &players, world.runtime()))
+        })
+        .unwrap()
+        .unwrap_err();
+    assert!(
+        matches!(refusal, WorldError::Undeliverable { reason, .. } if reason.contains("lobby_time"))
+    );
+}
+
+#[test]
 fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
     let mut world = TestWorld::managed();
     let maps = &world.maps;
