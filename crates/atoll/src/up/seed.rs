@@ -630,8 +630,12 @@ mod tests {
 
     #[tokio::test]
     async fn existing_lobby_waits_for_current_inventory_before_retry() -> anyhow::Result<()> {
-        use super::super::{instances, local_inventory, reconcile};
-        use atoll_control::{Boundary, Change, Heartbeat, RUNTIME_LEASE, Report};
+        use super::super::{
+            LobbyStartup, instances, local_inventory, reconcile, reconcile_startup,
+        };
+        use atoll_control::{
+            Boundary, Change, Heartbeat, RUNTIME_LEASE, Report, SetNetworkResources,
+        };
         use atoll_types::Timestamp;
 
         let data = tempfile::tempdir()?;
@@ -721,7 +725,33 @@ mod tests {
         );
         heartbeat(Timestamp::now())?;
         assert!(local_inventory(&registry, &next, started).await?);
-        reconcile(&registry, &next).await?;
+        // A temporary shortage must not consume the one retry for a
+        // previous failure. Automatic scaling cannot clear its quarantine.
+        let resize = |cpu_millis| {
+            store.write(|tx| {
+                SetNetworkResources {
+                    network_id: next.network_id,
+                    budget: Resources {
+                        cpu_millis,
+                        memory_mib: 2816,
+                    },
+                    headroom: HEADROOM,
+                }
+                .preview(tx, &store, Boundary::Installation, Timestamp::now())?
+                .commit(tx)?;
+                Ok(())
+            })
+        };
+        let startup = std::time::Instant::now();
+        let request = |state| reconcile_startup(&registry, &next, startup, state);
+        resize(1000)?;
+        let waiting = request(LobbyStartup::Pending).await?;
+        assert_eq!(waiting, LobbyStartup::WaitingForRoom);
+        assert_eq!(request(waiting).await?, waiting);
+        resize(1500)?;
+        let errors = atoll_control::scaling::run_once(&store, Timestamp::now())?;
+        assert!(errors[&next.group_id].message.contains("Failed generation"));
+        assert_eq!(request(waiting).await?, LobbyStartup::Requested);
         let after = instances(&registry, &next, None).await?;
         assert_eq!(after.len(), 1);
         assert_eq!(after[0].phase, Phase::Assigned);

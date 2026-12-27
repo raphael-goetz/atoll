@@ -364,7 +364,7 @@ async fn reconcile(registry: &Registry, seed: &Seed) -> Result<(), ApiError> {
     .map(drop)
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum LobbyStartup {
     Pending,
     WaitingForRoom,
@@ -377,15 +377,37 @@ async fn reconcile_startup(
     registry: &Registry,
     seed: &Seed,
     startup: Instant,
+    previous: LobbyStartup,
 ) -> Result<LobbyStartup, ApiError> {
+    let target = json!({"network_id": seed.network_id, "group_id": seed.group_id});
+    if previous == LobbyStartup::WaitingForRoom {
+        // Only a prior failure needs the explicit startup retry. Automatic
+        // scaling quarantines it. Wait for a feasible reconcile without
+        // writing a succession of plans while the host is full.
+        #[derive(serde::Deserialize)]
+        struct Projection {
+            plan: atoll_control::Reconciliation,
+        }
+        let Projection { plan } = seed::read(
+            registry,
+            &seed.context,
+            "group.scaling.plan",
+            target.clone(),
+        )
+        .await?;
+        if plan.after.replicas < plan.target {
+            return Ok(previous);
+        }
+    }
     let Err(error) = reconcile(registry, seed).await else {
         return Ok(LobbyStartup::Requested);
     };
     if atoll_control::is_placement_shortage(&error) {
-        tracing::warn!(reason = %error.message, "Waiting for room to start the lobby. The controller will retry.");
+        if previous != LobbyStartup::WaitingForRoom {
+            tracing::warn!(reason = %error.message, "Waiting for room to start the lobby. The controller will retry.");
+        }
         return Ok(LobbyStartup::WaitingForRoom);
     }
-    let target = json!({"network_id": seed.network_id, "group_id": seed.group_id});
     let group: Group = seed::read(registry, &seed.context, "group.get", target).await?;
     // Between the two calls the controller may also have finished it.
     if error.code == ErrorCode::Conflict
@@ -579,10 +601,8 @@ async fn supervise(
                         "Lobby startup failed. Inspect instance history and node logs",
                     ));
                 }
-                if lobby == LobbyStartup::Pending
-                    && local_inventory(registry, seed, started).await?
-                {
-                    lobby = reconcile_startup(registry, seed, startup).await?;
+                if local_inventory(registry, seed, started).await? {
+                    lobby = reconcile_startup(registry, seed, startup, lobby).await?;
                 } else if startup.elapsed() > Duration::from_secs(90) {
                     return Err(unavailable("No local node heartbeat after restart"));
                 }
@@ -590,13 +610,15 @@ async fn supervise(
                 return Err(unavailable(
                     "No ready lobby. Check node status and instance logs",
                 ));
-            } else if lobby == LobbyStartup::Pending
+            } else if (lobby == LobbyStartup::Pending
+                || (lobby == LobbyStartup::WaitingForRoom
+                    && list.iter().any(|i| i.phase == Phase::Failed)))
                 && stopped
                 && local_inventory(registry, seed, started).await?
             {
                 // A previous host may have stopped mid-drain. Wait for the
                 // acknowledgement before asking for the next generation.
-                lobby = reconcile_startup(registry, seed, startup).await?;
+                lobby = reconcile_startup(registry, seed, startup, lobby).await?;
             }
         }
         // A quiet network still needs to expire stale leases. Otherwise wait
