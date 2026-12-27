@@ -92,7 +92,7 @@ fn dialog(request: &Request, plan: &Plan) -> String {
         let (request, plan) = use_context::<(Request, Plan)>();
         rsx! {
             PlanDialog { plan: plan.clone(), action: request.action.label(&request.target.name),
-                scope: request.scope("Coral".into(), &plan), sentences: request.effects(&plan),
+                scope: request.scope(&plan), sentences: request.effects(&plan),
                 on_confirm: |_| {}, on_cancel: |_| {} }
         }
     })
@@ -107,7 +107,7 @@ fn confirmation_displays_exact_scope_pins_policy_and_effect_before_submission() 
     let html = dialog(&review.request, &review.plan);
     for text in [
         "Cancel",
-        "Coral",
+        &review.request.network,
         "Staging",
         "Prepare for Live",
         "pinned-release",

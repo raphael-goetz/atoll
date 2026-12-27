@@ -911,6 +911,18 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         local.read(join, json!({})).await["address"],
         "127.0.0.1:23456"
     );
+
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":1,
+            "policy": {"rules":[{"name":"closed","selection":"deny"}]}
+        }),
+    )
+    .await;
+    let closed = local.read(join, json!({})).await;
+    assert_eq!(closed["port"], 23456);
+    assert!(closed["address"].is_null() && closed["hosts"][0]["address"].is_null());
 }
 
 #[tokio::test]

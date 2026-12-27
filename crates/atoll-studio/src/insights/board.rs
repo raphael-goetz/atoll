@@ -120,10 +120,7 @@ fn elapsed(seconds: Option<u64>) -> String {
     }
 }
 
-fn bar(label: &str, seconds: Option<u64>, longest: u64) -> Element {
-    let Some(value) = seconds else {
-        return rsx! {};
-    };
+pub(super) fn bar(label: &str, value: u64, longest: u64, reading: String) -> Element {
     let width = value as f64 * 100.0 / longest.max(1) as f64;
     rsx! {
         div { class: "trends-bar",
@@ -131,7 +128,7 @@ fn bar(label: &str, seconds: Option<u64>, longest: u64) -> Element {
             div { class: "trends-track", aria_hidden: "true",
                 span { style: "inline-size:{width}%" }
             }
-            strong { "{elapsed(seconds)}" }
+            strong { "{reading}" }
         }
     }
 }
@@ -145,6 +142,7 @@ fn waits(
     title: &str,
     context: &str,
     times: &[(&str, Timing)],
+    chart: bool,
 ) -> Element {
     let longest = times
         .iter()
@@ -164,8 +162,15 @@ fn waits(
                             if times.len() > 1 {
                                 strong { "{name}" }
                             }
-                            {bar("Half within", data.median_seconds, longest)}
-                            {bar("9 in 10 within", data.p90_seconds, longest)}
+                            for (label, sample) in [("Half within", data.median_seconds), ("9 in 10 within", data.p90_seconds)] {
+                                if let Some(seconds) = sample {
+                                    if chart {
+                                        {bar(label, seconds, longest, elapsed(sample))}
+                                    } else {
+                                        span { "{label} {elapsed(sample)}" }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -225,13 +230,13 @@ pub(super) fn activity(data: &Activity, period: Period, cases: bool) -> Element 
         if queue || support {
             div { class: "trends-columns",
                 if queue {
-                    {waits("trends-joining", "How long do they wait?", &admissions, &[("To join", data.queue)])}
+                    {waits("trends-joining", "How long do they wait?", &admissions, &[("To join", data.queue)], true)}
                 }
                 if support {
                     {waits("trends-support", "How quickly does support help?", "Entire network", &[
                         ("First reply", data.first_reply),
                         ("Conversation closed", data.resolution),
-                    ])}
+                    ], !queue)}
                 }
             }
         }

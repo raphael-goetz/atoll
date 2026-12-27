@@ -302,7 +302,7 @@ impl Request {
         lines
     }
 
-    fn scope(&self, network: String, plan: &Plan) -> atoll_ui::Scope {
+    fn scope(&self, plan: &Plan) -> atoll_ui::Scope {
         let changes = &plan.impact.changes;
         let version = changes
             .get("proposal")
@@ -310,11 +310,7 @@ impl Request {
             .and_then(|proposal| proposal["generation"].as_u64());
         let target = environment_label(&self.target.name);
         atoll_ui::Scope {
-            network: if network == self.network {
-                "Selected network".into()
-            } else {
-                network
-            },
+            network: self.network.clone(),
             environment: if self.target.name == self.origin {
                 target
             } else {
@@ -461,10 +457,7 @@ pub(super) fn Confirm(
     let dialog = review().filter(|r| r.serial == serial()).map(|open| {
         let changed = !open.current(&request, serial()) || invalid();
         let label = open.request.action.label(&open.request.target.name);
-        let scope = open.request.scope(
-            crate::networks::label(Some(cms.network), &cms.session.networks.read()),
-            &open.plan,
-        );
+        let scope = open.request.scope(&open.plan);
         let mut effects = open.request.effects(&open.plan);
         let plan = open.plan.clone();
         let failure = if !allowed {

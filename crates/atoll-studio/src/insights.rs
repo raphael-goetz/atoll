@@ -2,6 +2,7 @@
 //! has a separate grant and is fetched only on explicit request.
 
 mod board;
+mod games;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -155,6 +156,7 @@ pub(super) fn failure(error: &ApiError) -> &'static str {
 struct Group {
     id: GroupId,
     name: String,
+    kind: String,
 }
 
 fn group_choices(names: &[Group], history: &[GroupId], selected: Option<GroupId>) -> Vec<Choice> {
@@ -295,6 +297,10 @@ fn Dashboard(
                     },
                     None => rsx! { Waiting { what: "player activity" } },
                 }
+            }
+            if let Some((_, None, Ok(data))) = view
+                && let Some(Ok(directory)) = &*names {
+                {games::comparison(directory, data, current)}
             }
             if oversight {
                 match audit {

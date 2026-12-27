@@ -123,6 +123,12 @@ fn addresses(
 ) -> Result<JoinAddresses, ApiError> {
     let policy = routes.compile()?;
     let rules = routes.policy.rules;
+    let matched_rule = |request: &RouteRequest| {
+        let decision = policy.evaluate(request, &[], 0);
+        rules
+            .iter()
+            .find(|r| Some(&r.name) == decision.matched_rule.as_ref())
+    };
     let rooms: BTreeMap<_, _> = queues.rooms.iter().map(|r| (r.host.as_str(), r)).collect();
     // Wildcards and conditional rules still participate in the first-match
     // decision. A wildcard itself is never an address someone can type.
@@ -151,10 +157,7 @@ fn addresses(
                 Purpose::QuickJoin
             };
         }
-        let decision = policy.evaluate(&request, &[], 0);
-        let matched = rules
-            .iter()
-            .find(|r| Some(&r.name) == decision.matched_rule.as_ref());
+        let matched = matched_rule(&request);
         let target = matched.and_then(|rule| rule.group.as_deref());
         let group_id = room
             .map(|r| r.group)
@@ -210,11 +213,19 @@ fn addresses(
                     Ipv6Addr::LOCALHOST.into()
                 });
             }
-            result.local_only = addr.ip().is_loopback();
-            result.address = Some(match addr {
-                SocketAddr::V4(v4) => display(&v4.ip().to_string(), v4.port()),
-                SocketAddr::V6(_) => addr.to_string(),
-            });
+            // An allowlist of named hosts may deliberately close the bare
+            // listener address. Apply the same first-match decision to it.
+            let request = RouteRequest {
+                host: addr.ip().to_string(),
+                ..Default::default()
+            };
+            if matched_rule(&request).is_some_and(|rule| rule.selection != Selection::Deny) {
+                result.local_only = addr.ip().is_loopback();
+                result.address = Some(match addr {
+                    SocketAddr::V4(v4) => display(&v4.ip().to_string(), v4.port()),
+                    SocketAddr::V6(_) => addr.to_string(),
+                });
+            }
         }
     }
     Ok(result)

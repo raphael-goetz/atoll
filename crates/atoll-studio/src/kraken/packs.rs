@@ -346,10 +346,9 @@ fn Build(source: Source, target: String, mut busy: Signal<bool>) -> Element {
         if let Some((action, plan, _)) = review() {
             Confirm { plan: plan.clone(), action: action.label(),
                 scope: {
-                    let network = crate::networks::label(Some(cms.network), &cms.session.networks.read());
                     let target = if target == JAVA { "Java 26.4.1" } else { "Java 1.21.4" };
                     Scope {
-                        network: if network == cms.network() { "This network".into() } else { network },
+                        network: cms.network(),
                         environment: environment_label(cms.env),
                         target: format!("{} · {target}",source.label),
                     }
