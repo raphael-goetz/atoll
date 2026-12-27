@@ -1052,7 +1052,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                     disabled:working || dirty, on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
             }
             if writable {
-                ContextMenu { id:"kr-edits", label:"More actions", subject:title.clone(),
+                ContextMenu { id:"kr-edits", label:"More actions", icon:Glyph::More, subject:title.clone(),
                     items: {
                         let mut items = vec![
                             MenuItem::new("undo","Undo").disabled(!body.read().undo.can_undo()),

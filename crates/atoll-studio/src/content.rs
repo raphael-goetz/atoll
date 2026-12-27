@@ -420,7 +420,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
         section { class: "ce-preview", aria_label: "3D preview",
             if item {
                 div { class: if loaded { "ce-picture-tools" } else { "ce-preview-tools" },
-                    ContextMenu { id:"ce-tools", label:"More actions", subject:"Item preview",
+                    ContextMenu { id:"ce-tools", label:"More actions", icon:Glyph::More, subject:"Item preview",
                         items: {
                             let mut tools = Vec::new();
                             if loaded { tools.push(MenuItem::new("view","View details")); }
