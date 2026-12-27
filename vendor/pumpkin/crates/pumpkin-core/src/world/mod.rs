@@ -7073,6 +7073,17 @@ impl World {
                 .is_some()
     }
 
+    /// A regular viewer's ticket already covers this fetch. Spectators
+    /// with generation disabled need only the centre, until it is delivered.
+    pub(crate) fn arrival_ticket(
+        &self,
+        player: &Player,
+        centre: Vector2<i32>,
+    ) -> Option<pumpkin_world::level::FetchTicket> {
+        (player.is_spectator() && !self.level_info.load().game_rules.spectators_generate_chunks)
+            .then(|| self.level.fetch_ticket(centre))
+    }
+
     /// Sends the centre chunk ahead of the teleport and records it as held.
     pub(crate) async fn send_center_chunk(&self, player: &Player, epoch: u32) -> CenterSend {
         self.send_center_chunk_with(player, epoch, None).await
@@ -7096,6 +7107,7 @@ impl World {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
             return CenterSend::Current;
         };
+        let mut ticket = self.arrival_ticket(player, center_chunk);
         let chunk = tokio::select! {
             biased;
             () = java_client.await_close_interrupt() => {
@@ -7139,7 +7151,7 @@ impl World {
             if !sent {
                 // A full window or a deferred writer must not lose terrain
                 // even if the previous view included this very same centre.
-                sender.enqueue_chunk(center_chunk);
+                sender.defer_centre(center_chunk, ticket.take());
                 break;
             }
             if self.level.read_chunk_sync(&center_chunk, |live| {
@@ -7151,7 +7163,7 @@ impl World {
             }
             // Also covers a cancelled replay and an intervening ordinary batch
             // that already removed this position from the pending set.
-            sender.enqueue_chunk(center_chunk);
+            sender.defer_centre(center_chunk, ticket.take());
         }
         CenterSend::Current
     }

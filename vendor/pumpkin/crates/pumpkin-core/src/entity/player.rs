@@ -7052,14 +7052,26 @@ impl Player {
             {
                 return true;
             }
+            let centre = BlockPos::floored_v(position).chunk_position();
+            let ticket = world.arrival_ticket(self, centre);
             let loaded = tokio::select! {
                 () = java.await_close_interrupt() => return false,
                 loaded = world.can_enter_chunk(self, position) => loaded,
             };
-            if loaded && self.owns_destination(&world, epoch) {
+            if loaded {
+                let mut sender = self.lock_chunk_sender();
+                if !self.owns_destination(&world, epoch) {
+                    continue;
+                }
+                if ticket.is_some()
+                    && self.view_center.load().is_none_or(|view| view == centre)
+                    && !sender.is_chunk_ready(&centre)
+                {
+                    sender.defer_centre(centre, ticket);
+                }
                 return true;
             }
-            if !loaded && self.fail_destination(&world, epoch) {
+            if self.fail_destination(&world, epoch) {
                 return false;
             }
             // Only a newer movement can invalidate this result.

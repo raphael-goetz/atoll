@@ -18,7 +18,7 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
-use pumpkin_world::level::{Level, SyncChunk};
+use pumpkin_world::level::{FetchTicket, Level, SyncChunk};
 
 use crate::net::ClientPlatform;
 use crate::net::java::Enqueued;
@@ -181,6 +181,8 @@ pub struct ChunkSender {
     // Still pending, in order of when each retry gets the next free slot.
     stale_chunks: FxHashMap<Vector2<i32>, u64>,
     selections: u64,
+    /// Spectators without view tickets still need their arrival terrain.
+    deferred_centre: Option<FetchTicket>,
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
@@ -209,6 +211,7 @@ impl ChunkSender {
             pending_chunks: FxHashSet::default(),
             stale_chunks: FxHashMap::default(),
             selections: 0,
+            deferred_centre: None,
             sent_chunks: FxHashSet::default(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
@@ -227,6 +230,7 @@ impl ChunkSender {
         self.pending_chunks.clear();
         self.stale_chunks.clear();
         self.selections = 0;
+        self.deferred_centre = None;
         self.sent_chunks.clear();
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
@@ -247,6 +251,23 @@ impl ChunkSender {
         self.sent_chunks.contains(pos) && !self.awaiting_delivery.contains_key(pos)
     }
 
+    pub(crate) fn defer_centre(&mut self, pos: Vector2<i32>, ticket: Option<FetchTicket>) {
+        self.enqueue_chunk(pos);
+        if ticket.is_some() {
+            self.deferred_centre = ticket;
+        }
+    }
+
+    fn release_centre(&mut self, pos: Vector2<i32>) {
+        if self
+            .deferred_centre
+            .as_ref()
+            .is_some_and(|ticket| ticket.position() == pos)
+        {
+            self.deferred_centre = None;
+        }
+    }
+
     /// Bedrock chunks become ready once `send_chunks` has queued them. Returns the
     /// positions that became ready: a position re-enqueued since its dispatch holds a
     /// newer token and stays not ready until that dispatch completes.
@@ -259,6 +280,7 @@ impl ChunkSender {
             if awaiting.token == token {
                 self.awaiting_delivery.remove(&pos);
                 self.encode_failures.remove(&pos);
+                self.release_centre(pos);
                 delivered.push(pos);
             } else if let Some(i) = awaiting.earlier.iter().position(|&t| t == token) {
                 // A superseded dispatch queued the chunk, so the client holds a copy now
@@ -365,6 +387,7 @@ impl ChunkSender {
             return true;
         }
         self.encode_failures.remove(&pos);
+        self.release_centre(pos);
         warn!("Giving up on chunk {pos:?} after {MAX_ENCODE_ATTEMPTS} encode attempts");
         false
     }
@@ -384,6 +407,7 @@ impl ChunkSender {
 
     /// Records a chunk sent outside the batch path as held.
     pub fn mark_sent_out_of_band(&mut self, pos: Vector2<i32>) {
+        self.release_centre(pos);
         self.pending_chunks.remove(&pos);
         self.stale_chunks.remove(&pos);
         self.parked_chunks.remove(&pos);
@@ -420,6 +444,7 @@ impl ChunkSender {
     }
 
     pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) {
+        self.release_centre(pos);
         self.pending_chunks.remove(&pos);
         self.stale_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
@@ -801,6 +826,7 @@ impl ChunkSender {
                     // This copy reaches the client, whatever an earlier tracked one does.
                     self.awaiting_delivery.remove(&chunk.position);
                     self.sent_chunks.insert(chunk.position);
+                    self.release_centre(chunk.position);
                     commit.sent.push(chunk.position);
                 }
                 Enqueued::Tracked(written) => {

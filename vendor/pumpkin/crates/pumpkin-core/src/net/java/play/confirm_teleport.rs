@@ -1188,7 +1188,7 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn centre_waits_in_the_normal_queue_for_an_ack_from_the_old_world() -> TestResult<()> {
+    async fn a_spectator_keeps_the_centre_while_waiting_for_an_old_world_ack() -> TestResult<()> {
         use pumpkin_protocol::java::{
             client::play::{CChunkBatchEnd, CChunkData},
             server::play::SChunkBatch,
@@ -1203,6 +1203,12 @@ mod view_tests {
             .loaded_chunks
             .insert(first, ChunkData::empty_sync(first.x, first.y));
         let next = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        player.gamemode.store(GameMode::Spectator);
+        next.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spectators_generate_chunks = false;
+            info
+        });
         let second = first.add_raw(47, 0);
         let target = Vector3::new(
             f64::from(second.x * 16) + 0.5,
@@ -1238,6 +1244,13 @@ mod view_tests {
             assert_eq!(sender.in_flight_batches, 1);
             assert!(sender.pending_chunks.contains(&second));
         }
+        // A watcher alone cannot keep a chunk resident. The disabled
+        // spectator view must own just the one pending arrival ticket.
+        {
+            let loading = next.level.chunk_loading.lock().unwrap();
+            assert_eq!(loading.ticket[&second].len(), 1);
+            assert!(!loading.ticket.contains_key(&second.add_raw(1, 0)));
+        }
         java.handle_chunk_batch(
             &player,
             &SChunkBatch {
@@ -1252,6 +1265,16 @@ mod view_tests {
         }));
         assert_eq!(after.iter().filter(|(id, _)| *id == end).count(), 1);
         assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
+        assert!(player.lock_chunk_sender().is_chunk_ready(&second));
+        assert!(
+            !next
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap()
+                .ticket
+                .contains_key(&second)
+        );
         java.close();
         server.shutdown().await;
         Ok(())
