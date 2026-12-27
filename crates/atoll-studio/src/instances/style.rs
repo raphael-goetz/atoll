@@ -46,14 +46,15 @@ r#"
 .servers-note { display:block; font-size:.8125rem; color:var(--muted); line-height:1.45; margin:0 }
 .servers-columns { display:grid; grid-template-columns:minmax(0,1fr); gap:1.25rem; align-items:start }
 @media (min-width:70rem) {
-  .servers-columns:has(.servers-picture) { grid-template-columns:minmax(0,2fr) minmax(15rem,1fr); gap:2.5rem }
+  .servers-columns:has(.servers-picture canvas:not([hidden])) { grid-template-columns:minmax(0,2fr) minmax(15rem,1fr); gap:2.5rem }
 }
 .servers-columns>* { min-width:0 }
 .servers-aside { display:grid; gap:1.25rem; max-width:30rem }
-.servers-aside:not(:has(> *)) { display:none }
+.servers-aside:not(:has(canvas:not([hidden]))) { display:contents }
 .servers-picture { margin:0 }
+.servers-picture canvas { inline-size:100%; block-size:auto; aspect-ratio:12/7 }
+.servers-picture:not(:has(canvas:not([hidden]))) { display:none }
 .servers-picture figcaption { margin-top:.5rem }
-.servers-aside img { width:100%; aspect-ratio:12/7; display:block; object-fit:cover; image-rendering:pixelated }
 .servers-summary { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; color:var(--muted) }
 .servers-work { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:1.5rem }
 .servers-work > .ui-side-panel { order:-1; width:100%; min-width:0 }

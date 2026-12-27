@@ -11,7 +11,7 @@ use std::time::Duration;
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, DropdownMenu, Glyph, MenuItem, Meter, ReadState, format_number,
+    Button, ButtonVariant, DropdownMenu, Glyph, MenuItem, Meter, format_number,
     page::{Ago, BackLink, CopyField, Details, PageHead, SidePanel, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -22,7 +22,7 @@ use crate::{
     Route,
     actions::{Action, use_actions},
     control::{Phase, list},
-    instances::{ChangeDialog, Proposal, failure},
+    instances::{ChangeDialog, Proposal, failure, polling::use_poll},
     live,
     workspace::Session,
 };
@@ -296,54 +296,6 @@ fn allowed(session: Session, op: &str) -> bool {
     session.catalog.read().iter().any(|entry| entry.name == op)
 }
 
-// Each region retries independently. A failed authorization check must
-// immediately remove the previous data, including any open editor.
-fn use_poll<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
-    load: impl Fn(Client) -> F + Copy + 'static,
-) -> (Signal<ReadState<T>>, UseFuture) {
-    let Session {
-        client, expired, ..
-    } = use_context::<Session>();
-    let mut state = use_signal(ReadState::default);
-    let task = use_future(move || async move {
-        let mut updated = String::new();
-        loop {
-            live::wait_until_visible().await;
-            match load(client()).await {
-                Ok(data) => {
-                    updated = Timestamp::now().to_string();
-                    state.set(ReadState::Ready(data));
-                }
-                Err(error) if error.code == ErrorCode::Unauthorized => {
-                    expired.call(());
-                    return;
-                }
-                Err(error) => {
-                    let mut view = state.write();
-                    *view = match std::mem::take(&mut *view) {
-                        ReadState::Ready(data) | ReadState::Stale { data, .. }
-                            if !matches!(
-                                error.code,
-                                ErrorCode::NotFound | ErrorCode::Forbidden
-                            ) =>
-                        {
-                            ReadState::Stale {
-                                data,
-                                last_updated: updated.clone(),
-                            }
-                        }
-                        _ => ReadState::Failed {
-                            message: failure(&error),
-                        },
-                    };
-                }
-            }
-            live::interval().await;
-        }
-    });
-    (state, task)
-}
-
 #[derive(Clone, PartialEq)]
 enum Panel {
     Enrol,
@@ -406,28 +358,25 @@ fn Inventory(
     panel: Signal<Option<Panel>>,
     selected: Option<String>,
 ) -> Element {
-    let (data, mut refresh) =
-        use_poll(move |client| async move { directory(&client, network).await });
-    let data = data();
-    let stale = matches!(data, ReadState::Stale { .. });
-    match data {
-        ReadState::Ready(directory)
-        | ReadState::Stale {
-            data: directory, ..
-        } => {
-            rsx! { Settings { directory, stale, panel, selected, on_reload: move |_| refresh.restart() } }
+    let (data, mut refresh) = use_poll(15_000, move |client| async move {
+        directory(&client, network).await
+    });
+    let data = data.read();
+    match (&data.value, &data.error) {
+        (Some(directory), _) => {
+            rsx! { Settings { directory:directory.clone(), stale:data.stale_since(), panel, selected, on_reload: move |_| refresh.restart() } }
         }
-        ReadState::Failed { message } => rsx! {
-            Trouble { title: "Couldn’t load the machines", body: message, on_retry: move |_| refresh.restart() }
-        },
-        _ => rsx! { Waiting { what: "machines" } },
+        (_, Some(error)) => {
+            rsx! { Trouble { title:"Couldn’t load the machines",body:failure(error),on_retry:move |_|refresh.restart()} }
+        }
+        _ => rsx! {Waiting {what:"machines"}},
     }
 }
 
 #[component]
 fn Settings(
     directory: Directory,
-    stale: bool,
+    stale: Option<Timestamp>,
     selected: Option<String>,
     mut panel: Signal<Option<Panel>>,
     on_reload: EventHandler<()>,
@@ -438,8 +387,13 @@ fn Settings(
     let network = budget.id;
     let review = use_callback(move |request: Proposal| proposal.set(Some(request)));
     let allowance = budget.budget.after(budget.headroom).allowance();
-    let show_servers = allowed(session, "group.list") && allowed(session, "instance.list");
-    let connected = session.connected() && !stale;
+    let (show_servers, games) = use_memo(move || {
+        (
+            allowed(session, "group.list") && allowed(session, "instance.list"),
+            allowed(session, "game.get"),
+        )
+    })();
+    let connected = session.connected() && stale.is_none();
     let on_edit = use_callback(move |request| panel.set(Some(Panel::Settings(request))));
     let on_add = use_callback(move |()| panel.set(Some(Panel::Enrol)));
     let back = BackLink {
@@ -469,8 +423,8 @@ fn Settings(
                     }
                 }
             }
-            if stale {
-                Trouble { title: "Couldn’t refresh the machine settings", body: "Check the latest limits before making changes.", on_retry: on_reload }
+            if let Some(at)=stale {
+                live::RefreshNotice {last_success:at,on_retry:on_reload}
             }
             if directory.machines.len() > 1 {
                 div { class: "machine-budget",
@@ -488,7 +442,7 @@ fn Settings(
                     p { "Ask an administrator to add the first machine." }
                 }
             } else {
-                Machines { key: "{network}/{show_servers}", network, machines, show_servers,
+                Machines { key: "{network}/{show_servers}/{games}", network, machines, show_servers, games,
                     overall: directory.overall_limit() }
             }
         }
@@ -519,21 +473,22 @@ fn Machines(
     machines: Vec<Machine>,
     overall: Option<Budget>,
     show_servers: bool,
+    games: bool,
 ) -> Element {
     let session = use_context::<Session>();
-    let (servers, mut refresh) = use_poll(move |client| async move {
+    let (servers, mut refresh) = use_poll(60_000, move |client| async move {
         if show_servers {
-            servers(client, network, allowed(session, "game.get")).await
+            servers(client, network, games).await
         } else {
             Ok(Servers::new())
         }
     });
-    let servers = servers();
+    let servers = servers.read();
     rsx! {
-        if let ReadState::Failed { message } = &servers {
-            Trouble { title: "Couldn’t see which servers run here", body: message.clone(), on_retry: move |_| refresh.restart() }
-        } else if matches!(servers, ReadState::Stale { .. }) {
-            Trouble { title: "Couldn’t refresh the server list", body: "Some servers may have moved.", on_retry: move |_| refresh.restart() }
+        if let Some(at)=servers.stale_since() {
+            live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
+        } else if let Some(error) = &servers.error {
+            Trouble { title: "Couldn’t see which servers run here", body: failure(error), on_retry: move |_| refresh.restart() }
         }
         for machine in &machines {
             section { class: "machine", key: "{machine.id}", aria_label: "{machine.name}",
@@ -548,7 +503,7 @@ fn Machines(
                     p { "Atoll may use {machine.capacity.after(machine.headroom).allowance()} for servers." }
                 }
                 if show_servers {
-                    if let ReadState::Ready(placements) | ReadState::Stale { data: placements, .. } = &servers {
+                    if let Some(placements) = &servers.value {
                         if let Some(here) = placements.get(&machine.id) {
                             div { class: "machine-servers",
                                 span { "Servers here" }
@@ -562,7 +517,7 @@ fn Machines(
                         } else {
                             p { class: "machine-note", "No servers here." }
                         }
-                    } else if matches!(servers, ReadState::Loading) {
+                    } else if servers.error.is_none() {
                         Waiting { what: "servers" }
                     }
                 }
@@ -655,31 +610,24 @@ fn MachineActions(
 #[component]
 fn Readings(network: NetworkId, machine: Machine) -> Element {
     let id = machine.id;
-    let (sample, mut refresh) =
-        use_poll(move |client| async move { latest(&client, network, id).await });
+    let (sample, mut refresh) = use_poll(15_000, move |client| async move {
+        latest(&client, network, id).await
+    });
     let allowance = machine.capacity.after(machine.headroom);
-    let sample = sample();
-    let stale = matches!(sample, ReadState::Stale { .. });
+    let sample = sample.read();
     rsx! {
-        match sample {
-            ReadState::Ready(Some(last)) | ReadState::Stale { data: Some(last), .. } => rsx! {
-                p { class: "machine-note",
-                    if stale || !recent(last.at, Timestamp::now()) { "Figures may be out of date. " }
-                    "Last heard " Ago { at: last.at.to_string() }
-                    if stale {
-                        Button { label: "Try again", variant: ButtonVariant::Link, on_press: move |_| refresh.restart() }
-                    }
+        if let Some(at)=sample.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}}
+        match (&sample.value,&sample.error) {
+            (Some(Some(last)),_) => rsx! {
+                p { class:"machine-note",
+                    if sample.error.is_none() && !recent(last.at, Timestamp::now()) { "Figures may be out of date. " }
+                    "Last heard " Ago { at:last.at.to_string() }
                 }
-                UsageBars { usage: last.heartbeat, allowance }
+                UsageBars { usage:last.heartbeat.clone(),allowance }
             },
-            ReadState::Ready(None) | ReadState::Stale { data: None, .. } => rsx! {
-                p { "This machine hasn’t checked in yet. Atoll may use {allowance.allowance()} for servers." }
-            },
-            ReadState::Failed { message } => rsx! {
-                Trouble { title: "Couldn’t read this machine’s load", body: message,
-                    on_retry: move |_| refresh.restart() }
-            },
-            _ => rsx! { Waiting { what: "processor and memory use" } },
+            (Some(None),_)=>rsx!{ p { "This machine hasn’t checked in yet. Atoll may use {allowance.allowance()} for servers." } },
+            (_,Some(error)) => rsx! { Trouble {title:"Couldn’t read this machine’s load",body:failure(error),on_retry:move |_|refresh.restart()} },
+            _=>rsx! { Waiting {what:"processor and memory use"} },
         }
     }
 }

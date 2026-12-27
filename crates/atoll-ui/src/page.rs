@@ -131,10 +131,13 @@ pub fn Row(
 }
 
 /// A link to an object, with an optional picture and independent actions.
+/// Set `top_level` for cards directly below the page title.
 #[component]
 pub fn ThingCard(
     title: String,
     href: String,
+    #[props(default)]
+    top_level: bool,
     picture: Option<Element>,
     state: Option<Element>,
     detail: Option<String>,
@@ -143,7 +146,11 @@ pub fn ThingCard(
     rsx! {
         article { class: "ui-thing",
             if let Some(picture) = picture { div { class: "ui-thing-picture", {picture} } }
-            h3 { PageLink { href, "{title}" } }
+            if top_level {
+                h2 { PageLink { href, "{title}" } }
+            } else {
+                h3 { PageLink { href, "{title}" } }
+            }
             {state}
             if let Some(detail) = detail { p { class: "ui-page-detail", "{detail}" } }
             if let Some(actions) = actions { div { class: "ui-page-actions", {actions} } }
@@ -167,7 +174,12 @@ pub fn Figure(value: String, label: String, #[props(default)] trend: Vec<f64>) -
 
 /// The value stays selectable when the browser denies clipboard access.
 #[component]
-pub fn CopyField(label: String, value: String, #[props(default)] compact: bool) -> Element {
+pub fn CopyField(
+    label: String,
+    value: String,
+    #[props(default)] compact: bool,
+    hint: Option<String>,
+) -> Element {
     let (copy, feedback) = crate::panes::use_copy(value.clone());
     rsx! {
         div { class: "ui-copy-field", "data-compact": "{compact}",
@@ -178,6 +190,7 @@ pub fn CopyField(label: String, value: String, #[props(default)] compact: bool) 
                     disabled: value.is_empty(), icon: if feedback() == "Copied" { Glyph::Check } else { Glyph::Copy },
                     on_press: copy }
             }
+            if let Some(hint) = hint { span { class: "ui-page-detail", "{hint}" } }
             span { role: "status", class: "ui-page-detail", "{feedback}" }
         }
     }

@@ -5,7 +5,7 @@ r#"
 .games-gallery { grid-template-columns:repeat(auto-fill,minmax(min(100%,19rem),1fr)); gap:1.25rem; margin-block-end:var(--space-6) }
 .games-picture { display:block; position:relative; inline-size:100%; aspect-ratio:18/11; overflow:hidden }
 .ui-thing-picture .games-picture { block-size:100%; aspect-ratio:auto }
-.games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated }
+.games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }
 .games-picture:has(.games-note) { display:grid; aspect-ratio:auto; border:0 }
 .games-map-link { display:grid; gap:var(--space-2); justify-items:start }
 .games-map-link:hover .games-picture { border-color:var(--accent) }

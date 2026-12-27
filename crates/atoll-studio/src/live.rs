@@ -274,9 +274,10 @@ pub(super) fn use_refresh(
             .read()
             .join
             .as_ref()
-            .and_then(|join| join.address.clone());
-        if address.peek().0 != value {
-            address.set(crate::workspace::JoinAddress(value));
+            .map(|join| crate::workspace::JoinAddress(join.address.clone(), join.local_only))
+            .unwrap_or_default();
+        if *address.peek() != value {
+            address.set(value);
         }
     });
     let mut initial = use_signal(|| true);

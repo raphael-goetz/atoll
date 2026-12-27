@@ -125,20 +125,32 @@ fn only_a_current_ready_report_counts_as_healthy() {
 
 #[test]
 fn losing_network_access_clears_stale_group_diagnostics() {
-    use super::groups::refresh_failed;
+    use super::groups::directory_state;
     use atoll_types::{ApiError, ErrorCode};
 
-    let rows = ReadState::Ready(vec![row()]);
-    let outage = ApiError::new(ErrorCode::Unavailable, "Offline");
-    let stale = refresh_failed(rows, "now", &outage);
-    assert!(matches!(stale, ReadState::Stale { .. }));
-    for code in [ErrorCode::Forbidden, ErrorCode::NotFound] {
-        let denied = ApiError::new(code, "Unavailable");
-        assert!(matches!(
-            refresh_failed(stale.clone(), "now", &denied),
-            ReadState::Failed { .. }
-        ));
+    for code in [ErrorCode::Forbidden, ErrorCode::Unauthorized] {
+        let mut rows = crate::live::Kept::default();
+        rows.update(Ok(vec![row()]));
+        let at = rows.last_success;
+        for error in [
+            ErrorCode::Unavailable,
+            ErrorCode::RateLimited,
+            ErrorCode::NotFound,
+        ] {
+            rows.update(Err(ApiError::new(error, "Offline")));
+            assert_eq!(rows.stale_since(), at);
+            let html = render(
+                rsx! {DirectoryFixture{network:NetworkId::generate(), rows:directory_state(&rows)}},
+            );
+            assert!(html.contains("Lobbies") && html.contains("Missing a report"));
+        }
+        rows.update(Err(ApiError::new(code, "Unavailable")));
+        assert!(matches!(directory_state(&rows), ReadState::Failed { .. }));
     }
+    let mut empty = crate::live::Kept::default();
+    empty.update(Ok(Vec::new()));
+    empty.update(Err(ApiError::new(ErrorCode::Internal, "Unavailable")));
+    assert!(matches!(directory_state(&empty), ReadState::Empty));
 }
 
 fn plan() -> Plan {
@@ -222,6 +234,7 @@ fn following_advances_the_cursor_and_keeps_gaps_visible() {
         })
     );
     assert_eq!(position.received, 1);
+    assert!(position.last_success.is_some());
     absorb(
         &mut position,
         &mut window,
@@ -392,6 +405,11 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
             FilePanel { network, group_id: group, instance_id: instance, path: "world", listing: ReadState::Ready(listing), file, content }
         })
     };
+    let root = render(rsx! {
+        FilePanel { network, group_id: group, instance_id: instance, path: "",
+            listing: ReadState::Ready(FileListing { path:String::new(),..listing.clone() }), file:None, content:None }
+    });
+    assert!(root.contains("region/") && !root.contains("Workspace"));
     let list = html(None, None);
     assert!(!list.contains("Files in world"));
     let folder = list
