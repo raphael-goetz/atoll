@@ -343,7 +343,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
                     for player in here {
                         li {
                             if let Some(reference) = &player.reference {
-                                ServerLink { label:player.name.clone(), href:format!("{}#player={reference}", Route::players(session.network)) }
+                                Link { class:"servers-name",to:format!("{}#player={reference}", Route::players(session.network)), "{player.name}" }
                             } else { strong { "{player.name}" } }
                             span { class:"servers-joined", " joined " Ago { at:player.online_since.to_string() } }
                         }

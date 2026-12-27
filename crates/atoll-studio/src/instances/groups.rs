@@ -52,7 +52,7 @@ pub(crate) fn ServerLink(label: String, href: String) -> Element {
     rsx! {
         a { class: "servers-name", href: href.clone(),
             onclick: move |event| {
-                if !href.contains('#') && event.default_action_enabled() && event.modifiers().is_empty()
+                if event.default_action_enabled() && event.modifiers().is_empty()
                     && event.trigger_button() == Some(dioxus_elements::input_data::MouseButton::Primary)
                     && let Some(ShellNavigation(go)) = navigate {
                     event.prevent_default();
