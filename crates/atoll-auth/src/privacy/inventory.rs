@@ -183,18 +183,21 @@ fn production(text: &str) -> String {
     // Match the workspace's rustfmt layout. Skip test modules, including
     // feature-gated ones, without discarding production items after them.
     let mut in_tests = false;
+    let mut test_only = false;
     let mut code = String::new();
     for line in text.lines() {
         if in_tests {
             in_tests = line != "}";
         } else if matches!(line, "mod tests {" | "pub(crate) mod tests {")
             || line.ends_with("_tests {") && line.starts_with("mod ")
+            || test_only && line.starts_with("pub(crate) mod ") && line.ends_with(" {")
         {
             in_tests = true;
         } else if !line.trim_start().starts_with("//") {
             code.push_str(line);
             code.push('\n');
         }
+        test_only = line == "#[cfg(test)]";
     }
     code
 }
@@ -355,6 +358,28 @@ fn storage_declarations_and_file_kinds_have_a_reviewed_owner() {
         found.kinds,
         found.writers
     );
+}
+
+#[test]
+fn shared_test_fixtures_do_not_register_temporary_world_paths() {
+    let fixture = r#"pub(crate) mod fixture {
+    fn setup(root: &Path) {
+        fs::write(root.join("partial"), []).unwrap();
+    }
+}
+fn save(root: &Path) {
+    fs::write(root.join("world"), []).unwrap();
+}"#;
+    let mut found = Found::default();
+    found.scan("lighting.rs", &format!("#[cfg(test)]\n{fixture}"));
+    assert_eq!(found.writers["lighting.rs"], 1);
+    assert!(found.kinds.contains("world"));
+    assert!(!found.kinds.contains("partial"));
+
+    // The same module in a production build must still be inspected.
+    found.scan("published.rs", fixture);
+    assert_eq!(found.writers["published.rs"], 2);
+    assert!(found.kinds.contains("partial"));
 }
 
 #[test]
