@@ -314,6 +314,12 @@ impl Route {
 
 #[component]
 fn App() -> Element {
+    use_context_provider(atoll_ui::page::TechnicalDetails::load);
+    rsx! { Studio {} }
+}
+
+#[component]
+fn Studio() -> Element {
     theme::use_preference();
     use_context_provider(|| atoll_ui::preferences::Preferences {
         tables: &[

@@ -386,7 +386,7 @@ async fn render(client: &Client, path: &str, wait_for: &str) -> String {
     use std::rc::Rc;
     let history: Rc<dyn dioxus_history::History> =
         Rc::new(dioxus_history::MemoryHistory::with_initial_path(path));
-    let mut dom = VirtualDom::new(crate::App)
+    let mut dom = VirtualDom::new(crate::route_tests::DetailedApp)
         .with_root_context(history)
         .with_root_context(client.clone());
     dom.rebuild_in_place();
