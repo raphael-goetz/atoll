@@ -1,0 +1,287 @@
+//! One permission-filtered list serves both the rail and the command palette.
+use super::*;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Place {
+    Home,
+    Games,
+    Servers,
+    Players,
+    Content,
+    Maps,
+    Settings,
+}
+
+impl Place {
+    fn label(self) -> &'static str {
+        match self {
+            Self::Home => "Home",
+            Self::Games => "Games",
+            Self::Servers => "Servers",
+            Self::Players => "Players",
+            Self::Content => "Content",
+            Self::Maps => "Maps",
+            Self::Settings => "Settings",
+        }
+    }
+
+    fn icon(self) -> Glyph {
+        match self {
+            Self::Home => Glyph::Home,
+            Self::Games => Glyph::Play,
+            Self::Servers => Glyph::Servers,
+            Self::Players => Glyph::Players,
+            Self::Content => Glyph::Box,
+            Self::Maps => Glyph::Map,
+            Self::Settings => Glyph::Settings,
+        }
+    }
+
+    fn destination(self, href: String) -> Destination {
+        Destination {
+            name: self.label().into(),
+            href,
+            icon: self.icon(),
+            count: None,
+        }
+    }
+
+    pub(super) fn of(route: &Route) -> Self {
+        match route {
+            Route::Overview { .. } | Route::Insights { .. } => Self::Home,
+            Route::Games { .. } | Route::Game { .. } => Self::Games,
+            Route::Groups { .. }
+            | Route::Group { .. }
+            | Route::Instance { .. }
+            | Route::Queues { .. }
+            | Route::Machines { .. } => Self::Servers,
+            Route::Players { .. }
+            | Route::PlayerStats { .. }
+            | Route::Chat { .. }
+            | Route::Support { .. }
+            | Route::Reports { .. } => Self::Players,
+            Route::Kraken { .. } => Self::Content,
+            Route::Maps { .. } | Route::MapViewer { .. } => Self::Maps,
+            Route::Settings { .. }
+            | Route::AppearanceSettings { .. }
+            | Route::TeamSettings { .. }
+            | Route::NetworkSettings { .. }
+            | Route::TernSettings { .. }
+            | Route::IntegrationSettings { .. }
+            | Route::RetentionSettings { .. }
+            | Route::Operations { .. }
+            | Route::Operation { .. } => Self::Settings,
+        }
+    }
+}
+
+pub(super) struct Navigation {
+    pub links: Vec<Destination>,
+    pub settings: Destination,
+    pub current: String,
+    pub commands: Vec<Command>,
+}
+
+fn page(name: &str, route: Route, icon: Glyph) -> Destination {
+    Destination {
+        name: name.into(),
+        href: route.to_string(),
+        icon,
+        count: None,
+    }
+}
+
+pub(super) fn destinations(
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+    route: &Route,
+    waiting: u64,
+) -> Navigation {
+    let scope = || network.map(|id| id.to_string());
+    let offers = |name| catalog.iter().any(|op| op.name == name);
+    let mut pages = vec![page("Home", Route::overview(network), Glyph::Home)];
+    if network.is_some() {
+        if crate::insights::available(catalog) {
+            pages.push(page("Trends", Route::insights(network), Glyph::Activity));
+        }
+        if crate::games::available(catalog) {
+            pages.push(page("Games", Route::games(network, None), Glyph::Play));
+        }
+        if offers("group.list") {
+            pages.push(page("Servers", Route::groups(network), Glyph::Servers));
+        }
+        if crate::queues::available(catalog) {
+            pages.push(page(
+                "Waiting players",
+                Route::queues(network),
+                Glyph::Clock,
+            ));
+        }
+        if offers("node.list") {
+            pages.push(page(
+                "Machines",
+                Route::Machines { network: scope() },
+                Glyph::Servers,
+            ));
+        }
+        if crate::staff::directory_available(catalog) {
+            pages.push(page("Online", Route::players(network), Glyph::Players));
+        }
+        let mut players = Vec::new();
+        crate::support::navigation(network, catalog, &mut players);
+        for mut link in players {
+            if link.name == "Players" {
+                link.name = "Everyone".into();
+            }
+            pages.push(link);
+        }
+        if crate::staff::chat_available(catalog) {
+            pages.push(page("Chat", Route::chat(network), Glyph::Chat));
+        }
+        if offers(crate::support::SUMMARY) {
+            pages.push(page(
+                "Reports",
+                Route::Reports { network: scope() },
+                Glyph::Shield,
+            ));
+        }
+    }
+    if offers("kraken.schema.list") {
+        pages.push(page("Content", Route::kraken(network), Glyph::Box));
+    }
+    if offers("map.list") {
+        pages.push(page("Maps", Route::maps(network), Glyph::Map));
+    }
+    let settings = Place::Settings.destination(Route::Settings { network: scope() }.to_string());
+    pages.push(settings.clone());
+    pages.push(page(
+        "Appearance",
+        Route::AppearanceSettings { network: scope() },
+        Glyph::Sun,
+    ));
+    if offers("role.list") {
+        pages.push(page(
+            "Team and rights",
+            Route::TeamSettings { network: scope() },
+            Glyph::Shield,
+        ));
+    }
+    crate::assistant::settings::navigation(network, catalog, &mut pages);
+    crate::integrations::navigation(network, catalog, &mut pages);
+    if crate::retention::available(catalog) {
+        pages.push(page(
+            "Data retention",
+            crate::retention::route(),
+            Glyph::Clock,
+        ));
+    }
+    pages.push(page(
+        "Networks",
+        Route::NetworkSettings { network: scope() },
+        Glyph::Servers,
+    ));
+    pages.push(page(
+        "Developer console",
+        Route::operations(network, String::new()),
+        Glyph::Terminal,
+    ));
+
+    let mut links = Vec::new();
+    let mut current = String::new();
+    let active = Place::of(route);
+    for place in [
+        Place::Home,
+        Place::Games,
+        Place::Servers,
+        Place::Players,
+        Place::Content,
+        Place::Maps,
+        Place::Settings,
+    ] {
+        let Some(first) = pages.iter().find(|p| {
+            p.href
+                .parse::<Route>()
+                .is_ok_and(|r| Place::of(&r) == place)
+        }) else {
+            continue;
+        };
+        let mut link = place.destination(first.href.clone());
+        if active == place {
+            current.clone_from(&link.href);
+        }
+        if place == Place::Players && waiting > 0 {
+            link.count = Some(waiting.to_string());
+        }
+        if place != Place::Settings {
+            links.push(link);
+        }
+    }
+
+    let mut commands: Vec<_> = pages
+        .into_iter()
+        .map(|p| Command {
+            id: format!("page-{}", p.name.to_lowercase().replace(' ', "-")),
+            group: "Go to".into(),
+            label: p.name,
+            context: String::new(),
+            icon: p.icon,
+            shortcut: None,
+            intent: CommandIntent::Navigate(p.href),
+        })
+        .collect();
+    commands.extend(
+        catalog
+            .iter()
+            .filter(|op| console::available(op))
+            .map(|op| Command {
+                id: op.name.clone(),
+                label: op.name.clone(),
+                icon: Glyph::Terminal,
+                group: "Operations".into(),
+                context: op.summary.clone(),
+                shortcut: None,
+                intent: CommandIntent::Navigate(
+                    Route::operations(network, op.name.clone()).to_string(),
+                ),
+            }),
+    );
+    Navigation {
+        links,
+        settings,
+        current,
+        commands,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detail_and_legacy_addresses_select_one_parent_place() {
+        for (path, place) in [
+            ("/insights", Place::Home),
+            ("/games/example?tab=map", Place::Games),
+            ("/groups/a/instances/b", Place::Servers),
+            ("/machines", Place::Servers),
+            ("/reports", Place::Players),
+            ("/players/live", Place::Players),
+            ("/operations/kraken", Place::Content),
+            ("/maps/a/b/c", Place::Maps),
+            ("/operations/system.info", Place::Settings),
+            ("/settings/tern", Place::Settings),
+        ] {
+            assert_eq!(Place::of(&path.parse().unwrap()), place, "{path}");
+        }
+    }
+
+    #[test]
+    fn missing_permissions_hide_places_and_their_counts() {
+        let pages = destinations(Some(NetworkId::generate()), &[], &Route::overview(None), 8);
+        assert_eq!(pages.links.len(), 1);
+        assert_eq!(pages.links[0].name, "Home");
+        assert_eq!(pages.settings.name, "Settings");
+        assert!(pages.links[0].count.is_none());
+        assert!(!pages.commands.iter().any(|c| c.label == "Online"));
+    }
+}

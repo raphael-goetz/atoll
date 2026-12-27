@@ -12,16 +12,25 @@ use serde_json::{Value, json};
 
 use crate::{Palette, workspace::Workspace};
 
+/// Display only the handle used to sign in during this tab's lifetime.
+/// Restoring a cookie does not disclose an account name.
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct SignedIn(pub Option<String>);
+
 // The HttpOnly cookie is shared across tabs. A replacement must also drop
 // the other tabs' old principal, sockets, operation reviews and private data.
 #[cfg(target_arch = "wasm32")]
 pub(super) fn use_session_version() -> u64 {
     use web_sys::wasm_bindgen::{JsCast, closure::Closure};
     let mut version = use_signal(|| 0u64);
+    let mut account = use_context::<Signal<SignedIn>>();
     let channel = use_context_provider(|| web_sys::BroadcastChannel::new("atoll.session").ok());
     let callback = use_hook(|| {
         let channel = channel.as_ref()?;
-        let listener = Closure::<dyn FnMut()>::new(move || version += 1);
+        let listener = Closure::<dyn FnMut()>::new(move || {
+            account.set(SignedIn::default());
+            version += 1;
+        });
         channel.set_onmessage(Some(listener.as_ref().unchecked_ref()));
         Some(std::rc::Rc::new(listener))
     });
@@ -84,6 +93,7 @@ pub(super) fn Gate(
     network: Option<NetworkId>,
 ) -> Element {
     let mut catalog = use_signal(Vec::<OperationDescriptor>::new);
+    let mut account = use_context::<Signal<SignedIn>>();
     let mut access = use_signal(ReadState::<()>::default);
     let mut reason = use_signal(|| None::<ErrorCode>);
     let mut notice = use_signal(|| None::<String>);
@@ -95,7 +105,10 @@ pub(super) fn Gate(
                     catalog.set(items);
                     access.set(ReadState::Ready(()));
                 }
-                Err(error) if error.code == ErrorCode::Unauthorized => access.set(ReadState::Empty),
+                Err(error) if error.code == ErrorCode::Unauthorized => {
+                    account.set(SignedIn::default());
+                    access.set(ReadState::Empty);
+                }
                 Err(error) if error.code == ErrorCode::RateLimited => {
                     // A burst of reloads can temporarily use every request slot.
                     // Do not discard the requested route or ask for another login.
@@ -130,7 +143,8 @@ pub(super) fn Gate(
             }
         },
         ReadState::Empty => rsx! {
-            SignIn { client, notice: notice(), on_success: move |_| {
+            SignIn { client, notice: notice(), on_success: move |name| {
+                account.set(SignedIn(Some(name)));
                 notice.set(Some("Studio couldn’t restore this session. Allow same-origin cookies and sign in again.".into()));
                 access.set(ReadState::Loading);
                 restore.restart();
@@ -150,6 +164,7 @@ pub(super) fn Gate(
         },
         ReadState::Ready(()) | ReadState::Stale { .. } => rsx! {
             Workspace { client, installation, network, catalog, on_expired: move |_| {
+                account.set(SignedIn::default());
                 catalog.write().clear();
                 notice.set(Some("Your session has ended. Sign in to continue.".into()));
                 access.set(ReadState::Empty);
@@ -170,7 +185,11 @@ fn correction(code: ErrorCode) -> &'static str {
 }
 
 #[component]
-fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandler<()>) -> Element {
+fn SignIn(
+    client: Signal<Client>,
+    notice: Option<String>,
+    on_success: EventHandler<String>,
+) -> Element {
     let mut handle = use_signal(String::new);
     let mut password = use_signal(String::new);
     let mut factor = use_signal(String::new);
@@ -195,8 +214,9 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
         sequence.set(request_id);
         state.set(WriteState::Pending { request_id });
         let code = factor();
+        let name = handle().trim().to_owned();
         let input = json!({
-            "handle": handle().trim(), "password": password(),
+            "handle": name, "password": password(),
             "second_factor": (!code.is_empty()).then_some(code),
         });
         spawn(async move {
@@ -207,7 +227,7 @@ fn SignIn(client: Signal<Client>, notice: Option<String>, on_success: EventHandl
             match result {
                 Ok(()) => {
                     state.set(WriteState::Succeeded);
-                    on_success.call(());
+                    on_success.call(name);
                 }
                 Err(error) => state.set(WriteState::Failed {
                     message: correction(error.code).into(),
