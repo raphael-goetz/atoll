@@ -59,9 +59,11 @@ impl Section {
             Self::Tern => crate::assistant::settings::route(id),
             Self::Integrations => crate::integrations::route(id),
             Self::Retention => Route::RetentionSettings { network },
-            Self::Networks => Route::NetworkSettings { network },
+            Self::Networks | Self::About => Route::NetworkSettings {
+                network,
+                open: None,
+            },
             Self::Console => Route::Operations { network },
-            Self::About => Route::NetworkSettings { network },
             Self::Index => Route::Settings { network },
         }
     }
@@ -206,7 +208,11 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
 }
 
 #[component]
-pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
+pub(crate) fn Layout(
+    section: Section,
+    #[props(default)] set_up_backups: bool,
+    children: Option<Element>,
+) -> Element {
     let session = use_context::<Session>();
     let InstallationClient(client) = use_context::<InstallationClient>();
     // Keep the address and frame on this network. Only installation controls
@@ -303,7 +309,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                         directory::Networks { client, create:offers(global,"network.create") }
                     }
                     if system || backups {
-                        about::Installation { client, catalog, system, backups, create }
+                        about::Installation { client, catalog, system, backups, create, set_up:set_up_backups }
                     }
                 } else if !allowed.contains(&section) {
                     EmptyState { kind:EmptyKind::MissingAccess, title:"These settings aren’t available",
@@ -335,8 +341,8 @@ pub(crate) fn TeamSettings(network: Option<String>) -> Element {
 }
 
 #[component]
-pub(crate) fn NetworkSettings(network: Option<String>) -> Element {
-    rsx! { Layout { section: Section::Networks } }
+pub(crate) fn NetworkSettings(network: Option<String>, open: Option<String>) -> Element {
+    rsx! { Layout { section: Section::Networks, set_up_backups: open.as_deref() == Some("backups") } }
 }
 
 #[cfg(test)]

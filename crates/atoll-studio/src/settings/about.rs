@@ -80,6 +80,10 @@ fn when(seconds: u64) -> Option<String> {
 }
 
 impl Report {
+    fn enabled(&self) -> bool {
+        !self.suspended && self.config.as_ref().is_some_and(|c| c.enabled)
+    }
+
     fn unresolved_failure(&self) -> Option<&Failure> {
         self.last_failure.as_ref().filter(|failure| {
             self.last_success
@@ -109,6 +113,7 @@ pub(super) fn Installation(
     system: bool,
     backups: bool,
     create: bool,
+    set_up: bool,
 ) -> Element {
     let parent = use_context::<Session>();
     use_context_provider(|| Session {
@@ -118,13 +123,13 @@ pub(super) fn Installation(
         ..parent
     });
     rsx! {
-        if backups { Backups { client, create } }
+        if backups { Backups { client, create, set_up } }
         if system { crate::overview::AboutInstallation {} }
     }
 }
 
 #[component]
-fn Backups(client: Signal<Client>, create: bool) -> Element {
+fn Backups(client: Signal<Client>, create: bool, set_up: bool) -> Element {
     let session = use_context::<Session>();
     let can_configure = super::offers(&session.catalog.read(), "backup.configure");
     let can_list = super::offers(&session.catalog.read(), "backup.list");
@@ -135,6 +140,35 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
     let mut request = use_signal(|| None::<Change>);
     let mut setup = use_signal(|| false);
     let mut copies = use_signal(|| false);
+    // An address may ask for the dialog. Wait until it is known that somebody
+    // may set backups up and that nobody has. Closing it drops the request, so
+    // that a reload or a later refresh doesn't open it again.
+    use_effect(use_reactive(
+        (&set_up, &can_configure),
+        move |(wanted, allowed)| {
+            if wanted
+                && allowed
+                && matches!(&*data.read(), Some(Ok(report)) if !report.enabled() && !report.suspended)
+            {
+                setup.set(true);
+            }
+        },
+    ));
+    let nav = use_navigator();
+    let route = use_route::<crate::Route>();
+    let close = use_callback(move |()| {
+        setup.set(false);
+        if let crate::Route::NetworkSettings {
+            network,
+            open: Some(_),
+        } = &route
+        {
+            nav.replace(crate::Route::NetworkSettings {
+                network: network.clone(),
+                open: None,
+            });
+        }
+    });
     let check = use_callback(move |()| data.restart());
     crate::actions::use_actions(vec![crate::actions::Action::callback(
         "Refresh backup status",
@@ -153,7 +187,7 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
         }
         None => return rsx! { Waiting { what:"Backups" } },
     };
-    let enabled = !report.suspended && report.config.as_ref().is_some_and(|c| c.enabled);
+    let enabled = report.enabled();
     let ready =
         session.connected() && !report.pending && request.read().is_none() && since().is_none();
     let waiting = enabled
@@ -216,8 +250,8 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
             }
             if can_configure && setup() {
                 setup::Setup { client, current:report.config.clone(), suspended:report.suspended,
-                    on_close:move |_|setup.set(false), on_saved:move |_| {
-                        setup.set(false);
+                    on_close:close, on_saved:move |_| {
+                        close(());
                         copies.set(false);
                         data.restart();
                     } }
