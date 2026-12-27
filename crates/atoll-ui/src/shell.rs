@@ -59,6 +59,8 @@ mod header;
 mod keyboard;
 pub(crate) mod pagination;
 pub(crate) mod progress;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod shortcuts;
 pub(crate) mod switching;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;

@@ -7,6 +7,8 @@ use std::ops::Range;
 pub enum CommandIntent {
     /// Open a route and focus its heading.
     Navigate(String),
+    /// Show a local result without putting its key in the browser address.
+    Inspect(String),
     /// Present this proposal for scoped confirmation.
     Review(Review),
     /// Open a registered workflow, provided its owner and name still match.

@@ -108,6 +108,7 @@ pub fn StudioFrame(
     address: Option<String>,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
+    #[props(default)] on_shortcuts: EventHandler<()>,
     on_command: EventHandler<CommandIntent>,
     #[props(default)] editor: bool,
     children: Element,
@@ -119,6 +120,7 @@ pub fn StudioFrame(
     #[cfg(target_arch = "wasm32")]
     {
         use_shortcut(palette);
+        shortcuts::use_keys(palette, links.clone(), on_shortcuts);
         let mut previous = use_signal(|| location.clone());
         use_effect(use_reactive((&location,), move |(location,)| {
             if *previous.peek() != location {
