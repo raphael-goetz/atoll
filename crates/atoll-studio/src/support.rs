@@ -1,31 +1,29 @@
-//! Support conversations, reports and related Settings sections.
-mod accounts;
+//! Support conversations, moderation reports and their shared waiting counts.
+pub(crate) mod accounts;
 pub(crate) mod assist;
-mod inbox;
-pub(crate) use inbox::new_key;
+pub(crate) mod inbox;
 pub(crate) mod staff;
-pub(crate) use assist::AssistSettings;
-pub(crate) use staff::StaffDirectory;
-mod timeline;
+pub(crate) mod timeline;
 
-use atoll_ui::{
-    Alert, AlertTone, Card, Chart, ChartKind, ChartSeries, EmptyKind, EmptyState, SeriesSlot,
-    Spinner, StatTile, format_number,
-};
+pub(crate) use assist::AssistSettings;
+pub(crate) use inbox::new_key;
+pub(crate) use staff::StaffDirectory;
+
+use atoll_types::{ApiError, ErrorCode};
+use atoll_ui::{Button, ButtonVariant, format_number, page::Details};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    instances::{failure, read},
-    overview::{duration, reading},
+    Route,
+    instances::read,
+    staff::{Desk, Tab, offers},
     workspace::Session,
 };
 
-/// Operation behind the board.
 pub(crate) const SUMMARY: &str = "moderation.support.summary";
 
-/// Totals as returned by `moderation.support.summary`.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub(crate) struct Summary {
     open: u64,
@@ -46,9 +44,8 @@ pub(crate) struct Summary {
     conversations: Conversations,
 }
 
-/// Totals of the live conversations.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub(crate) struct Conversations {
+struct Conversations {
     unassigned: u64,
     assigned: u64,
     ended: u64,
@@ -59,237 +56,274 @@ pub(crate) struct Conversations {
     p90_resolution_seconds: u64,
 }
 
-/// Studio route component.
-#[component]
-pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element {
+impl Summary {
+    // Filing an appeal reopens its case. Never count that case twice.
+    fn waiting(&self) -> u32 {
+        u32::try_from(self.open.saturating_add(self.claimed)).unwrap_or(u32::MAX)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Workload {
+    pub changes: Signal<u64>,
+    pub tickets: Resource<Result<Vec<inbox::Ticket>, ApiError>>,
+    summary: Resource<Result<Summary, ApiError>>,
+}
+
+impl Workload {
+    pub(crate) fn counts(self) -> (u32, u32) {
+        let support = self
+            .tickets
+            .read()
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(0, |list| {
+                list.iter().filter(|t| t.waiting_since.is_some()).count() as u32
+            });
+        let reports = self
+            .summary
+            .read()
+            .as_ref()
+            .and_then(|r| r.as_ref().ok())
+            .map_or(0, Summary::waiting);
+        (support, reports)
+    }
+}
+
+pub(crate) fn use_workload() -> Workload {
     let session = use_context::<Session>();
-    if session.network.is_none() {
-        return rsx! {
-            EmptyState { title: "Choose a network", kind: EmptyKind::FirstUse,
-                guidance: "Select a network to see its support workload." }
-        };
-    }
-    let allowed = |name: &str| session.catalog.read().iter().any(|op| op.name == name);
-    let counts = allowed(SUMMARY);
-    let inbox = allowed(inbox::LIST);
-    if !counts && !inbox {
-        return rsx! {
-            EmptyState { title: "Support dashboard unavailable", kind: EmptyKind::MissingAccess,
-                guidance: "Ask an administrator for support or moderation read access." }
-        };
-    }
-    rsx! {
-        if inbox {
-            inbox::Inbox {}
+    let client = session.client;
+    let mut changes = use_signal(|| 0u64);
+    let tickets = use_resource(move || async move {
+        changes();
+        if !offers(&session.catalog.read(), inbox::LIST) {
+            return Ok(vec![]);
         }
-        if counts {
-            Board { case }
+        crate::control::list(&client(), inbox::LIST, json!({"show":"open","limit":200})).await
+    });
+    let summary = use_resource(move || async move {
+        changes();
+        if !offers(&session.catalog.read(), SUMMARY) {
+            return Ok(Summary::default());
         }
-    }
+        read(&client(), SUMMARY, &json!({})).await
+    });
+    use_future(move || async move {
+        loop {
+            crate::live::interval().await;
+            changes += 1;
+        }
+    });
+    use_context_provider(|| Workload {
+        changes,
+        tickets,
+        summary,
+    })
 }
 
-/// Workload counts, and the assist annotations of a linked case.
-#[component]
-fn Board(case: Option<String>) -> Element {
-    let client = use_context::<Session>().client;
-    let summary =
-        use_resource(move || async move { read::<Summary>(&client(), SUMMARY, &json!({})).await });
-    match &*summary.read() {
-        None => rsx! { Spinner { label: "Counting cases and appeals…" } },
-        Some(Err(error)) => rsx! {
-            Alert { title: "Support counts unavailable", tone: AlertTone::Warning, body: failure(error) }
-        },
-        Some(Ok(summary)) => rsx! {
-            {board(summary)}
-            if let Some(case) = case.filter(|c| c.starts_with("case_")) {
-                timeline::Timeline { case: case.clone() }
-                assist::CaseAssist { key: "{case}", case }
-            }
-        },
-    }
+// The router owns the tab. Only opaque, URL-safe selections live here.
+fn parameter(address: &str, name: &str) -> Option<String> {
+    address
+        .split('#')
+        .next()?
+        .split_once('?')?
+        .1
+        .split('&')
+        .filter_map(|pair| pair.split_once('='))
+        .find(|(key, value)| *key == name && !value.is_empty())
+        .map(|(_, value)| value.to_owned())
 }
 
-/// Page title in the shell.
-pub(crate) fn title(route: &crate::Route) -> &'static str {
-    match route {
-        crate::Route::PlayerStats { .. } => "Players",
-        _ => "Support",
-    }
+pub(crate) fn title(_: &Route) -> &'static str {
+    "Players"
 }
 
-/// Add the support destination to the shell navigation when it is usable.
 pub(crate) fn navigation(
     network: Option<atoll_types::NetworkId>,
     catalog: &[atoll_types::OperationDescriptor],
     links: &mut Vec<atoll_ui::Destination>,
 ) {
-    if network.is_some()
-        && catalog
-            .iter()
-            .any(|op| [SUMMARY, inbox::LIST].contains(&op.name.as_str()))
-    {
-        links.insert(
-            links.len().saturating_sub(1),
-            atoll_ui::Destination {
-                name: "Support".into(),
-                href: crate::Route::Support {
-                    network: network.map(|id| id.to_string()),
-                    case: None,
-                }
-                .to_string(),
-                icon: atoll_ui::Glyph::Shield,
+    let Some(network) = network else { return };
+    for (available, name, tab, icon) in [
+        (
+            offers(catalog, "player.lookup") || offers(catalog, "player.summary"),
+            "Everyone",
+            Tab::Everyone,
+            atoll_ui::Glyph::Players,
+        ),
+        (
+            offers(catalog, inbox::LIST),
+            "Support",
+            Tab::Support,
+            atoll_ui::Glyph::Shield,
+        ),
+    ] {
+        if available {
+            links.push(atoll_ui::Destination {
+                name: name.into(),
+                href: tab.href(network),
+                icon,
                 count: None,
-            },
-        );
-    }
-    crate::players_board::navigation(network, catalog, links);
-}
-
-fn age(seconds: u64, present: bool) -> String {
-    if present {
-        duration(seconds)
-    } else {
-        "—".into()
-    }
-}
-
-/// The board for known totals. Pure, so it renders on the server in tests.
-pub(crate) fn board(s: &Summary) -> Element {
-    let unresolved = s.open + s.claimed;
-    let closed = s.no_action + s.sanctioned;
-    let decided = s.appeals_upheld + s.appeals_reduced + s.appeals_lifted;
-    let outcomes = vec![
-        ChartSeries {
-            slot: SeriesSlot::Circle,
-            name: "Cases".into(),
-            values: vec![
-                Some(s.no_action as f64),
-                Some(s.sanctioned as f64),
-                None,
-                None,
-                None,
-            ],
-        },
-        ChartSeries {
-            slot: SeriesSlot::Square,
-            name: "Appeals".into(),
-            values: vec![
-                None,
-                None,
-                Some(s.appeals_upheld as f64),
-                Some(s.appeals_reduced as f64),
-                Some(s.appeals_lifted as f64),
-            ],
-        },
-    ];
-    let talks = &s.conversations;
-    rsx! {
-        div { class: "ui-stack studio-support",
-            Card { title: "Support conversations",
-                div { class: "studio-metrics",
-                    StatTile { label: "Open", reading: reading(format_number(talks.unassigned + talks.assigned),
-                        &format!("{} without an owner", format_number(talks.unassigned))) }
-                    StatTile { label: "Longest wait", reading: reading(age(talks.oldest_waiting_seconds, talks.oldest_waiting_seconds > 0), "Players who wait for an answer") }
-                    StatTile { label: "First reply", reading: reading(age(talks.median_first_reply_seconds, talks.median_first_reply_seconds > 0),
-                        &format!("Half within this time, 90 percent within {}", age(talks.p90_first_reply_seconds, talks.p90_first_reply_seconds > 0))) }
-                    StatTile { label: "Time to the end", reading: reading(age(talks.median_resolution_seconds, talks.median_resolution_seconds > 0),
-                        &format!("Half within this time, 90 percent within {}", age(talks.p90_resolution_seconds, talks.p90_resolution_seconds > 0))) }
-                    StatTile { label: "Resolved or closed", reading: reading(format_number(talks.ended), "Kept for the configured support period after the end") }
-                }
-            }
-            Card { title: "Cases",
-                div { class: "studio-metrics",
-                    StatTile { label: "Unresolved", reading: reading(format_number(unresolved),
-                        &format!("{} open · {} claimed", format_number(s.open), format_number(s.claimed))) }
-                    StatTile { label: "High priority", reading: reading(format_number(s.high_priority), "Unresolved, three or more reporters") }
-                    StatTile { label: "Oldest unresolved", reading: reading(age(s.oldest_unresolved_seconds, unresolved > 0), "Since the first report") }
-                    StatTile { label: "Median unresolved age", reading: reading(age(s.median_unresolved_seconds, unresolved > 0), "Open and claimed cases") }
-                    StatTile { label: "Median time to resolve", reading: reading(age(s.median_resolution_seconds, closed > 0), "Resolved cases") }
-                    StatTile { label: "Resolved", reading: reading(format_number(s.resolved), "All time") }
-                }
-            }
-            Card { title: "Appeals",
-                div { class: "studio-metrics",
-                    StatTile { label: "Pending", reading: reading(format_number(s.appeals_pending), "Waiting for an independent reviewer") }
-                    StatTile { label: "Oldest pending", reading: reading(age(s.oldest_appeal_seconds, s.appeals_pending > 0), "Since filing") }
-                    StatTile { label: "Decided", reading: reading(format_number(decided), "Upheld, reduced or lifted") }
-                }
-            }
-            Chart { title: "Outcomes", period: "All time".to_string(), unit: "count".to_string(),
-                time_zone: "UTC".to_string(), kind: ChartKind::Bar, show_data: true,
-                timestamps: vec!["No action".into(), "Sanctioned".into(), "Upheld".into(), "Reduced".into(), "Lifted".into()],
-                series: outcomes }
+            });
         }
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+/// Discord and older links to /support?case= still open the report directly.
+#[component]
+pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element {
+    let route = use_route::<Route>();
+    let address = use_router().full_route_string();
+    if matches!(route, Route::Reports { .. })
+        || case.as_deref().is_some_and(|id| id.starts_with("case_"))
+    {
+        let case = case.or_else(|| parameter(&address, "case"));
+        return rsx! { Reports { network, case } };
+    }
+    rsx! {
+        Desk { tab: Tab::Support,
+            inbox::Inbox { initial: parameter(&address, "ticket").or(case) }
+            Figures { reports: false }
+        }
+    }
+}
+
+#[component]
+pub(crate) fn Reports(network: Option<String>, case: Option<String>) -> Element {
+    rsx! {
+        Desk { tab: Tab::Reports,
+            timeline::Reports { selected: case }
+            Figures { reports: true }
+        }
+    }
+}
+
+#[component]
+fn Figures(reports: bool) -> Element {
+    let mut workload = use_context::<Workload>();
+    let current = workload.summary.read();
+    match &*current {
+        Some(Ok(s)) => figures(s, reports),
+        Some(Err(error)) if error.code != ErrorCode::Forbidden => rsx! {
+            Button { label: "Try loading figures again", variant: ButtonVariant::Ghost,
+                on_press: move |_| workload.summary.restart() }
+        },
+        _ => rsx! {},
+    }
+}
+
+fn figures(s: &Summary, reports: bool) -> Element {
+    let mut rows = Vec::new();
+    if reports {
+        let unresolved = s.open + s.claimed;
+        let decided = s.appeals_upheld + s.appeals_reduced + s.appeals_lifted;
+        if unresolved + s.resolved > 0 {
+            rows.push((
+                "Unresolved",
+                format!("{} open · {} claimed", s.open, s.claimed),
+            ));
+            rows.push(("High priority", format_number(s.high_priority)));
+            if unresolved > 0 {
+                rows.push(("Oldest unresolved", age(s.oldest_unresolved_seconds)));
+                rows.push(("Median age", age(s.median_unresolved_seconds)));
+            }
+            if s.resolved > 0 {
+                rows.push(("Resolved", format_number(s.resolved)));
+                rows.push(("Median time to resolve", age(s.median_resolution_seconds)));
+                rows.push(("No action", format_number(s.no_action)));
+                rows.push(("Sanctioned", format_number(s.sanctioned)));
+            }
+        }
+        if s.appeals_pending > 0 {
+            rows.push(("Pending appeals", format_number(s.appeals_pending)));
+            rows.push(("Oldest appeal", age(s.oldest_appeal_seconds)));
+        }
+        if decided > 0 {
+            rows.push(("Appeals decided", format_number(decided)));
+            rows.push(("Upheld", format_number(s.appeals_upheld)));
+            rows.push(("Reduced", format_number(s.appeals_reduced)));
+            rows.push(("Lifted", format_number(s.appeals_lifted)));
+        }
+    } else {
+        let c = &s.conversations;
+        if c.assigned + c.unassigned + c.ended > 0 {
+            rows.push((
+                "Open conversations",
+                format!(
+                    "{} assigned · {} without an owner",
+                    c.assigned, c.unassigned
+                ),
+            ));
+            rows.push(("Resolved or closed", format_number(c.ended)));
+        }
+        for (label, seconds) in [
+            ("Longest wait", c.oldest_waiting_seconds),
+            ("Median first reply", c.median_first_reply_seconds),
+            (
+                "90% received a first reply within",
+                c.p90_first_reply_seconds,
+            ),
+            ("Median time to resolve", c.median_resolution_seconds),
+            ("90% resolved within", c.p90_resolution_seconds),
+        ] {
+            if seconds > 0 {
+                rows.push((label, age(seconds)));
+            }
+        }
+    }
+    if rows.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        Details { label: "Figures", open: false,
+            dl { class: "players-figures",
+                for (title, value) in rows { div { dt { "{title}" } dd { "{value}" } } }
+            }
+        }
+    }
+}
+
+pub(crate) fn age(seconds: u64) -> String {
+    let (n, unit) = match seconds {
+        0..=59 => (seconds, "second"),
+        60..=3599 => (seconds / 60, "minute"),
+        3600..=86399 => (seconds / 3600, "hour"),
+        _ => (seconds / 86400, "day"),
+    };
+    format!(
+        "{} {unit}{}",
+        format_number(n),
+        if n == 1 { "" } else { "s" }
+    )
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn board_renders_known_totals() {
-        let summary: Summary = serde_json::from_value(json!({
-            "open": 3, "claimed": 2, "resolved": 7, "high_priority": 1,
-            "oldest_unresolved_seconds": 7200, "median_unresolved_seconds": 600,
-            "median_resolution_seconds": 5400, "no_action": 4, "sanctioned": 3,
-            "appeals_pending": 2, "oldest_appeal_seconds": 86400,
-            "appeals_upheld": 1, "appeals_reduced": 2, "appeals_lifted": 1,
-            "conversations": {"unassigned": 1, "assigned": 5, "ended": 9, "oldest_waiting_seconds": 0,
-                "median_first_reply_seconds": 300, "p90_first_reply_seconds": 900,
-                "median_resolution_seconds": 3600, "p90_resolution_seconds": 14400}
-        }))
-        .unwrap();
-        let html = dioxus::ssr::render_element(board(&summary));
-        for expected in [
-            "Unresolved",
-            ">5<",
-            "3 open · 2 claimed",
-            "High priority",
-            ">1<",
-            "Pending",
-            ">2<",
-            "Decided",
-            ">4<",
-            "Outcomes",
-            "No action",
-            "Sanctioned",
-            "Lifted",
-            "Support conversations",
-            "1 without an owner",
-        ] {
-            assert!(html.contains(expected), "{expected} missing in {html}");
+    fn figures_stay_with_their_own_tab_and_omit_empty_measurements() {
+        let mut s = Summary::default();
+        for reports in [false, true] {
+            assert!(!dioxus::ssr::render_element(figures(&s, reports)).contains("Figures"));
         }
-        assert!(html.contains(&duration(7200)), "oldest age");
-        assert!(html.contains(&duration(86400)), "oldest appeal");
-    }
-
-    #[test]
-    fn only_workload_readers_find_support() {
-        let network = Some(atoll_types::NetworkId::generate());
-        let links = |name: &str| {
-            let descriptor = serde_json::from_value(json!({
-                "name": name, "version": 1, "summary": "", "description": "", "risk": "read",
-                "capability": "test", "idempotent": true, "supports_plan": false,
-                "input_schema": {}, "output_schema": {}
-            }))
-            .unwrap();
-            let mut links = vec![];
-            navigation(network, &[descriptor], &mut links);
-            links
-        };
-        assert!(links("network.list").is_empty());
-        assert!(links(staff::LIST).is_empty());
-        for operation in [SUMMARY, inbox::LIST] {
-            let found = links(operation);
-            assert_eq!(found[0].name, "Support");
-            assert!(found[0].href.starts_with("/support"));
+        s.open = 3;
+        s.claimed = 2;
+        s.resolved = 5;
+        s.sanctioned = 4;
+        s.appeals_pending = 2;
+        s.appeals_lifted = 1;
+        s.oldest_appeal_seconds = 86_400;
+        s.conversations.assigned = 1;
+        s.conversations.median_first_reply_seconds = 300;
+        assert_eq!(s.waiting(), 5);
+        let reports = dioxus::ssr::render_element(figures(&s, true));
+        for part in ["3 open · 2 claimed", "Sanctioned", "1 day", "Lifted"] {
+            assert!(reports.contains(part), "{reports}");
         }
-    }
-
-    #[test]
-    fn empty_ages_show_a_dash() {
-        let html = dioxus::ssr::render_element(board(&Summary::default()));
-        assert!(html.contains("—"));
+        assert!(!reports.contains("Open conversations"));
+        let inbox = dioxus::ssr::render_element(figures(&s, false));
+        assert!(inbox.contains("5 minutes") && inbox.contains("1 assigned"));
+        assert!(!inbox.contains("Longest wait") && !inbox.contains("Unresolved"));
     }
 }

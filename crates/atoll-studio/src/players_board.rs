@@ -1,20 +1,14 @@
-//! Players dashboard: known, online and recently active players of the
-//! network, from `player.summary`. Numbers only; names and references never
-//! reach this page.
-
-use atoll_types::{NetworkId, OperationDescriptor};
+//! Everyone keeps the aggregate activity chart under the name lookup.
 use atoll_ui::{
-    Alert, AlertTone, Card, Chart, ChartKind, ChartSeries, Destination, EmptyKind, EmptyState,
-    Glyph, SeriesSlot, Spinner, StatTile, format_number,
+    Button, ButtonVariant, Chart, ChartKind, ChartSeries, SeriesSlot, format_number, page::Details,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    Route,
-    instances::{failure, read},
-    overview::reading,
+    instances::read,
+    staff::{Desk, Directory, Tab, offers},
     workspace::Session,
 };
 
@@ -30,53 +24,33 @@ pub(crate) struct Summary {
     hourly_starts: Vec<u64>,
 }
 
-/// Add the players destination when the caller can read player totals.
-pub(crate) fn navigation(
-    network: Option<NetworkId>,
-    catalog: &[OperationDescriptor],
-    links: &mut Vec<Destination>,
-) {
-    if network.is_some() && catalog.iter().any(|op| op.name == SUMMARY) {
-        links.insert(
-            links.len().saturating_sub(1),
-            Destination {
-                name: "Players".into(),
-                href: Route::PlayerStats {
-                    network: network.map(|id| id.to_string()),
-                }
-                .to_string(),
-                icon: Glyph::Players,
-                count: None,
-            },
-        );
+#[component]
+pub(crate) fn PlayerStats(network: Option<String>) -> Element {
+    rsx! {
+        Desk { tab: Tab::Everyone,
+            Directory {}
+            Activity {}
+        }
     }
 }
 
-/// Studio route component.
 #[component]
-pub(crate) fn PlayerStats(network: Option<String>) -> Element {
+fn Activity() -> Element {
     let session = use_context::<Session>();
-    if session.network.is_none() {
-        return rsx! {
-            EmptyState { title: "Choose a network", kind: EmptyKind::FirstUse,
-                guidance: "Select a network to see its players." }
-        };
-    }
-    if !session.catalog.read().iter().any(|op| op.name == SUMMARY) {
-        return rsx! {
-            EmptyState { title: "Player dashboard unavailable", kind: EmptyKind::MissingAccess,
-                guidance: "Ask an administrator for player read access." }
-        };
-    }
     let client = session.client;
-    let summary =
-        use_resource(move || async move { read::<Summary>(&client(), SUMMARY, &json!({})).await });
+    let mut summary = use_resource(move || async move {
+        if !offers(&session.catalog.read(), SUMMARY) {
+            return Ok(Summary::default());
+        }
+        read::<Summary>(&client(), SUMMARY, &json!({})).await
+    });
     match &*summary.read() {
-        None => rsx! { Spinner { label: "Counting players…" } },
-        Some(Err(error)) => rsx! {
-            Alert { title: "Player counts unavailable", tone: AlertTone::Warning, body: failure(error) }
-        },
-        Some(Ok(summary)) => board(summary),
+        Some(Err(_)) => {
+            rsx! { Button { label: "Try loading figures again", variant: ButtonVariant::Ghost,
+            on_press: move |_| summary.restart() } }
+        }
+        Some(Ok(data)) if data.known > 0 => board(data),
+        _ => rsx! {},
     }
 }
 
@@ -95,18 +69,18 @@ pub(crate) fn board(s: &Summary) -> Element {
         values: s.hourly_starts.iter().map(|&n| Some(n as f64)).collect(),
     }];
     rsx! {
-        div { class: "ui-stack studio-players",
-            Card { title: "Players",
-                div { class: "studio-metrics",
-                    StatTile { label: "Online now", reading: reading(format_number(s.online), "Live sessions") }
-                    StatTile { label: "Active in 24 hours", reading: reading(format_number(s.active_24h), "Distinct players") }
-                    StatTile { label: "Sessions in 24 hours", reading: reading(format_number(s.sessions_24h), "Including ended sessions") }
-                    StatTile { label: "Known players", reading: reading(format_number(s.known), "Profiles in this network") }
+        Details { label: "Figures", open: false,
+            dl { class: "players-figures",
+                for (title, count) in [("Known players", s.known), ("Online now", s.online),
+                    ("Active in 24 hours", s.active_24h), ("Sessions in 24 hours", s.sessions_24h)] {
+                    div { dt { "{title}" } dd { "{format_number(count)}" } }
                 }
             }
+            if s.sessions_24h > 0 {
             Chart { title: "Session starts per hour", period: "Last 24 hours".to_string(),
-                unit: "sessions".to_string(), time_zone: "UTC".to_string(), kind: ChartKind::Bar,
+                unit: "sessions".to_string(), time_zone: "Local time".to_string(), kind: ChartKind::Bar,
                 show_data: true, timestamps, series }
+            }
         }
     }
 }

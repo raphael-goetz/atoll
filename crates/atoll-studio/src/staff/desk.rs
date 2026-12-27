@@ -1,0 +1,379 @@
+//! The same navigation, presence data and name lookup on each Players tab.
+use std::collections::BTreeMap;
+
+use atoll_types::{GroupId, NetworkId};
+use atoll_ui::{
+    Button, ButtonVariant, Choice, EmptyKind, EmptyState, Glyph, TextField, TextKind,
+    page::{PageHead, PageTab, PageTabs, SidePanel},
+};
+use dioxus::prelude::*;
+use serde::Deserialize;
+use serde_json::json;
+
+use super::{DIRECTORY, Entry, Listing, STREAM, Workspace, listing, offers};
+use crate::{control, live, player, support};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Tab {
+    Online,
+    Everyone,
+    Chat,
+    Support,
+    Reports,
+}
+
+impl Tab {
+    const ALL: [Self; 5] = [
+        Self::Online,
+        Self::Everyone,
+        Self::Chat,
+        Self::Support,
+        Self::Reports,
+    ];
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Online => "Online",
+            Self::Everyone => "Everyone",
+            Self::Chat => "Chat",
+            Self::Support => "Support",
+            Self::Reports => "Reports",
+        }
+    }
+
+    fn path(self) -> &'static str {
+        match self {
+            Self::Online => "/players/live",
+            Self::Everyone => "/players",
+            Self::Chat => "/chat",
+            Self::Support => "/support",
+            Self::Reports => "/reports",
+        }
+    }
+
+    pub(crate) fn href(self, network: NetworkId) -> String {
+        format!("{}?network={network}", self.path())
+    }
+
+    fn available(self, workspace: Workspace) -> bool {
+        let catalog = workspace.catalog.read();
+        let has = |op| offers(&catalog, op);
+        match self {
+            Self::Online => has(DIRECTORY),
+            Self::Everyone => has("player.lookup") || has("player.summary"),
+            Self::Chat => has(STREAM),
+            Self::Support => has(support::inbox::LIST),
+            Self::Reports => has("moderation.case.list") || has("moderation.case.get"),
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+struct ServerGroup {
+    id: GroupId,
+    name: String,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+pub(crate) struct Server {
+    pub id: atoll_types::InstanceId,
+    pub group_id: GroupId,
+    #[serde(skip)]
+    pub name: String,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Roster {
+    pub network: NetworkId,
+    pub tab: Tab,
+    pub address: Memo<String>,
+    pub entries: Resource<Result<Listing, atoll_types::ApiError>>,
+    pub servers: Resource<Result<Vec<Server>, atoll_types::ApiError>>,
+    pub searched: Signal<Option<(atoll_types::players::PlayerRef, String)>>,
+    pub query: Signal<String>,
+    pub names: player::Names,
+}
+
+impl Roster {
+    pub(crate) fn entry(self, reference: atoll_types::players::PlayerRef) -> Option<Entry> {
+        self.entries
+            .read()
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .players
+            .iter()
+            .find(|p| p.reference == reference)
+            .cloned()
+    }
+
+    pub(crate) fn name(self, reference: atoll_types::players::PlayerRef) -> Option<String> {
+        self.entry(reference)
+            .map(|p| p.name)
+            .or_else(|| {
+                self.searched
+                    .read()
+                    .as_ref()
+                    .filter(|(r, _)| *r == reference)
+                    .map(|(_, n)| n.clone())
+            })
+            .or_else(|| self.names.get(reference))
+    }
+
+    pub(crate) fn server(self, id: atoll_types::InstanceId) -> Option<Server> {
+        self.servers
+            .read()
+            .as_ref()?
+            .as_ref()
+            .ok()?
+            .iter()
+            .find(|s| s.id == id)
+            .cloned()
+    }
+
+    pub(crate) fn where_now(self, id: atoll_types::InstanceId) -> String {
+        self.server(id)
+            .map_or_else(|| "On a server".into(), |s| s.name)
+    }
+
+    pub(crate) fn server_choices(self) -> Vec<Choice> {
+        let mut choices = vec![Choice::new("", "All servers")];
+        if let Some(Ok(servers)) = &*self.servers.read() {
+            choices.extend(
+                servers
+                    .iter()
+                    .map(|server| Choice::new(server.id.to_string(), server.name.clone())),
+            );
+        }
+        choices
+    }
+
+    pub(crate) fn profile(self, reference: atoll_types::players::PlayerRef) -> String {
+        format!("{}#player={reference}", self.base())
+    }
+
+    pub(crate) fn base(self) -> String {
+        (self.address)()
+            .split('#')
+            .next()
+            .unwrap_or_default()
+            .to_owned()
+    }
+
+    pub(crate) fn selected(self) -> Option<String> {
+        (self.address)()
+            .split_once("#player=")
+            .map(|(_, player)| player.to_owned())
+    }
+}
+
+async fn servers(
+    workspace: Workspace,
+    network: NetworkId,
+) -> Result<Vec<Server>, atoll_types::ApiError> {
+    let client = (workspace.client)();
+    let input = json!({"network_id":network});
+    let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
+    let mut servers: Vec<Server> = control::list(&client, "instance.list", input).await?;
+    let mut copies = BTreeMap::<GroupId, usize>::new();
+    servers.sort_by_key(|s| (s.group_id, s.id));
+    servers.retain_mut(|server| {
+        let Some(group) = groups.iter().find(|g| g.id == server.group_id) else {
+            return false;
+        };
+        let number = copies.entry(group.id).or_default();
+        *number += 1;
+        server.name = crate::words::copy(&group.name, *number);
+        true
+    });
+    for server in &mut servers {
+        if copies.get(&server.group_id) == Some(&1)
+            && let Some(group) = groups.iter().find(|g| g.id == server.group_id)
+        {
+            server.name.clone_from(&group.name);
+        }
+    }
+    servers.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(servers)
+}
+
+fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
+    let client = workspace.client;
+    let query = use_signal(String::new);
+    let searched = use_signal(|| None);
+    let mut entries = use_resource(move || async move {
+        if !offers(&workspace.catalog.read(), DIRECTORY) {
+            return Ok(Listing::default());
+        }
+        listing(&client(), "", "").await
+    });
+    let mut servers = use_resource(move || async move {
+        if !["group.list", "instance.list"]
+            .iter()
+            .all(|op| offers(&workspace.catalog.read(), op))
+        {
+            return Ok(Vec::new());
+        }
+        servers(workspace, network).await
+    });
+    use_future(move || async move {
+        if !offers(&workspace.catalog.peek(), DIRECTORY) {
+            return;
+        }
+        let mut after = 0;
+        loop {
+            let socket = client().events(DIRECTORY, after).await;
+            let error = match socket {
+                Ok(mut stream) => loop {
+                    match stream.recv().await {
+                        Ok(event) => {
+                            after = event.cursor;
+                            entries.restart();
+                        }
+                        Err(error) => break error,
+                    }
+                },
+                Err(error) => error,
+            };
+            match error.code {
+                atoll_types::ErrorCode::Unauthorized => {
+                    workspace.expired.call(());
+                    return;
+                }
+                atoll_types::ErrorCode::Forbidden => {
+                    entries.cancel();
+                    entries.set(Some(Err(error)));
+                    return;
+                }
+                _ => {}
+            }
+            live::interval().await;
+            entries.restart();
+        }
+    });
+    use_future(move || async move {
+        loop {
+            live::interval().await;
+            servers.restart();
+        }
+    });
+    let names = player::use_names();
+    let router = use_router();
+    let address = use_memo(move || router.full_route_string());
+    use_context_provider(|| Roster {
+        network,
+        tab,
+        address,
+        entries,
+        servers,
+        searched,
+        query,
+        names,
+    })
+}
+
+#[component]
+pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
+    let workspace = use_context::<Workspace>();
+    let Some(network) = workspace.network else {
+        return rsx! { EmptyState { title: "Choose a network", kind: EmptyKind::FirstUse,
+        guidance: "Select a network to see its players.",
+        action: rsx! { Button { label: "Choose network", on_press: workspace.switch_network } } } };
+    };
+    let workload = support::use_workload();
+    let (support, reports) = workload.counts();
+    let roster = use_roster(tab, network, workspace);
+    let tabs = Tab::ALL
+        .into_iter()
+        .filter(|t| t.available(workspace))
+        .map(|t| PageTab {
+            label: t.label().into(),
+            href: t.href(network),
+            waiting: match t {
+                Tab::Support => support,
+                Tab::Reports => reports,
+                _ => 0,
+            },
+        })
+        .collect::<Vec<_>>();
+    let nav = use_navigator();
+    let selected = roster.selected();
+    let allowed = tab.available(workspace);
+    let search = offers(&workspace.catalog.read(), "player.lookup");
+    rsx! {
+        div { class: "players-desk",
+            div { class: "players-main",
+                PageHead { title: "Players", actions: search.then(|| rsx! { Search {} }) }
+                PageTabs { label: "Players", current: tab.href(network), tabs }
+                if !allowed {
+                    EmptyState { kind: EmptyKind::MissingAccess, title: "{tab.label()} unavailable",
+                        guidance: "Ask an administrator for access to this part of Players." }
+                } else {
+                    {children}
+                }
+            }
+            if let Some(id) = selected {
+                for key in [id] {
+                    SidePanel { key: "{key}", title: "Player", on_close: move |_| { nav.push(roster.base()); },
+                        if let Ok(reference) = key.parse() {
+                            player::Profile { reference }
+                        } else {
+                            p { role: "alert", "This player link is invalid. Look up the player by name." }
+                        }
+                    }
+                }
+            }
+        }
+        if roster.tab != Tab::Support && offers(&workspace.catalog.read(), "observe.start") {
+            super::observation::Observation {}
+        }
+    }
+}
+
+#[component]
+fn Search() -> Element {
+    let workspace = use_context::<Workspace>();
+    let client = workspace.client;
+    let mut roster = use_context::<Roster>();
+    let nav = use_navigator();
+    let mut problem = use_signal(|| None::<String>);
+    let mut pending = use_signal(|| false);
+    let mut attempt = use_signal(|| 0u64);
+    rsx! {
+        form { class: "players-search", role: "search", aria_label: "Find a player", autocomplete: "off",
+            onsubmit: move |event| {
+                event.prevent_default();
+                let name = (roster.query)().trim().to_owned();
+                if name.is_empty() || pending() { return; }
+                let token = attempt();
+                pending.set(true);
+                problem.set(None);
+                spawn(async move {
+                    let result = client().read("player.lookup", &json!({"name": name})).await;
+                    if *attempt.peek() != token { return; }
+                    pending.set(false);
+                    match result {
+                        Ok(found) => {
+                            roster.searched.set(Some((found.output, name)));
+                            nav.push(roster.profile(found.output));
+                        }
+                        Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => workspace.expired.call(()),
+                        Err(error) if error.code == atoll_types::ErrorCode::NotFound =>
+                            problem.set(Some("No player found. Enter the full current name.".into())),
+                        Err(_) => problem.set(Some("Couldn’t look up this player. Try again.".into())),
+                    }
+                });
+            },
+            TextField { id: "player-name", label: "Find a player", value: (roster.query)(),
+                placeholder: "Find a player", autocomplete: "off", clearable: true, kind: TextKind::Search,
+                icon: Glyph::Search, error: problem(), on_edit: move |value| {
+                    attempt += 1;
+                    pending.set(false);
+                    problem.set(None);
+                    roster.query.set(value);
+                } }
+            Button { id: "find-player", label: "Find", variant: ButtonVariant::Secondary,
+                pending: pending().then(|| "Finding".to_owned()), disabled: roster.query.read().trim().is_empty(), submit: true }
+        }
+    }
+}
