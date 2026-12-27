@@ -670,6 +670,17 @@ impl Drop for ChunkHold {
 async fn discard(server: &Arc<Server>, world: &Arc<World>) {
     let reason = TextComponent::text("The match was reset or closed.");
     server.unpublish_match_world(world, &reason);
+    // The shutdown pass can no longer find this world. Hand it to the
+    // server's task tracker before the caller can cancel at the first await.
+    let owner = Arc::clone(server);
+    let retiring = Arc::clone(world);
+    let task = server.spawn_task(async move { finish_discard(&owner, &retiring).await });
+    if let Err(error) = task.await {
+        tracing::warn!(%error, "match world shutdown task failed");
+    }
+}
+
+async fn finish_discard(server: &Arc<Server>, world: &Arc<World>) {
     // Let disconnects detach their players before the references are released.
     let deadline = Instant::now() + Duration::from_secs(2);
     while !world.players.load().is_empty() && Instant::now() < deadline {
@@ -1072,6 +1083,63 @@ mod tests {
     use super::*;
     use crate::{Distro, Engine};
     use pumpkin_core::world::scoreboard::ScoreboardBuilder;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_close_during_unload_still_retires_the_world()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_core::plugin::api::events::world::world_load::WorldUnloadEvent;
+        use tokio::sync::Notify;
+
+        struct PauseUnload(Uuid, Notify, Notify);
+        impl EventRwHandler<WorldUnloadEvent> for PauseUnload {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut WorldUnloadEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.world.uuid == self.0 {
+                        self.1.notify_one();
+                        self.2.notified().await;
+                    }
+                })
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let engine = Engine::start(config).await?;
+        let id = engine
+            .create_match(MatchTemplate {
+                map: "duel".to_owned(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        let world = engine.arena()?.world(id)?;
+        let hook = Arc::new(PauseUnload(world.uuid, Notify::new(), Notify::new()));
+        engine
+            .server
+            .plugin_manager
+            .register_blocking(hook.clone(), EventPriority::Highest, None);
+        tokio::time::timeout(Duration::from_secs(10), async {
+            tokio::select! {
+                result = engine.close_match(id) => panic!("close finished before unload: {result:?}"),
+                () = hook.1.notified() => {}
+            }
+        }).await?;
+        assert!(world.level.world_portal.load_full().as_ref().is_some());
+        hook.2.notify_one();
+        engine.shutdown().await?;
+        assert!(world.level.cancel_token.is_cancelled());
+        assert!(world.level.world_portal.load_full().as_ref().is_none());
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn scoreboard_belongs_to_a_single_round() -> Result<(), ArenaError> {
