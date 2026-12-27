@@ -14,7 +14,7 @@ pub(super) struct Stack {
 }
 
 impl Stack {
-    pub fn remember(&mut self, value: &Value) {
+    pub(super) fn remember(&mut self, value: &Value) {
         self.future.clear();
         // Keep serialized snapshots to bound memory even for nested documents.
         let Ok(bytes) = serde_json::to_vec(value) else {
@@ -27,15 +27,15 @@ impl Stack {
         }
     }
 
-    pub fn can_undo(&self) -> bool {
+    pub(super) fn can_undo(&self) -> bool {
         !self.past.is_empty()
     }
 
-    pub fn can_redo(&self) -> bool {
+    pub(super) fn can_redo(&self) -> bool {
         !self.future.is_empty()
     }
 
-    pub fn step(&mut self, current: &mut Value, redo: bool) -> bool {
+    pub(super) fn step(&mut self, current: &mut Value, redo: bool) -> bool {
         let next = if redo {
             self.future.last()
         } else {
@@ -67,7 +67,7 @@ pub(super) struct Handoff {
 }
 
 impl Handoff {
-    pub fn new(record: &Record, undo: Stack) -> Self {
+    pub(super) fn new(record: &Record, undo: Stack) -> Self {
         Self {
             id: record.id.clone(),
             draft: record.draft.clone(),
@@ -76,7 +76,7 @@ impl Handoff {
         }
     }
 
-    pub fn resume(self, record: &Record) -> Option<Stack> {
+    pub(super) fn resume(self, record: &Record) -> Option<Stack> {
         (self.id == record.id && self.draft == record.draft && self.expected == record.expected)
             .then_some(self.undo)
     }

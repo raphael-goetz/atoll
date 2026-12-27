@@ -163,7 +163,7 @@ pub(super) fn New(
                 .iter()
                 .find(|r| r.selection() == source)
                 .cloned();
-            let file = (method() == "asset").then(|| asset());
+            let file = (method() == "asset").then(|| asset.read().clone());
             let key = new_key(&name, &data);
             let kind = kind.clone();
             let draft = draft.clone();

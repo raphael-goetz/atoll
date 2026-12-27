@@ -20,7 +20,7 @@ pub(super) struct Body {
 }
 
 impl Body {
-    pub fn new(payload: Value) -> Self {
+    pub(super) fn new(payload: Value) -> Self {
         Self {
             payload,
             tick: 0,
@@ -28,13 +28,13 @@ impl Body {
         }
     }
 
-    pub fn step(&mut self, redo: bool) {
+    pub(super) fn step(&mut self, redo: bool) {
         if self.undo.step(&mut self.payload, redo) {
             self.tick += 1;
         }
     }
 
-    pub fn set(&mut self, path: &str, value: Value) {
+    pub(super) fn set(&mut self, path: &str, value: Value) {
         if self.payload.pointer(path) == Some(&value) {
             return;
         }

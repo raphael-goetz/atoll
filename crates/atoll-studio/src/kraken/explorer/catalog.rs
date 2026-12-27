@@ -45,11 +45,11 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub fn selection(&self) -> String {
+    pub(super) fn selection(&self) -> String {
         format!("{}:{}", self.pin.id, self.draft)
     }
 
-    pub fn edit(&self) -> View {
+    pub(super) fn edit(&self) -> View {
         if self.pin.tombstone || self.delegated {
             return View::Review {
                 draft: self.draft.clone(),
@@ -63,7 +63,7 @@ impl Entry {
         }
     }
 
-    pub fn detail(&self, data: &Catalog) -> String {
+    pub(super) fn detail(&self, data: &Catalog) -> String {
         if self.pin.tombstone {
             return "Marked for removal".into();
         }
@@ -107,7 +107,7 @@ impl Entry {
             && row["tombstone"] == self.pin.tombstone
     }
 
-    pub async fn read(&self, cms: Cms) -> Result<Value, ApiError> {
+    pub(super) async fn read(&self, cms: Cms) -> Result<Value, ApiError> {
         let row = if self.draft.is_empty() {
             cms.read(
                 "entry.get",
@@ -173,7 +173,7 @@ pub(super) struct Kind {
 }
 
 impl Kind {
-    pub fn view(&self) -> View {
+    pub(super) fn view(&self) -> View {
         View::Kind {
             schema: self.schema.clone(),
             version: self.version,
@@ -182,7 +182,7 @@ impl Kind {
 }
 
 impl Catalog {
-    pub async fn load(cms: Cms) -> Result<Rc<Self>, ApiError> {
+    pub(super) async fn load(cms: Cms) -> Result<Rc<Self>, ApiError> {
         let mut catalog = Self {
             versions: versions(cms).await?,
             ..Self::default()
@@ -290,7 +290,7 @@ impl Catalog {
         Ok(Rc::new(catalog))
     }
 
-    pub fn kinds(&self) -> Vec<Kind> {
+    pub(super) fn kinds(&self) -> Vec<Kind> {
         let mut counts = BTreeMap::<&str, BTreeSet<&str>>::new();
         for row in &self.entries {
             counts
@@ -313,7 +313,7 @@ impl Catalog {
         kinds
     }
 
-    pub fn visible<'a>(
+    pub(super) fn visible<'a>(
         &'a self,
         schema: &str,
         filters: &Filters,
@@ -351,7 +351,7 @@ pub(super) struct Face {
 }
 
 impl Face {
-    pub async fn load(cms: Cms, entry: &Entry, data: &Catalog) -> Result<Self, ApiError> {
+    pub(super) async fn load(cms: Cms, entry: &Entry, data: &Catalog) -> Result<Self, ApiError> {
         let mut row = entry.read(cms).await?;
         let name = title(&entry.pin.key, &row["payload"]);
         let schema = &entry.pin.schema;

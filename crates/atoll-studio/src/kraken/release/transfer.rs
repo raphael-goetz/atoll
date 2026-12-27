@@ -197,7 +197,7 @@ pub(super) fn Transfer(
                 if !partial || !entries.read().is_empty() {
                     Confirm { target: env.clone(),
                         action: Action::Restore { release: release.release_id.clone(), digest: release.digest.clone(),
-                            entries: partial.then(|| entries()) },
+                            entries: partial.then(|| entries.read().clone()) },
                         on_done: move |result| open_draft(cms, result)
                     }
                 }

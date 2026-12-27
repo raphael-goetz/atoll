@@ -39,7 +39,7 @@ pub(super) struct Filters {
 }
 
 impl Filters {
-    pub fn remembered() -> Self {
+    pub(super) fn remembered() -> Self {
         Self {
             schema: preferences::read("content", "kind")
                 .and_then(names::at)
