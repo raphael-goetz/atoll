@@ -666,7 +666,7 @@ impl Host {
                 encode(self.auth.menu_moves(self.network, proxy).map_err(status)?)?
             }
             Request::Moved { done, outcome } => {
-                self.auth.menu_moved(&done, outcome);
+                self.auth.menu_moved(self.network, proxy, &done, outcome);
                 encode(())?
             }
             Request::Appeal {

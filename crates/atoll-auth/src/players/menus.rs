@@ -175,6 +175,7 @@ fn first_visit(
 enum State {
     Waiting,
     Running,
+    Moving(InstanceId),
     Ended(ClickOutcome),
 }
 
@@ -289,34 +290,44 @@ impl Clicks {
                 State::Waiting if row.since.elapsed().as_millis() < CLICK_LIFETIME_MS.into() => {
                     return true;
                 }
-                State::Running if row.since.elapsed() < RUNNING * 2 => return true,
+                State::Running | State::Moving(_) if row.since.elapsed() < RUNNING * 2 => {
+                    return true;
+                }
                 State::Waiting => row.state = State::Ended(ClickOutcome::Expired),
-                State::Running => row.state = State::Ended(ClickOutcome::Failed),
+                State::Running | State::Moving(_) => row.state = State::Ended(ClickOutcome::Failed),
             }
             row.since = Instant::now();
             true
         });
     }
 
-    fn end(&self, key: Key, outcome: ClickOutcome) {
-        if let Some(row) = self.lock().get_mut(&key)
-            && !matches!(row.state, State::Ended(_))
-        {
-            row.state = State::Ended(outcome);
-            row.since = Instant::now();
-        }
+    fn end(&self, key: Key, network: NetworkId, expected: State, outcome: ClickOutcome) {
+        let mut rows = self.lock();
+        let Some(row) = rows
+            .get_mut(&key)
+            .filter(|r| r.network == network && r.state == expected)
+        else {
+            return;
+        };
+        row.state = State::Ended(outcome);
+        row.since = Instant::now();
+        drop(rows);
         // The player's next click may have waited for this one.
         self.changed.send_replace(());
     }
 
-    /// Take a click for good. A second taker gets false.
-    fn take(&self, key: Key) -> bool {
+    /// Record the receiving proxy in the same step that claims a move.
+    fn take(&self, key: Key, network: NetworkId, proxy: Option<InstanceId>) -> bool {
         let mut rows = self.lock();
-        let Some(row) = rows.get_mut(&key).filter(|r| r.state == State::Waiting) else {
+        let Some(row) = rows.get_mut(&key).filter(|r| {
+            r.network == network
+                && r.state == State::Waiting
+                && matches!(r.task, Some(Task::Move(_))) == proxy.is_some()
+        }) else {
             return false;
         };
         row.since = Instant::now();
-        row.state = State::Running;
+        row.state = proxy.map_or(State::Running, State::Moving);
         true
     }
 
@@ -693,14 +704,16 @@ impl Authenticator {
                 continue;
             }
             let Presence::Here(reference, session) = self.presence(network, &click)? else {
-                self.clicks.end(key, ClickOutcome::Expired);
+                self.clicks
+                    .end(key, network, State::Waiting, ClickOutcome::Expired);
                 continue;
             };
             if session.destination.proxy != proxy {
                 continue;
             }
             if target == group {
-                self.clicks.end(key, ClickOutcome::AlreadyThere);
+                self.clicks
+                    .end(key, network, State::Waiting, ClickOutcome::AlreadyThere);
                 continue;
             }
             // Routing trusts a request that names a group. A menu's author is
@@ -710,10 +723,11 @@ impl Authenticator {
                 .read(|tx| Ok(atoll_control::menu_transfer(tx, network, group, target)?))?;
             let Some(transfer) = transfer else {
                 tracing::info!(menu = %click.menu, group = %target, "menu transfer refused");
-                self.clicks.end(key, ClickOutcome::Unavailable);
+                self.clicks
+                    .end(key, network, State::Waiting, ClickOutcome::Unavailable);
                 continue;
             };
-            if self.clicks.take(key) {
+            if self.clicks.take(key, network, Some(proxy)) {
                 moves.push(MenuMove {
                     instance: key.0,
                     generation: key.1,
@@ -752,7 +766,13 @@ impl Authenticator {
     }
 
     /// The proxy's report about a move it was handed.
-    pub fn menu_moved(&self, done: &MenuMove, outcome: MoveOutcome) {
+    pub fn menu_moved(
+        &self,
+        network: NetworkId,
+        proxy: InstanceId,
+        done: &MenuMove,
+        outcome: MoveOutcome,
+    ) {
         let outcome = match outcome {
             MoveOutcome::Arrived => ClickOutcome::Done,
             MoveOutcome::Queued => ClickOutcome::Queued,
@@ -760,8 +780,12 @@ impl Authenticator {
             MoveOutcome::Unavailable => ClickOutcome::Unavailable,
             MoveOutcome::Stale => ClickOutcome::Expired,
         };
-        self.clicks
-            .end((done.instance, done.generation, done.sequence), outcome);
+        self.clicks.end(
+            (done.instance, done.generation, done.sequence),
+            network,
+            State::Moving(proxy),
+            outcome,
+        );
     }
 }
 
@@ -776,7 +800,7 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
             if matches!(task, Task::Move(_)) {
                 continue;
             }
-            if busy.contains(&network) || !auth.clicks.take(key) {
+            if busy.contains(&network) || !auth.clicks.take(key, network, None) {
                 continue;
             }
             busy.insert(network);
@@ -810,7 +834,7 @@ pub async fn run_clicks(registry: &Registry, auth: Authenticator) {
                     }
                     Task::Move(_) => unreachable!(),
                 };
-                auth.clicks.end(key, outcome);
+                auth.clicks.end(key, network, State::Running, outcome);
                 network
             });
         }
@@ -1709,7 +1733,16 @@ mod tests {
         // The next click of the same player waits for the first.
         assert!(host.moves().is_empty());
         assert_eq!(host.state(second), State::Waiting);
-        host.auth.menu_moved(&moves[0], MoveOutcome::Unavailable);
+        let proxy = PROXY.parse().unwrap();
+        host.auth.menu_moved(
+            NetworkId::generate(),
+            proxy,
+            &moves[0],
+            MoveOutcome::Arrived,
+        );
+        assert_eq!(host.state(first), State::Moving(proxy));
+        host.auth
+            .menu_moved(host.network, proxy, &moves[0], MoveOutcome::Unavailable);
         assert_eq!(host.state(first), State::Ended(Unavailable));
         assert!(host.moves().is_empty());
         assert_eq!(host.state(second), State::Ended(AlreadyThere));
@@ -2268,7 +2301,8 @@ mod tests {
                 },
             )
             .unwrap();
-        host.auth.menu_moved(&moves[0], MoveOutcome::Queued);
+        host.auth
+            .menu_moved(host.network, proxy, &moves[0], MoveOutcome::Queued);
         assert!(host.moves().is_empty());
         assert_eq!(host.state(first), State::Ended(ClickOutcome::Queued));
         assert_eq!(host.state(second), State::Ended(Expired));

@@ -8,7 +8,7 @@ use atoll_kraken::{
 };
 use atoll_ops::{Call, PrincipalKind};
 use atoll_store::Storage;
-use atoll_types::{AccountId, ContentId, ReleaseId};
+use atoll_types::{AccountId, ContentId, ReleaseId, social::MoveOutcome};
 use serde_json::{Value, json};
 
 fn apply<C: Change>(store: &Store, input: Value) -> anyhow::Result<C::Output> {
@@ -177,9 +177,9 @@ async fn only_the_owning_listener_receives_the_api_menu_click() -> anyhow::Resul
         input: json!({"network_id":network,"node_id":node,"sent_at":now,"clicks":[click]}),
         ..Call::default()
     };
-    atoll_auth::registry()?
-        .dispatch(&auth.context(principal), "node.live", call)
-        .await?;
+    let registry = atoll_auth::registry()?;
+    let ctx = auth.context(principal);
+    registry.dispatch(&ctx.fresh(), "node.live", call).await?;
     assert!(moves(host, edges[1]).await.is_empty());
     let issued = moves(host, edges[0]).await;
     assert_eq!(issued.len(), 1);
@@ -187,5 +187,42 @@ async fn only_the_owning_listener_receives_the_api_menu_click() -> anyhow::Resul
     assert_eq!(issued[0].epoch, current.epoch);
     assert_eq!(issued[0].group, target);
     assert!(moves(host, edges[0]).await.is_empty());
+
+    let report = |edge, outcome| {
+        let response = host
+            .respond(
+                Principal::new("fixture", [READ]),
+                edge,
+                Request::Moved {
+                    done: issued[0].clone(),
+                    outcome,
+                },
+                None,
+            )
+            .unwrap();
+        assert!(response.status().is_success());
+    };
+    let answers = async || -> anyhow::Result<Vec<control::ClickAnswer>> {
+        let poll = Call {
+            input: json!({"network_id":network,"node_id":node,"sent_at":Timestamp::now()}),
+            ..Call::default()
+        };
+        let reply = registry.dispatch(&ctx.fresh(), "node.live", poll).await?;
+        let mut values: Vec<control::LiveValues> = serde_json::from_value(reply)?;
+        assert_eq!(values.len(), 1);
+        Ok(values.remove(0).answers)
+    };
+    // Even the exact handoff cannot be completed by a different listener.
+    report(edges[1], MoveOutcome::Unavailable);
+    assert!(answers().await?.is_empty());
+    assert!(moves(host, edges[1]).await.is_empty());
+    report(edges[0], MoveOutcome::Arrived);
+    assert_eq!(
+        answers().await?,
+        [control::ClickAnswer {
+            sequence: 1,
+            outcome: control::ClickOutcome::Done,
+        }]
+    );
     Ok(())
 }
