@@ -15,7 +15,7 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
     open(
         &client,
         "/operations/player.lookup",
-        &["Operations console", "No networks yet", "Create a network"],
+        &["Developer console", "No networks yet", "Create a network"],
     )
     .await;
     open(&client, "/overview", &["Server groups", "No networks yet"]).await;
@@ -38,8 +38,7 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
                     "harbor",
                     "1 Assigned",
                     "lagoon",
-                    "aria-label=\"Search commands and groups\"",
-                    "aria-label=\"Switch network, ",
+                    "aria-label=\"Find a page, a player or an action\"",
                     "id=\"studio-notifications-trigger\"",
                     "id=\"server-topology\"",
                     "class=\"ui-instance-card\"",
@@ -51,30 +50,20 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
             open(
                 &client,
                 &format!("{path}{query}"),
-                &["Operations console", "No input required.", "Run query"],
+                &["Developer console", "No input required.", "Run query"],
             )
             .await;
         }
-        let lookup = if network.is_some() {
-            ["Operations console", "players.read", "Run query", "lagoon"]
-        } else {
-            [
-                "Operations console",
-                "Choose a network",
-                "required-network",
-                "lagoon",
-            ]
-        };
         open(
             &client,
             &format!("/operations/player.lookup{query}"),
-            &lookup,
+            &["Developer console", "players.read", "Run query", "lagoon"],
         )
         .await;
         open(
             &client,
             &format!("/operations/unknown-name{query}"),
-            &["Operations console", "Operation not found"],
+            &["Developer console", "Operation not found"],
         )
         .await;
     }

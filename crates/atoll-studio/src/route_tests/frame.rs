@@ -1,4 +1,79 @@
 use super::*;
+
+#[test]
+fn the_asset_builder_includes_the_shared_studio_styles() {
+    let css = crate::style::STUDIO_CSS;
+    assert!(css.contains(".studio-entry") && css.contains(".studio-keys"));
+}
+
+#[test]
+fn filling_an_omitted_network_keeps_the_record_and_tab() {
+    let id = NetworkId::generate();
+    for path in [
+        "/games/harbor?tab=history",
+        "/support?case=example",
+        "/groups/lobby?tab=console",
+        "/operations/player.lookup",
+    ] {
+        let original: Route = path.parse().unwrap();
+        let scoped = original.clone().in_network(id);
+        assert_eq!(scoped.network(), Ok(Some(id)));
+        assert_eq!(scoped.to_string().parse::<Route>().unwrap(), scoped);
+        let mut cleared = scoped.clone().in_network(NetworkId::generate());
+        assert_eq!(cleared, scoped, "never replace an explicit network");
+        *cleared.network_field() = None;
+        assert_eq!(cleared, original);
+    }
+}
+
+#[tokio::test]
+async fn one_network_replaces_the_unscoped_address_and_two_offer_one_menu() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let path = "/operations/player.lookup";
+    let mount = || {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history.clone())
+            .with_root_context(client.clone());
+        dom.rebuild_in_place();
+        (dom, history)
+    };
+    let (mut dom, history) = mount();
+    let html = settle(&mut dom, "the only network", |html| {
+        html.contains("lagoon") && html.contains("Run query")
+    })
+    .await;
+    assert!(!html.contains("studio-networks-trigger"));
+    assert!(!html.contains("Choose a network"));
+    assert_eq!(history.current_route(), format!("{path}?network={network}"));
+    assert!(!history.can_go_back());
+    drop(dom);
+    change(
+        &client,
+        "network.create",
+        json!({
+            "name":"pier", "budget":{"cpu_millis":1000,"memory_mib":1024}
+        }),
+    )
+    .await;
+    let (mut dom, history) = mount();
+    let html = settle(&mut dom, "a network choice", |html| {
+        html.contains("studio-networks-trigger") && html.contains("Choose a network")
+    })
+    .await;
+    assert!(!html.contains("required-network"));
+    assert_eq!(history.current_route(), path);
+    interact(&mut dom, "studio-networks-trigger", None);
+    let html = settle(&mut dom, "both visible networks", |html| {
+        html.contains("lagoon") && html.contains("pier")
+    })
+    .await;
+    assert!(html.contains(&format!("href=\"{path}?network={network}\"")));
+    server.abort();
+}
 #[test]
 fn shared_links_pass_studio_routes_to_the_shell() {
     use atoll_ui::{Button, DataTable, ReadState, ShellNavigation, TableRow};
@@ -94,5 +169,80 @@ async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
     .await
     .unwrap();
     assert!(!dioxus::ssr::render(&dom).contains("studio-assistant-open"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+        "/groups?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the current network", |html| {
+        html.contains("lagoon") && html.contains("studio-account-trigger")
+    })
+    .await;
+    let header = html
+        .split_once("<header")
+        .unwrap()
+        .1
+        .split_once("</header>")
+        .unwrap()
+        .0;
+    for absent in [
+        "Breadcrumbs",
+        "Connected",
+        "Sign out",
+        "Theme",
+        "Switch network",
+        "Current host",
+    ] {
+        assert!(!header.contains(absent), "{absent}");
+    }
+    let nav = html
+        .split_once("aria-label=\"Primary\"")
+        .unwrap()
+        .1
+        .split_once("</nav>")
+        .unwrap()
+        .0;
+    assert_eq!(nav.matches("aria-current=\"page\"").count(), 1);
+    let mut rest = nav;
+    for place in [
+        "Home", "Games", "Servers", "Players", "Content", "Maps", "Settings",
+    ] {
+        rest = rest
+            .split_once(&format!(">{place}<"))
+            .unwrap_or_else(|| panic!("missing {place}"))
+            .1;
+    }
+    assert!(!nav.contains("Players join at"));
+    interact(&mut dom, "ui-find", None);
+    settle(&mut dom, "Chat in the command palette", |html| {
+        html.contains(">Chat<")
+    })
+    .await;
+    interact(&mut dom, "ui-commands-option-page-chat", None);
+    settle(&mut dom, "Chat", |html| html.contains("Chat filters")).await;
+    interact(&mut dom, "studio-account-trigger", None);
+    let html = settle(&mut dom, "account options", |html| {
+        html.contains("Sign out")
+    })
+    .await;
+    for item in ["Dark", "Light", "System", "Keyboard shortcuts"] {
+        assert!(html.contains(item), "{item}");
+    }
+    interact(&mut dom, "studio-shortcuts", None);
+    settle(&mut dom, "shortcut guide", |html| {
+        html.contains("Choose a result")
+    })
+    .await;
     server.abort();
 }

@@ -1,0 +1,288 @@
+//! Single-row frame for a Studio workspace whose pages own their headings.
+//! The gallery's general-purpose AppShell also supports grouped directories
+//! and a dockable inspector. Studio keeps those functions on individual pages.
+use super::*;
+use crate::page::CopyField;
+
+fn remember(recent: &mut Vec<CommandIntent>, intent: CommandIntent) {
+    recent.retain(|entry| entry != &intent);
+    recent.insert(0, intent);
+    recent.truncate(5);
+}
+
+// Keep only the intent. Names, links and availability are taken from the
+// current authorized list each time. No session data survives a scope change.
+fn with_recent(mut commands: Vec<Command>, recent: &[CommandIntent]) -> Vec<Command> {
+    for intent in recent {
+        if let Some(item) = commands.iter().find(|c| {
+            &c.intent == intent && !matches!(c.group.as_str(), "Operations" | "Developer console")
+        }) {
+            let mut item = item.clone();
+            item.id = format!("recent-{}", item.id);
+            if item.group == "Do" {
+                item.context.clear();
+            }
+            item.group = "You did this lately".into();
+            commands.push(item);
+        }
+    }
+    commands
+}
+
+#[component]
+fn Places(
+    links: Vec<Destination>,
+    current: String,
+    settings: Destination,
+    address: Option<String>,
+    on_follow: EventHandler<()>,
+) -> Element {
+    rsx! {
+        nav { class: "ui-sidebar ui-places", aria_label: "Primary", onkeydown: keyboard::travel,
+            div { class: "ui-nav-scroll",
+                for link in links {
+                    NavLink { key: "{link.href}", link: link.clone(), current: current.clone(), on_follow }
+                }
+            }
+            div { class: "ui-settings",
+                if let Some(value) = address.filter(|s| !s.trim().is_empty()) {
+                    CopyField { label: "Players join at", value, compact: true }
+                }
+                NavLink { link: settings, current, on_follow }
+            }
+        }
+    }
+}
+
+#[component]
+pub(super) fn StudioHeader(
+    home: String,
+    network: Element,
+    tools: Element,
+    notice: Option<Element>,
+    open: bool,
+    on_menu: EventHandler<()>,
+    on_search: EventHandler<()>,
+) -> Element {
+    let navigate = try_consume_context::<ShellNavigation>();
+    rsx! {
+        header { class: "ui-studio-header",
+            div { class: "ui-studio-row",
+                div { class: "ui-studio-brand",
+                    button { class: "ui-mobile-toggle", r#type: "button", aria_label: "Open navigation",
+                        aria_haspopup: "dialog", aria_expanded: "{open}",
+                        onclick: move |_| on_menu.call(()), Icon { glyph: Glyph::Menu, size: 20 } }
+                    a { aria_label: "Atoll home", href: home.clone(),
+                        onclick: move |event| { follow(event, &home, navigate); },
+                        StudioBrand {}
+                    }
+                    div { class: "ui-studio-network", {network} }
+                }
+                button { id: "ui-find", class: "ui-find", r#type: "button", aria_label: "Find a page, a player or an action",
+                    aria_keyshortcuts: "Control+k Meta+k /", aria_haspopup: "dialog",
+                    onclick: move |_| on_search.call(()),
+                    Icon { glyph: Glyph::Search }
+                    span { "Find a page, a player or an action" }
+                    kbd { "⌘ K" }
+                }
+                div { class: "ui-studio-tools", {tools} }
+            }
+            {notice}
+        }
+    }
+}
+
+/// A flat workspace. Supply only authorized places, a separate Settings link,
+/// the committed location and the matching place href as `current`.
+#[component]
+pub fn StudioFrame(
+    title: String,
+    home: String,
+    location: String,
+    current: String,
+    network: Element,
+    tools: Element,
+    notice: Option<Element>,
+    links: Vec<Destination>,
+    settings: Destination,
+    address: Option<String>,
+    commands: Vec<Command>,
+    palette_open: Option<Signal<bool>>,
+    on_command: EventHandler<CommandIntent>,
+    #[props(default)] editor: bool,
+    children: Element,
+) -> Element {
+    let mut menu = use_signal(|| false);
+    let local = use_signal(|| false);
+    let mut palette = palette_open.unwrap_or(local);
+    let mut recent = use_signal(Vec::new);
+    #[cfg(target_arch = "wasm32")]
+    {
+        use_shortcut(palette);
+        let mut previous = use_signal(|| location.clone());
+        use_effect(use_reactive((&location,), move |(location,)| {
+            if *previous.peek() != location {
+                previous.set(location);
+                menu.set(false);
+                palette.set(false);
+                spawn(async {
+                    gloo_timers::future::TimeoutFuture::new(0).await;
+                    let heading = web_sys::window()
+                        .and_then(|w| w.document())
+                        .and_then(|doc| {
+                            doc.query_selector("#ui-page-title h1[tabindex]")
+                                .ok()
+                                .flatten()
+                        });
+                    use wasm_bindgen::JsCast;
+                    if let Some(heading) =
+                        heading.and_then(|e| e.dyn_into::<web_sys::HtmlElement>().ok())
+                    {
+                        let _ = heading.focus();
+                    } else {
+                        crate::focus_id("ui-page-title");
+                    }
+                });
+            }
+        }));
+    }
+    rsx! {
+        div { class: "ui-shell ui-studio",
+            SkipLink {}
+            StudioHeader { key: "{location}", home, network, tools, notice, open: menu(),
+                on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
+            div { class: "ui-permanent",
+                Places { links: links.clone(), current: current.clone(), settings: settings.clone(),
+                    address: address.clone(), on_follow: |_| {} }
+            }
+            div { class: "ui-workspace",
+                main { class: "ui-main", id: "ui-page-title", tabindex: "-1", aria_label: title,
+                    "data-editor": "{editor}", {children} }
+            }
+            if menu() {
+                Drawer { id: "ui-places-drawer", kind: DrawerKind::Navigation, title: "Navigation",
+                    on_dismiss: move |_| menu.set(false),
+                    Places { links, current, settings, address, on_follow: move |_| menu.set(false) }
+                }
+            }
+            if palette() {
+                CommandPalette { id: "ui-commands", studio: true, commands: with_recent(commands, &recent.read()),
+                    on_dismiss: move |_| palette.set(false),
+                    on_select: move |intent: CommandIntent| {
+                        remember(&mut recent.write(), intent.clone());
+                        palette.set(false);
+                        on_command.call(intent);
+                    } }
+            }
+        }
+    }
+}
+
+pub(crate) const CSS: &str = r#"
+.ui-studio { --layout-bar:56px; --layout-sidebar:216px; --layout-main:1200px }
+.ui-studio-header { grid-column:1/-1; background:var(--canvas); border-block-end:1px solid var(--border);
+  z-index:var(--layer-sticky); position:relative }
+.ui-studio-row { display:grid; grid-template-columns:minmax(0,1fr) min(32vw,28.75rem) minmax(0,1fr);
+  min-block-size:55px; align-items:center; padding-inline:var(--space-5); gap:var(--space-4) }
+.ui-studio-brand,.ui-studio-tools,.ui-find { display:flex; align-items:center }
+.ui-studio-brand { gap:var(--space-4) }
+.ui-studio-brand > a { color:var(--text); flex:none }
+.ui-studio-brand .ui-mark { inline-size:1.75rem; block-size:1.75rem }
+.ui-studio-network { padding-inline-start:var(--space-4); border-inline-start:1px solid var(--border); color:var(--muted) }
+.ui-studio-network > span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
+.ui-studio-network .ui-popover-root { display:flex }
+.ui-studio-network .ui-btn { max-inline-size:100% }
+.ui-studio-tools { gap:var(--space-1); justify-content:end }
+.ui-studio-tools > .ui-btn,.ui-studio-tools .ui-popover-root > .ui-btn { padding-inline:.5rem; min-inline-size:var(--ui-target) }
+.ui-studio-tools #studio-account-trigger { color:light-dark(var(--on-action),var(--text)); background:var(--game-accent);
+  min-block-size:var(--ui-target); inline-size:var(--ui-target); padding:0; justify-content:center }
+.ui-studio-tools #studio-account-panel { gap:var(--space-4) }
+.ui-studio-tools #studio-account-panel .ui-theme-picker { margin-inline-start:0 }
+.ui-studio-tools .ui-notification-center .ui-popover-root > button .ui-btn-text { display:none }
+.ui-studio-tools .ui-notification-center:has(> span:not(:empty)) .ui-popover-root > button:not([aria-label^="0 "])::after {
+  content:""; position:absolute; inline-size:.5rem; block-size:.5rem; inset-inline-end:3px; inset-block-start:5px; background:var(--tag-yellow) }
+.ui-find { width:100%; min-block-size:max(36px,var(--ui-target)); gap:.625rem; padding-inline:.75rem;
+  font:inherit; text-transform:none; color:var(--muted); background:var(--canvas-band); border:1px solid var(--border) }
+.ui-find:is(:hover,:focus-visible) { color:var(--text); border-color:var(--edge) }
+.ui-find span { white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.ui-find kbd { margin-inline-start:auto; font-size:.75rem; border:0; background:none; padding:0 }
+.ui-places { background:var(--canvas); padding-block:var(--space-1) }
+.ui-places .ui-nav-scroll { gap:2px }
+.ui-places .ui-nav-link { padding-inline:.5rem .75rem; border-inline-start-width:3px; color:var(--edge-strong);
+  font:400 .9375rem/1.4667 var(--font-body) }
+.ui-places .ui-nav-link[aria-current] { border-inline-start-color:var(--series-1); color:var(--text); background:var(--raised); font-weight:600 }
+.ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
+.ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
+.ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
+.ui-studio .ui-main > :is(.ui-page-head,.ui-page-tabs) { margin-block-end:0 }
+.ui-studio .ui-main > :is(.ui-page-row,.ui-thing) + .ui-page-row { margin-block-start:calc(-1 * var(--space-6)) }
+.ui-studio .ui-main:has(.ui-side-panel) { max-inline-size:none }
+.ui-studio-notice { padding:.375rem var(--space-4); background:var(--warning-soft); color:var(--warning); text-align:center }
+@container rail (width <= 64px) {
+  .ui-places .ui-copy-field { display:none }
+  .ui-places .ui-nav-link:is(:hover,:focus-visible) .ui-nav-name { inset-inline-start:var(--layout-rail); z-index:var(--layer-popover) }
+}
+@media (width >= 1200px) { .ui-studio { --ui-gutter:var(--space-10) } }
+@media (width < 1024px) {
+  .ui-studio-row { grid-template-columns:minmax(0,1fr) auto auto; padding-inline:.75rem; gap:.5rem }
+  .ui-find { padding:0; justify-content:center; background:none; border:0; color:var(--text) }
+  .ui-find span,.ui-find kbd { display:none }
+}
+@media (width < 768px) {
+  .ui-studio-row { padding-inline:.5rem; gap:.25rem }
+  .ui-studio-brand { gap:.25rem }
+  .ui-studio-brand .ui-wordmark { display:none }
+  .ui-studio-tools #studio-assistant-open .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
+  .ui-studio-brand .ui-studio-network { padding-inline-start:.5rem }
+  .ui-studio-tools { gap:0 }
+  .ui-studio .ui-main { padding-block-start:var(--space-5) }
+}
+@media (width < 370px) { .ui-studio-brand > a { display:none } }
+@media (height < 440px) { .ui-places .ui-copy-field { display:none } }
+"#;
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use crate::page::PageHead;
+
+    #[test]
+    fn recently_used_commands_must_still_be_available() {
+        let intent = CommandIntent::Navigate("/games".into());
+        let mut recent = vec![intent.clone(), CommandIntent::Navigate("/reports".into())];
+        remember(&mut recent, intent.clone());
+        assert_eq!(recent.len(), 2);
+        let game = Command {
+            id: "games".into(),
+            group: "Go to".into(),
+            label: "Games".into(),
+            context: String::new(),
+            icon: Glyph::Play,
+            shortcut: None,
+            intent,
+        };
+        let offered = with_recent(vec![game.clone()], &recent);
+        assert_eq!(offered.len(), 2);
+        assert_eq!(offered[1].label, game.label);
+        assert_eq!(offered[1].group, "You did this lately");
+        assert!(with_recent(vec![], &recent).is_empty());
+    }
+
+    #[test]
+    fn only_the_page_names_its_work_and_the_address_appears_above_settings() {
+        let html = dioxus::ssr::render_element(rsx! {
+            StudioFrame { title: "Home", home: "/overview", location: "/overview", current: "/overview",
+                network: rsx! { "Island" }, tools: rsx! { "Account" },
+                links: vec![Destination { name: "Home".into(), href: "/overview".into(), count: None, icon: Glyph::Overview }],
+                settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                address: "play.example.org", commands: vec![], on_command: |_| {},
+                PageHead { title: "All servers are running" }
+            }
+        });
+        assert_eq!(html.matches("<h1").count(), 1);
+        assert!(html.contains("Atoll home") && html.contains("Island"));
+        assert!(!html.contains("Breadcrumbs") && !html.contains("Connected"));
+        assert!(html.find("play.example.org").unwrap() < html.find("href=\"/settings\"").unwrap());
+        assert!(html.contains("Copy Players join at"));
+    }
+}
