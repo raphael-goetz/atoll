@@ -24,95 +24,127 @@ pub(crate) enum Page {
 
 pub(crate) fn render(page: Page, inline: Option<&str>, has_photo: bool) -> String {
     let preview = page == Page::Preview;
-    let theme = if preview { "dark" } else { "system" };
-    let heading = if page == Page::Press {
-        "Atoll press kit"
-    } else {
-        TITLE
-    };
-    let url = SITE.map(|site| match page {
-        Page::Press => format!("{site}/press.html"),
-        _ => site.to_owned(),
-    });
     let body = dioxus::ssr::render_element(rsx! {
-        html { lang: "en", "data-theme": theme,
-            head {
-                meta { charset: "utf-8" }
-                meta { name: "viewport", content: "width=device-width, initial-scale=1" }
-                meta { name: "color-scheme", content: "dark light" }
-                title { "{heading}" }
-                meta { name: "description", content: INTRO }
-                meta { "property": "og:type", content: "website" }
-                meta { "property": "og:site_name", content: "Atoll" }
-                meta { "property": "og:title", content: heading }
-                meta { "property": "og:description", content: INTRO }
-                if let Some(site) = SITE.filter(|_| !preview) {
-                    link { rel: "canonical", href: url.clone() }
-                    meta { "property": "og:url", content: url }
-                    if has_photo {
-                        meta { "property": "og:image", content: "{site}/preview.webp" }
-                        meta { "property": "og:image:width", content: "1200" }
-                        meta { "property": "og:image:height", content: "630" }
-                        meta { "property": "og:image:alt", content: Picture::Map.alt() }
-                        meta { name: "twitter:card", content: "summary_large_image" }
-                    }
-                } else {
-                    meta { name: "robots", content: "noindex" }
+        if preview {
+            main { class: "preview",
+                div {
+                    Brand {}
+                    Headline {}
+                    p { "{INTRO}" }
                 }
-                if let Some(css) = inline {
-                    style { dangerous_inner_html: css }
-                } else {
-                    link { rel: "stylesheet", href: "site.css" }
-                }
+                Sea {}
             }
-            body { class: "ui site",
-                if preview {
-                    main { class: "preview",
-                        div {
-                            Brand {}
-                            Headline {}
-                            p { "{INTRO}" }
-                        }
-                        Sea {}
-                    }
-                } else if page == Page::Press {
-                    crate::press::Press {}
-                    Footer { brand: rsx! { Brand {} }, columns: vec![], legal: LEGAL, reveal: false }
-                } else {
-                    a { class: "ui-skip", href: "#main", "Skip to content" }
-                    header { class: "mast wide",
-                        Brand {}
-                        nav { aria_label: "On this page",
-                            a { href: "#make", "What you can make" }
-                            a { href: "#ghost-house", "Ghost House" }
-                            a { href: "#questions", "Questions" }
-                        }
-                        a { class: "stage", href: "#status", "Pre-alpha" }
-                    }
-                    main { id: "main", tabindex: "-1",
-                        Hero {}
-                        Bill {}
-                        Make {}
-                        GhostHouse {}
-                        Command {}
-                        Load {}
-                        Status {}
-                        Questions {}
-                    }
-                    Footer {
-                        brand: rsx! {
-                            Brand {}
-                            if inline.is_none() {
-                                a { href: "press.html", "Press kit" }
-                            }
-                        },
-                        columns: vec![], legal: LEGAL, reveal: false
-                    }
+        } else if page == Page::Press {
+            crate::press::Press {}
+            Footer { brand: rsx! { Brand {} }, columns: vec![], legal: LEGAL, reveal: false }
+        } else {
+            a { class: "ui-skip", href: "#main", "Skip to content" }
+            header { class: "mast wide",
+                Brand {}
+                nav { aria_label: "On this page",
+                    a { href: "#make", "What you can make" }
+                    a { href: "#ghost-house", "Ghost House" }
+                    a { href: "#questions", "Questions" }
                 }
+                a { class: "stage", href: "#status", "Pre-alpha" }
+            }
+            main { id: "main", tabindex: "-1",
+                Hero {}
+                Bill {}
+                Make {}
+                GhostHouse {}
+                Command {}
+                Load {}
+                Status {}
+                Questions {}
+            }
+            Footer {
+                brand: rsx! {
+                    Brand {}
+                    if inline.is_none() {
+                        a { href: "press.html", "Press kit" }
+                    }
+                },
+                columns: vec![], legal: LEGAL, reveal: false
             }
         }
     });
-    format!("<!doctype html>\n{body}\n")
+    let theme = if preview { "dark" } else { "system" };
+    let heading = escape(if page == Page::Press {
+        "Atoll press kit"
+    } else {
+        TITLE
+    });
+    let description = escape(INTRO);
+    let links = metadata(page, SITE, has_photo);
+    // Only the renderer's own stylesheet and checked font notices are raw CSS.
+    let style = match inline {
+        Some(css) => format!("<style>{css}</style>"),
+        None => r#"<link rel="stylesheet" href="site.css">"#.to_owned(),
+    };
+    format!(
+        r#"<!doctype html>
+<html lang="en" data-theme="{theme}"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>{heading}</title>
+<meta name="description" content="{description}">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="Atoll">
+<meta property="og:title" content="{heading}">
+<meta property="og:description" content="{description}">
+{links}
+{style}
+</head><body class="ui site">{body}</body></html>
+"#
+    )
+}
+
+fn escape(text: &str) -> String {
+    text.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
+
+fn metadata(page: Page, site: Option<&str>, has_photo: bool) -> String {
+    let Some(site) = site.filter(|_| page != Page::Preview) else {
+        return r#"<meta name="robots" content="noindex">"#.to_owned();
+    };
+    let base = escape(site.trim_end_matches('/'));
+    let suffix = if page == Page::Press {
+        "/press.html"
+    } else {
+        ""
+    };
+    let mut links = format!(
+        r#"<link rel="canonical" href="{base}{suffix}">
+<meta property="og:url" content="{base}{suffix}">"#
+    );
+    if has_photo {
+        let alt = escape(Picture::Map.alt());
+        links.push_str(&format!(
+            r#"
+<meta property="og:image" content="{base}/preview.webp">
+<meta property="og:image:width" content="1200">
+<meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="{alt}">
+<meta name="twitter:card" content="summary_large_image">"#
+        ));
+    }
+    links
+}
+
+#[test]
+fn metadata_escapes_values_and_only_names_available_pages_and_photos() {
+    assert_eq!(escape("<&>\"'"), "&lt;&amp;&gt;&quot;&#39;");
+    assert!(!metadata(Page::Home, Some("/site"), false).contains("og:image"));
+    let press = metadata(Page::Press, Some("/site/"), true);
+    assert!(press.contains("href=\"/site/press.html\""));
+    assert!(press.contains("content=\"/site/preview.webp\""));
+    assert!(metadata(Page::Preview, Some("/site"), true).contains("noindex"));
 }
 
 #[component]
