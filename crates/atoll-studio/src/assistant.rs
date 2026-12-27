@@ -286,6 +286,7 @@ fn MobChoices(
     let released = use_resource(move || async move {
         let client = client();
         let find = async |schema: &str| {
+            crate::live::wait_until_visible().await;
             let rows =
                 crate::kraken::collect(&client, "kraken.entry.search", json!({"schema": schema}))
                     .await?;

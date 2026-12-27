@@ -128,17 +128,18 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             && offers(&grants, "discord.get");
         (network.is_some() && tern, network.is_some() && discord)
     });
-    let accounts = use_resource(move || async move {
+    let people = use_resource(use_reactive((&accounts,), move |(accounts,)| async move {
         if !accounts {
             return None;
         }
+        crate::live::wait_until_visible().await;
         let people = read::<Vec<Value>>(&client(), "account.list", &json!({}))
             .await
             .ok()?;
         Some(team_state(
             people.iter().filter(|p| p["state"] == "active").count(),
         ))
-    });
+    }));
     let connections = use_resource(move || async move {
         let mut lines = Vec::new();
         let (tern, discord) = connections_access();
@@ -153,6 +154,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             );
         }
         if discord {
+            crate::live::wait_until_visible().await;
             lines.push(
                 match read::<Value>(&local(), "discord.get", &json!({})).await {
                     Ok(status) if status["public_key"].is_string() => "Discord is connected",
@@ -184,7 +186,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         nav { class:"settings-index", aria_label:"Settings",
             if allowed.contains(&Section::Team) {
                 Row { title:"Team", href:link(Section::Team),
-                    detail:accounts.read().clone().flatten().unwrap_or_else(|| "Sign-ins and rights".into()) }
+                    detail:people.read().clone().flatten().filter(|_|accounts).unwrap_or_else(|| "Sign-ins and rights".into()) }
             }
             if let Some(part) = first(&[Section::Tern, Section::Integrations]) {
                 Row { title:"Connections", href:link(part), detail:connections.read().clone() }
