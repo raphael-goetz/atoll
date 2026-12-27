@@ -1,6 +1,6 @@
 //! The four stations describe the saved game. A new draft never moves the
 //! open version backwards and a published version need not be open.
-use atoll_types::{ApiError, ErrorCode, NetworkId};
+use atoll_types::{ErrorCode, NetworkId};
 use atoll_ui::{
     Button, ButtonVariant, ContextMenu, Glyph, MenuItem, TextField, TextKind,
     page::{Ago, BackLink, Details, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
