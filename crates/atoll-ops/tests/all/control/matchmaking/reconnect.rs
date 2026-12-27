@@ -1,6 +1,38 @@
 use super::*;
 
 #[tokio::test]
+async fn only_a_verified_reconnect_can_give_up_a_previous_menu_ticket_for_a_lobby() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::start(&dir, "arena", None, 2, true).await;
+    let first = room.players[0];
+    let game = room.keys[0];
+    // Neither a retry on the same connection nor an invented epoch can
+    // replace a live ticket. Normal cancellation needs its attachment.
+    let stale = Member {
+        epoch: atoll_types::players::SessionEpoch::generate(),
+        ..first
+    };
+    for member in [first, stale] {
+        assert!(matches!(
+            room.seats.enqueue(member, "", &[]),
+            Err(SeatError::Ineligible)
+        ));
+        assert!(room.seats.queue_position(game, true).unwrap().room);
+    }
+    room.seats.leave_queue(game, true).unwrap();
+    let returning = reconnect(&room, first);
+    // The proxy asks explicitly for lobby admission when it cannot restore
+    // the old room. A delayed cleanup from the old socket must do no harm.
+    let (lobby, position) = room
+        .seats
+        .enqueue_with_position(returning, "", &[])
+        .unwrap();
+    assert!(!position.room);
+    room.seats.leave_queue(game, false).unwrap();
+    assert!(!room.seats.queue_position(lobby, true).unwrap().room);
+}
+
+#[tokio::test]
 async fn a_return_after_grace_can_wait_for_a_lobby_on_the_original_mode_host() {
     wait_for_lobby(false).await;
 }
@@ -39,6 +71,18 @@ async fn wait_for_lobby(granted: bool) {
         MatchPhase::Running
     );
 
+    let returning = reconnect(&room, first);
+    let (_, position) = room
+        .seats
+        .enqueue_with_position(returning, "play.example", &[])
+        .unwrap();
+    assert!(!position.room);
+    assert!(position.offer.is_none());
+    assert_eq!(room.seats.grant(first.player).unwrap().is_some(), granted);
+    assert_eq!(room.seats.inspect_queues().unwrap().tickets[0].room, None);
+}
+
+fn reconnect(room: &Room, first: Member) -> Member {
     let proxy = InstanceId::generate();
     let session = Authenticator::new(room.host.store.clone())
         .player_login(
@@ -57,16 +101,8 @@ async fn wait_for_lobby(granted: bool) {
             },
         )
         .unwrap();
-    let returning = Member {
+    Member {
         epoch: session.session().epoch,
         ..first
-    };
-    let (_, position) = room
-        .seats
-        .enqueue_with_position(returning, "play.example", &[])
-        .unwrap();
-    assert!(!position.room);
-    assert!(position.offer.is_none());
-    assert_eq!(room.seats.grant(first.player).unwrap().is_some(), granted);
-    assert_eq!(room.seats.inspect_queues().unwrap().tickets[0].room, None);
+    }
 }

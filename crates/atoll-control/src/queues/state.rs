@@ -298,6 +298,14 @@ impl Book {
         Ok(())
     }
 
+    pub(crate) fn abandon_previous_menu(&mut self, member: Member) {
+        if self.entries.get(&member.player).is_some_and(|ticket| {
+            ticket.menu && ticket.reference == member.reference && ticket.epoch != member.epoch
+        }) {
+            self.entries.remove(&member.player);
+        }
+    }
+
     pub(crate) fn leave(
         &mut self,
         policy: &QueuePolicy,

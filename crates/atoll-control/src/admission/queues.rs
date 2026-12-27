@@ -201,6 +201,14 @@ impl Authority {
                     if book.connecting() {
                         book.reconcile(&super::load(tx, *network)?, now);
                     }
+                    // A reconnect may no longer be allowed into its game.
+                    // Only the verified replacement session may give up the
+                    // old ticket when it explicitly asks for a lobby instead.
+                    if let Some((member, Entrance::Address(address), _)) = arrival
+                        && address.is_empty()
+                    {
+                        book.abandon_previous_menu(member);
+                    }
                     let result = action(&settings.policy, &mut book, now, host);
                     if result.is_ok()
                         && let Some((member, _, facts)) = arrival

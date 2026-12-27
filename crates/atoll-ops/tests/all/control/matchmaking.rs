@@ -1,7 +1,7 @@
 use std::time::Duration;
 
 use super::*;
-use atoll_control::queues::{Attachment, MatchPhase, run_once};
+use atoll_control::queues::{Attachment, Entrance, MatchPhase, run_once};
 use atoll_routing::matchmaking::Deferred;
 use atoll_social::{Change, commit, overview};
 use atoll_types::social::{FriendAction, FriendChange, InviteRequest, PartyAction};
@@ -37,6 +37,10 @@ impl Room {
 
     /// Every match takes two players. `seats` is the limit of the whole server.
     async fn with_seats(dir: &TempDir, kind: &str, game: Option<&[u8]>, seats: u32) -> Self {
+        Self::start(dir, kind, game, seats, false).await
+    }
+
+    async fn start(dir: &TempDir, kind: &str, game: Option<&[u8]>, seats: u32, menu: bool) -> Self {
         let host = Host::open(dir);
         let game = game.map(|bytes| host.store.blobs().put(bytes).unwrap());
         let unit = if kind == "arena" {
@@ -112,7 +116,24 @@ impl Room {
             })
             .unwrap();
         let seats = admission::Authority::managed(host.store.clone(), network);
-        let keys = players.map(|p| seats.enqueue(p, "play.example", &[]).unwrap());
+        let keys = if menu {
+            let group = serde_json::from_value(f.group["group_id"].clone()).unwrap();
+            let enter = |member| {
+                seats.enqueue_at(member, &Entrance::Menu { group }, &[], Default::default())
+            };
+            let stale = Member {
+                epoch: atoll_types::players::SessionEpoch::generate(),
+                ..players[0]
+            };
+            assert!(matches!(enter(stale), Err(SeatError::Ineligible)));
+            assert!(seats.inspect_queues().unwrap().tickets.is_empty());
+            let (leader, position) = enter(players[0]).unwrap();
+            assert_eq!(position.menu_host.as_deref(), Some("play.example"));
+            let other = seats.enqueue(players[1], "play.example", &[]).unwrap();
+            [leader, other]
+        } else {
+            players.map(|p| seats.enqueue(p, "play.example", &[]).unwrap())
+        };
         seats.queue_positions(&keys.map(|key| (key, true))).unwrap();
         let forecast = op.read("group.scaling.plan", f.group.clone()).await;
         assert_eq!(forecast["forecast"]["queued"], 1);
@@ -266,6 +287,30 @@ impl Room {
         assert_eq!(claims[0].reservation, claims[1].reservation);
         claims
     }
+}
+
+#[tokio::test]
+async fn a_menu_and_an_address_scale_one_party_from_zero_and_cancellation_fences_both() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::start(&dir, "arena", None, 2, true).await;
+    let claims = room.collect().await;
+    // Both seats belong to one allocation. The lobby player changes their
+    // mind while the party member who joined by address is already dialing.
+    room.seats.redeem(&claims[1]).unwrap();
+    room.seats.leave_queue(room.keys[0], false).unwrap();
+    let (_, lobby) = room
+        .seats
+        .enqueue_with_position(room.players[0], "", &[])
+        .unwrap();
+    assert!(!lobby.room);
+    assert_eq!(
+        room.seats.confirm(&claims[1], claims[1].member.epoch),
+        Err(SeatError::Stale)
+    );
+    room.advance();
+    assert_eq!(room.seats.inspect().unwrap().held, 0);
+    assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    assert!(room.seats.queue_position(room.keys[1], true).unwrap().room);
 }
 
 #[tokio::test]
