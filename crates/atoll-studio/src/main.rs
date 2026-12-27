@@ -39,7 +39,10 @@ use atoll_types::{NetworkId, Scope};
 use atoll_ui::{Button, EmptyKind, EmptyState};
 use dioxus::prelude::*;
 use insights::Insights;
-use integrations::IntegrationSettings;
+use integrations::{
+    IntegrationSettings,
+    settings::{AppearanceSettings, NetworkSettings, Settings, TeamSettings},
+};
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
 use players_board::PlayerStats;
@@ -287,9 +290,8 @@ impl Route {
             },
             Self::TernSettings { .. } => assistant::settings::route(id),
             Self::IntegrationSettings { .. } => integrations::route(id),
-            Self::RetentionSettings { .. } => match id {
-                Some(_) => Self::overview(id),
-                None => retention::route(),
+            Self::RetentionSettings { .. } => Self::RetentionSettings {
+                network: id.map(|id| id.to_string()),
             },
             Self::Maps { .. } | Self::MapViewer { .. } => Self::maps(id),
             Self::Kraken { .. } => Self::kraken(id),
@@ -314,12 +316,6 @@ impl Route {
 
 #[component]
 fn App() -> Element {
-    use_context_provider(atoll_ui::page::TechnicalDetails::load);
-    rsx! { Studio {} }
-}
-
-#[component]
-fn Studio() -> Element {
     theme::use_preference();
     use_context_provider(|| atoll_ui::preferences::Preferences {
         tables: &[
@@ -351,14 +347,16 @@ fn Studio() -> Element {
         ],
     });
     use_context_provider(|| Signal::new(auth::SignedIn::default()));
-    rsx! { Router::<Route> {} }
+    rsx! { integrations::settings::Preferences {} Router::<Route> {} }
 }
 
 fn origin_client() -> Option<Client> {
     #[cfg(target_arch = "wasm32")]
     {
         let origin = web_sys::window()?.location().origin().ok()?;
-        Client::new(&origin).ok()
+        Client::new(&origin)
+            .ok()
+            .map(|client| client.pause_reads_while(live::hidden))
     }
     #[cfg(all(test, not(target_arch = "wasm32")))]
     {
@@ -404,6 +402,7 @@ fn Session(network: Option<NetworkId>) -> Element {
         } };
     };
     let installation = use_signal(|| base.clone());
+    use_context_provider(|| integrations::settings::InstallationClient(installation));
     let client = use_signal(|| match network {
         Some(id) => base.with_scope(Scope::Network(id)),
         None => base,
@@ -439,40 +438,6 @@ fn Reports(network: Option<String>) -> Element {
 #[component]
 fn Machines(network: Option<String>) -> Element {
     rsx! { machines::MachinesScreen {} }
-}
-
-#[component]
-fn Settings(network: Option<String>) -> Element {
-    let session = use_context::<workspace::Session>();
-    let pages = workspace::settings_pages(session.network, &session.catalog.read());
-    rsx! {
-        atoll_ui::page::PageHead { title: "Settings" }
-        nav { aria_label: "Settings",
-            for page in pages {
-                atoll_ui::page::Row { title: page.name, href: page.href }
-            }
-        }
-    }
-}
-
-#[component]
-fn AppearanceSettings(network: Option<String>) -> Element {
-    rsx! { Palette {} }
-}
-
-#[component]
-fn TeamSettings(network: Option<String>) -> Element {
-    let href = Route::Operation {
-        network,
-        name: RouteName("role.list".into()),
-    }
-    .to_string();
-    rsx! { Button { label: "View roles in the developer console", href, shell_link: true } }
-}
-
-#[component]
-fn NetworkSettings(network: Option<String>) -> Element {
-    rsx! { networks::DirectoryView {} }
 }
 
 #[component]

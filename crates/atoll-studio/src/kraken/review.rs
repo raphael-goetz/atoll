@@ -8,7 +8,7 @@ mod preview;
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant, Glyph, TextField, TextKind,
+    Button, ButtonVariant, TextField, TextKind,
     page::{Ago, CopyField, Details, PageHead},
 };
 use dioxus::prelude::*;
@@ -168,7 +168,9 @@ pub(super) fn Review(draft: String) -> Element {
         .map(|row| text(row, "name"))
         .unwrap_or_default();
     let published = chosen.is_some_and(|r| r["status"]["published"].is_string());
-    let summary = if subject.is_empty() {
+    let summary = if cms.envs.len() == 1 || draft.is_empty() {
+        subject.to_owned()
+    } else if subject.is_empty() {
         env
     } else {
         format!("{subject} · {env}")
@@ -183,7 +185,7 @@ pub(super) fn Review(draft: String) -> Element {
                     if !listed && pending.len() > 1 {
                         Link { to: View::Review { draft: String::new() }.route(Some(cms.network),cms.env), "All changes" }
                     }
-                    Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| refresh(None) }
+                    release::More { on_refresh: move |_| refresh(None) }
                 }
             }
             if draft.is_empty() {
@@ -200,20 +202,20 @@ pub(super) fn Review(draft: String) -> Element {
                 p { role: "alert", "This change is no longer available." }
                 Link { to: View::Review { draft: String::new() }.route(Some(cms.network), cms.env), "See other changes" }
             } else if pending.is_empty() {
-                p { "Nothing is waiting to be published. Changes you save in Content will appear here." }
+                p { "Nothing to publish." }
                 Link { to: View::Explorer.route(Some(cms.network), cms.env), "Open Content" }
             } else {
                 section { class: "kr-stack",
                     h2 { "Choose what to publish" }
                     for row in pending.iter().take(limit()) {
-                        article { class: "ui-row kr-list-line", key: "{text(row, \"draft_id\")}",
-                            Link { to: View::Review { draft: text(row,"draft_id").into() }
-                                .route(Some(cms.network), cms.env), {text(row, "name")} }
+                        Link { class: "ui-row kr-list-line kr-choice", key: "{text(row, \"draft_id\")}",
+                            to: View::Review { draft: text(row,"draft_id").into() }.route(Some(cms.network), cms.env),
+                            strong { {text(row, "name")} }
                             if !row["agent"].is_null() { span { class: "kr-subtle", "From a tool" } }
                             if let Some(changes) = row["changes"].as_array().filter(|a| !a.is_empty()) {
                                 span { class: "kr-subtle", {changes::count(changes.len())} }
                             }
-                            span { {status(row)} }
+                            if row["status"] != "editing" { span { {status(row)} } }
                         }
                     }
                     if pending.len() > limit() {
@@ -303,12 +305,12 @@ fn DraftReview(
                 }
             }
             release::EffectiveSettings { environment: cms.environment() }
-            Comparison { draft: draft.clone(), baseline, changes: review.changes.clone() }
         }
     };
     rsx! {
         if stale() {
-            p { role: "alert", class: "ui-field-error", "Someone edited these changes. Refresh before continuing." }
+            p { role: "alert", class: "ui-field-error", "Someone edited these changes." }
+            Button { label: "Refresh", on_press: move |_| on_refresh.call(None) }
         }
         section { class: "k-stack",
             div { class: "ui-row k-heading",
@@ -317,7 +319,9 @@ fn DraftReview(
                     span { class: "kr-subtle", "By {name}" }
                 }
                 if delegated { span { class: "kr-subtle", "Submitted by a tool" } }
-                span { class: "kr-subtle", {status(item)} }
+                if item["status"] != "editing" && item["status"] != "in_review" {
+                    span { class: "kr-subtle", {status(item)} }
+                }
             }
             if matches!(directory.as_ref(), Some(Err(_))) {
                 div { class: "ui-row",
@@ -337,6 +341,7 @@ fn DraftReview(
                     editable: !immutable && !delegated && cms.can("draft.patch") }
             }
         }
+        Comparison { draft: draft.clone(), baseline, changes: review.changes.clone() }
         if needs_review || !review.discussion.is_empty() {
             section { class: "kr-stack",
                 h2 { if needs_review { "Who needs to review" } else { "Previous reviews" } }
@@ -373,17 +378,22 @@ fn review_summary(item: &Value) -> String {
         return "A reviewer requested changes. They can approve this edit to withdraw the request."
             .into();
     }
-    let who = if item["exclude_author"] == true {
-        "The authors cannot approve their own changes."
-    } else {
-        "Anyone with review access can approve."
-    };
+    let independent = item["exclude_author"] == true;
+    if approvals == 0 && required == 1 {
+        return if independent {
+            "A reviewer who didn’t make these changes must approve them."
+        } else {
+            "Anyone with review access can approve."
+        }
+        .into();
+    }
+    let rule = if independent { "independent " } else { "" };
     let noun = if required == 1 {
         "approval"
     } else {
         "approvals"
     };
-    format!("{approvals} of {required} {noun}. {who}")
+    format!("{approvals} of {required} {rule}{noun}")
 }
 
 fn brief(value: &Value) -> Element {
@@ -440,12 +450,12 @@ fn ChangedEntries(draft: String, changes: Vec<Value>, editable: bool) -> Element
     rsx! {
         div { class: "k-stack",
             if changes.len() > 1 {
-                p { class: "kr-subtle", {changes::count(changes.len())} " · Choose one to compare." }
+                p { class: "kr-subtle", {changes::count(changes.len())} }
                 for row in changes.iter().take(limit()) {
                     for key in [text(row, "id").to_owned()] {
-                        div { key: "{key}", class: "ui-row kr-list-line",
-                            Button { label: changes::label(row), pressed: key == id(),
-                                on_press: move |_| id.set(key.clone()) }
+                        button { key: "{key}", class: "ui-row kr-list-line kr-choice", r#type: "button",
+                            aria_pressed: key == id(), onclick: move |_| id.set(key.clone()),
+                            strong { {changes::label(row)} }
                             span { class: "kr-subtle", {changes::description(row)} }
                         }
                     }
@@ -464,14 +474,6 @@ fn ChangedEntries(draft: String, changes: Vec<Value>, editable: bool) -> Element
                             id: id(), draft: draft.clone(), schema: text(entry,"schema").to_owned(),
                             version: entry["schema_version"].as_u64().unwrap_or_default() as u32,
                         }.route(Some(cms.network), cms.env), "Edit this {crate::kraken::kind_name(text(entry, \"schema\"))}" }
-                    }
-                    Details { label: if matches!(text(entry, "schema"), "atoll.message" | "atoll.motd"
-                            | "atoll.tab_list" | "atoll.sidebar" | "atoll.server_list" | "atoll.item") {
-                        "Preview in the game"
-                    } else { "Saved fields" }, remember: "content.publish.preview",
-                        for selected_id in [id()] {
-                            Preview { key: "{selected_id}", draft: draft.clone(), id: selected_id }
-                        }
                     }
                 }
             }
@@ -611,25 +613,31 @@ fn Decision(
         if required && !submit {
             div { class: "kr-stack",
                 if cms.can("review.comment") || cms.can("review.request_changes") {
-                    TextField { id: "kr-review-note", kind: TextKind::Multiline,
-                        label: "Comment", value: note(), disabled: busy, on_edit: move |v| note.set(v),
-                        hint: "Say what needs work before asking for changes.",
-                        error: too_long.then(|| "Shorten your comment to 2,048 bytes or less.".to_owned()) }
+                    details { class: "ui-disclosure",
+                        summary {
+                            if !cms.can("review.request_changes") { "Comment" }
+                            else if !cms.can("review.comment") { "Request changes" }
+                            else { "Comment or request changes" }
+                        }
+                        TextField { id: "kr-review-note", kind: TextKind::Multiline,
+                            label: "Comment", value: note(), disabled: busy, on_edit: move |v| note.set(v),
+                            error: too_long.then(|| "Shorten your comment to 2,048 bytes or less.".to_owned()) }
+                        div { class: "ui-row",
+                            if cms.can("review.comment") {
+                                Button { label: "Add comment", disabled: unavailable || busy || note_invalid,
+                                    on_press: move |_| act.call("review.comment") }
+                            }
+                            if cms.can("review.request_changes") {
+                                Button { label: "Request changes", disabled: unavailable || busy || note_invalid,
+                                    on_press: move |_| act.call("review.request_changes") }
+                            }
+                        }
+                    }
                 }
-                div { class: "ui-row",
-                    if cms.can("review.comment") {
-                        Button { label: "Add comment", disabled: unavailable || busy || note_invalid,
-                            on_press: move |_| act.call("review.comment") }
-                    }
-                    if cms.can("review.request_changes") {
-                        Button { label: "Request changes", disabled: unavailable || busy || note_invalid,
-                            on_press: move |_| act.call("review.request_changes") }
-                    }
-                    if cms.can("review.approve") {
-                        Button { id: "kr-approve", label: "Approve", disabled: !ready,
-                            variant: if approved { ButtonVariant::Neutral } else { ButtonVariant::Game },
-                            on_press: move |_| act.call("review.approve") }
-                    }
+                if cms.can("review.approve") {
+                    Button { id: "kr-approve", label: "Approve", disabled: !ready,
+                        variant: if approved { ButtonVariant::Neutral } else { ButtonVariant::Game },
+                        on_press: move |_| act.call("review.approve") }
                 }
             }
         }
@@ -644,11 +652,6 @@ fn Decision(
             } else {
                 match checks.read().as_ref() {
                     Some(Ok(report)) => rsx! {
-                        div { class: "ui-row",
-                            span { role: "status", "Checks passed" }
-                            Button { label: "Run checks again", variant: ButtonVariant::Quiet,
-                                disabled: busy, on_press: move |_| checks.restart() }
-                        }
                         for warning in warnings(report) {
                             p { key: "{warning}", class: "ui-field-help", "{warning}" }
                         }
@@ -667,7 +670,7 @@ fn Decision(
             if empty {
                 p { "Save a change in Content before publishing." }
             } else if !compared {
-                p { role: "status", "Waiting for the comparison. Open Technical details to retry." }
+                p { role: "status", "Waiting for the comparison…" }
             }
             if submit {
                 if can_submit {
@@ -681,7 +684,7 @@ fn Decision(
                 release::Publication { draft: id.to_owned(), candidate: candidate.to_owned(),
                     open_plan: guard.open_plan, on_reload: move |_| on_submit.call(None), on_publish }
             } else if !approved && !busy {
-                p { "Waiting for approval before publishing." }
+                p { role: "status", "Waiting for approval" }
             }
             if busy && !submit { p { role: "status", "Saving…" } }
             if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }
@@ -689,7 +692,8 @@ fn Decision(
         }
         Details { label: "Technical details", remember: "content.publish.changes",
             if let Some(Ok(report)) = checks.read().as_ref() {
-                p { {format!("Version {} · {} entries · {} artifacts · Settings v{}",
+                p { "Checks passed" }
+                p { {format!("Version {} with {} entries and {} artifacts · Settings v{}",
                     report["generation"], report["entries"], report["artifacts"], report["settings_version"])} }
                 CopyField { label: "Snapshot", value: text(report, "digest"), compact: true }
             }
@@ -746,9 +750,11 @@ mod tests {
         assert!(review_summary(&item).contains("requested changes"));
         let independent = json!({"required_approvals":2, "approvals":1, "exclude_author":true});
         assert!(requires_review(&independent));
+        assert_eq!(review_summary(&independent), "1 of 2 independent approvals");
+        let live = json!({"required_approvals":1, "approvals":0, "exclude_author":true});
         assert_eq!(
-            review_summary(&independent),
-            "1 of 2 approvals. The authors cannot approve their own changes."
+            review_summary(&live),
+            "A reviewer who didn’t make these changes must approve them."
         );
     }
 

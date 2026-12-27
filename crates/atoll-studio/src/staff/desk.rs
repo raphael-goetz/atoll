@@ -76,6 +76,7 @@ pub(crate) struct Roster {
     pub searched: Signal<Option<(atoll_types::players::PlayerRef, String)>>,
     pub query: Signal<String>,
     pub server_filter: Signal<String>,
+    pub moved: Signal<u64>,
     pub names: player::Names,
 }
 
@@ -241,11 +242,13 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     let client = workspace.client;
     let query = use_signal(String::new);
     let server_filter = use_signal(String::new);
+    let moved = use_signal(|| 0u64);
     let searched = use_signal(|| None);
     let mut entries = use_resource(move || async move {
         if !offers(&workspace.catalog.read(), DIRECTORY) {
             return Ok(Listing::default());
         }
+        live::wait_until_visible().await;
         listing(&client(), "", "").await
     });
     let mut servers = use_resource(move || async move {
@@ -255,7 +258,22 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         {
             return Ok(Vec::new());
         }
+        live::wait_until_visible().await;
         servers(workspace, network).await
+    });
+    // A replay can contain a change for each join, transfer and departure.
+    // Keep acknowledging the stream but refresh the two directory reads once
+    // per burst and only when this page is visible.
+    let mut dirty = use_signal(|| false);
+    use_future(move || async move {
+        loop {
+            live::wait(400).await;
+            live::wait_until_visible().await;
+            if *dirty.peek() {
+                dirty.set(false);
+                entries.restart();
+            }
+        }
     });
     use_future(move || async move {
         if !offers(&workspace.catalog.peek(), DIRECTORY) {
@@ -263,13 +281,14 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         }
         let mut after = 0;
         loop {
+            live::wait_until_visible().await;
             let socket = client().events(DIRECTORY, after).await;
             let error = match socket {
                 Ok(mut stream) => loop {
                     match stream.recv().await {
                         Ok(event) => {
                             after = event.cursor;
-                            entries.restart();
+                            dirty.set(true);
                         }
                         Err(error) => break error,
                     }
@@ -282,6 +301,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
                     return;
                 }
                 atoll_types::ErrorCode::Forbidden => {
+                    dirty.set(false);
                     entries.cancel();
                     entries.set(Some(Err(error)));
                     return;
@@ -310,6 +330,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         searched,
         query,
         server_filter,
+        moved,
         names,
     })
 }
@@ -379,7 +400,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
                 }
             }
         }
-        if roster.tab != Tab::Inbox && offers(&workspace.catalog.read(), "observe.start") {
+        if offers(&workspace.catalog.read(), "observe.get") {
             super::observation::Observation {}
         }
     }

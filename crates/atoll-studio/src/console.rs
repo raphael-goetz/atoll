@@ -6,7 +6,7 @@ mod schema;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, Impact, OperationDescriptor, Risk};
-use atoll_ui::page::{Ago, BackLink, CopyField, PageHead};
+use atoll_ui::page::{Ago, BackLink, CopyField, Details, PageHead};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, CodeBlock, CodePane, EmptyKind, EmptyState,
     Glyph, Modal, ModalKind, ReadState, Scope, SearchField, Select, Skeleton, Status, StatusPill,
@@ -102,6 +102,65 @@ pub(crate) fn Console(
     }
 }
 
+fn area_name(key: &str) -> &'static str {
+    match key {
+        "account" => "Sign-ins",
+        "actor" => "Characters",
+        "agent" => "Automation rules",
+        "arena" => "Matches",
+        "asset" => "Library files",
+        "assistant" => "Tern",
+        "audit" => "Activity history",
+        "auth" => "Authentication",
+        "backup" => "Backups",
+        "batch" => "Grouped changes",
+        "block" => "Blocks",
+        "build" => "Building in the game",
+        "chat" => "Chat messages",
+        "dev" => "Performance tools",
+        "discord" => "Discord linking",
+        "environment" => "Environments",
+        "font" => "Fonts",
+        "furniture" => "Furniture",
+        "game" => "Games",
+        "group" => "Servers",
+        "hud" => "Heads-up displays",
+        "insights" => "Trends",
+        "instance" => "Server copies",
+        "item" => "Items",
+        "job" => "Background work",
+        "kraken" => "Content",
+        "lobby" => "Lobbies",
+        "map" => "Maps",
+        "menu" => "Menus",
+        "mob" => "Creatures",
+        "moderation" => "Reports, appeals and staff",
+        "network" => "Networks",
+        "node" => "Machines",
+        "observe" => "Spectating",
+        "pack" => "Resource packs",
+        "plan" => "Change reviews",
+        "player" => "Players",
+        "privacy" => "Player data and retention",
+        "queue" => "Waiting players",
+        "reservation" => "Reserved places",
+        "role" => "Roles and rights",
+        "routing" => "Where players join",
+        "sanction" => "Player penalties",
+        "scene" => "Scenes",
+        "secret" => "Stored secrets",
+        "social" => "Friends and parties",
+        "support" => "Support conversations",
+        "system" => "This installation",
+        "template" => "Server templates",
+        "tiles" => "Map pictures",
+        "token" => "Program access",
+        "upload" => "File uploads",
+        "webhook" => "Webhooks",
+        _ => "Other operations",
+    }
+}
+
 fn groups<'a>(
     ops: &'a [OperationDescriptor],
     query: &str,
@@ -109,9 +168,17 @@ fn groups<'a>(
     let query = query.to_lowercase();
     let mut groups = std::collections::BTreeMap::<_, Vec<_>>::new();
     for op in ops.iter().filter(|op| available(op)) {
-        let text = format!("{} {} {}", op.name, op.summary, op.capability).to_lowercase();
+        let area = op.name.split_once('.').map_or("Other", |(area, _)| area);
+        let text = format!(
+            "{} {} {} {} {}",
+            op.name,
+            area_name(area),
+            op.summary,
+            op.description,
+            op.capability
+        )
+        .to_lowercase();
         if query.split_whitespace().all(|word| text.contains(word)) {
-            let area = op.name.split_once('.').map_or("Other", |(area, _)| area);
             groups.entry(area).or_default().push(op);
         }
     }
@@ -144,7 +211,8 @@ fn Catalog(
             div { class: "op-groups",
                 for (area, entries) in matches {
                     details { class: "op-group", key: "{area}-{searching}", open: searching,
-                        summary { "{area}" span { class: "ui-caption", "{entries.len()}" } }
+                        summary { code { "{area}" } span { {area_name(area)} }
+                            span { class:"ui-caption", "{entries.len()}" } }
                         for op in entries {
                             {
                                 let name = op.name.clone();
@@ -368,8 +436,7 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
                 for response in [response] {
                     Output { key: "{response.trace_id}", run }
                 }
-                details { class: "ui-disclosure",
-                    summary { "Technical details" }
+                Details { label: "Technical details",
                     CopyField { label: "Trace", value: response.trace_id.to_string(), compact: true }
                     if let Some((id, digest)) = &state.confirmed {
                         CopyField { label: "Plan", value: id.to_string(), compact: true }

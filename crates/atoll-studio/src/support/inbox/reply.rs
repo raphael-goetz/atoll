@@ -113,7 +113,8 @@ pub(super) fn Answer(
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use super::*;
     use crate::route_tests::{member, sample_network, serve_raw};

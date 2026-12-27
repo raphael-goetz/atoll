@@ -19,9 +19,18 @@ use reqwest::{StatusCode, header};
 use serde_json::json;
 
 use super::{Report, Selection};
-use crate::route_tests::{change, open, serve_raw};
+use crate::route_tests::{change, interact, open, serve_raw, settle};
 
 const WORLD: &str = "minecraft:overworld";
+
+#[test]
+fn pictures_fit_the_occupied_pixels_even_for_dark_or_off_center_worlds() {
+    let mut pixels = [0; 6 * 5 * 4];
+    assert_eq!(super::picture_bounds(&pixels, 6), None);
+    pixels[(6 + 2) * 4 + 3] = 255;
+    pixels[(18 + 5) * 4 + 3] = 1;
+    assert_eq!(super::picture_bounds(&pixels, 6), Some([2, 1, 4, 3]));
+}
 
 // One uncompressed Anvil section starting at Y=64. The bridge and the floor
 // share a footprint, making an incorrect surface-only pick easy to detect.
@@ -134,9 +143,9 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             "Map library",
             "1 map",
             "New map",
-            "Isometric previews",
+            "Isometric preview",
             "Bridge crossing",
-            "Practice",
+            "The picture is being made",
             &route,
         ],
     )
@@ -145,33 +154,39 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         &client,
         &route,
         &[
-            "No preview for this revision",
-            "Render now",
-            "Versions and playtest",
+            "The picture is being made",
             "aria-label=\"Terrain preview\"",
             "aria-label=\"Map inspector\"",
-            "Bridge deck",
-            "Add spawn",
+            "map-tool-markers",
         ],
     )
     .await;
 
-    let receipt = change(&client, "map.render", selection.input()).await;
+    let receipt = super::render::make(client.clone(), selection.clone())
+        .await
+        .unwrap();
     let auth = Authenticator::new(store.clone());
     let registry = atoll_auth::registry().unwrap();
-    for _ in 0..32 {
-        if !registry
-            .run_job_step(&store, |owner| auth.job_context(owner))
-            .unwrap()
-        {
-            break;
+    let job = tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        loop {
+            let job = client
+                .read::<Job>("job.get", &receipt)
+                .await
+                .unwrap()
+                .output;
+            if !matches!(job.state, State::Queued | State::Running) {
+                break job;
+            }
+            if !registry
+                .run_job_step(&store, |owner| auth.job_context(owner))
+                .unwrap()
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
         }
-    }
-    let job = client
-        .read::<Job>("job.get", &receipt)
-        .await
-        .unwrap()
-        .output;
+    })
+    .await
+    .unwrap();
     assert_eq!(job.state, State::Committed);
     let report = client
         .read::<Report>(
@@ -204,13 +219,38 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             "Fit map",
             "Clipped above Y 67",
             "Pick center",
-            "Edit marker bridge",
             "Compare revisions",
             "Comments",
             "Camera link",
         ],
     )
     .await;
+    {
+        use dioxus::prelude::VirtualDom;
+        use dioxus_history::{History, MemoryHistory};
+        use std::rc::Rc;
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&link));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        dom.rebuild_in_place();
+        let view = settle(&mut dom, "the map camera", |html| {
+            html.contains("map-canvas")
+        })
+        .await;
+        assert!(view.contains("Clipped above Y 67"));
+        assert!(!view.contains("Practice"));
+        interact(&mut dom, "map-open-versions", None);
+        assert!(dioxus::ssr::render(&dom).contains("Practice"));
+        interact(&mut dom, "map-open-versions", None);
+        assert!(!view.contains("class=\"map-overlay\"") && !view.contains("Edit marker bridge"));
+        interact(&mut dom, "map-tool-markers", None);
+        let marked = dioxus::ssr::render(&dom);
+        assert!(marked.contains("Edit marker bridge") && marked.contains("Add spawn"));
+        assert!(marked.contains("class=\"map-overlay\""));
+        interact(&mut dom, "map-tool-markers", None);
+        assert!(!dioxus::ssr::render(&dom).contains("class=\"map-overlay\""));
+    }
     let network = NetworkId::generate();
     open(
         &client,

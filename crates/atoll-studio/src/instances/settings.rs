@@ -327,6 +327,7 @@ fn Forecast(network: NetworkId, group: GroupId) -> Element {
     let mut forecast = use_signal(|| None::<Result<Scaling, String>>);
     let mut refresh = use_future(move || async move {
         loop {
+            live::wait_until_visible().await;
             let input = json!({"network_id":network,"group_id":group});
             let result = read::<Scaling>(&(session.client)(), "group.scaling.plan", &input).await;
             forecast.set(Some(result.map_err(|e| failure(&e))));

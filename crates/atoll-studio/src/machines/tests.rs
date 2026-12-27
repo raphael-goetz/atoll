@@ -221,6 +221,12 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
     let mut dom = page(owner.clone());
     let saved = directory(&owner, network).await.unwrap();
     let machine = &saved.machines[0];
+    crate::route_tests::open(
+        &owner,
+        &machine_link(network, NodeId::generate()),
+        &["Machine unavailable", "Return to Servers"],
+    )
+    .await;
     let button = format!("machine-limits-{}", machine.id);
     let more = format!("machine-more-{}-trigger", machine.id);
     let shown = settle(&mut dom, "the machine controls", |html| {
@@ -264,7 +270,16 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
             memory_mib: 3_072
         }
     );
-    interact(&mut dom, "machine-add", None);
+    interact(&mut dom, &more, None);
+    let menu = dioxus::ssr::render(&dom);
+    let add_id = menu
+        .split('<')
+        .find(|tag| tag.starts_with("button ") && tag.contains("aria-label=\"Add a machine\""))
+        .and_then(|tag| tag.split_once("id=\""))
+        .and_then(|(_, attrs)| attrs.split_once('"'))
+        .unwrap()
+        .0;
+    interact(&mut dom, add_id, None);
     let setup = dioxus::ssr::render(&dom);
     assert!(setup.contains("atoll node run") && setup.contains("Register machine"));
     service.abort();

@@ -75,6 +75,13 @@ fn Now(access: Access) -> Element {
     let live = session.live.read();
     let join = live.join.as_ref();
     let home = Home::new(&facts, &access, session.network, join, Timestamp::now());
+    crate::workspace::use_home_count(
+        home.needs.len(),
+        home.needs
+            .iter()
+            .filter(|need| need.priority != model::Priority::Waiting)
+            .count(),
+    );
     let steps = setup
         .filter(|_| !closed())
         .and_then(|id| steps::checklist(&facts, &home, id));
@@ -98,8 +105,8 @@ fn Now(access: Access) -> Element {
             .iter()
             .map(|need| {
                 Action::link(
-                    format!("{} · {}", need.button, need.title),
-                    "needs you",
+                    &need.command,
+                    format!("needs you {} {}", need.button, need.title),
                     need.icon,
                     &need.href,
                 )
@@ -142,7 +149,7 @@ fn Now(access: Access) -> Element {
                 if !facts.complete {
                     Waiting { what: "your network" }
                 }
-                if !facts.failures.is_empty() && session.connected() {
+                if !facts.failures.is_empty() && live.updates_available() {
                     Trouble {
                         title: "Some information is missing",
                         body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
@@ -182,16 +189,16 @@ fn HomeTools() -> Element {
     let mut tools = vec![];
     if servers {
         tools.push(Action::callback(
-            "Check server capacity",
-            "running copies groups",
+            "See how full the machine is",
+            "check server capacity running copies groups",
             Glyph::Servers,
             capacity,
         ));
     }
     if players {
         tools.push(Action::callback(
-            "Look up a player session",
-            "last visit player name",
+            "Find a player",
+            "look up a player session last visit player name",
             Glyph::Players,
             lookup,
         ));

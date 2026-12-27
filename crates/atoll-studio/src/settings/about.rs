@@ -60,13 +60,26 @@ impl Report {
 #[component]
 pub(super) fn Installation(
     client: Signal<Client>,
+    catalog: Vec<atoll_types::OperationDescriptor>,
     system: bool,
     backups: bool,
     create: bool,
 ) -> Element {
+    let parent = use_context::<Session>();
+    let catalog = use_signal(|| catalog);
+    use_context_provider(|| Session {
+        client,
+        catalog,
+        network: None,
+        ..parent
+    });
     rsx! {
         if system {
             crate::overview::AboutInstallation {}
+            Details { label: "Updates",
+                p { "Install updates on the host. Check the release’s upgrade instructions and make a backup first. Remote worlds need separate backups." }
+                p { "See “Upgrades and backups” in the Atoll guide." }
+            }
             Details { label: "Data folder",
                 p { "Studio can’t read the host’s data folder path. Check " code { "--data-dir" }
                     " in the startup command. The default is " code { "~/.atoll/control" } "." }
@@ -83,7 +96,13 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
         read::<Report>(&client(), "backup.status", &json!({})).await
     });
     let mut request = use_signal(|| None::<Change>);
-    let mut sent = use_signal(|| false);
+    let check = use_callback(move |()| data.restart());
+    crate::actions::use_actions(vec![crate::actions::Action::callback(
+        "Refresh backup status",
+        "last successful backup",
+        atoll_ui::Glyph::Retry,
+        check,
+    )]);
     let view = data.read();
     let report = match view.as_ref() {
         Some(Ok(report)) => report,
@@ -100,7 +119,7 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
         section { class:"settings-block ui-stack", h3 { "Backups" }
             if report.suspended { p { "Backups are paused after a restore. Reconnect the backup folder first." } }
             else if !enabled { p { "Backups are off." } }
-            else if report.pending { p { role:"status", "Atoll has a pending backup task." } }
+            else if report.pending { Pending { on_check:check } }
             else if let Some(config) = &report.config {
                 p { "Backups are scheduled every " {atoll_ui::format_quantity(config.interval_minutes as usize,"minute","minutes")} "." }
             }
@@ -111,7 +130,6 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
                 p { "Last successful backup " Ago { at } }
             } else if enabled { p { "No successful backup recorded." } }
             for issue in &report.unsatisfied { p { role: "alert", "{issue}" } }
-            if sent() { p { role:"status", "Backup requested. Refresh to check the result." } }
             div { class:"ui-row",
                 if create && enabled && !report.suspended {
                     Button { id:"settings-backup", label:"Back up now", variant:ButtonVariant::Game,
@@ -120,13 +138,23 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
                             summary:"Atoll will back up this installation on the next scheduled check.".into(),
                             input:json!({}), destructive:false })) }
                 }
-                Button { label:"Refresh", on_press:move |_| {sent.set(false);data.restart();} }
             }
             if request.read().is_some() {
-                Save { client, request, on_saved:move |_| { sent.set(true); data.restart(); } }
+                Save { client, request, on_saved:move |_| data.restart() }
             }
         }
     }
+}
+
+#[component]
+fn Pending(on_check: EventHandler<()>) -> Element {
+    use_future(move || async move {
+        loop {
+            crate::live::interval().await;
+            on_check.call(());
+        }
+    });
+    rsx! { p { role:"status", "A backup task is pending." } }
 }
 
 #[cfg(test)]

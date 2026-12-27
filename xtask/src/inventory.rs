@@ -141,8 +141,15 @@ mod tests {
             "licenses/crates/serde-1.0.0/LICENSE-MIT",
         ];
         assert_eq!(inventory.admit(Scope::Archive, files)?.len(), files.len());
-        let studio = ["index.html", "studio-ab.wasm", "studio-cd.woff2"];
-        assert_eq!(inventory.admit(Scope::Studio, studio)?.len(), 3);
+        let studio = [
+            "index.html",
+            "studio-ab.wasm",
+            "studio-cd.woff2",
+            "index.html.gz",
+            "studio-ab.wasm.gz",
+            "studio-cd.woff2.gz",
+        ];
+        assert_eq!(inventory.admit(Scope::Studio, studio)?.len(), studio.len());
         for notice in &inventory.notice {
             assert!(root.join(&notice.source).exists(), "{}", notice.source);
         }

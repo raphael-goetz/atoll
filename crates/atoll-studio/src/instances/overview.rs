@@ -93,7 +93,7 @@ pub(super) fn Overview(
                 }
             }
         }
-        History { key:"{earlier}", row:row.clone(),copy,expanded:earlier }
+        History { key:"{earlier}", network,row:row.clone(),copy,expanded:earlier }
         Details { label:"Technical details", open:false, remember:"server-details",
             div { class:"ui-stack",
                 {facts(&row, selected)}
@@ -308,6 +308,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
             input["server"] = json!(server);
         }
         loop {
+            live::wait_until_visible().await;
             let result = read::<Directory>(&(session.client)(), "player.directory", &input).await;
             if matches!(&result,Err(error) if error.code == ErrorCode::Unauthorized) {
                 session.expired.call(());

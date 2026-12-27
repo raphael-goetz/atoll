@@ -93,6 +93,7 @@ pub(super) fn Health(
     let mut health = use_signal(|| None::<Result<Series, String>>);
     let mut load = use_future(move || async move {
         loop {
+            live::wait_until_visible().await;
             let input = json!({"network_id":network,"node_id":node});
             let sample =
                 read::<Vec<HealthSample>>(&(session.client)(), "node.health", &input).await;

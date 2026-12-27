@@ -115,6 +115,12 @@ impl Live {
         }
     }
 
+    /// Home shows its own partial-read warning only when the frame has
+    /// no connection failure to explain first.
+    pub(super) fn updates_available(&self) -> bool {
+        self.api_ok && !self.unavailable && self.failed.is_empty()
+    }
+
     fn disconnected(&mut self, operation: &str, forbidden: bool) {
         self.open.remove(operation);
         self.failed.insert(operation.into());
@@ -178,14 +184,17 @@ pub(super) fn now() -> String {
     String::new()
 }
 
-/// A background tab should not spend this operator's request budget.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
 /// Check visibility again after the browser wakes a throttled timer.
 pub(super) async fn wait_until_visible() {
     #[cfg(target_arch = "wasm32")]
-    while web_sys::window()
-        .and_then(|window| window.document())
-        .is_some_and(|document| document.hidden())
-    {
+    while hidden() {
         wait(1_000).await;
     }
 }
@@ -362,11 +371,15 @@ mod tests {
         let sample = live.latest.updated.clone();
         live.unavailable(ErrorCode::RateLimited);
         assert!(live.throttled);
+        assert!(!live.updates_available());
         assert!(!live.connection(&[]).is_connected());
         assert_eq!(live.latest.updated, sample);
         live.reconnect();
         live.refresh();
         assert!(!live.throttled);
         assert!(live.connection(&[]).is_connected());
+        assert!(live.updates_available());
+        live.disconnected("group.scale", false);
+        assert!(!live.updates_available());
     }
 }

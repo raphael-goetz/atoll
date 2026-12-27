@@ -25,7 +25,7 @@ pub(super) fn names(dir: &Path) -> io::Result<Vec<String>> {
         let entry = entry?;
         if entry.file_type()?.is_file()
             && let Ok(name) = entry.file_name().into_string()
-            && content_type(&name).is_some()
+            && content_type(name.strip_suffix(".gz").unwrap_or(&name)).is_some()
         {
             files.push(name);
         }
@@ -36,5 +36,14 @@ pub(super) fn names(dir: &Path) -> io::Result<Vec<String>> {
         }
     }
     files.sort_unstable();
+    for name in &files {
+        if let Some(base) = name.strip_suffix(".gz")
+            && files
+                .binary_search_by(|file| file.as_str().cmp(base))
+                .is_err()
+        {
+            return Err(io::Error::other("Missing uncompressed Studio asset"));
+        }
+    }
     Ok(files)
 }

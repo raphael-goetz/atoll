@@ -444,26 +444,24 @@ fn ProviderForm(
     let locked = busy() || reviewing || !session.connected();
     let remote = f.kind == "remote";
     let configured = status.provider.is_some();
+    let mut setup = use_signal(|| configured);
     let saved_key = status.key_configured;
     let moved = f.key_moved(&status);
     let typing_key = f.needs_key(&status);
     let address_hint = if remote {
-        "The address before /chat/completions, such as https://api.example.com/v1."
+        "Enter the provider’s address up to /chat/completions, excluding that last part."
     } else {
-        "The address before /chat/completions, such as http://127.0.0.1:11434/v1. Only an owner of the whole installation can save a loopback or private address."
+        "Only an installation owner can save a private or loopback address."
     };
     let kinds: Vec<Choice> = KINDS.iter().map(|(id, l)| Choice::new(*id, *l)).collect();
     rsx! {
         div { class: "ui-stack studio-tern-settings",
-            fieldset { class: "ui-stack settings-fields", disabled: busy() || reviewing,
-                legend { "Provider and budget" }
-                p { class: "ui-caption",
-                    if configured {
-                        "{ASSISTANT_NAME} is on for this network. Changes apply to the next turn."
-                    } else {
-                        "{ASSISTANT_NAME} is off for this network. Choose where the model runs and save to turn it on."
-                    }
-                }
+            if !setup() {
+                p { "Tern answers questions about your network and drafts changes for you to review." }
+                Button { id:"tern-settings-start", label:"Turn Tern on", variant:ButtonVariant::Game,
+                    disabled:locked, on_press:move |_|setup.set(true) }
+            } else {
+              fieldset { class: "ui-stack settings-fields", aria_label:"Tern settings", disabled: busy() || reviewing,
                 Select { id: "tern-settings-kind", label: "Provider", value: f.kind.clone(), options: kinds,
                     on_select: move |kind| form.write().kind = kind }
                 TextField { id: "tern-settings-endpoint", label: "Base address", value: f.endpoint.clone(),
@@ -499,6 +497,13 @@ fn ProviderForm(
                                 on_edit: move |v| form.write().key = v }
                         }
                     }
+                } else if saved_key {
+                    p { id: "tern-settings-key-dropped", class: "ui-caption", role: "note",
+                        "A local endpoint takes no key. Saving removes the saved key." }
+                }
+                atoll_ui::page::Details { label:if remote {"Budget and sharing"} else {"Token budget"},
+                  div { class:"ui-stack",
+                   if remote {
                     Checkbox { id: "tern-settings-library", label: "Send names of library files", checked: f.share_library,
                         hint: "Lets drafts use your models. Sends names, hashes and kinds of up to 40 files of the asset library to this provider, never their contents, and the name of the model entry of a mob draft. The IDs of the items you choose as drops are sent either way.".to_string(),
                         on_toggle: move |on| form.write().share_library = on }
@@ -513,17 +518,18 @@ fn ProviderForm(
                     TextField { id: "tern-settings-completion-price", label: "Price per million answer tokens", kind: TextKind::Number,
                         value: f.completion_price.clone(),
                         on_edit: move |v| form.write().completion_price = v }
-                } else if saved_key {
-                    p { id: "tern-settings-key-dropped", class: "ui-caption", role: "note",
-                        "A local endpoint takes no key. Saving removes the saved key." }
-                }
+                   }
                 TextField { id: "tern-settings-tokens", label: "Token budget", kind: TextKind::Number,
                     value: f.token_budget.clone(), unit: "tokens".to_string(),
                     hint: "This limits the total tokens for Tern and the moderation helper.".to_string(),
                     on_edit: move |v| form.write().token_budget = v }
+                  }
+                }
                 if changed || reviewing { p { role: "status", "You have unsaved changes." } }
                 div { class: "ui-row",
-                    Button { id: "tern-settings-save", label: "Save", variant: ButtonVariant::Game, on_press: save, disabled: locked || !changed }
+                    if changed || !configured {
+                        Button { id: "tern-settings-save", label: "Save", variant: if changed {ButtonVariant::Game} else {ButtonVariant::Secondary}, on_press: save, disabled: locked || !changed }
+                    }
                     if configured {
                         if session.catalog.read().iter().any(|op| op.name == TEST) {
                             Button { id: "tern-settings-test", label: "Try it", variant: ButtonVariant::Secondary,
@@ -531,16 +537,17 @@ fn ProviderForm(
                         }
                         Button { id: "tern-settings-off", label: "Turn off", variant: ButtonVariant::Destructive,
                             on_press: turn_off, disabled: locked }
+                    } else {
+                        Button { label:"Cancel", disabled: locked, on_press:move |_| {
+                            form.set(Form::from_status(&status));
+                            notice.set(None);
+                            setup.set(false);
+                        } }
                     }
                 }
                 if busy() { p { role: "status", "Waiting for Atoll…" } }
-                p { class: "ui-caption",
-                    if configured {
-                        "The test uses the saved settings. Turning {ASSISTANT_NAME} off also removes a saved key."
-                    } else {
-                        "Save first, then test the connection."
-                    }
-                }
+                if configured && changed { p { class:"ui-caption", "Changes apply to the next turn. Save to test the connection." } }
+              }
             }
             if let Some(item) = review.read().as_ref() {
                 {

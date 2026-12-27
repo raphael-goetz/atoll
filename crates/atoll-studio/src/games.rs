@@ -63,7 +63,7 @@ fn game_route(id: Option<NetworkId>, key: &str, tab: &str) -> Route {
     }
 }
 
-const TABS: [&str; 5] = ["Overview", "Rules", "Map", "Rounds", "Versions"];
+const TABS: [&str; 3] = ["Overview", "Rules", "Versions"];
 
 #[component]
 pub(super) fn GamesScreen(game: Option<String>) -> Element {

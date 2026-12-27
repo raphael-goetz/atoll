@@ -291,10 +291,7 @@ impl Request {
             );
         }
         if let Some(entries) = changes.get("entries").filter(|value| value.is_object()) {
-            lines.push(format!(
-                "{} added · {} updated · {} removed",
-                entries["added"], entries["updated"], entries["removed"]
-            ));
+            lines.push(change_counts(entries));
         }
         if matches!(self.action, Action::Promote { .. } | Action::Restore { .. }) {
             lines.push(format!("{}.", self.target.settings.review.text()));

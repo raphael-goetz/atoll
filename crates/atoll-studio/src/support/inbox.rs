@@ -313,6 +313,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
         }
         let mut after = 0;
         loop {
+            live::wait_until_visible().await;
             match client().events(LIST, after).await {
                 Ok(mut stream) => loop {
                     match stream.recv().await {
@@ -348,6 +349,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
         }
         loop {
             live::wait(400).await;
+            live::wait_until_visible().await;
             if *dirty.peek() {
                 dirty.set(false);
                 changes += 1;

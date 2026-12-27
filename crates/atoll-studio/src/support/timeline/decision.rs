@@ -9,7 +9,8 @@ use serde_json::{Value, json};
 
 use super::{CLAIM, RESOLVE, View, problem};
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests;
 
 /// Keep the report as it was when the person opened the review, even if a

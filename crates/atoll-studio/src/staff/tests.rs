@@ -170,6 +170,11 @@ fn say(pipeline: &mut Pipeline, sender: PlayerRef, audience: &Everyone, text: &s
 pub(crate) async fn player_pages(
     store: &Store,
 ) -> (Client, NetworkId, PlayerRef, tokio::task::JoinHandle<()>) {
+    let (host, reference) = inbox_fixture(store).await;
+    (host.owner, host.network, reference, host.server)
+}
+
+async fn inbox_fixture(store: &Store) -> (Served, PlayerRef) {
     use atoll_moderation::support;
     use atoll_store::Storage;
 
@@ -211,7 +216,33 @@ pub(crate) async fn player_pages(
         json!({"subject":reference, "reason":"Check the pier"}),
     )
     .await;
-    (host.owner, network, reference, host.server)
+    (host, reference)
+}
+
+#[tokio::test]
+async fn inbox_only_shows_work_the_reader_may_see() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (host, _) = inbox_fixture(&store).await;
+    let network = host.network;
+    let help = host.staff("helper", "supporter").await;
+    let lookup = host.staff("lookup", "duty.identity").await;
+
+    // A user following the old reports address can still reach their own
+    // queue. The report, its preview and its actions must be absent.
+    let path = format!("/reports?network={network}");
+    let visible = render(&help, &path, "support-reply-send").await;
+    assert!(visible.contains("My boat is gone"));
+    for hidden in ["Check the pier", "report-dismiss", "open-case_"] {
+        assert!(!visible.contains(hidden), "{hidden}");
+    }
+    let directory = render(&lookup, &format!("/players?network={network}"), "Diver").await;
+    assert!(!directory.contains(">Inbox<"));
+    let denied = render(&lookup, &path, "Inbox unavailable").await;
+    for hidden in ["inbox-show", "My boat is gone", "Check the pier"] {
+        assert!(!denied.contains(hidden), "{hidden}");
+    }
+    host.server.abort();
 }
 
 #[tokio::test]

@@ -1,11 +1,12 @@
 //! Group a single process start without combining retries, later rounds or
 //! simultaneous starts on different machines.
-use atoll_types::{InstanceId, Timestamp};
+use atoll_types::{InstanceId, NetworkId, Timestamp};
 use atoll_ui::{Button, ButtonVariant, format_quantity, page::CopyField};
 use dioxus::prelude::*;
 
-use super::{Replica, Transition, summary::GroupRow};
+use super::{Replica, Transition, groups::ServerLink, summary::GroupRow};
 use crate::{
+    Route,
     control::Phase,
     staff::history::{day, label},
 };
@@ -113,6 +114,7 @@ fn when(at: Timestamp) -> Element {
 
 #[component]
 pub(super) fn History(
+    network: NetworkId,
     row: GroupRow,
     copy: Option<InstanceId>,
     #[props(default)] expanded: bool,
@@ -155,7 +157,15 @@ pub(super) fn History(
                                     }
                                 }
                             } else {
-                                "{row.name(event.copy)} {event.summary()}" {when(event.last.at)}
+                                if copy.is_none() && event.last.phase.terminal() {
+                                    ServerLink {
+                                        label:format!("{} {}",row.name(event.copy),event.summary()),
+                                        href:Route::instance(Some(network),row.group.id,event.copy.base.id,None,None,None).to_string()
+                                    }
+                                } else {
+                                    "{row.name(event.copy)} {event.summary()}"
+                                }
+                                {when(event.last.at)}
                                 if event.last.phase == Phase::Failed {
                                     p { "{event.last.reason.replace('_', \" \")}" }
                                 }
@@ -234,7 +244,8 @@ mod tests {
         assert_eq!(list[1].last.phase, Phase::Stopped);
         assert_eq!(list[4].steps.len(), 6);
         assert_eq!(list[4].summary(), "started, took 4 seconds.");
-        let html = dioxus::ssr::render_element(rsx! { History { row, copy:None } });
+        let network = NetworkId::generate();
+        let html = dioxus::ssr::render_element(rsx! { History { network, row, copy:None } });
         assert!(html.contains("Today") && html.contains("What happened"));
         assert!(!html.contains("Technical details") && !html.contains("Generation"));
     }
