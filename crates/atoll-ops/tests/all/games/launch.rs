@@ -454,6 +454,31 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
     let mut next = game;
     next["seed"] = json!(91);
     f.change("game.scaffold", next).await;
+    // Writing content alone cannot approve a network map. Even a preview
+    // must not expose a protected world or the route behind a sign.
+    let mut editor = f.agent();
+    editor.ctx.principal = Principal::new(
+        AccountId::generate().to_string(),
+        [
+            "content.read",
+            "cms.write",
+            "cms.review",
+            "network.read",
+            "network.write",
+            "maps.read",
+            "maps.write",
+        ],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), TestHost);
+    editor.ctx.principal.scope = f.ctx.principal.scope.clone();
+    assert_eq!(
+        editor
+            .call(SCAFFOLD, Mode::DryRun, &input)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
     let plan = f.call(SCAFFOLD, Mode::DryRun, &input).await.unwrap();
     let changes = &plan["changes"];
     assert_eq!(changes["seed"], 17);
@@ -470,7 +495,37 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
                 .unwrap()
         )
     );
-    let proposed = f.change(SCAFFOLD, input.clone()).await;
+    // Both proposals saw the lobby without an active draft. Only the first
+    // can claim it. Retrying that very request returns the original receipt.
+    let prepare = async || {
+        let plan: Plan =
+            serde_json::from_value(f.call(SCAFFOLD, Mode::Plan, &input).await.unwrap()).unwrap();
+        Call {
+            mode: Mode::Apply,
+            input: input.clone(),
+            plan_id: Some(plan.plan_id),
+        }
+    };
+    let first = prepare().await;
+    let other = prepare().await;
+    let request = f.ctx.fresh();
+    let proposed = f
+        .ops
+        .dispatch(&request, SCAFFOLD, first.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        f.ops.dispatch(&request, SCAFFOLD, first).await.unwrap(),
+        proposed
+    );
+    assert_eq!(
+        f.ops
+            .dispatch(&f.ctx.fresh(), SCAFFOLD, other)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Conflict
+    );
     assert_eq!(proposed["previous_revision"], 1);
     assert_eq!(proposed["destination"], live["group_id"]);
     assert_eq!(
