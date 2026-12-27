@@ -1,4 +1,4 @@
-//! Check the default workspace after a direct navigation. Exercise real
+//! Check both detail preferences after a direct navigation. Exercise real
 //! records so a loading view or a missing-record message cannot stand in for
 //! a detail page. Report all mismatches together by public route pattern.
 
@@ -108,10 +108,26 @@ async fn every_address_has_one_title_and_at_most_one_blue_action_and_one_technic
             .with_root_context(client.clone());
         dom.rebuild_in_place();
         let result = timeout(Duration::from_secs(20), async {
+            let mut initial = None;
             loop {
                 let html = dioxus::ssr::render(&dom);
                 if let Some(content) = page(&html) {
-                    return counts(content);
+                    if let Some(before) = initial {
+                        let switch = html.split_once("id=\"studio-show-technical\"").unwrap().1;
+                        if switch
+                            .split_once('>')
+                            .unwrap()
+                            .0
+                            .contains("aria-checked=\"true\"")
+                        {
+                            return [before, counts(content)];
+                        }
+                    } else {
+                        initial = Some(counts(content));
+                        interact(&mut dom, "studio-account-trigger", None);
+                        interact(&mut dom, "studio-show-technical", Some("true"));
+                        continue;
+                    }
                 }
                 dom.wait_for_work().await;
                 dom.render_immediate(&mut NoOpMutations);
@@ -120,8 +136,14 @@ async fn every_address_has_one_title_and_at_most_one_blue_action_and_one_technic
         .await;
         visited += 1;
         match result {
-            Ok((1, 0..=1, 0..=1)) => {}
-            Ok((headings, blue, details)) => failures.push(format!("{pattern} has {headings} headings, {blue} blue actions and {details} technical sections")),
+            Ok(states) => {
+                for (mode, counts) in ["off", "on"].into_iter().zip(states) {
+                    if !matches!(counts, (1, 0..=1, 0..=1)) {
+                        let (headings, blue, details) = counts;
+                        failures.push(format!("{pattern} with details {mode} has {headings} headings, {blue} blue actions and {details} technical sections"));
+                    }
+                }
+            }
             Err(_) => failures.push(format!("{pattern} did not finish loading")),
         }
     }

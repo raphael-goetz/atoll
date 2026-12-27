@@ -126,7 +126,13 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
             if ["-type", "-kind", "tern-model", "tern-draft"]
                 .iter()
                 .any(|end| id.ends_with(end))
-                || ["ce-appearance", "ce-mob", "insights-group"].contains(&id)
+                || [
+                    "ce-appearance",
+                    "ce-mob",
+                    "insights-group",
+                    "studio-show-technical",
+                ]
+                .contains(&id)
             {
                 "change"
             } else {
@@ -171,7 +177,7 @@ pub(crate) fn click(dom: &mut VirtualDom, mount: &dioxus::dioxus_core::Mutations
 }
 
 /// Existing deep-link fixtures inspect full detail, including identifiers.
-/// The default page audit mounts App separately with the switch off.
+/// The page audit mounts App separately and checks both switch positions.
 #[component]
 pub(crate) fn DetailedApp() -> Element {
     use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
