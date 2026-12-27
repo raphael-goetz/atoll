@@ -471,17 +471,57 @@ the details.
 
 ## More servers on one machine
 
-The first start reserves two loopback ports for game servers, one lobby
-and its replacement. Add a range before you create more groups or scale the
-lobby to two: without a free port for the replacement the lobbies stay on
-their release, and `group.get` says so under `content.blocked`.
+Leave room for the replacement to start while the old lobby still serves
+players. The minimum [all-in-one settings](installation.md#size-an-all-in-one-host)
+fit a lobby, two games and one replacement with the bundled profiles.
+Both the network and the node must have room for these reservations.
+
+| What the planner counts | Thousandths of a CPU | Memory (MiB) |
+|---|---:|---:|
+| Three running servers (half a CPU and 512 MiB each) | 1,500 | 1,536 |
+| One server starting | 1,000 | 1,024 |
+| Headroom for other work | 500 | 256 |
+| Total | 3,000 | 2,816 |
+
+These are planning reservations. Actual memory use can be higher. A server
+keeps its reservation until the node confirms it has exited.
+
+If a release waits for space, look for **Placement blocked** in Studio's
+**Server groups** or **Give**, or in `content.blocked` from `group.get`.
+With network read access you can see which limit was reached. Free a slot
+by stopping a server, or raise the limit if the host can handle the load.
+When `retrying` is true the controller tries the release again automatically.
+
+Use `network.list` and `node.list` to find the IDs and current values. With
+`network.write` you can change either limit without restarting. This example
+sets both to eight CPUs and 12 GiB, including headroom. Review each plan
+before applying it. If a smaller limit would displace a server, the error
+gives the minimum that fits.
 
 ```sh
-atoll up --game-ports 25600-25631
+atoll ops call network.list
+atoll ops call node.list --input '{"network_id":"<network>"}'
+atoll ops call network.resources.set --review --input '{
+  "network_id":"<network>",
+  "budget":{"cpu_millis":8000,"memory_mib":12288},
+  "headroom":{"cpu_millis":500,"memory_mib":256}
+}'
+atoll ops call node.resources.set --review --input '{
+  "network_id":"<network>","node_id":"<node>",
+  "capacity":{"cpu_millis":8000,"memory_mib":12288},
+  "headroom":{"cpu_millis":500,"memory_mib":256}
+}'
 ```
 
-`node.ports.set` changes the ranges of any node at runtime. It refuses to
-drop a port that a running instance uses.
+Each server also needs a port. On first start `atoll up` asks the system for
+one loopback port per 512 MiB after headroom, with a minimum of four and a
+maximum of 32. The next start expands an old pair of individual ports and
+keeps any ranges you added. If a port is already in use before launch,
+the node looks for a free one in its pool.
+
+To add ports now, pass the complete list of ranges to `node.ports.set`.
+Keep every port still assigned to a server. To add a range at the next
+start, use `atoll up --game-ports 25600-25631`.
 
 ## Lobby commands
 

@@ -132,6 +132,40 @@ settings. Notes on behavior:
 - Create the proxy's forwarding key once with
   `sudo -u atoll sh -c 'cd /var/lib/atoll/proxy && atoll-proxy --config /etc/atoll/proxy.toml --generate-secret'`.
 
+### Size an all-in-one host
+
+`atoll.service` runs `atoll up`. It gives the default network and local node
+the same planning limits. Each gets all available hardware threads and
+70% of machine memory, rounded down to whole MiB. On Linux the calculation
+uses the smaller of machine memory and the detected cgroup memory limit.
+The minimum is 3 CPUs and 2,816 MiB, even on smaller machines. Each limit
+includes headroom of half a CPU and 256 MiB. The API counts CPU in
+thousandths, so `"cpu_millis": 3000` means three CPUs.
+
+At startup both limits follow the machine while both totals and both
+headroom settings still match the defaults Atoll last chose. This includes
+older installations with the original 2.5 CPUs and 2,304 MiB.
+If a decrease would displace a server, startup keeps the previous values
+and logs a warning. Changing either total or either reserve puts both
+limits under your control. Inspect them with `network.list` and `node.list`.
+Use `network.resources.set` and `node.resources.set` to
+[change them while the host runs](publish-content.md#more-servers-on-one-machine).
+
+Reservations help the planner decide what fits. They cannot guarantee
+physical memory or cap actual use. The node limits worker pools to the
+server's steady CPU allocation rounded up to whole cores, bounded by the
+available threads. The supplied unit uses no per-server kernel limits.
+
+On Linux you can delegate a writable cgroup v2 subtree with CPU, memory
+and PIDs controllers and set its absolute path as the top-level `cgroup_root` in
+`/var/lib/atoll/control/node/node.toml`. The supplied unit protects
+control groups, so delegation also needs a service override. The node then
+sets `cpu.max` and `memory.max` from each server's template at startup and
+switches to the steady values on the first successful readiness probe.
+It sets `pids.max` to 64 plus 16 per allowed core. A missing controller or
+a failed limit write prevents the server from becoming ready. See
+[Resource enforcement](../../crates/atoll-node/README.md#resource-enforcement-and-observations).
+
 ### Allow a backup repository
 
 Both `atoll.service` and `atoll-control.service` create

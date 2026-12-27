@@ -384,8 +384,9 @@ by name, and `all processes` holds the sum.
 - The waiting room lets in about one player per second, and while somebody waits
   there, everybody who joins has to wait as well. Many moves at once can build a line
   that does not end. The record holds how many waited.
-- The node of `atoll up` has a fixed budget of 2 CPUs and 2 GiB for reservations.
-  The four servers fill it. It is no limit on what a process may use.
+- The driver sets the network budget and local node capacity to leave 2 CPUs
+  and 2 GiB for reservations after headroom. The four servers fill that space.
+  The reservations do not cap actual process use.
 - `all processes` adds up resident memory. Pages that several processes share, such
   as the program itself, count once in each, so the sum is an upper bound.
 - The lobby is the bundled platform of nine by nine blocks, so all its players see

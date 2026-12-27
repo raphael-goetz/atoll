@@ -194,10 +194,14 @@ production. An idle server stops after 30 minutes by default. To try the game ag
 `replicas` set to 1. See [Development sessions](../architecture/autoscaling.md#development-sessions).
 
 A second deployment and a rollback start the new server beside the old one.
-On a local network give it a free port: `atoll up --game-ports 25600-25631`.
-`Placement blocked` means that there is no room yet. Lobbies follow a
-publication with a new server too, so repeat the command when the old servers
-have stopped.
+`atoll up` reserves ports for several servers automatically. If you see
+`Placement blocked`, check the reason before retrying. A replacement needs
+a free port and room for its startup CPU and memory while the old server
+is still running. Use `network.resources.set` or `node.resources.set`
+to change the limits and `node.ports.set` to add ports while the
+network runs. At the next start you can also
+add a range with `atoll up --game-ports 25600-25631`. See
+[More servers on one machine](publish-content.md#more-servers-on-one-machine).
 
 ## With your own code
 
