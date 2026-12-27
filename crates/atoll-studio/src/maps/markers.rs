@@ -374,7 +374,7 @@ pub(super) fn Inspector(
                 announcement.set(String::new());
                 newer.set(Some(head.to_owned()));
             } else {
-                if !err.retryable {
+                if !err.retryable || err.code == ErrorCode::Conflict {
                     review.set(None);
                 }
                 failure.set(Some(err));
@@ -532,14 +532,18 @@ pub(super) fn Inspector(
                 },
             }
             if let Some(item) = review().filter(|_| writable) {
-                crate::confirm::Confirm {
-                    plan: item.plan.clone(), action: "Save revision", connected,
-                    scope: super::map_scope(session, &selection.branch),
-                    sentences: failure().map(|err| format!("{} Retry this save to recover the receipt.", diagnostic(&err)))
-                        .into_iter().chain(["Save a new version and keep the previous one.".to_owned(),
-                            changes(&source.layers, &layers.read()).join(". ")]).collect::<Vec<_>>(),
-                    pending: pending().then(|| "Saving revision".to_owned()),
-                    on_confirm: apply, on_cancel: move |_| review.set(None),
+                if let Some(err) = failure() {
+                    crate::console::RetryReview { message: diagnostic(&err),
+                        on_review: move |_| failure.set(None), on_cancel: move |_| review.set(None) }
+                } else {
+                    crate::confirm::Confirm {
+                        plan: item.plan.clone(), action: "Save revision", connected,
+                        scope: super::map_scope(session, &selection.branch),
+                        sentences: vec!["Save a new version and keep the previous one.".to_owned(),
+                            changes(&source.layers, &layers.read()).join(". ")],
+                        pending: pending().then(|| "Saving revision".to_owned()),
+                        on_confirm: apply, on_cancel: move |_| review.set(None),
+                    }
                 }
             }
         }

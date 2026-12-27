@@ -114,7 +114,7 @@ pub(super) fn Status(
                     }
                 }
                 Err(error) => {
-                    if !error.retryable {
+                    if !error.retryable || error.code == atoll_types::ErrorCode::Conflict {
                         review.set(None);
                     }
                     message.set(failure(session, error));
@@ -153,13 +153,16 @@ pub(super) fn Status(
                     on_press:move |_| on_refresh.call(()) }
             }
             if let Some(plan) = review() {
-                crate::confirm::Confirm {
-                    action: "Start render", scope: map_scope(session, &selection.branch),
-                    sentences: std::iter::once("Build a preview of this version of the map.".to_owned())
-                        .chain(plan.impact.cost.iter().map(|value| format!("Estimated cost · {value}")))
-                        .chain((!message.read().is_empty()).then(|| message())).collect::<Vec<_>>(),
-                    plan, connected: session.connected(), pending: pending().then(|| "Starting".to_string()),
-                    on_confirm: apply, on_cancel: move |_| review.set(None),
+                if !message.read().is_empty() {
+                    crate::console::RetryReview { message: message(),
+                        on_review: move |_| message.set(String::new()), on_cancel: move |_| review.set(None) }
+                } else {
+                    crate::confirm::Confirm {
+                        action: "Start render", scope: map_scope(session, &selection.branch),
+                        sentences: vec!["Build a preview of this version of the map.".to_owned()],
+                        plan, connected: session.connected(), pending: pending().then(|| "Starting".to_string()),
+                        on_confirm: apply, on_cancel: move |_| review.set(None),
+                    }
                 }
             }
             if !message.read().is_empty() { p { role:"status", "{message}" } }

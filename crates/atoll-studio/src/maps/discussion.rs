@@ -86,7 +86,7 @@ pub(super) fn Threads(
                     threads.restart();
                 }
                 Err(e) => {
-                    if !e.retryable {
+                    if !e.retryable || e.code == atoll_types::ErrorCode::Conflict {
                         review.set(None);
                     }
                     notice.set(failure(session, e));
@@ -155,12 +155,16 @@ pub(super) fn Threads(
                 }
             }
             if let Some((plan, input, label)) = review() {
-                crate::confirm::Confirm {
-                    action: label, plan, scope: map_scope(session, "Comments"),
-                    sentences: input["change"]["text"].as_str().map(str::to_owned).into_iter()
-                        .chain((!notice.read().is_empty()).then(|| notice())).collect::<Vec<_>>(),
-                    connected: session.connected(), pending: pending().then(|| "Saving".to_string()),
-                    on_confirm: apply, on_cancel: move |_| review.set(None),
+                if !notice.read().is_empty() {
+                    crate::console::RetryReview { message: notice(),
+                        on_review: move |_| notice.set(String::new()), on_cancel: move |_| review.set(None) }
+                } else {
+                    crate::confirm::Confirm {
+                        action: label, plan, scope: map_scope(session, "Comments"),
+                        sentences: input["change"]["text"].as_str().map(str::to_owned).into_iter().collect::<Vec<_>>(),
+                        connected: session.connected(), pending: pending().then(|| "Saving".to_string()),
+                        on_confirm: apply, on_cancel: move |_| review.set(None),
+                    }
                 }
             }
             if !notice.read().is_empty() {p {role:"status","{notice}"}}
