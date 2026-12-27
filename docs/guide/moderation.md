@@ -22,7 +22,18 @@ Notifications in Discord and linked Discord accounts are optional. See
 
 ## Handle a player
 
-Open **Players → Everyone** or use `player.list` with `players.read` in a network to see retained visits, newest first. Filter by name `prefix` and pass `next_cursor` back as `cursor` with the same prefix and a `limit` of 1–100.
+Open **Players** and start typing a name. Players online appear first,
+followed by earlier visitors. Select a row for visit dates and time connected.
+With `players.read` in a network, `player.list` returns retained visits newest
+first. Filter by name `prefix` and pass `next_cursor` back as `cursor` with
+the same prefix and a `limit` of 1–100.
+
+**Players → Inbox** shows reports and appeals alongside support conversations.
+Choose **Nothing wrong** or **Kick, mute or ban** to review and take a report
+in one step. If a sanction succeeds but the report stays open, choose
+**Close with an existing sanction**. For the same filters in
+`moderation.case.list`, use `mine: true` for your assignments and
+`oldest_first: true` to see the longest waits first.
 
 1. Find the player reference: `player.lookup {name}`.
 2. Open a case: `moderation.case.open {subject, reason, evidence: [...]}`.
@@ -60,7 +71,7 @@ same dates when you add figures to a question.
 - **Unresolved cases** includes all open and claimed cases, even older
   ones recorded since collection began. **View unresolved cases** loads
   all pages, oldest first. This separate read requires `moderation.read`
-  and is audited. Follow a case link to Support. Readers without assist
+  and is audited. Follow a case link to the Inbox. Readers without assist
   access see the case timeline. Evidence requires `moderation.evidence`.
 - **Oversight** shows repeat reports, appeal decisions, reversed sanctions,
   explicit chat filter exceptions, failed deliveries and authorized economy
@@ -94,7 +105,7 @@ moderator's plan with `plan.approve`.
 ## Narrow or widen a moderator
 
 Accounts with `moderation.staff` (the owner and `admin` roles) manage the
-staff directory, in Studio on the Support page or with operations:
+staff directory in Studio under **Settings → Team** or with operations.
 
 - `moderation.staff.list` shows explicit entries and the limits that apply
   without one.
