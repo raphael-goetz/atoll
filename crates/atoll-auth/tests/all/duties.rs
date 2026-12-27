@@ -2,6 +2,7 @@
 #![cfg(test)]
 
 mod insights;
+mod player_list;
 
 use std::{sync::Arc, time::Duration};
 

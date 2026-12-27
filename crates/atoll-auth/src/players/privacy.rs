@@ -270,7 +270,7 @@ fn prune_history(history: &mut IdentityHistory, cutoff: Timestamp) -> usize {
     before - history.names.len() - history.skins.len()
 }
 
-fn prune_sessions(sessions: &mut Vec<Session>, cutoff: Timestamp) -> usize {
+pub(super) fn prune_sessions(sessions: &mut Vec<Session>, cutoff: Timestamp) -> usize {
     let before = sessions.len();
     sessions.retain(|s| s.ended_at.is_none_or(|t| t > cutoff));
     before - sessions.len()
