@@ -146,7 +146,7 @@ pub(super) fn Observation() -> Element {
             if active {
                 live::wait(2_000).await;
             } else {
-                live::interval().await;
+                super::minute().await;
             }
         }
     });

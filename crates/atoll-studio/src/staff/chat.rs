@@ -1,5 +1,6 @@
 //! Public, delivered chat only. A mask is a delivery outcome, never an
 //! inference from the player's literal message.
+use crate::staff::history::When;
 use atoll_client::Client;
 use atoll_types::{
     ApiError, ErrorCode, InstanceId, Timestamp,
@@ -7,8 +8,7 @@ use atoll_types::{
     players::PlayerRef,
 };
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Checkbox, Choice, Select, TextField,
-    page::{Ago, Waiting},
+    Alert, AlertTone, Button, ButtonVariant, Checkbox, Choice, Select, TextField, page::Waiting,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -370,7 +370,7 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                 aria_label: "Public chat",
                 for line in shown {
                     li { key: "{line.id}",
-                        span { class: "ui-caption", Ago { at: line.at.to_string() } }
+                        span { class: "ui-caption", When { at: line.at.to_string() } }
                         div {
                             PlayerName { reference: line.sender }
                             span { class: "ui-caption",

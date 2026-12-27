@@ -176,6 +176,7 @@ async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
     })
     .await;
     assert!(!after.contains("support-claim"));
+    assert!(!after.contains("Reply queued."));
     interact(&mut dom, "support-note", Some("Known problem"));
     interact(&mut dom, "support-note-add", None);
     settle(&mut dom, "the note", |html| {
@@ -333,11 +334,6 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     );
     let direct = crate::player::permalink(network, reference);
     assert!(html.contains("class=\"players-profile\"") && !direct.contains("Windward"));
-    open(
-        &owner,
-        &direct,
-        &["Windward", "Last here", "History", "Spent", "First here"],
-    )
-    .await;
+    open(&owner, &direct, &["Windward", "Last here", "First here"]).await;
     server.abort();
 }

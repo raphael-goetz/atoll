@@ -56,7 +56,27 @@ fn check_edit(plan: &Plan, input: &Value, resolve: bool) -> Result<(), ApiError>
     Ok(())
 }
 
+/// During the transition a server can serialize either absent optional
+/// clock fields or nulls. Never accept a different duration or an extra term.
+fn same_terms(reviewed: &Value, requested: &Value) -> bool {
+    fn normalized(mut terms: Value) -> Value {
+        if let Some(fields) = terms.as_object_mut() {
+            for field in ["starts_at", "expires_at", "duration_seconds", "address"] {
+                if fields.get(field).is_some_and(Value::is_null) {
+                    fields.remove(field);
+                }
+            }
+        }
+        terms
+    }
+    normalized(reviewed.clone()) == normalized(requested.clone())
+}
+
 impl Decision {
+    pub(crate) fn case(self) -> CaseId {
+        self.id
+    }
+
     pub(crate) fn needs_claim(self) -> bool {
         self.open
     }
@@ -116,7 +136,7 @@ impl Decision {
         if issue {
             if input["subject"] != json!(self.subject)
                 || input["case_id"] != json!(self.id)
-                || plan.impact.changes["proposal"] != *input
+                || !same_terms(&plan.impact.changes["proposal"], input)
             {
                 return Err(problem(&changed()));
             }
@@ -133,7 +153,7 @@ impl Decision {
                 .apply::<Value>(RESOLVE, input, plan.plan_id, None)
                 .await
                 .map(|r| r.output)
-                .map_err(|e| problem(&e));
+                .map_err(|e| format!("Couldn’t confirm the report was closed. {}", problem(&e)));
         }
 
         let revision = self.take(client).await.map_err(|e| {
@@ -152,7 +172,7 @@ impl Decision {
                 .await
                 .map_err(|e| {
                     format!(
-                        "The report is claimed. {} Check earlier sanctions before trying again.",
+                        "The report is claimed. Couldn’t confirm the sanction. No request to close the report was sent. {} Check earlier sanctions before trying again.",
                         problem(&e)
                     )
                 })?;
@@ -162,7 +182,7 @@ impl Decision {
         }
         Self::close(client, &close).await.map_err(|e| {
             if issue {
-                "Sanction recorded. Check the report before continuing. If it’s still open, close it with the existing sanction.".into()
+                "Report claimed and sanction recorded. Couldn’t confirm the report was closed. If it’s still open, close it with the existing sanction.".into()
             } else {
                 format!("The report was claimed. Couldn’t confirm its closure. {}", problem(&e))
             }

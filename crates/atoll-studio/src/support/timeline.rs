@@ -3,12 +3,13 @@
 mod decision;
 pub(crate) use decision::Decision;
 
+use crate::staff::history::When;
 use atoll_types::{
     ApiError, AppealId, CaseId, NetworkId, Timestamp, chat::CaseSnapshot, players::PlayerRef,
 };
 use atoll_ui::{
     Button, ButtonVariant, Choice, Select, TextField,
-    page::{Ago, CopyField, Details, Trouble, Waiting},
+    page::{CopyField, Details, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -24,6 +25,7 @@ use crate::{
     player::PlayerName,
     staff::{
         Change, Roster, offers, problem,
+        refresh::{use_kept, warning},
         sanctions::{self, Record, SanctionForm},
     },
     workspace::Session,
@@ -36,14 +38,14 @@ const CLAIM: &str = "moderation.case.claim";
 const RESOLVE: &str = "moderation.case.resolve";
 const DECIDE: &str = "moderation.appeal.decide";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct View {
     pub case: Case,
     intact: Vec<bool>,
     withheld: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Case {
     pub id: CaseId,
     pub subject: PlayerRef,
@@ -56,7 +58,7 @@ pub(crate) struct Case {
     evidence: Vec<CaseSnapshot>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Event {
     revision: u64,
     at: Timestamp,
@@ -75,7 +77,7 @@ impl Event {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Reported {
@@ -114,7 +116,7 @@ enum Kind {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reporter {
     Player(PlayerRef),
@@ -184,14 +186,37 @@ impl Case {
 }
 
 pub(crate) fn link(network: NetworkId, case: CaseId) -> String {
-    format!("/reports?network={network}&case={case}")
+    crate::Route::Support {
+        network: Some(network.to_string()),
+        case: Some(case.to_string()),
+    }
+    .to_string()
 }
 
-pub(crate) async fn recent(
+#[derive(Clone, Default)]
+pub(crate) struct PlayerReports {
+    pub rows: Vec<View>,
+    pub limited: bool,
+}
+
+pub(crate) async fn for_player(
     client: &atoll_client::Client,
-    status: Option<&str>,
-) -> Result<Vec<View>, ApiError> {
-    read(client, LIST, &json!({"status":status,"limit":100})).await
+    subject: PlayerRef,
+) -> Result<PlayerReports, ApiError> {
+    let input = json!({"subject":subject,"limit":100});
+    let (mut rows, limited) = match crate::control::list::<View>(client, LIST, input).await {
+        Ok(rows) => (rows, false),
+        Err(error) if error.code == atoll_types::ErrorCode::InvalidInput => {
+            // Previous hosts reject the subject field. Keep their narrower
+            // view honest when older reports could have been cut off.
+            let rows = crate::control::list::<View>(client, LIST, json!({"limit":100})).await?;
+            let limited = rows.len() == 100;
+            (rows, limited)
+        }
+        Err(error) => return Err(error),
+    };
+    rows.retain(|row| row.case.subject == subject);
+    Ok(PlayerReports { rows, limited })
 }
 
 /// Filter before applying the server's limit. Otherwise a busy queue could
@@ -201,10 +226,10 @@ pub(super) async fn queue(
     status: &str,
     mine: bool,
 ) -> Result<Vec<View>, ApiError> {
-    read(
+    crate::control::list(
         client,
         LIST,
-        &json!({
+        json!({
             "status":status, "limit":100, "mine":mine, "oldest_first":status != "resolved"
         }),
     )
@@ -254,7 +279,7 @@ fn event_line(event: &Event, staff: &[Account]) -> Element {
         Kind::AppealSettledByErasure { .. } => rsx! { "Appeal closed after data erasure" },
     };
     rsx! {
-        li { key: "{event.revision}", {text} span { class: "ui-caption", " " Ago { at: event.at.to_string() } } }
+        li { key: "{event.revision}", {text} span { class: "ui-caption", " " When { at: event.at.to_string() } } }
     }
 }
 
@@ -269,7 +294,7 @@ fn evidence(view: &View) -> Element {
                 if view.intact.get(i) == Some(&true) && snapshot.case_id == view.case.id {
                     blockquote { class: "players-evidence",
                         PlayerName { reference: snapshot.evidence.dispatch.record.sender }
-                        " · " Ago { at: snapshot.evidence.dispatch.record.at.to_string() }
+                        " · " When { at: snapshot.evidence.dispatch.record.at.to_string() }
                         for line in &snapshot.evidence.dispatch.displayed {
                             p { "{line.display.text}" }
                         }
@@ -292,7 +317,7 @@ pub(super) fn Report(id: CaseId) -> Element {
     let changes = use_context::<Workload>().changes;
     let accounts = accounts::use_accounts();
     let client = workspace.client;
-    let mut view = use_resource(move || async move {
+    let (mut view, delay) = use_kept(move || async move {
         changes();
         read::<View>(&client(), GET, &json!({"id":id})).await
     });
@@ -309,6 +334,7 @@ pub(super) fn Report(id: CaseId) -> Element {
     let case = &view.case;
     rsx! {
         section { class: "players-report ui-stack", aria_label: "Report",
+            {warning(delay, "this report")}
             h2 { "About " PlayerName { reference: case.subject } }
             if let Some(owner) = &case.assignee {
                 p { class: "ui-caption", "Assigned to {accounts::name(&accounts, owner)}" }
@@ -344,12 +370,12 @@ pub(super) fn Report(id: CaseId) -> Element {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Appeal {
     statement: String,
     verdict: Option<Verdict>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Verdict {
     outcome: Value,
     response: String,
@@ -359,7 +385,7 @@ struct Verdict {
 fn AppealText(id: AppealId) -> Element {
     let session = use_context::<Session>();
     let changes = use_context::<Workload>().changes;
-    let mut appeal = use_resource(move || async move {
+    let (mut appeal, delay) = use_kept(move || async move {
         changes();
         read::<Appeal>(
             &(session.client)(),
@@ -369,6 +395,7 @@ fn AppealText(id: AppealId) -> Element {
         .await
     });
     rsx! {
+        {warning(delay, "this appeal")}
         strong { "Appeal" }
         match &*appeal.read() {
             None => rsx! { Waiting { what: "the appeal" } },
@@ -467,7 +494,7 @@ fn Decisions(
     let workspace = use_context::<Session>();
     let can = |op| offers(&workspace.catalog.read(), op);
     let roster = use_context::<Roster>();
-    let mut record = sanctions::use_record(subject);
+    let (mut record, delay) = sanctions::use_record(subject);
     let mut choosing = use_signal(|| false);
     let name = roster.name(subject).unwrap_or_else(|| "this player".into());
     let current = record.read();
@@ -490,6 +517,7 @@ fn Decisions(
         "Check that you own this report"
     };
     rsx! {
+        {warning(delay, "earlier sanctions")}
         if status != "resolved" {
             div { class: "ui-row",
                 if can_issue {
@@ -571,15 +599,15 @@ fn Resolve(id: CaseId, revision: u64, record: Option<Record>) -> Element {
     }
 }
 
-fn appeal_outcome(choice: &str, length: &str, at: Timestamp) -> Option<(Value, String)> {
+fn appeal_outcome(choice: &str, length: &str) -> Option<(Value, String)> {
     match choice {
         "uphold" => Some((json!("uphold"), "Uphold the sanction".into())),
         "lift" => Some((json!("lift"), "Lift the sanction".into())),
         "reduce" => {
-            let end = sanctions::expiry(at, length)?;
+            let duration = sanctions::seconds(length)?;
             let (_, label) = sanctions::LENGTHS.iter().find(|(key, _)| *key == length)?;
             Some((
-                json!({"reduce":{"expires_at":end}}),
+                json!({"reduce":{"duration_seconds":duration}}),
                 format!("Shorten the sanction to {label}"),
             ))
         }
@@ -593,7 +621,7 @@ fn AppealDecision(appeal: AppealId, revision: u64) -> Element {
     let mut reason = use_signal(String::new);
     let mut reply = use_signal(String::new);
     let mut length = use_signal(|| "600".to_owned());
-    let (outcome, action) = appeal_outcome(&choice(), &length(), Timestamp::now()).map_or_else(
+    let (outcome, action) = appeal_outcome(&choice(), &length()).map_or_else(
         || (None, "Decide appeal".to_owned()),
         |(value, title)| (Some(value), title),
     );
@@ -625,23 +653,19 @@ mod tests {
 
     #[test]
     fn appeal_review_names_the_same_change_as_the_recorded_outcome() {
-        let now = Timestamp::now();
         assert_eq!(
-            appeal_outcome("uphold", "", now),
+            appeal_outcome("uphold", ""),
             Some((json!("uphold"), "Uphold the sanction".into()))
         );
         assert_eq!(
-            appeal_outcome("lift", "", now),
+            appeal_outcome("lift", ""),
             Some((json!("lift"), "Lift the sanction".into()))
         );
-        let (decision, review) = appeal_outcome("reduce", "3600", now).unwrap();
-        assert_eq!(
-            decision,
-            json!({"reduce":{"expires_at": sanctions::expiry(now, "3600").unwrap()}})
-        );
+        let (decision, review) = appeal_outcome("reduce", "3600").unwrap();
+        assert_eq!(decision, json!({"reduce":{"duration_seconds": 3600}}));
         assert_eq!(review, "Shorten the sanction to 1 hour");
-        assert_eq!(appeal_outcome("reduce", "forever", now), None);
-        assert_eq!(appeal_outcome("", "", now), None);
+        assert_eq!(appeal_outcome("reduce", "forever"), None);
+        assert_eq!(appeal_outcome("", ""), None);
     }
 
     #[test]
