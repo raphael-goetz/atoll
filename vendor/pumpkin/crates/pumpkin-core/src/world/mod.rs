@@ -7120,11 +7120,18 @@ impl World {
                 .sent
                 .contains(&center_chunk);
             let mut sender = player.lock_chunk_sender();
-            if !player.owns_destination(self, epoch) {
+            if !player.owns_destination(self, epoch)
+                || player
+                    .view_center
+                    .load()
+                    .is_some_and(|view| view != center_chunk)
+            {
                 return CenterSend::Superseded;
             }
             if !sent {
-                // A cancelled or deferred send stays pending for the batch path.
+                // A full window or a deferred writer must not lose terrain
+                // even if the previous view included this very same centre.
+                sender.enqueue_chunk(center_chunk);
                 break;
             }
             if self.level.read_chunk_sync(&center_chunk, |live| {

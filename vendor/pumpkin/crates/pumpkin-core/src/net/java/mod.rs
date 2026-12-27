@@ -554,7 +554,22 @@ impl JavaClient {
             |(_, epoch)| epoch,
         );
         let world = player.world();
-        if target.is_some_and(|(expected, _)| !std::ptr::eq(world.as_ref(), expected)) {
+        let version = self.version.load();
+        let may_send = |sender: &crate::net::ChunkSender| {
+            player.owns_destination(&world, epoch)
+                && !sender.window_full(version)
+                && target.is_none_or(|(expected, _)| {
+                    std::ptr::eq(world.as_ref(), expected)
+                        && player.view_center.load().is_none_or(|view| {
+                            chunks
+                                .iter()
+                                .all(|chunk| view == Vector2::new(chunk.x, chunk.z))
+                        })
+                })
+        };
+        // Do not wait for an ACK here. During login the reader has not
+        // started yet. The ordinary queue will send the newest view.
+        if !may_send(&player.lock_chunk_sender()) {
             return outcome;
         }
         let Some(server) = world.server.upgrade() else {
@@ -573,7 +588,6 @@ impl JavaClient {
 
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
-        let version = self.version.load();
         let compression = self.compression;
         let (tx, rx) = oneshot::channel();
         if level.static_world.is_some()
@@ -646,7 +660,7 @@ impl JavaClient {
         let mut queued = Vec::new();
         let batch_end = {
             let mut sender = player.lock_chunk_sender();
-            if !player.owns_destination(&world, epoch) {
+            if !may_send(&sender) {
                 return outcome;
             }
             let start = if version >= JavaMinecraftVersion::V_1_20_2 {
@@ -2010,6 +2024,8 @@ mod tests {
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, peer) = java_sound_recipient(&server, &world, "CentreLight")?;
+        // Exercise immediate replay when the connection has room for it.
+        player.lock_chunk_sender().max_in_flight = 2;
         let client = player.client.java().ok_or("Expected Java client")?;
         client.version.store(CURRENT_MC_VERSION);
         let centre = player.get_entity().chunk_pos.load();

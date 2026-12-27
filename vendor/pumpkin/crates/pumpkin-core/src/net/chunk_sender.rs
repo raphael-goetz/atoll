@@ -507,6 +507,10 @@ impl ChunkSender {
         ready
     }
 
+    pub(crate) fn window_full(&self, version: JavaMinecraftVersion) -> bool {
+        version >= JavaMinecraftVersion::V_1_20_2 && self.in_flight_batches >= self.max_in_flight
+    }
+
     pub fn prepare_batch(
         &mut self,
         level: &Level,
@@ -518,8 +522,7 @@ impl ChunkSender {
         self.batch_tick += 1;
         self.release_parked();
 
-        if version >= JavaMinecraftVersion::V_1_20_2 && self.in_flight_batches >= self.max_in_flight
-        {
+        if self.window_full(version) {
             return None;
         }
 
@@ -678,7 +681,8 @@ impl ChunkSender {
         current_epoch: u32,
     ) -> JavaCommit {
         let mut commit = JavaCommit::default();
-        if current_epoch != batch.epoch_snapshot {
+        // A centre send may have used the last slot while this batch encoded.
+        if current_epoch != batch.epoch_snapshot || self.window_full(batch.target_version) {
             return commit;
         }
 

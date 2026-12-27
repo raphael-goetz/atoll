@@ -980,6 +980,118 @@ mod view_tests {
         Ok(())
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn centre_waits_in_the_normal_queue_for_an_ack_from_the_old_world() -> TestResult<()> {
+        use pumpkin_protocol::java::{
+            client::play::{CChunkBatchEnd, CChunkData},
+            server::play::SChunkBatch,
+        };
+        let (_dir, server, old, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        old.add_arriving_player(&player);
+        player.has_played_before.store(true, Ordering::Relaxed);
+        let first = player.get_entity().chunk_pos.load();
+        old.level
+            .loaded_chunks
+            .insert(first, ChunkData::empty_sync(first.x, first.y));
+        let next = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let second = first.add_raw(47, 0);
+        let target = Vector3::new(
+            f64::from(second.x * 16) + 0.5,
+            65.0,
+            f64::from(second.y * 16) + 0.5,
+        );
+        next.level
+            .loaded_chunks
+            .insert(second, ChunkData::empty_sync(second.x, second.y));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let data = CChunkData::to_id(CURRENT_MC_VERSION);
+        let end = CChunkBatchEnd::to_id(CURRENT_MC_VERSION);
+        let run = async {
+            old.send_center_chunk(&player, 0).await;
+            player
+                .teleport_world(next.clone(), target, None, None)
+                .await;
+            assert!(java.try_send_packet(&CKeepAlive::new(4321)));
+        };
+        let ((), before) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                run,
+                packets_through(&mut decoder, CKeepAlive::to_id(CURRENT_MC_VERSION))
+            )
+        })
+        .await?;
+        let before = before?;
+        assert_eq!(before.iter().filter(|(id, _)| *id == data).count(), 1);
+        assert_eq!(before.iter().filter(|(id, _)| *id == end).count(), 1);
+        assert!(Arc::ptr_eq(&player.world(), &next));
+        {
+            let sender = player.lock_chunk_sender();
+            assert_eq!(sender.in_flight_batches, 1);
+            assert!(sender.pending_chunks.contains(&second));
+        }
+        java.handle_chunk_batch(
+            &player,
+            &SChunkBatch {
+                chunks_per_tick: 16.0,
+            },
+        );
+        player.tick(&server);
+        let after = received_packets(&player, &mut decoder).await?;
+        assert!(after.iter().any(|(id, bytes)| {
+            *id == data
+                && bytes.starts_with(&[second.x.to_be_bytes(), second.y.to_be_bytes()].concat())
+        }));
+        assert_eq!(after.iter().filter(|(id, _)| *id == end).count(), 1);
+        assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
+        java.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn movement_before_queueing_sends_no_obsolete_centre_or_batch() -> TestResult<()> {
+        use crate::{plugin::api::events::world::chunk_send::ChunkSend, world::CenterSend};
+        use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CChunkData};
+
+        let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        let centre = player.get_entity().chunk_pos.load();
+        world
+            .level
+            .loaded_chunks
+            .insert(centre, ChunkData::empty_sync(centre.x, centre.y));
+        let moving = Arc::downgrade(&player);
+        listen::<ChunkSend>(&server, move |_| {
+            if let Some(player) = moving.upgrade() {
+                player.request_teleport(Vector3::new(2048.5, 75.0, 0.5), 0.0, 0.0);
+            }
+        });
+        assert_eq!(
+            world.send_center_chunk(&player, 0).await,
+            CenterSend::Superseded
+        );
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert!(
+            packets
+                .iter()
+                .any(|(id, _)| *id == CPlayerPosition::to_id(CURRENT_MC_VERSION))
+        );
+        let terrain = [
+            CChunkBatchStart::to_id(CURRENT_MC_VERSION),
+            CChunkData::to_id(CURRENT_MC_VERSION),
+            CChunkBatchEnd::to_id(CURRENT_MC_VERSION),
+        ];
+        assert!(packets.iter().all(|(id, _)| !terrain.contains(id)));
+        assert_eq!(player.lock_chunk_sender().in_flight_batches, 0);
+        java.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
     fn confirm(player: &Player, teleport_id: i32, position: Vector3<f64>) -> TestResult<()> {
         let ClientPlatform::Java(java) = player.client.as_ref() else {
             return Err("not a Java client".into());
