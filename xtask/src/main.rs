@@ -37,7 +37,7 @@ fn main() -> Result<()> {
         ["site", rest @ ..] => {
             // Keep Dioxus out of the token generator's build graph, as for the gallery.
             let status = Command::new(env!("CARGO"))
-                .args(["run", "--quiet", "--locked", "-p", "atoll-site", "--"])
+                .args(["run", "--locked", "-p", "atoll-site", "--"])
                 .args(rest)
                 .status()
                 .context("running the static site renderer")?;
