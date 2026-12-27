@@ -369,7 +369,7 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
                 name: "region".into(),
                 kind: FileKind::Directory,
                 size: 0,
-                modified: None,
+                modified: Some("2026-12-20T12:00:00Z".parse().unwrap()),
             },
             FileEntry {
                 name: "level.dat".into(),
@@ -393,6 +393,15 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
         })
     };
     let list = html(None, None);
+    assert!(!list.contains("Files in world"));
+    let folder = list
+        .split_once("region/")
+        .unwrap()
+        .1
+        .split_once("</tr>")
+        .unwrap()
+        .0;
+    assert!(!folder.contains("0 B") && !folder.contains("Unavailable"));
     let dir = Route::instance(
         Some(network),
         group,

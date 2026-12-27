@@ -20,6 +20,11 @@ r#"
 "#,
 r#"
 .servers-scroll { max-width:100%; overflow:auto; min-width:0 }
+.server-files .ui-data-toolbar { min-block-size:0 }
+.server-files .ui-data-toolbar .ui-data-heading:not(:focus) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
+.server-files .ui-data-scroll .ui-sort { padding-inline:0; justify-content:start }
+.server-files .ui-data-scroll th[data-numeric=true] .ui-sort { justify-content:end }
+.server-files .ui-data-scroll td:nth-child(2) { color:var(--muted) }
 .servers-table { width:100%; border-collapse:collapse; text-align:left; font-variant-numeric:tabular-nums }
 .servers-table :is(td,th) { height:3.25rem; padding:.25rem .875rem; border-bottom:1px solid var(--card-edge); font:inherit; vertical-align:middle; overflow-wrap:anywhere }
 .servers-table :is(td,th):first-child { padding-left:0 }
