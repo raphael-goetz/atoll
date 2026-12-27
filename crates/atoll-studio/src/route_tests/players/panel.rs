@@ -215,8 +215,8 @@ async fn both_inbox_addresses_keep_reports_and_conversations_in_one_queue() {
         "/reports?network={network}"
     )));
     let mut dom = VirtualDom::new(App)
-        .with_root_context(history)
-        .with_root_context(owner);
+        .with_root_context(history.clone())
+        .with_root_context(owner.clone());
     dom.rebuild_in_place();
     let html = settle(
         &mut dom,
@@ -246,6 +246,16 @@ async fn both_inbox_addresses_keep_reports_and_conversations_in_one_queue() {
     assert!(!html.contains("support-reply-send"));
     assert!(html.contains("Add a note for the team"));
     assert!(html.contains("data-detail=\"open\""));
+    let copied = history.current_route();
+    let id = report.strip_prefix("open-").unwrap();
+    assert_eq!(copied, format!("/support?network={network}&case={id}"));
+    // A cold load must not silently open the older conversation.
+    open(
+        &owner,
+        &copied,
+        &["Nothing wrong", "Check the pier", "Reported by"],
+    )
+    .await;
     interact(&mut dom, "inbox-back", None);
     let list = settle(&mut dom, "the full list after Back", |html| {
         html.contains("data-detail=\"list\"") && html.contains("My boat is gone")

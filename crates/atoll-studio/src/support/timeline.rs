@@ -185,7 +185,11 @@ impl Case {
 }
 
 pub(crate) fn link(network: NetworkId, case: CaseId) -> String {
-    format!("/reports?network={network}&case={case}")
+    crate::Route::Support {
+        network: Some(network.to_string()),
+        case: Some(case.to_string()),
+    }
+    .to_string()
 }
 
 pub(crate) async fn recent(

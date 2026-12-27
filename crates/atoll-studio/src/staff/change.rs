@@ -126,7 +126,12 @@ pub(crate) fn Change(
             return;
         }
         let proposal = applying.clone();
-        let address = router.full_route_string();
+        let address = match (report, workspace.network) {
+            (Some(decision), Some(network)) => {
+                crate::support::timeline::link(network, decision.case())
+            }
+            _ => router.full_route_string(),
+        };
         let current_client = client();
         busy.set(true);
         let run = async move {
