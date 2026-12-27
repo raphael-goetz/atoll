@@ -633,6 +633,33 @@ mod tests {
     }
 
     #[test]
+    fn a_kick_can_follow_one_change_of_server_and_no_new_connection() {
+        use atoll_ops::social::PlayerReferences;
+
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let subject = subject();
+        let first = login(&auth, subject);
+        let player = auth.player_context(&first).unwrap().principal.id;
+        let live = |epoch| {
+            auth.live_session(subject.network, player.parse().unwrap(), epoch)
+                .unwrap()
+        };
+        let before = first.session().epoch;
+        assert_eq!(live(before), Some(before));
+        let moved = auth
+            .player_transfer(&first, first.session().destination.clone())
+            .unwrap();
+        let now = moved.session().epoch;
+        assert_eq!(live(before), Some(now));
+        assert_eq!(live(now), Some(now));
+        auth.player_disconnect(subject, now).unwrap();
+        assert_eq!(live(now), None);
+        login(&auth, subject);
+        assert_eq!(live(now), None);
+    }
+
+    #[test]
     fn social_activity_follows_only_the_confirmed_session() {
         use atoll_types::social::Category;
 

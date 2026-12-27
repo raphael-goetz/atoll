@@ -173,6 +173,25 @@ impl atoll_ops::social::PlayerReferences for crate::Authenticator {
             .read(|tx| Ok(tx.get(REFERENCES, &(network, player))?.is_some()))?)
     }
 
+    fn live_session(
+        &self,
+        network: NetworkId,
+        player: PlayerRef,
+        epoch: atoll_types::players::SessionEpoch,
+    ) -> Result<Option<atoll_types::players::SessionEpoch>, ApiError> {
+        Ok(self.store.read(|tx| {
+            let Some(row) = tx.get(REFERENCES, &(network, player))? else {
+                return Ok(None);
+            };
+            let player = row.value;
+            Ok(tx
+                .get(LIVE, &Subject { network, player })?
+                .map(|row| row.value)
+                .filter(|live| live.session.epoch == epoch || live.transferred_from == Some(epoch))
+                .map(|live| live.session.epoch))
+        })?)
+    }
+
     fn names(
         &self,
         network: NetworkId,

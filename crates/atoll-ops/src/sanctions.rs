@@ -280,6 +280,29 @@ fn invalid(message: &'static str) -> ApiError {
     ApiError::new(ErrorCode::InvalidInput, message)
 }
 
+// A change of server gives the player's connection a new session. A kick that
+// was reviewed just before must still reach that player. A kick of a player
+// who left would be recorded without any effect, so it is refused.
+fn follow_kick(ctx: &Context, network: NetworkId, terms: &mut Terms) -> Result<(), ApiError> {
+    let Terms::Issue(issue) = terms else {
+        return Ok(());
+    };
+    let SanctionKind::Kick { epoch } = &mut issue.kind else {
+        return Ok(());
+    };
+    if let Ok(players) = ctx.service::<Arc<dyn crate::social::PlayerReferences>>() {
+        *epoch = players
+            .live_session(network, issue.subject, *epoch)?
+            .ok_or_else(|| {
+                ApiError::new(
+                    ErrorCode::Conflict,
+                    "This player has left or has a new connection. Look the player up again before you kick them",
+                )
+            })?;
+    }
+    Ok(())
+}
+
 // Staff sanction only players this network knows, under a case of this
 // network about that same player.
 fn check_issue(
@@ -328,10 +351,11 @@ fn inspect(
 ) -> Result<(Assessment, Terms), ApiError> {
     let (network, account) = identity(ctx)?;
     let now = Timestamp::now();
-    let terms = input.terms(now)?;
+    let mut terms = input.terms(now)?;
     if let Terms::Issue(issue) = &terms {
         check_issue(ctx, tx, network, issue)?;
     }
+    follow_kick(ctx, network, &mut terms)?;
     let actor = crate::moderation_staff::requester(ctx, account);
     let assessment = decisions::inspect_by(tx, network, actor, terms.change(), now)?;
     if assessment.permanent && !ctx.principal.allows(PERMANENT) {
@@ -416,7 +440,8 @@ impl<I: Proposal> Mutation for Decide<I> {
         };
         let managers = crate::moderation_staff::managers(ctx, tx, &verified.reviewer);
         let now = Timestamp::now();
-        let terms = input.terms(now)?;
+        let mut terms = input.terms(now)?;
+        follow_kick(ctx, network, &mut terms)?;
         let change = terms.change();
         let receipt = decisions::commit_by(tx, network, confirmation, managers, change, now)?;
         crate::hooks::events::sanction_decided(tx, network, receipt.id, change, now)?;

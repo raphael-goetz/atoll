@@ -8,7 +8,7 @@ use atoll_social::{self as domain, Change};
 use atoll_store::{ReadTransaction, Snapshot, Storage, WriteTx};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, Timestamp,
-    players::PlayerRef,
+    players::{PlayerRef, SessionEpoch},
     social::{
         FriendChange, Hide, Lookup, Overview, PartyAction, Preferences, Presence, SocialReceipt,
         SocialView,
@@ -45,6 +45,18 @@ pub trait Directory: Send + Sync + 'static {
 pub trait PlayerReferences: Send + Sync + 'static {
     /// Whether the opaque reference belongs to a player of this network.
     fn known(&self, network: NetworkId, player: PlayerRef) -> Result<bool, ApiError>;
+
+    /// The live session a kick of `epoch` has to reach: that session itself or
+    /// the one it became by a change of server. `None` once the player left or
+    /// connected again. A host without sessions takes the epoch as given.
+    fn live_session(
+        &self,
+        _network: NetworkId,
+        _player: PlayerRef,
+        epoch: SessionEpoch,
+    ) -> Result<Option<SessionEpoch>, ApiError> {
+        Ok(Some(epoch))
+    }
 
     /// Every retained name of the player, so that callers can remove them
     /// from text. `None` for an unknown player, such as one whose data was

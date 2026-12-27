@@ -1,7 +1,10 @@
 //! Exercise the registry transaction including failure and retry after staging.
 #![cfg(test)]
 
-use std::time::Duration;
+use std::{
+    sync::{Arc, Mutex},
+    time::Duration,
+};
 
 use atoll_moderation::{
     decisions::{NetworkPolicy, RoleLimits, configure},
@@ -10,7 +13,7 @@ use atoll_moderation::{
 };
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
-    Registry, WriteServices,
+    Registry, WriteServices, social::PlayerReferences,
 };
 use atoll_store::{ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{
@@ -454,4 +457,63 @@ async fn a_length_is_explicit_and_never_mixed_with_fixed_times() {
     host.confirm("sanction.issue", warning, &host.issuer)
         .await
         .unwrap();
+}
+
+/// One connection: the session it has now and the one before.
+struct Connection(Mutex<(Option<SessionEpoch>, SessionEpoch)>);
+
+impl PlayerReferences for Connection {
+    fn known(&self, _: NetworkId, _: PlayerRef) -> Result<bool, ApiError> {
+        Ok(true)
+    }
+    fn live_session(
+        &self,
+        _: NetworkId,
+        _: PlayerRef,
+        epoch: SessionEpoch,
+    ) -> Result<Option<SessionEpoch>, ApiError> {
+        let (now, before) = *self.0.lock().unwrap();
+        Ok(now.filter(|now| *now == epoch || before == epoch))
+    }
+    fn names(&self, _: NetworkId, _: PlayerRef) -> Result<Option<Vec<String>>, ApiError> {
+        Ok(None)
+    }
+}
+
+#[tokio::test]
+async fn a_kick_follows_the_player_to_another_server_and_is_refused_once_they_left() {
+    let mut host = Host::new();
+    let player = PlayerRef::generate();
+    let first = SessionEpoch::generate();
+    let connection = Arc::new(Connection(Mutex::new((Some(first), first))));
+    let service: Arc<dyn PlayerReferences> = connection.clone();
+    host.issuer = host.issuer.clone().with_service(service);
+    let mut kick = issue(&host, player, 0, json!({"kick":{"epoch":first}}));
+    kick.as_object_mut().unwrap().remove("starts_at");
+    let (plan, call) = host
+        .proposal(&host.issuer, "sanction.issue", kick.clone())
+        .await
+        .unwrap();
+
+    let second = SessionEpoch::generate();
+    *connection.0.lock().unwrap() = (Some(second), first);
+    let receipt = host
+        .commit("sanction.issue", &plan, call, &host.issuer)
+        .await
+        .unwrap();
+    let record = host
+        .read("sanction.explain", json!({"id":receipt["id"]}))
+        .await;
+    assert_eq!(
+        record["sanction"]["original"]["kind"]["kick"]["epoch"],
+        json!(second)
+    );
+
+    *connection.0.lock().unwrap() = (None, second);
+    kick["expected_revision"] = json!(1);
+    let error = host
+        .proposal(&host.issuer, "sanction.issue", kick)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Conflict);
 }
