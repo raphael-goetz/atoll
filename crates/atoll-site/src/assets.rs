@@ -50,18 +50,37 @@ pub(crate) fn pictures(root: &Path, issues: &mut Vec<String>) -> BTreeMap<String
             files.insert(name.to_owned(), bytes);
         } else {
             issues.push(format!(
-                "{name} must be a valid {width} × {height} {kind} image."
+                "{name} must be a valid {width} × {height} {kind} image without metadata such as dates, places or text."
             ));
         }
     }
     files
 }
 
+/// The blocks a published PNG may contain. Text, EXIF, time and blocks we do
+/// not know can hold a place, a name or a file path.
+const PNG_BLOCKS: [&[u8]; 13] = [
+    b"IHDR", b"PLTE", b"IDAT", b"IEND", b"tRNS", b"bKGD", b"sBIT", b"pHYs", b"gAMA", b"cHRM",
+    b"sRGB", b"iCCP", b"cICP",
+];
+
+/// The dimensions of a complete PNG without metadata.
 fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut blocks = bytes.get(8..)?;
+    while !blocks.is_empty() {
+        let (head, rest) = blocks.split_at_checked(8)?;
+        let length = u32::from_be_bytes(head[..4].try_into().ok()?) as usize;
+        if !PNG_BLOCKS.contains(&&head[4..]) {
+            return None;
+        }
+        blocks = rest.get(length.checked_add(4)?..)?;
+        if &head[4..] == b"IEND" && !blocks.is_empty() {
+            return None;
+        }
+    }
     let mut options = png::DecodeOptions::default();
     options.set_ignore_adler32(false);
     options.set_skip_ancillary_crc_failures(false);
-    options.set_ignore_text_chunk(true);
     options.set_ignore_iccp_chunk(true);
     let mut decoder = png::Decoder::new_with_options(Cursor::new(bytes), options);
     let header = decoder.read_header_info().ok()?;
@@ -74,63 +93,40 @@ fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
     Some(size)
 }
 
-/// Read the canvas and frame dimensions without adding a WebP codec. Check
-/// every RIFF chunk boundary, including the padding after odd-length chunks.
+/// The dimensions of a WebP file with one image block and nothing else. EXIF
+/// and XMP need the extended format, which this refuses as a whole.
 fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
     fn le32(bytes: &[u8]) -> Option<u32> {
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
     }
-    fn le24(bytes: &[u8]) -> u32 {
-        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0])
-    }
-    let (header, mut chunks) = bytes.split_at_checked(12)?;
+    let (header, data) = bytes.split_at_checked(20)?;
+    let length = le32(&header[16..])? as usize;
     if &header[..4] != b"RIFF"
-        || &header[8..] != b"WEBP"
         || le32(&header[4..8])? as usize != bytes.len() - 8
+        || &header[8..12] != b"WEBP"
+        || data.len() != length.checked_add(length % 2)?
     {
         return None;
     }
-    let mut canvas = None;
-    let mut frame = None;
-    while !chunks.is_empty() {
-        let (chunk, data) = chunks.split_at_checked(8)?;
-        let length = le32(&chunk[4..])? as usize;
-        let (body, rest) = data.split_at_checked(length)?;
-        chunks = rest.get(length % 2..)?;
-        match &chunk[..4] {
-            b"VP8X" => {
-                if canvas.is_some() || body.len() != 10 {
-                    return None;
-                }
-                canvas = Some((1 + le24(&body[4..7]), 1 + le24(&body[7..10])));
+    match &header[12..16] {
+        b"VP8 " => {
+            let (key, payload) = data.split_at_checked(10)?;
+            let tag = u32::from_le_bytes([key[0], key[1], key[2], 0]);
+            if tag & 1 != 0
+                || &key[3..6] != b"\x9d\x01\x2a"
+                || (tag >> 5) as usize >= payload.len()
+            {
+                return None;
             }
-            b"VP8 " => {
-                let (key, payload) = body.split_at_checked(10)?;
-                let tag = le24(&key[..3]);
-                if frame.is_some()
-                    || tag & 1 != 0
-                    || &key[3..6] != b"\x9d\x01\x2a"
-                    || (tag >> 5) as usize >= payload.len()
-                {
-                    return None;
-                }
-                let size = le32(&key[6..])?;
-                frame = Some((size & 0x3fff, (size >> 16) & 0x3fff));
-            }
-            b"VP8L" => {
-                if frame.is_some() || body.len() <= 5 || body[0] != 0x2f {
-                    return None;
-                }
-                let size = le32(&body[1..5])?;
-                if size >> 29 != 0 {
-                    return None;
-                }
-                frame = Some((1 + (size & 0x3fff), 1 + ((size >> 14) & 0x3fff)));
-            }
-            _ => {}
+            let size = le32(&key[6..])?;
+            Some((size & 0x3fff, (size >> 16) & 0x3fff))
         }
+        b"VP8L" if length > 5 && data[0] == 0x2f => {
+            let size = le32(&data[1..5])?;
+            (size >> 29 == 0).then_some((1 + (size & 0x3fff), 1 + ((size >> 14) & 0x3fff)))
+        }
+        _ => None,
     }
-    frame.filter(|size| canvas.is_none_or(|value| &value == size))
 }
 
 pub(crate) fn icons() -> Result<BTreeMap<String, Vec<u8>>> {
@@ -203,6 +199,32 @@ mod tests {
         let card = fs::read(dir.join("preview.png"))?;
         assert_eq!(png_size(&card), Some(CARD));
         assert!(png_size(&card[..card.len() - 1]).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn pictures_with_metadata_are_refused() -> Result<()> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("pictures");
+        let photo = fs::read(dir.join(SHOTS[0].0))?;
+        let mut tagged = photo.clone();
+        tagged.extend_from_slice(b"EXIF\x04\0\0\0here");
+        let size = u32::try_from(tagged.len() - 8)?.to_le_bytes();
+        tagged[4..8].copy_from_slice(&size);
+        assert!(webp_size(&photo).is_some() && webp_size(&tagged).is_none());
+
+        for text in [false, true] {
+            let mut bytes = Vec::new();
+            let mut encoder = png::Encoder::new(&mut bytes, 1, 1);
+            if text {
+                encoder.add_text_chunk("Comment".into(), "a place".into())?;
+            }
+            let mut writer = encoder.write_header()?;
+            writer.write_image_data(&[0])?;
+            writer.finish()?;
+            assert_eq!(png_size(&bytes), (!text).then_some((1, 1)));
+            bytes.extend_from_slice(b"a note after the end");
+            assert!(png_size(&bytes).is_none());
+        }
         Ok(())
     }
 
