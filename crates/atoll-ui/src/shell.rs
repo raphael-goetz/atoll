@@ -59,6 +59,8 @@ mod header;
 mod keyboard;
 pub(crate) mod pagination;
 pub(crate) mod progress;
+#[cfg(any(test, target_arch = "wasm32"))]
+mod shortcuts;
 pub(crate) mod switching;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -413,7 +415,7 @@ pub(crate) const CSS: &str = r#"
 .ui-crumbs a:active,.ui-nav-press .ui-crumbs a { color: var(--text); background: var(--raised) }
 .ui-search { justify-content: center; padding: var(--space-1) var(--space-3); min-block-size: max(var(--ui-target),var(--size-md));
   color: var(--on-action); background: var(--action); border: var(--stroke-hairline) solid var(--action-edge);
-  text-transform: uppercase; font: var(--type-label); letter-spacing: var(--tracking-label) }
+  text-transform: none; font: var(--type-label); letter-spacing: var(--tracking-label) }
 .ui-search:hover,.ui-nav-hover .ui-search { background: var(--action-hover); border-color: var(--edge-strong,var(--text)) }
 .ui-search:active,.ui-nav-press .ui-search { background: var(--action-pressed) }
 .ui-search kbd { color: inherit; background: transparent; border: 0; border-inline-start: var(--stroke-hairline) solid currentColor;

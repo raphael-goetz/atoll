@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 
 use dioxus::prelude::*;
 
-use super::{EmptyKind, EmptyState, Skeleton, Status, StatusPill, format_number, format_quantity};
+use super::{EmptyKind, EmptyState, Skeleton, Status, StatusPill, format_number};
 use crate::{
     Button, ButtonVariant, ControlSize, Glyph, Icon, ReadState, Toolbar, ToolbarAction,
     ToolbarPriority, focus_id,
@@ -217,10 +217,6 @@ pub fn DataTable(
     let mut focused_row = use_signal(|| None::<String>);
     let mut previous = use_signal(Vec::<String>::new);
     let loading = matches!(rows, ReadState::Loading);
-    let has_response = matches!(
-        rows,
-        ReadState::Ready(_) | ReadState::Stale { .. } | ReadState::Empty
-    );
     let mut records = match &rows {
         ReadState::Ready(data) | ReadState::Stale { data, .. } => data.iter().collect::<Vec<_>>(),
         _ => vec![],
@@ -294,8 +290,7 @@ pub fn DataTable(
     ));
     let selectable = selection != TableSelection::None;
     let span = headings.len() + usize::from(selectable) + usize::from(has_actions);
-    let results = format_quantity(count, "result", "results");
-    let status = sorting.map(|s| format!("{} · {} · {results}", headings[s.column], s.direction()));
+    let status = sorting.map(|s| format!("{} · {}", headings[s.column], s.direction()));
     let page_ids = ids.clone();
     let has_details = columns.iter().any(|column| column.secondary);
     let updates = (pending_rows > 0).then(|| {
@@ -312,13 +307,11 @@ pub fn DataTable(
                     h3 { id: "{id}-title", class: "ui-data-heading", tabindex: "-1", "{title}" }
                     if loading {
                         span { class: "ui-data-caption", role: "status", "Loading rows…" }
-                    } else if has_response {
-                        span { class: "ui-data-caption", "{results}" }
                     }
                     if let ReadState::Stale { last_updated, .. } = &rows {
-                        span { role: "status",
+                        span { role: "status", title: last_updated.clone(),
                             StatusPill { status: Status::Stale }
-                            " Last updated {last_updated}"
+                            " Showing the last rows we could load."
                         }
                     }
                 }
@@ -493,7 +486,7 @@ pub fn DataTable(
                     }
                 }
             }
-            if count > 0 {
+            if last > 0 {
                 div { class: "ui-data-paging",
                     span { role: "status", "{format_number(start + 1)}–{format_number(end)} of {format_number(count)}" }
                     button { r#type: "button", aria_disabled: "{current == 0}",
@@ -563,24 +556,22 @@ pub(crate) const CSS: &str = r#"
     padding:var(--space-1); scroll-padding-block-start:calc(var(--space-12) + 1em)
 }
 .ui-data-scroll table {inline-size:100%; min-inline-size:min-content; text-align:start; border-spacing:0; font-variant-numeric:tabular-nums}
-.ui-data-scroll th,.ui-data-scroll td {text-align:start; padding-inline:var(--space-4); block-size:var(--size-lg); border-block-end:var(--stroke-hairline) solid var(--border)}
+.ui-data-scroll th,.ui-data-scroll td {text-align:start; padding-inline:var(--space-3); block-size:3.25rem; border-block-end:var(--stroke-hairline) solid var(--border)}
 .ui-data-scroll thead th {
     position:sticky; inset-block-start:0; block-size:40px; z-index:var(--layer-sticky);
-    background:var(--raised); color:var(--text); white-space:nowrap;
-    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase
+    background:var(--canvas); color:var(--muted); white-space:nowrap;
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none
 }
 .ui-data-scroll tbody tr {background:var(--canvas)}
-.ui-data-scroll tbody tr:nth-child(even) {background:var(--canvas-band,var(--surface))}
 .ui-data-scroll [data-numeric=true] {text-align:end}
 .ui-data-scroll tbody [data-numeric=true],.ui-data-scroll tbody th > a,.ui-row-details dd,.ui-data-paging span {
-    font-family:var(--font-mono,ui-monospace); font-variant-numeric:tabular-nums; letter-spacing:var(--tracking-code)
+    font:var(--type-body); font-variant-numeric:tabular-nums; letter-spacing:var(--tracking-body)
 }
 .ui-data-scroll tbody [data-numeric=true] {white-space:nowrap}
 .ui-data-table {
     display:grid; grid-template-columns:minmax(0,1fr); min-inline-size:0; max-inline-size:100%;
-    container:ui-records / inline-size; gap:var(--space-2); padding:var(--space-4);
-    background:var(--surface); color:var(--text); border:var(--stroke-hairline) solid var(--card-edge,var(--border));
-    border-radius:var(--radius-panel); align-content:start; overflow-wrap:anywhere
+    container:ui-records / inline-size; gap:var(--space-2); color:var(--text);
+    align-content:start; overflow-wrap:anywhere
 }
 .ui-data-paging {display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2)}
 :where(.ui-data-toolbar,.ui-data-paging) > * {max-inline-size:100%}
@@ -594,7 +585,10 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-data-toolbar .ui-data-caption {margin-inline-end:auto}
 .ui-data-table .ui-data-scroll :is(td,th) {padding-block:0; overflow-wrap:normal}
-.ui-data-table tbody th > a {max-inline-size:100%}
+.ui-data-table tbody th > a {max-inline-size:100%; color:var(--text); font-weight:600; text-decoration:none}
+.ui-data-table tbody th > a:is(:hover,:focus-visible) {text-decoration:underline}
+.ui-data-table .ui-data-scroll tr > :first-child {padding-inline-start:0}
+.ui-data-table .ui-data-scroll tr > :last-child {padding-inline-end:0}
 .ui-data-table[data-compact=true] tbody :is(td,th) {block-size:var(--size-md)}
 .ui-data-table tbody th {font:var(--type-body); letter-spacing:var(--tracking-body)}
 .ui-data-table tbody tr:has(a):not([data-selected=true]):is(:hover,:focus-within),
@@ -605,9 +599,10 @@ pub(crate) const CSS: &str = r#"
 .ui-data-table .ui-sort {
     display:inline-flex; align-items:center; gap:var(--space-1); font:inherit; letter-spacing:inherit; text-transform:inherit;
     color:inherit; white-space:nowrap;
-    text-align:inherit; text-decoration:underline; text-decoration-style:dotted; text-underline-offset:3px
+    text-align:inherit; text-decoration:none; text-underline-offset:3px
 }
-.ui-data-table [aria-sort] .ui-sort {text-decoration-style:solid}
+.ui-data-table [aria-sort] .ui-sort {color:var(--text)}
+.ui-data-table .ui-sort:is(:hover,:focus-visible) {text-decoration:underline}
 .ui-data-table .ui-sort:hover:enabled,.ui-data-hover [aria-sort] .ui-sort {color:var(--accent); background:var(--canvas)}
 .ui-data-table .ui-sort:active:enabled,.ui-data-active [aria-sort] .ui-sort {background:var(--selected)}
 .ui-data-table .ui-sort:disabled {color:var(--muted); text-decoration:none}
@@ -623,7 +618,7 @@ pub(crate) const CSS: &str = r#"
 .ui-data-paging {justify-content:flex-end; padding:var(--space-1); color:var(--muted); font:var(--type-code); letter-spacing:var(--tracking-code)}
 .ui-data-paging span {margin-inline-end:auto}
 .ui-data-paging button,.ui-row-details summary {
-    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none
 }
 .ui-data-paging button {padding-inline:var(--space-3); background:var(--raised); color:var(--text); border:var(--stroke-hairline) solid var(--border)}
 .ui-data-paging button:hover:not([aria-disabled=true]) {border-color:var(--card-edge-hover,var(--text))}
@@ -632,7 +627,7 @@ pub(crate) const CSS: &str = r#"
 .ui-row-details {display:none}
 .ui-row-details summary {cursor:pointer; color:var(--accent); inline-size:fit-content; max-inline-size:100%; padding-block:var(--space-1h)}
 .ui-row-details dl {display:grid; gap:var(--space-1); padding-block-end:var(--space-2)}
-.ui-row-details dt {color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase}
+.ui-row-details dt {color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption)}
 @container ui-records (width < 768px) {
     .ui-data-table [data-secondary=true] {display:none}
     .ui-row-details {display:block; margin-block:var(--space-1)}
@@ -731,7 +726,7 @@ mod tests {
         assert!(html.contains("data-compact=\"true\""));
         assert_eq!(html.matches("aria-sort=").count(), 1);
         assert!(html.contains("aria-sort=\"descending\""));
-        assert!(html.contains(">3 results</span>"));
+        assert!(!html.contains("3 results"));
         assert!(html.contains("3–3 of 3"));
         assert_eq!(html.matches("scope=\"row\"").count(), 1);
         assert!(html.contains("aria-label=\"Actions for shard-9\""));
@@ -758,7 +753,7 @@ mod tests {
             ".ui-data-toolbar .ui-data-caption",
             ".ui-data-table tbody th > a",
             ".ui-data-table[data-compact=true]",
-            "tbody tr:nth-child(even)",
+            "block-size:3.25rem",
             "tr:has(a)",
             "tbody tr[data-selected=true]",
             "tbody tr:hover",

@@ -162,7 +162,7 @@ pub(crate) const CSS: &str = r#"
 @container steps (width < 560px) {
   .ui-stepper ol { grid-template-columns: minmax(0,1fr) }
   .ui-stepper ol:has([aria-current]) li:not([aria-current],:has(button)),.ui-step-index { display: none }
-  .ui-step-position { display: block; font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase }
+  .ui-step-position { display: block; font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: none }
 }
 .ui-timeline { container: events / inline-size }
 .ui-timeline-list { --timeline-inset: var(--space-8); position: relative; align-items: start;
@@ -183,7 +183,7 @@ pub(crate) const CSS: &str = r#"
   background: var(--raised); font-family: var(--font-mono,monospace) }
 .ui-timeline-heading h3 { font: 400 1.75rem/1.05 var(--font-display,sans-serif); letter-spacing: normal }
 .ui-timeline-stamp { border: var(--stroke-hairline) solid var(--border); padding: var(--space-half) var(--space-2);
-  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase }
+  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: none }
 .ui-timeline-detail { display: grid; justify-items: start; grid-template-columns: minmax(0,1fr) }
 .ui-timeline-card p { color: var(--muted) }
 @container events (width >= 768px) {

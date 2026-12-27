@@ -108,6 +108,7 @@ pub fn StudioFrame(
     address: Option<String>,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
+    #[props(default)] on_shortcuts: EventHandler<()>,
     on_command: EventHandler<CommandIntent>,
     #[props(default)] editor: bool,
     children: Element,
@@ -119,6 +120,7 @@ pub fn StudioFrame(
     #[cfg(target_arch = "wasm32")]
     {
         use_shortcut(palette);
+        shortcuts::use_keys(palette, links.clone(), on_shortcuts);
         let mut previous = use_signal(|| location.clone());
         use_effect(use_reactive((&location,), move |(location,)| {
             if *previous.peek() != location {
@@ -179,11 +181,10 @@ pub fn StudioFrame(
 }
 
 pub(crate) const CSS: &str = r#"
-.ui-studio { --layout-bar:56px; --layout-sidebar:216px; --layout-main:1200px }
 .ui-studio-header { grid-column:1/-1; background:var(--canvas); border-block-end:1px solid var(--border);
   z-index:var(--layer-sticky); position:relative }
 .ui-studio-row { display:grid; grid-template-columns:minmax(0,1fr) min(32vw,28.75rem) minmax(0,1fr);
-  min-block-size:55px; align-items:center; padding-inline:var(--space-5); gap:var(--space-4) }
+  min-block-size:calc(var(--layout-bar) - 1px); align-items:center; padding-inline:var(--space-5); gap:var(--space-4) }
 .ui-studio-brand,.ui-studio-tools,.ui-find { display:flex; align-items:center }
 .ui-studio-brand { gap:var(--space-4) }
 .ui-studio-brand > a { color:var(--text); flex:none }
