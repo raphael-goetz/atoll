@@ -187,10 +187,17 @@ chunks within a **24 by 24 chunk** rectangle. Gaps and distant edits count
 toward the limit. The deployment plan checks the selected revision.
 
 The scaffolder refuses to deploy when the environment `dev` is marked as
-production. An idle server stops after 30 minutes by default. To try the game again, use `group.scale` with
-`replicas` set to 1. See [Development sessions](../architecture/autoscaling.md#development-sessions).
+production. An idle server stops after 30 minutes by default. With a managed
+test room, join its address to wake the game. While the group sleeps,
+`game.get` shows `waiting`. If you deploy again while it sleeps, the next
+visitor starts the new build.
 
-A second deployment and a rollback start the new server beside the old one.
+Without a managed room, use `group.scale` with `replicas` set to 1 to try
+the game again. If an older group stopped at a fixed count of zero, use
+the same command once to reopen it. Deploying a build preserves that
+zero. See [Development sessions](../architecture/autoscaling.md#development-sessions).
+
+If a server is running, a deployment or rollback starts the new server beside it.
 On a local network give it a free port: `atoll up --game-ports 25600-25631`.
 `Placement blocked` means that there is no room yet. Lobbies follow a
 publication with a new server too, so repeat the command when the old servers
