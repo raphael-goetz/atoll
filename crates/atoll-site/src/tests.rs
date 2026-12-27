@@ -73,6 +73,7 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("href=\"#main\""));
     assert!(home.contains("href=\"press.html\""));
     assert!(home.contains("Preview. Not published."));
+    assert!(home.contains("You can’t download Atoll yet.") && !home.contains("Get the code"));
     assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
     assert_eq!(home.matches("<section").count(), 6);
     assert_eq!(home.matches("<details").count(), 4);
@@ -332,6 +333,40 @@ fn configure(dir: &Path, content: &str) -> Result<config::Publish> {
     let config = config::read(&path, &mut errors);
     assert!(errors.is_empty(), "{errors:?}");
     Ok(config.unwrap())
+}
+
+#[test]
+fn download_availability_depends_on_the_repository_alone() -> Result<()> {
+    let tmp = tempdir()?;
+    for has_repository in [false, true] {
+        for has_invitation in [false, true] {
+            let mut config = configure(tmp.path(), COMPLETE)?;
+            if !has_repository {
+                config.repository = None;
+            }
+            if !has_invitation {
+                config.join = None;
+            }
+            let home = page::render(Page::Home, Some(&config), None)?;
+            let hero = home.split_once("</section>").unwrap().0;
+            let actions = hero.split_once("class=\"actions\"").unwrap().1;
+            assert_eq!(actions.matches("data-variant=\"game\"").count(), 1);
+            assert_eq!(actions.contains("Join the test"), has_invitation);
+            assert!(actions.contains("See what works today"));
+            assert_eq!(actions.contains("Get the code"), has_repository);
+            assert_eq!(
+                actions.contains("href=\"https://source.isles.test/code\""),
+                has_repository
+            );
+            let unavailable = "You can’t download Atoll yet.";
+            assert_eq!(home.contains(unavailable), !has_repository);
+            if !has_repository {
+                let first = home.split_once("Not yet</h3>").unwrap().1;
+                assert!(first.starts_with(&format!("<ul><li>{unavailable}</li>")));
+            }
+        }
+    }
+    Ok(())
 }
 
 #[test]

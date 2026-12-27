@@ -21,6 +21,8 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
         None => (STATUS_LINK.to_owned(), "#status".to_owned()),
     };
     let show_status_link = join.is_some();
+    let repository = publish.and_then(|config| config.repository.clone());
+    let has_repository = repository.is_some();
     rsx! {
         a { class: "ui-skip", href: "#main", "Skip to content" }
         header { class: "mast wide",
@@ -38,7 +40,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
                 div { class: "opening",
                     Headline {}
                     p { "{INTRO}" }
-                    Actions { label, destination, show_status_link }
+                    Actions { label, destination, show_status_link, repository }
                 }
                 Sea {}
             }
@@ -46,7 +48,7 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
             Make {}
             GhostHouse {}
             Machine { single }
-            Status {}
+            Status { has_repository }
         }
     }
 }
@@ -54,12 +56,20 @@ pub(crate) fn home(publish: Option<&Publish>, single: bool) -> Element {
 // Button creates an event handler even for a native link. Build it inside
 // the SSR component runtime, after the outer document has been assembled.
 #[component]
-fn Actions(label: String, destination: String, show_status_link: bool) -> Element {
+fn Actions(
+    label: String,
+    destination: String,
+    show_status_link: bool,
+    repository: Option<String>,
+) -> Element {
     rsx! {
         div { class: "actions",
             Button { label, href: destination, size: ControlSize::Large, variant: ButtonVariant::Game }
             if show_status_link {
                 a { href: "#status", "{STATUS_LINK}" Icon { glyph: Glyph::ArrowDown, size: 18 } }
+            }
+            if let Some(url) = repository {
+                a { href: url, "Get the code" Icon { glyph: Glyph::ArrowRight, size: 18 } }
             }
         }
     }
@@ -209,7 +219,7 @@ fn Machine(single: bool) -> Element {
 }
 
 #[component]
-fn Status() -> Element {
+fn Status(has_repository: bool) -> Element {
     rsx! {
         section { class: "band", id: "status",
             div { class: "wrap status",
@@ -227,6 +237,9 @@ fn Status() -> Element {
                     div {
                         h3 { "Not yet" }
                         ul {
+                            if !has_repository {
+                                li { "You can’t download Atoll yet." }
+                            }
                             li { "Existing Java plugins won’t run." }
                             li { "Survival lacks vanilla features such as Nether and End travel." }
                             li { "Banned players can’t appeal in the game." }
