@@ -113,19 +113,27 @@ impl Terrain {
     }
 
     /// Protocol block state at absolute coordinates. Unseen terrain is
-    /// unknown, distinct from known air (state zero).
+    /// unknown, distinct from known air (state zero). Above and below a
+    /// received column the world is empty.
     pub fn block(&self, at: [i32; 3]) -> Option<u16> {
         let chunk = self.columns.get(&column(at))?;
         if let Some(&state) = chunk.changes.get(&at) {
             return Some(state);
         }
         let [x, y, z] = at;
-        let offset = usize::try_from(y.checked_sub(self.bottom?)?).ok()?;
-        let section = chunk.sections.get(offset / 16)?;
+        if chunk.sections.is_empty() {
+            return None;
+        }
+        let offset = y.saturating_sub(self.bottom?);
+        let Ok(offset) = usize::try_from(offset) else {
+            return Some(0);
+        };
         let local = |v: i32| v.rem_euclid(16) as usize;
         Some(
-            section
-                .as_ref()
+            chunk
+                .sections
+                .get(offset / 16)
+                .and_then(Option::as_ref)
                 .map_or(0, |s| s.get(local(x), offset % 16, local(z))),
         )
     }
@@ -406,6 +414,8 @@ mod tests {
         let chunk = observe(&packet, true, true)?.unwrap();
         world.observe(&chunk);
         assert_eq!(world.block(at), Some(1));
+        assert_eq!(world.block([-1, -65, 32]), Some(0));
+        assert_eq!(world.block([-1, -48, 32]), Some(0));
         assert_eq!(world.block([0, -64, 32]), None);
         let change = BotEvent::BlocksChanged {
             section: true,
@@ -421,6 +431,9 @@ mod tests {
         forget.extend((-1_i32).to_be_bytes());
         world.observe(&observe(&forget, true, true)?.unwrap());
         assert_eq!(world.block(at), None);
+        world.observe(&change);
+        assert_eq!(world.block(at), Some(0));
+        assert_eq!(world.block([-1, -65, 32]), None);
         Ok(())
     }
 
