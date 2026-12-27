@@ -367,7 +367,8 @@ fn Monitor(
                     }
                 }
             }
-            live::wait(5_000).await;
+            let busy = feed.peek().snapshot.as_ref().is_some_and(|s| s.queued > 0);
+            live::wait(if busy { 5_000 } else { 15_000 }).await;
         }
     });
     let view = feed.read();
@@ -498,7 +499,7 @@ fn WaitingArea() -> Element {
                     message: "The list of places is still available.".into(),
                 }),
             }
-            live::wait(5_000).await;
+            live::wait(60_000).await;
         }
     });
     match &*directory.read() {

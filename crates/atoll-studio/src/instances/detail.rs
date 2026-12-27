@@ -20,7 +20,7 @@ use super::{
     read,
     settings::Settings,
     streams::ConsoleView,
-    summary::{GroupRow, occupancy},
+    summary::{GroupRow, Titles, occupancy},
     versions::VersionDialog,
 };
 use crate::{Route, control, live, workspace::Session};
@@ -90,6 +90,7 @@ fn MissingServer() -> Element {
 #[component]
 fn ServerScreen(group: String, selection: Selection) -> Element {
     let session = use_context::<Session>();
+    let games = use_memo(move || allowed(&session, "game.get"))();
     let Some(network) = session.network else {
         return rsx! { ChooseNetwork {} };
     };
@@ -102,7 +103,7 @@ fn ServerScreen(group: String, selection: Selection) -> Element {
     let estimate = allowed(&session, "group.scaling.plan");
     rsx! {
         for selected in [selection] {
-            Server { key: "{network}-{group}-{selected.copy:?}-{estimate}", network, group, selection: selected, estimate }
+            Server { key: "{network}-{group}-{selected.copy:?}-{estimate}-{games}", network, group, selection: selected, estimate, games }
         }
     }
 }
@@ -113,6 +114,7 @@ async fn load(
     id: GroupId,
     estimate: bool,
     games: bool,
+    titles: &mut Titles,
 ) -> Result<GroupRow, ApiError> {
     let input = json!({"network_id":network, "group_id":id});
     let mut group = read::<GroupInfo>(client, "group.get", &input).await?;
@@ -126,9 +128,10 @@ async fn load(
     {
         group.target = Some(view.plan.target);
     }
-    let names =
-        crate::words::ServerNames::load(client, games.then_some(group.name.as_str())).await?;
-    Ok(GroupRow::new(group, copies, Timestamp::now()).named(&names))
+    let names = titles
+        .get(client, games.then_some(group.name.as_str()))
+        .await?;
+    Ok(GroupRow::new(group, copies, Timestamp::now()).named(names))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -141,24 +144,23 @@ enum Action {
 }
 
 #[component]
-fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bool) -> Element {
+fn Server(
+    network: NetworkId,
+    group: GroupId,
+    selection: Selection,
+    estimate: bool,
+    games: bool,
+) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let expired = session.expired;
     let mut state = use_signal(|| ReadState::<GroupRow>::Loading);
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
+        let mut titles = Titles::default();
         loop {
             live::wait_until_visible().await;
-            match load(
-                &client(),
-                network,
-                group,
-                estimate,
-                allowed(&session, "game.get"),
-            )
-            .await
-            {
+            match load(&client(), network, group, estimate, games, &mut titles).await {
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
                     return;
@@ -172,7 +174,7 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
                     state.set(refresh_failed(old, &updated.peek(), &error));
                 }
             }
-            live::wait(5_000).await;
+            live::interval().await;
         }
     });
     let mut change = use_signal(|| None::<Proposal>);

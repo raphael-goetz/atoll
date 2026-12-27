@@ -303,7 +303,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
                 return;
             }
             list.set(Some(result.map_err(|e| failure(&e))));
-            live::wait(10_000).await;
+            live::wait(60_000).await;
         }
     }));
     let data = list.read();

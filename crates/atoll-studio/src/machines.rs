@@ -299,6 +299,7 @@ fn allowed(session: Session, op: &str) -> bool {
 // Each region retries independently. A failed authorization check must
 // immediately remove the previous data, including any open editor.
 fn use_poll<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
+    interval_ms: u32,
     load: impl Fn(Client) -> F + Copy + 'static,
 ) -> (Signal<ReadState<T>>, UseFuture) {
     let Session {
@@ -338,7 +339,7 @@ fn use_poll<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
                     };
                 }
             }
-            live::interval().await;
+            live::wait(interval_ms).await;
         }
     });
     (state, task)
@@ -406,8 +407,9 @@ fn Inventory(
     panel: Signal<Option<Panel>>,
     selected: Option<String>,
 ) -> Element {
-    let (data, mut refresh) =
-        use_poll(move |client| async move { directory(&client, network).await });
+    let (data, mut refresh) = use_poll(15_000, move |client| async move {
+        directory(&client, network).await
+    });
     let data = data();
     let stale = matches!(data, ReadState::Stale { .. });
     match data {
@@ -438,7 +440,12 @@ fn Settings(
     let network = budget.id;
     let review = use_callback(move |request: Proposal| proposal.set(Some(request)));
     let allowance = budget.budget.after(budget.headroom).allowance();
-    let show_servers = allowed(session, "group.list") && allowed(session, "instance.list");
+    let (show_servers, games) = use_memo(move || {
+        (
+            allowed(session, "group.list") && allowed(session, "instance.list"),
+            allowed(session, "game.get"),
+        )
+    })();
     let connected = session.connected() && !stale;
     let on_edit = use_callback(move |request| panel.set(Some(Panel::Settings(request))));
     let on_add = use_callback(move |()| panel.set(Some(Panel::Enrol)));
@@ -488,7 +495,7 @@ fn Settings(
                     p { "Ask an administrator to add the first machine." }
                 }
             } else {
-                Machines { key: "{network}/{show_servers}", network, machines, show_servers,
+                Machines { key: "{network}/{show_servers}/{games}", network, machines, show_servers, games,
                     overall: directory.overall_limit() }
             }
         }
@@ -519,11 +526,12 @@ fn Machines(
     machines: Vec<Machine>,
     overall: Option<Budget>,
     show_servers: bool,
+    games: bool,
 ) -> Element {
     let session = use_context::<Session>();
-    let (servers, mut refresh) = use_poll(move |client| async move {
+    let (servers, mut refresh) = use_poll(60_000, move |client| async move {
         if show_servers {
-            servers(client, network, allowed(session, "game.get")).await
+            servers(client, network, games).await
         } else {
             Ok(Servers::new())
         }
@@ -655,8 +663,9 @@ fn MachineActions(
 #[component]
 fn Readings(network: NetworkId, machine: Machine) -> Element {
     let id = machine.id;
-    let (sample, mut refresh) =
-        use_poll(move |client| async move { latest(&client, network, id).await });
+    let (sample, mut refresh) = use_poll(15_000, move |client| async move {
+        latest(&client, network, id).await
+    });
     let allowance = machine.capacity.after(machine.headroom);
     let sample = sample();
     let stale = matches!(sample, ReadState::Stale { .. });

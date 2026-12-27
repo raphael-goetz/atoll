@@ -331,9 +331,26 @@ fn host_line(
 #[component]
 pub(crate) fn Room(network: NetworkId, reservations: Vec<Reservation>, upgrading: bool) -> Element {
     let session = use_context::<Session>();
-    let sizes = allowed(session, "template.list");
-    let health = allowed(session, "node.health");
-    let (survey, mut refresh) = use_poll(move |client| survey(client, network, sizes, health));
+    let (sizes, health) = use_memo(move || {
+        (
+            allowed(session, "template.list"),
+            allowed(session, "node.health"),
+        )
+    })();
+    rsx! { MachineLines { key:"{network}/{sizes}/{health}", network, reservations, upgrading, sizes,health } }
+}
+
+#[component]
+fn MachineLines(
+    network: NetworkId,
+    reservations: Vec<Reservation>,
+    upgrading: bool,
+    sizes: bool,
+    health: bool,
+) -> Element {
+    let session = use_context::<Session>();
+    let (survey, mut refresh) =
+        use_poll(15_000, move |client| survey(client, network, sizes, health));
     let now = Timestamp::now();
     let edit_limits =
         allowed(session, "node.resources.set") || allowed(session, "network.resources.set");

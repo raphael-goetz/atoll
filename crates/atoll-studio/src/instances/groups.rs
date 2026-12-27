@@ -14,7 +14,7 @@ use super::{
     GroupInfo, Proposal, Replica,
     create::AddServers,
     failure,
-    summary::{GroupRow, ticks},
+    summary::{GroupRow, Titles, ticks},
 };
 use crate::{
     Route,
@@ -67,14 +67,16 @@ async fn load_rows(
     client: &Client,
     network: NetworkId,
     games: bool,
+    titles: &mut Titles,
 ) -> Result<Vec<GroupRow>, ApiError> {
     let input = json!({"network_id": network});
     let groups = control::list::<GroupInfo>(client, "group.list", input.clone()).await?;
-    let names = crate::words::ServerNames::load(
-        client,
-        groups.iter().filter(|_| games).map(|g| g.name.as_str()),
-    )
-    .await?;
+    let names = titles
+        .get(
+            client,
+            groups.iter().filter(|_| games).map(|g| g.name.as_str()),
+        )
+        .await?;
     let mut replicas = std::collections::BTreeMap::<_, Vec<_>>::new();
     for replica in control::list::<Replica>(client, "instance.list", input).await? {
         replicas
@@ -87,7 +89,7 @@ async fn load_rows(
         .into_iter()
         .map(|group| {
             let own = replicas.remove(&group.id).unwrap_or_default();
-            GroupRow::new(group, own, now).named(&names)
+            GroupRow::new(group, own, now).named(names)
         })
         .collect();
     rows.sort_by(|a, b| a.group.name.cmp(&b.group.name));
@@ -120,6 +122,7 @@ pub(super) fn refresh_failed<T>(
 #[component]
 pub(crate) fn GroupsScreen() -> Element {
     let session = use_context::<Session>();
+    let games = use_memo(move || allowed(&session, "game.get"))();
     let Some(network) = session.network else {
         return rsx! { ChooseNetwork {} };
     };
@@ -129,20 +132,21 @@ pub(crate) fn GroupsScreen() -> Element {
         }
         return rsx! { MissingAccess {} };
     }
-    rsx! { Directory { key: "{network}", network } }
+    rsx! { Directory { key: "{network}-{games}", network, games } }
 }
 
 #[component]
-fn Directory(network: NetworkId) -> Element {
+fn Directory(network: NetworkId, games: bool) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let expired = session.expired;
     let mut rows = use_signal(|| ReadState::<Vec<GroupRow>>::Loading);
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
+        let mut titles = Titles::default();
         loop {
             live::wait_until_visible().await;
-            match load_rows(&client(), network, allowed(&session, "game.get")).await {
+            match load_rows(&client(), network, games, &mut titles).await {
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
                     return;
@@ -160,7 +164,7 @@ fn Directory(network: NetworkId) -> Element {
                     rows.set(refresh_failed(previous, &updated.peek(), &error));
                 }
             }
-            live::wait(10_000).await;
+            live::interval().await;
         }
     });
     let mut adding = use_signal(|| false);
