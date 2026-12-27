@@ -27,7 +27,12 @@ fn intro() -> Arc<Scene> {
             {"kind": "sound", "cues": [{"tick": 4, "value": "cnt_00000000000000000000000002"}]},
             {"kind": "fade", "cues": [{"tick": 12, "value": {
                 "fade_in_ticks": 2, "stay_ticks": 3, "fade_out_ticks": 3
-            }}]}
+            }}]},
+            {"kind": "display", "cues": [
+                {"tick": 12, "value": [{"kind":"block","block":"minecraft:glass",
+                    "position":[0,1,1],"scale":[1,2,0.1]}]},
+                {"tick": 18, "value":[]}
+            ]}
         ]
     }))
     .unwrap();
@@ -65,6 +70,7 @@ fn replay_orders_by_tick_then_track_even_when_the_clock_jumps() {
                 Action::Actor { clip, .. } => clip.as_str(),
                 Action::Sound(_) => "sound",
                 Action::Particle(_) => "particle",
+                Action::Display(_) => "display",
                 Action::Text(_) => "text",
                 Action::Fade(_) => "fade",
                 Action::Event(name) => name.as_str(),
@@ -84,6 +90,8 @@ fn replay_orders_by_tick_then_track_even_when_the_clock_jumps() {
             (7, 2, "idle"),
             (7, 4, "particle"),
             (12, 6, "fade"),
+            (12, 7, "display"),
+            (18, 7, "display"),
             (20, 3, "arrived"),
         ]
     );

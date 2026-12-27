@@ -270,7 +270,7 @@ impl State {
             let available = !self.playing.contains_key(&id)
                 && !player.is_observing()
                 && player.camera_target_id.load().is_none()
-                && runtime.pictures.pictures_enabled(player);
+                && runtime.services.pictures_enabled(player);
             if let Some(scene) = self.starts.sample(
                 player,
                 &catalog.starts,

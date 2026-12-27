@@ -269,6 +269,7 @@ impl Menu {
 
 const MAX_TRACKS: usize = 32;
 const MAX_CUES: usize = 4096;
+const MAX_DISPLAYS: usize = 8;
 /// Largest particle burst allowed in a published scene.
 pub const MAX_SCENE_PARTICLES: u32 = 1024;
 
@@ -409,6 +410,12 @@ pub enum Track {
         #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<ParticleCue>>,
     },
+    /// Replace the private, non-interactive displays of this scene.
+    Display {
+        /// Each frame lists up to eight pieces. An empty frame clears them.
+        #[schemars(length(min = 1, max = MAX_CUES))]
+        cues: Vec<Cue<Vec<SceneDisplay>>>,
+    },
     /// Localizable text overlays.
     Text {
         /// Text to display at each tick.
@@ -427,6 +434,93 @@ pub enum Track {
         #[schemars(length(min = 1, max = MAX_CUES))]
         cues: Vec<Cue<String>>,
     },
+}
+
+/// One picture drawn only for the viewer, with no change to the world.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SceneDisplay {
+    /// A vanilla block at its default state.
+    Block {
+        /// Namespaced Minecraft block name.
+        block: Key,
+        /// Scene-local minimum corner, in blocks.
+        position: Vec3,
+        /// Positive size in blocks, up to eight per axis.
+        scale: Vec3,
+        /// Fixed light level for this picture. Omit for local lighting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(max = 15))]
+        brightness: Option<u8>,
+    },
+    /// An item of the active release.
+    Item {
+        /// Released item with its pack model.
+        item: ContentId,
+        /// Scene-local anchor, in blocks.
+        position: Vec3,
+        /// Uniform scale.
+        #[serde(default = "unity")]
+        #[schemars(range(min = 0.001, max = 8))]
+        scale: f32,
+        /// Minecraft yaw, in degrees.
+        #[serde(default)]
+        yaw: f32,
+        /// Vertical tilt, in degrees.
+        #[serde(default)]
+        #[schemars(range(min = -90, max = 90))]
+        pitch: f32,
+        /// Use the model's worn head transform instead of the item frame transform.
+        #[serde(default)]
+        head: bool,
+        /// Fixed light level for this picture. Omit for local lighting.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(range(max = 15))]
+        brightness: Option<u8>,
+    },
+}
+
+impl SceneDisplay {
+    fn inspect(&self, cx: &mut Inspect<'_>) {
+        let (position, scale, brightness) = match self {
+            Self::Block {
+                block,
+                position,
+                scale,
+                brightness,
+            } => {
+                if block.namespace() != "minecraft" {
+                    cx.invalid("/block", "Use a vanilla Minecraft block");
+                }
+                (position, *scale, brightness)
+            }
+            Self::Item {
+                item,
+                position,
+                scale,
+                yaw,
+                pitch,
+                brightness,
+                ..
+            } => {
+                cx.reference("/item", *item, Kind::Item);
+                if !yaw.is_finite() {
+                    cx.invalid("/yaw", "Use a finite angle");
+                }
+                if !(-90.0..=90.0).contains(pitch) {
+                    cx.invalid("/pitch", "Use an angle between -90 and 90 degrees");
+                }
+                (position, [*scale; 3], brightness)
+            }
+        };
+        cx.position("/position", position);
+        if scale.iter().any(|v| !(0.001..=8.0).contains(v)) {
+            cx.invalid("/scale", "Use a scale between 0.001 and 8");
+        }
+        if brightness.is_some_and(|level| level > 15) {
+            cx.invalid("/brightness", "Use a light level from 0 to 15");
+        }
+    }
 }
 
 /// Pack font used only by the viewer's title during a fade.
@@ -571,6 +665,7 @@ impl Scene {
             cx.invalid("/tracks", format!("A scene needs 1 to {MAX_TRACKS} tracks"));
         }
         let mut has_camera = false;
+        let mut has_displays = false;
         for (i, track) in self.tracks.iter().enumerate() {
             cx.at(&format!("/tracks/{i}"), |cx| match track {
                 Track::Camera { cues } => {
@@ -620,6 +715,20 @@ impl Scene {
                         cx.invalid("/count", format!("Particle count must be between 1 and {MAX_SCENE_PARTICLES}"));
                     }
                 }),
+                Track::Display { cues } => {
+                    if has_displays {
+                        cx.invalid("/kind", "A scene can have only one display track");
+                    }
+                    has_displays = true;
+                    self.inspect_cues(cx, cues, |cx, _, pieces| {
+                        if pieces.len() > MAX_DISPLAYS {
+                            cx.invalid("", format!("Show at most {MAX_DISPLAYS} displays at once"));
+                        }
+                        for (index, piece) in pieces.iter().enumerate() {
+                            cx.at(&format!("/{index}"), |cx| piece.inspect(cx));
+                        }
+                    });
+                }
                 Track::Text { cues } => self.inspect_cues(cx, cues, |cx, _, text| {
                     if !Self::title_fits(text) {
                         cx.invalid("", "Use at most 80 characters across 32 title spans");
@@ -716,6 +825,35 @@ mod tests {
 
     fn asset(path: &str) -> Value {
         json!({"path": path, "hash": "a".repeat(64)})
+    }
+
+    #[test]
+    fn displays_are_bounded_and_keep_typed_item_references() {
+        let frame = |value: Vec<Value>| -> Scene {
+            serde_json::from_value(json!({
+                "duration_ticks":10, "cancellation":"skippable",
+                "tracks":[{"kind":"display","cues":[{"tick":1,"value":value}]}]
+            }))
+            .unwrap()
+        };
+        let item = json!({"kind":"item","item":OTHER,"position":[1,2,3],"head":true});
+        let (deps, problems) = frame(vec![item.clone()]).analyze();
+        assert!(problems.is_empty(), "{problems:?}");
+        assert_eq!(deps.references.len(), 1);
+        assert_eq!(deps.references[0].expected, Kind::Item);
+        assert_eq!(deps.references[0].path, "/tracks/0/cues/0/value/0/item");
+        assert!(!frame(vec![item; MAX_DISPLAYS + 1]).analyze().1.is_empty());
+        let bad = frame(vec![json!({"kind":"block","block":"port:stone",
+            "position":[1,2,3],"scale":[1,0,1],"brightness":16})]);
+        check_paths(
+            &set(Definition::Scene(bad)),
+            DiagnosticCode::InvalidRange,
+            &[
+                "/tracks/0/cues/0/value/0/block",
+                "/tracks/0/cues/0/value/0/scale",
+                "/tracks/0/cues/0/value/0/brightness",
+            ],
+        );
     }
 
     #[test]

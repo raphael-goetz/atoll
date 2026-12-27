@@ -8,6 +8,7 @@
 //! a timer. The next tick retries a pending chunk or spawn.
 
 mod camera;
+mod displays;
 mod hooks;
 mod presentation;
 mod starts;
@@ -212,6 +213,15 @@ impl Catalog {
                             presentation::particle(&cue.value)?;
                         }
                     }
+                    Track::Display { cues } => {
+                        for piece in cues.iter().flat_map(|cue| &cue.value) {
+                            if let atoll_content::SceneDisplay::Block { block, .. } = piece
+                                && crate::game_block_state(block.as_str()).is_none()
+                            {
+                                return Err(SceneError::Invalid("unknown display block"));
+                            }
+                        }
+                    }
                     Track::Sound { cues } => {
                         if !cues
                             .iter()
@@ -264,7 +274,7 @@ fn actor_spec<'a>(
 pub(crate) struct Runtime {
     actors: Actors,
     arena: Option<Weak<Arena>>,
-    pictures: crate::arena::presentation::Services,
+    services: crate::arena::presentation::Services,
     state: Mutex<State>,
 }
 
@@ -286,6 +296,7 @@ struct Playback {
     timeline: Timeline,
     frame: Arc<AtomicU32>,
     camera: camera::Camera,
+    displays: displays::Displays,
     title: presentation::Title,
     actors: BTreeMap<usize, ActorId>,
     sounds: Vec<PlaybackId>,
@@ -306,17 +317,18 @@ impl RunningEngine {
 
     fn scene_runtime(&self, catalog: Option<&Catalog>) -> &Arc<Runtime> {
         let runtime = self.scenes.get_or_init(|| {
-            let pictures = match &self.arena {
+            let services = match &self.arena {
                 Some(arena) => arena.presentation.clone(),
                 None => {
-                    let pictures = crate::arena::presentation::Services::default();
-                    pictures.listen_for_preferences(&self.server);
-                    pictures
+                    let services = crate::arena::presentation::Services::default();
+                    services.listen_for_preferences(&self.server);
+                    services.set_items(Arc::downgrade(&self.items));
+                    services
                 }
             };
             let runtime = Arc::new(Runtime {
                 actors: self.actors(),
-                pictures,
+                services,
                 arena: self.arena.as_ref().map(Arc::downgrade),
                 state: Mutex::default(),
             });
@@ -499,6 +511,7 @@ impl State {
                 timeline: Timeline::new(scene, self.tick + 1),
                 frame: Arc::default(),
                 camera: camera::Camera::default(),
+                displays: displays::Displays::default(),
                 title: presentation::Title::default(),
                 actors: BTreeMap::new(),
                 sounds: Vec::new(),
@@ -565,7 +578,7 @@ impl Runtime {
         let Some(p) = state.playing.get_mut(&viewer).filter(|p| p.owner == owner) else {
             return false;
         };
-        let reason = if p.automatic && !self.pictures.pictures_enabled(&p.player) {
+        let reason = if p.automatic && !self.services.pictures_enabled(&p.player) {
             SceneEnd::Skipped
         } else if let Some(reason) = p.interrupted(server) {
             reason
@@ -709,6 +722,10 @@ impl Playback {
                 }
             }
             Action::Particle(burst) => presentation::burst(&self.player, self.origin, &burst)?,
+            Action::Display(pieces) => {
+                self.displays
+                    .show(&self.player, &runtime.services, self.origin, &pieces)?;
+            }
             Action::Text(text) if text.is_empty() => {}
             Action::Text(text) => self.title.show(&self.player, self.owner, content, &text)?,
             Action::Fade(fade) => self.title.fade(&self.player, self.owner, now, fade)?,
@@ -743,6 +760,7 @@ impl Playback {
     fn release(mut self, runtime: &Runtime, reason: SceneEnd) {
         self.timeline.cancel();
         self.camera.release(&self.player);
+        self.displays.release(&self.player);
         for id in self.actors.into_values() {
             runtime.actors.remove(id);
         }

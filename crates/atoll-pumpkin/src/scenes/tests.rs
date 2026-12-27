@@ -133,7 +133,7 @@ impl Fixture {
         })?;
         let runtime = Arc::new(Runtime {
             actors: Actors::new(&mut Default::default())?,
-            pictures: Default::default(),
+            services: Default::default(),
             arena: None,
             state: Mutex::new(State {
                 catalog: Some(Arc::new(catalog)),
@@ -228,7 +228,7 @@ async fn automatic_regions_are_edges_and_picture_preferences_cancel_and_suppress
     use pumpkin_util::math::vector3::Vector3;
 
     let f = Fixture::new().await?;
-    f.runtime.pictures.listen_for_preferences(&f.server);
+    f.runtime.services.listen_for_preferences(&f.server);
     let world = "ab".repeat(32);
     f.runtime
         .state()
