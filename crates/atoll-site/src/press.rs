@@ -90,11 +90,14 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
             }
             section {
                 h2 { "Logos" }
-                div { class: "logos",
-                    for (file, label, _) in LOGOS {
-                        a { href: file, download: file,
-                            img { src: file, alt: "Atoll", width: "152", height: "32" }
-                            span { Icon { glyph: Glyph::Download } "{label} · SVG" }
+                div {
+                    p { "You may use the logo and these pictures in reports about Atoll." }
+                    div { class: "logos",
+                        for (file, label, _) in LOGOS {
+                            a { href: file, download: file,
+                                img { src: file, alt: "Atoll", width: "152", height: "32" }
+                                span { Icon { glyph: Glyph::Download } "{label} · SVG" }
+                            }
                         }
                     }
                 }
@@ -135,6 +138,7 @@ pub(crate) const CSS: &str = r#"
 .site .press .logos,.site .press .artwork { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:2rem }
 .site .press :is(.logos,.artwork) a { display:grid; gap:.75rem; align-items:end }
 .site .press :is(.logos,.artwork) span { display:flex; gap:8px; align-items:center; min-height:2.75rem }
+.site .press p+.logos { margin-top:1.5rem }
 .site .press .logos img { box-sizing:content-box; padding:2rem max(0px,50% - 76px); width:min(152px,100%); background:#0A0A0A }
 .site .press .logos a+a img { background:#FAFAFA }
 .site .press .artwork img { max-height:16rem; object-fit:contain }
