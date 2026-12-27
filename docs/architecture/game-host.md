@@ -164,8 +164,8 @@ drops the instance, clears the roster and timers and keeps the `EndReason`
 `Closed`). Other matches in the same process keep running. A managed server
 closes the arena slot of a match whose guest stops during a round, and the
 proxy sends its players on. On a development server the slot stays, so that
-another build can replace the game. Fuel makes the
-budget deterministic, so a replay of the same inputs ends at the same point.
+another build can replace the game. Fuel counts work in the component.
+It does not set a deadline for the host's own work.
 
 ## Effects and the tick
 
@@ -181,8 +181,9 @@ actions and damage rules. Only the host can enqueue `RoundEnded` and `Clear`.
    The roster and its effects carry the completed reset count. A reset
    discards stale batches, even when the match number stays the same.
    The world, count and actions come from one lookup under the arena lock.
-   A missing sample defers a running game and preserves its pending effects.
-   A stopped game still releases its players.
+   A game attached after the driver listed its matches keeps its setup
+   until the first sample. A queued batch with no matching world at
+   delivery is dropped. A stopped game still releases its players.
 2. on a blocking worker, delivers `player-left` and `player-joined` for the
    roster difference, then the active round's inputs, `tick` and due timers in due-tick and
    insertion order, and keeps the effects for the next step.
@@ -196,15 +197,19 @@ A world swap invalidates outstanding samples immediately. The host stages
 round records during a sampled step and during a provisional start. It
 publishes a winner only after the world check and a successful start. A
 rejected round keeps its number and an aborted record. A refusal before
-the start callback leaves setup intact on the same map. Round end, a
-replacement and a stopped guest revoke outstanding writes. Closing cues
-belong to the completed round and a new start retires any still pending.
+the start callback leaves setup intact on the same map. If the callback
+traps, the host still releases claims from earlier joins on that map.
+Round end, a replacement and a stopped guest revoke outstanding batches.
+Closing cues belong to the completed round and a new start retires any
+still pending.
 
-The driver removes the whole set of departing connections from the roster
-before calling the first `player-left`. It waits for the remaining departure
-callbacks before settling. A departed winner or first-place finisher loses
-an unsealed result. A departing player's name cannot become a team label
-during these callbacks.
+The driver drops a Java connection from the roster when it leaves Play,
+even if the world still holds the body. It removes all departures from the
+sample before calling the first `player-left` and waits for the remaining
+departure callbacks before settling. An unsealed result is withdrawn if
+its winner or a first-place finisher leaves. Through the end of that sample,
+a departed name cannot become a team label. When the same account returns,
+the old connection's cleanup cannot clear the new connection's claims.
 
 ### Input, damage and departure
 
@@ -232,10 +237,11 @@ already delivered, only the confirmed `Down` follows.
 Arenas disable the death screen. Cleanup requests a respawn for anyone
 still dead. A connection has one in-flight request. The server pins the
 destination chunk, rechecks membership before re-tracking the player and
-retries a missing chunk at a later game boundary. The last waiting kit and
-start teleport are applied in that order once the client loads. A revoked
-round or departing connection loses both. The guest cannot heal or seat
-a dead player. Active slot locks protect equipment through respawn.
+retries a missing chunk at a later game boundary. Once the client loads,
+the last waiting kit and start teleport draw from the delivery allowance
+before prop catch-up. They wait for room for both, then the kit goes first.
+A revoked round or departing connection loses both. The guest cannot heal
+or seat a dead player. Active slot locks protect equipment through respawn.
 
 Interception requires `combat`, `watching` and an active `events` export.
 The engine closes the inventory and keeps the victim alive and unable to
@@ -263,8 +269,9 @@ floating when the other flight checks apply.
 Hiding a player leaves their tab entry intact. The same viewer check gates
 tracking, body sounds and player damage. Projectiles including thrown items
 and fishing hooks skip protected targets. A hook checks again before a pull.
-An arena player's shot belongs to its original world and shooter connection.
-A departed shooter's pearl cannot teleport a returning player.
+An arena player's shot keeps its original world and shooter connection,
+even when its chunk unloads and loads again. A departed shooter's pearl
+cannot teleport a returning player.
 A mace checks each bystander before pushing them. Unrelated world sounds
 still play.
 

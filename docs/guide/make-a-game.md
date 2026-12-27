@@ -185,10 +185,10 @@ A real death also reports `Down`. Arenas disable the respawn screen and
 automatically respawn anyone still dead at cleanup. While health is zero
 the host refuses `set_health`, `heal`, `watch` and `revive` with
 `InvalidArgument`. A kit and a start teleport wait for a player who is
-respawning. The latest kit is equipped before the move. Both expire
-when their round ends.
-Locked slots survive a normal respawn while the lock is active. The server
-restores the selected hotbar slot when it hands control back.
+respawning. The server waits for room to deliver both, then equips the
+latest kit before the move. Both expire when their round ends. Locked slots
+survive a normal respawn while the lock is active. The server restores the
+selected hotbar slot when it hands control back.
 
 `hide` leaves the player's name in the tab list. A viewer who cannot see
 the player cannot hear their footsteps or hurt sounds, land a hit on them
@@ -202,7 +202,10 @@ can have up to eight ordinary inputs queued. When a batch fills, a lethal
 hit and its `Down` can go first. The server discards older queued clicks
 and hits involving the victim. The host defers a confirmed pair together
 when fuel runs low. An input from an old connection does not follow a
-returning player.
+returning player. When several players leave together, the host retires
+all their handles before the first `player-left`. If an unsealed result
+names a departing winner, the host withdraws it. The game can submit a
+new one while the round is still active.
 
 Item and outline feedback targets Java clients. Use a namespaced vanilla
 item name for cooldowns. A custom item that reaches the game reports its
