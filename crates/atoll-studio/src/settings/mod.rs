@@ -4,6 +4,7 @@ mod about;
 mod appearance;
 pub(crate) mod change;
 mod directory;
+mod team;
 
 use atoll_client::Client;
 use atoll_types::{NetworkId, OperationDescriptor};
@@ -159,7 +160,8 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                         EmptyState { kind: EmptyKind::MissingAccess, title: "These settings aren’t available",
                             guidance: "Check your network and permissions with an administrator." }
                     } else if active == Section::Team {
-                        Button { label:"Manage roles", href:Route::operations(session.network, "role.list".into()).to_string(), shell_link:true }
+                        team::Team { client, accounts: offers(global, "account.list"), tokens: offers(global, "token.list"),
+                            staff: session.network.is_some() && offers(&session.catalog.read(), "moderation.staff.list") }
                     } else if active == Section::Networks {
                         directory::Networks { client, create: offers(global, "network.create") }
                     } else if active == Section::About {
