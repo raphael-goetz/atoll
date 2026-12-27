@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_nbt::compound::NbtCompound;
@@ -11,10 +11,30 @@ use crate::world::World;
 use crate::world::game_event::GameEventContext;
 use pumpkin_data::game_event::GameEvent;
 
+// P235: publish the UUID and the arena connection in a single store.
+#[derive(Clone, Copy)]
+struct Identity {
+    uuid: Uuid,
+    arena: Option<(Uuid, i32)>,
+}
+
+impl Identity {
+    fn player(self, world: &World) -> Option<Arc<Player>> {
+        if let Some((origin, entity)) = self.arena {
+            return (world.uuid == origin)
+                .then(|| world.get_player_by_uuid(self.uuid))?
+                .filter(|player| player.entity_id() == entity && world.respawn_member(player));
+        }
+        world
+            .get_player_by_uuid(self.uuid)
+            .or_else(|| world.server.upgrade()?.get_player_by_uuid(self.uuid))
+    }
+}
+
 /// Vanilla `EntityReference`: an entity known by UUID, found in any dimension.
 #[derive(Default)]
 pub struct EntityReference {
-    uuid: AtomicCell<Option<Uuid>>,
+    identity: AtomicCell<Option<Identity>>,
     /// Vanilla keeps the resolved entity until it is removed. Players are always looked up,
     /// since leaving the server does not mark them removed.
     resolved: Mutex<Option<Weak<dyn EntityBase>>>,
@@ -24,7 +44,7 @@ impl EntityReference {
     #[must_use]
     pub const fn none() -> Self {
         Self {
-            uuid: AtomicCell::new(None),
+            identity: AtomicCell::new(None),
             resolved: Mutex::new(None),
         }
     }
@@ -32,32 +52,45 @@ impl EntityReference {
     #[must_use]
     pub fn new(entity: Option<&Entity>) -> Self {
         Self {
-            uuid: AtomicCell::new(entity.map(|entity| entity.entity_uuid)),
+            identity: AtomicCell::new(entity.map(|entity| Identity {
+                uuid: entity.entity_uuid,
+                arena: None,
+            })),
             resolved: Mutex::new(None),
         }
     }
 
     #[must_use]
     pub fn uuid(&self) -> Option<Uuid> {
-        self.uuid.load()
+        self.identity.load().map(|id| id.uuid)
     }
 
     #[must_use]
     pub fn matches(&self, entity: &Entity) -> bool {
-        self.uuid() == Some(entity.entity_uuid)
+        self.identity.load().is_some_and(|id| {
+            id.uuid == entity.entity_uuid
+                && id.arena.is_none_or(|(world, number)| {
+                    entity.entity_id == number && entity.world.load().uuid == world
+                })
+        })
     }
 
     #[must_use]
     pub fn get(&self, world: &World) -> Option<Arc<dyn EntityBase>> {
-        let uuid = self.uuid()?;
+        let id = self.identity.load()?;
+        if id.arena.is_some() {
+            return Some(id.player(world)?);
+        }
+        let uuid = id.uuid;
         let mut resolved = self.resolved.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entity) = resolved.as_ref().and_then(Weak::upgrade)
+            && entity.get_entity().entity_uuid == uuid
             && !entity.get_entity().is_removed()
         {
             return Some(entity);
         }
         *resolved = None;
-        if let Some(player) = self.get_player(world) {
+        if let Some(player) = id.player(world) {
             return Some(player);
         }
         let entity = world.get_entity_by_uuid(uuid).or_else(|| {
@@ -75,10 +108,7 @@ impl EntityReference {
 
     #[must_use]
     pub fn get_player(&self, world: &World) -> Option<Arc<Player>> {
-        let uuid = self.uuid()?;
-        world
-            .get_player_by_uuid(uuid)
-            .or_else(|| world.server.upgrade()?.get_player_by_uuid(uuid))
+        self.identity.load()?.player(world)
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound, key: &str) {
@@ -101,7 +131,11 @@ impl EntityReference {
     }
 
     pub fn set_uuid(&self, uuid: Option<Uuid>) {
-        self.uuid.store(uuid);
+        self.set_identity(uuid.map(|uuid| Identity { uuid, arena: None }));
+    }
+
+    fn set_identity(&self, identity: Option<Identity>) {
+        self.identity.store(identity);
         *self.resolved.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }
 }
@@ -111,8 +145,6 @@ impl EntityReference {
 #[derive(Default)]
 pub struct ProjectileOwner {
     owner: EntityReference,
-    /// Arena player shots never follow a UUID across worlds or connections.
-    arena: OnceLock<(Uuid, i32)>,
     left_owner: AtomicBool,
     has_been_shot: AtomicBool,
     /// Not saved, so a reload can deflect off the same entity again.
@@ -124,7 +156,6 @@ impl ProjectileOwner {
     pub const fn none() -> Self {
         Self {
             owner: EntityReference::none(),
-            arena: OnceLock::new(),
             left_owner: AtomicBool::new(false),
             has_been_shot: AtomicBool::new(false),
             last_deflected_by: AtomicCell::new(None),
@@ -133,48 +164,61 @@ impl ProjectileOwner {
 
     #[must_use]
     pub fn new(owner: Option<&Entity>) -> Self {
-        Self {
-            owner: EntityReference::new(owner),
-            arena: owner
-                .filter(|entity| entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER)
-                .and_then(|entity| {
-                    let world = entity.world.load();
-                    world
-                        .player_policy
-                        .get()
-                        .map(|_| OnceLock::from((world.uuid, entity.entity_id)))
-                })
-                .unwrap_or_default(),
-            left_owner: AtomicBool::new(false),
-            has_been_shot: AtomicBool::new(false),
-            last_deflected_by: AtomicCell::new(None),
+        let shot = Self::none();
+        if let Some(entity) = owner {
+            let world = entity.world.load();
+            let arena = (entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER
+                && world.player_policy.get().is_some())
+            .then_some((world.uuid, entity.entity_id));
+            shot.owner.identity.store(Some(Identity {
+                uuid: entity.entity_uuid,
+                arena,
+            }));
         }
+        shot
     }
 
-    #[must_use]
-    pub fn get_player(&self, world: &World) -> Option<Arc<Player>> {
-        let Some(&(origin, id)) = self.arena.get() else {
-            return self.owner.get_player(world);
+    /// Redirects that keep the same UUID must keep its original connection,
+    /// even if somebody has since logged back in under that name.
+    pub(crate) fn redirect(&self, world: &World, uuid: Option<Uuid>, source: Option<&Entity>) {
+        if self.orphaned(world) {
+            return;
+        }
+        if world.player_policy.get().is_none() {
+            self.owner.set_uuid(uuid);
+            return;
+        }
+        if self.uuid() == uuid {
+            return;
+        }
+        let Some(uuid) = uuid else {
+            self.owner.clear();
+            return;
         };
-        if origin != world.uuid {
-            return None;
-        }
-        world
-            .get_player_by_uuid(self.uuid()?)
-            .filter(|player| player.entity_id() == id && world.respawn_member(player))
-    }
-
-    #[must_use]
-    pub fn get(&self, world: &World) -> Option<Arc<dyn EntityBase>> {
-        if self.arena.get().is_some() {
-            return Some(self.get_player(world)?);
-        }
-        self.owner.get(world)
+        // Use the deflecting body itself, even if it is leaving. Never
+        // substitute a new connection that happens to have the same UUID.
+        let resolved;
+        let entity = if let Some(source) = source.filter(|entity| entity.entity_uuid == uuid) {
+            source
+        } else {
+            // A redirected projectile can credit its own shooter.
+            let Some(shooter) = world.get_entity_by_uuid(uuid) else {
+                return;
+            };
+            resolved = shooter;
+            resolved.get_entity()
+        };
+        let arena = (entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER)
+            .then_some((world.uuid, entity.entity_id));
+        self.owner.set_identity(Some(Identity { uuid, arena }));
     }
 
     #[must_use]
     pub(crate) fn orphaned(&self, world: &World) -> bool {
-        self.arena.get().is_some() && self.get_player(world).is_none()
+        self.owner
+            .identity
+            .load()
+            .is_some_and(|id| id.arena.is_some() && id.player(world).is_none())
     }
 
     /// Start of every projectile tick: announces the shot once, then checks the owner.
@@ -266,12 +310,12 @@ impl ProjectileOwner {
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
-        self.owner.write_nbt(nbt, "Owner");
-        // Arena chunks can unload into an in-memory entity record. Vanilla's
-        // Owner UUID alone would follow the shooter to a different match.
-        if let Some(&(world, entity)) = self.arena.get() {
-            nbt.put_uuid("atoll:shooter_world", world);
-            nbt.put_int("atoll:shooter_entity", entity);
+        if let Some(id) = self.owner.identity.load() {
+            nbt.put_uuid("Owner", id.uuid);
+            if let Some((world, entity)) = id.arena {
+                nbt.put_uuid("atoll:shooter_world", world);
+                nbt.put_int("atoll:shooter_entity", entity);
+            }
         }
         if self.left_owner.load(Relaxed) {
             nbt.put_bool("LeftOwner", true);
@@ -281,13 +325,19 @@ impl ProjectileOwner {
 
     /// Updates only the keys present, so a partial read keeps the rest.
     pub fn read_nbt(&self, nbt: &NbtCompound) {
-        self.owner.read_nbt(nbt, "Owner");
-        if let (Some(world), Some(entity)) = (
-            nbt.get_uuid("atoll:shooter_world"),
-            nbt.get_int("atoll:shooter_entity"),
-        ) {
-            // Partial updates cannot rebind a live shot.
-            let _ = self.arena.set((world, entity));
+        // A partial update cannot rebind a live arena shot.
+        if nbt.has("Owner")
+            && self
+                .owner
+                .identity
+                .load()
+                .is_none_or(|id| id.arena.is_none())
+        {
+            let arena = nbt
+                .get_uuid("atoll:shooter_world")
+                .zip(nbt.get_int("atoll:shooter_entity"));
+            self.owner
+                .set_identity(nbt.get_uuid("Owner").map(|uuid| Identity { uuid, arena }));
         }
         if nbt.has("LeftOwner") {
             self.left_owner

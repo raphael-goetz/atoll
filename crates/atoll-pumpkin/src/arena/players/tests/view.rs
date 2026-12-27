@@ -337,6 +337,71 @@ async fn only_policy_worlds_send_an_extra_hook_release() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_deflected_wind_charge_follows_only_the_deflectors_connection() -> Result {
+    use pumpkin_core::entity::{
+        Entity, EntityBase,
+        projectile::{ThrownItemEntity, owner::ProjectileOwner, wind_charge::WindChargeEntity},
+        projectile_deflection::{ProjectileDeflection, deflect},
+    };
+    use pumpkin_data::entity::EntityType;
+
+    let f = Fixture::new().await?;
+    let shooter = f.bot(4.)?;
+    let deflector = f.bot(6.)?;
+    let charge = WindChargeEntity::new_normal(ThrownItemEntity::new(
+        Entity::new(
+            f.world.clone(),
+            shooter.player.position(),
+            &EntityType::WIND_CHARGE,
+        ),
+        shooter.player.get_entity(),
+        0.,
+    ));
+    charge
+        .deflect_cooldown()
+        .ok_or("cooldown")?
+        .store(0, Relaxed);
+    assert!(deflect(
+        &charge,
+        ProjectileDeflection::AimDeflect,
+        Some(deflector.player.as_ref()),
+        Some(deflector.id()),
+        true,
+        Vector3::new(1., 1., 1.),
+    ));
+    let shot = charge.get_projectile_owner().ok_or("shooter")?;
+    let mut record = pumpkin_nbt::compound::NbtCompound::new();
+    shot.write_nbt(&mut record);
+    let restored = ProjectileOwner::none();
+    restored.read_nbt(&record);
+    assert!(
+        f.world
+            .remove_player(&shooter.player, false)
+            .await
+            .is_some()
+    );
+    for owner in [shot, &restored] {
+        assert_eq!(owner.uuid(), Some(deflector.id()));
+        assert!(
+            owner
+                .get_player(&f.world)
+                .is_some_and(|p| Arc::ptr_eq(&p, &deflector.player))
+        );
+    }
+    assert!(
+        f.world
+            .remove_player(&deflector.player, false)
+            .await
+            .is_some()
+    );
+    for owner in [shot, &restored] {
+        assert!(owner.get(&f.world).is_none());
+        assert!(!owner.can_hit(&f.world, shooter.player.get_entity()));
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thrown_items_skip_hidden_players_and_a_hook_rechecks_before_pulling() -> Result {
     use pumpkin_core::entity::{
         Entity, EntityBase,

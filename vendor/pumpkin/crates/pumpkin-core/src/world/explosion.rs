@@ -863,9 +863,11 @@ impl<'a> Explosion<'a> {
         if is_redirectable(entity_base.get_entity())
             && let Some(owner) = entity_base.get_projectile_owner()
         {
-            owner.set_uuid(
-                self.indirect_source()
-                    .map(|cause| cause.get_entity().entity_uuid),
+            let source = self.indirect_source().map(|cause| cause.get_entity());
+            owner.redirect(
+                &entity_base.get_entity().world.load(),
+                source.map(|entity| entity.entity_uuid),
+                source,
             );
         } else if let Some(player) = entity_base.get_player() {
             // Vanilla `ServerPlayer.onExplosionHit`: wind-charge explosions skip fall damage.
