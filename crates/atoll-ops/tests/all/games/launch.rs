@@ -212,12 +212,24 @@ async fn a_withdrawn_trial_cannot_open_or_be_a_rollback_target() {
     assert!(plan.impact.warnings.iter().any(|w| w.contains("on trial")));
     let opened = f.change(LAUNCH, named.clone()).await;
     assert_eq!(opened["release_id"], trial);
+    let network = serde_json::from_value(f.network()).unwrap();
+    let lobby = atoll_control::CreateGroup::id_for(network, "lobby");
+    let arena = serde_json::from_value(opened["group_id"].clone()).unwrap();
+    let route = || {
+        f.store
+            .read(|tx| Ok(atoll_control::menu_transfer(tx, network, lobby, arena)?))
+            .unwrap()
+    };
+    let room = f.queue().await;
+    assert_eq!(route(), Some(atoll_control::MenuTransfer::WaitingRoom));
     let automatic: Plan =
         serde_json::from_value(f.call(LAUNCH, Mode::Plan, &launch).await.unwrap()).unwrap();
     let explicit: Plan =
         serde_json::from_value(f.call(LAUNCH, Mode::Plan, &named).await.unwrap()).unwrap();
 
     f.end_untried_publication();
+    assert_eq!(route(), None);
+    assert_eq!(f.queue().await, room, "the room address remains in service");
     f.stale_launch(launch.clone(), automatic).await;
     f.stale_launch(named.clone(), explicit).await;
     assert_eq!(f.read("game.get", key).await["live"]["release_id"], trial);
@@ -235,6 +247,7 @@ async fn a_withdrawn_trial_cannot_open_or_be_a_rollback_target() {
     let restored = f.change(LAUNCH, launch).await;
     assert_eq!(restored["group_id"], opened["group_id"]);
     assert_eq!(restored["release_id"], first["release_id"]);
+    assert_eq!(route(), Some(atoll_control::MenuTransfer::WaitingRoom));
     let refused = f.refused(LAUNCH, named).await;
     assert!(refused.message.contains("withdrawn"));
     assert!(refused.guidance().is_some());
