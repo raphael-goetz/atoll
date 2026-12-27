@@ -53,9 +53,12 @@ impl Route {
 }
 
 fn game_route(id: Option<NetworkId>, key: &str, tab: &str) -> Route {
+    let Ok(game_key) = key.parse() else {
+        return Route::games(id, None);
+    };
     Route::Game {
         network: id.map(|n| n.to_string()),
-        game_key: key.to_string(),
+        game_key,
         tab: (tab != "overview").then(|| tab.to_string()),
     }
 }

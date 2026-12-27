@@ -8,6 +8,10 @@ fn game_links_keep_the_network_game_and_tab() {
     assert!(url.starts_with("/games/hill?"));
     assert_eq!(url.parse::<Route>().unwrap(), route);
     assert_eq!(
+        game_route(Some(id), "../other", "rules"),
+        Route::games(Some(id), None)
+    );
+    assert_eq!(
         Route::games(None, Some("hill".into())).to_string(),
         "/games/hill"
     );

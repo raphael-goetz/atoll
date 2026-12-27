@@ -183,7 +183,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     let path_for = |tab: &str| {
         Route::Game {
             network: Some(network.to_string()),
-            game_key: "night-watch".into(),
+            game_key: "night-watch".parse().unwrap(),
             tab: Some(tab.into()),
         }
         .to_string()
