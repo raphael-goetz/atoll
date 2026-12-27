@@ -319,7 +319,9 @@ fn DraftReview(
                     span { class: "kr-subtle", "By {name}" }
                 }
                 if delegated { span { class: "kr-subtle", "Submitted by a tool" } }
-                if item["status"] != "editing" { span { class: "kr-subtle", {status(item)} } }
+                if item["status"] != "editing" && item["status"] != "in_review" {
+                    span { class: "kr-subtle", {status(item)} }
+                }
             }
             if matches!(directory.as_ref(), Some(Err(_))) {
                 div { class: "ui-row",
@@ -376,17 +378,22 @@ fn review_summary(item: &Value) -> String {
         return "A reviewer requested changes. They can approve this edit to withdraw the request."
             .into();
     }
-    let who = if item["exclude_author"] == true {
-        "The authors cannot approve their own changes."
-    } else {
-        "Anyone with review access can approve."
-    };
+    let independent = item["exclude_author"] == true;
+    if approvals == 0 && required == 1 {
+        return if independent {
+            "A reviewer who didn’t make these changes must approve them."
+        } else {
+            "Anyone with review access can approve."
+        }
+        .into();
+    }
+    let rule = if independent { "independent " } else { "" };
     let noun = if required == 1 {
         "approval"
     } else {
         "approvals"
     };
-    format!("{approvals} of {required} {noun}. {who}")
+    format!("{approvals} of {required} {rule}{noun}")
 }
 
 fn brief(value: &Value) -> Element {
@@ -677,7 +684,7 @@ fn Decision(
                 release::Publication { draft: id.to_owned(), candidate: candidate.to_owned(),
                     open_plan: guard.open_plan, on_reload: move |_| on_submit.call(None), on_publish }
             } else if !approved && !busy {
-                p { "Waiting for approval before publishing." }
+                p { role: "status", "Waiting for approval" }
             }
             if busy && !submit { p { role: "status", "Saving…" } }
             if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }
@@ -743,9 +750,11 @@ mod tests {
         assert!(review_summary(&item).contains("requested changes"));
         let independent = json!({"required_approvals":2, "approvals":1, "exclude_author":true});
         assert!(requires_review(&independent));
+        assert_eq!(review_summary(&independent), "1 of 2 independent approvals");
+        let live = json!({"required_approvals":1, "approvals":0, "exclude_author":true});
         assert_eq!(
-            review_summary(&independent),
-            "1 of 2 approvals. The authors cannot approve their own changes."
+            review_summary(&live),
+            "A reviewer who didn’t make these changes must approve them."
         );
     }
 
