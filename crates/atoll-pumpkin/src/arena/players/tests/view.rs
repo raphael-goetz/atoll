@@ -305,6 +305,38 @@ async fn only_named_viewers_see_an_outline_and_only_watchers_can_see_a_watcher()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn only_policy_worlds_send_an_extra_hook_release() -> Result {
+    use pumpkin_core::entity::{
+        Entity, EntityBase, projectile::fishing_bobber::FishingBobberEntity,
+    };
+    use pumpkin_data::{entity::EntityType, tracked_data::fishing_bobber::HOOKED_ENTITY};
+    for f in [Fixture::without_policy().await?, Fixture::new().await?] {
+        let owner = f.bot(4.)?;
+        let target = f.bot(8.)?;
+        let hook = FishingBobberEntity::new(
+            Entity::new(
+                f.world.clone(),
+                owner.player.position(),
+                &EntityType::FISHING_BOBBER,
+            ),
+            &owner.player,
+        );
+        let id = target.player.entity_id();
+        hook.hooked_entity_id.store(id, Relaxed);
+        hook.entity.set_synced_data(HOOKED_ENTITY, id + 1);
+        target.player.get_entity().removed.store(true, Relaxed);
+        hook.process_tick(&hook, &f.server);
+        assert_eq!(hook.hooked_entity_id.load(Relaxed), 0);
+        // Setting the old value is a change only if the release was sent.
+        assert_eq!(
+            hook.entity.set_synced_data(HOOKED_ENTITY, id + 1),
+            f.world.player_policy.get().is_some()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn thrown_items_skip_hidden_players_and_a_hook_rechecks_before_pulling() -> Result {
     use pumpkin_core::entity::{
         Entity, EntityBase,
