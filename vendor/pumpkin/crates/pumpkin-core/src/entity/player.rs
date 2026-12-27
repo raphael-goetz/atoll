@@ -4558,7 +4558,7 @@ impl Player {
     }
 
     /// Resends the block at `position`, unless an event moved the player out of `world`.
-    pub(crate) fn sync_block_state(&self, world: &Arc<World>, position: BlockPos) {
+    pub fn sync_block_state(&self, world: &Arc<World>, position: BlockPos) {
         let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         if !Arc::ptr_eq(&self.world(), world) {
             return;

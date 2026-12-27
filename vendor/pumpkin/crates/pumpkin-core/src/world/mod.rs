@@ -11668,6 +11668,8 @@ mod tests {
             mark();
         }
         world.flush_light_updates(updates());
+        // A placement correction is valid only in the world that refused it.
+        player.sync_block_state(&world, changes[0].0);
         world.flush_light_updates_with(updates(), || {
             player.change_world_chunks(&world.level, &world);
             mark();
@@ -11679,6 +11681,7 @@ mod tests {
         });
         assert!(Arc::ptr_eq(&player.world(), &next));
         assert!(!player.lock_chunk_sender().pending_chunks.contains(&pos));
+        player.sync_block_state(&world, changes[0].0);
 
         let marker = 1234;
         assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -11688,13 +11691,13 @@ mod tests {
             marker,
         )
         .await?;
-        for kind in [BLOCK_UPDATE, SECTION_BLOCKS_UPDATE, LIGHT_UPDATE] {
+        for (kind, expected) in [(BLOCK_UPDATE, 2), (SECTION_BLOCKS_UPDATE, 1), (LIGHT_UPDATE, 1)] {
             assert_eq!(
                 packets
                     .iter()
                     .filter(|packet| packet.id == kind.to_id(CURRENT_MC_VERSION))
                     .count(),
-                1
+                expected
             );
         }
         player.change_world_chunks(&next.level, &world);
