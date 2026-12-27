@@ -58,6 +58,14 @@ pub(crate) const CSS: &str = r#"
 .ui-page-wait { display:grid; gap:var(--space-4); padding-block:var(--space-3) }
 .ui-page-wait > :last-child { inline-size:60% }
 @media (width < 768px) {
+  /* The menu ends the line of the title. Other actions follow below. */
+  .ui-page-head:has(> .ui-page-actions > .ui-menu-root > .ui-menu-target > .ui-menu-trigger[data-square]) {
+    align-items:start;
+    > div:first-child { flex:1 1 calc(100% - 3.5rem - var(--space-3)); min-inline-size:0 }
+    > .ui-page-actions { display:contents }
+    > .ui-page-actions > * { order:2 }
+    > .ui-page-actions > .ui-menu-root { order:1; margin-inline-start:auto }
+  }
   .ui-page-tabs { column-gap:var(--space-4) }
   .ui .ui-side-panel { inline-size:100%; border:0; border-block-start:1px solid var(--border) }
 }
