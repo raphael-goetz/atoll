@@ -1267,9 +1267,18 @@ async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
     let current = plan().await;
     let groups = current.impact.changes["groups"].as_object().unwrap();
     assert_eq!(groups.len(), 2);
+    assert!(current.impact.recovery[0].contains("map.archive"));
     for group in [&lobby, &other] {
         let id = group["id"].as_str().unwrap();
         assert_eq!(groups[id]["name"], group["name"]);
+        let target = format!("({id}) to revision {}.", group["revision"]);
+        assert!(
+            current
+                .impact
+                .recovery
+                .iter()
+                .any(|line| line.ends_with(&target))
+        );
         assert!(
             current
                 .impact

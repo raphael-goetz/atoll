@@ -458,10 +458,16 @@ impl Mutation for Scaffold {
                 approvals: consent(ctx),
                 warnings,
                 affected_players: Some(0),
-                recovery: vec![format!(
-                    "Discard this draft or roll the lobby back to revision {} after publication.",
-                    t.previous_revision
-                )],
+                recovery: std::iter::once(
+                    "Discarding the draft keeps the published map. Use map.archive to hide an unused map.".into(),
+                )
+                .chain(t.followers.iter().map(|(id, group)| {
+                    format!(
+                        "After publication, use group.rollout.begin to restore {} ({id}) to revision {}.",
+                        group.name, group.previous_revision
+                    )
+                }))
+                .collect(),
                 ..Impact::default()
             },
         })
