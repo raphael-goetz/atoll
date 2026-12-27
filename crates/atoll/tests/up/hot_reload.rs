@@ -576,6 +576,18 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
     follow["accept_replacement"] = json!(true);
     replanned(&staff, "group.content.set", follow).await?;
     route_joins(&staff, &world, data.path()).await?;
+    // The ground is low enough for slimes, which come by day and can kill a
+    // player who stands still. Keep them away before anybody joins.
+    let ready = world
+        .until(&staff, "the survival server", |row, _| {
+            row["phase"] == "ready"
+        })
+        .await?;
+    let mut rule = world.group();
+    rule["instance_id"] = ready["id"].clone();
+    rule["generation"] = ready["generation"].clone();
+    rule["command"] = json!("gamerule spawn_monsters false");
+    replanned(&owner, "instance.console.send", rule).await?;
     let mut fast = Viewer::join(&world, "Builder", false, &baseline).await?;
     let mut slow = Viewer::join(&world, "Guest", true, &baseline).await?;
     let initial = world
