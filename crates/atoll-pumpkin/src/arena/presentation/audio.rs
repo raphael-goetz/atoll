@@ -117,6 +117,17 @@ impl Audio {
         }
     }
 
+    pub(super) fn stop_count(&self, event: Option<&Key>, channel: Option<Category>) -> usize {
+        let channel = channel.map(mixer);
+        self.0
+            .iter()
+            .filter(|voice| {
+                event.is_none_or(|key| key == &voice.event)
+                    && channel.is_none_or(|c| c == voice.channel)
+            })
+            .count()
+    }
+
     pub(super) fn stop(
         &mut self,
         player: &Player,

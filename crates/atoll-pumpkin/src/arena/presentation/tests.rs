@@ -201,6 +201,45 @@ fn lantern(viewer: Option<Uuid>, item: &str) -> Presentation {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn actual_viewers_and_late_prop_pairing_share_one_boundary() -> Result {
+    let f = Fixture::new().await?;
+    let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
+    let (b, mut second) = viewer_in(&f.engine.server, &f.world)?;
+    let glide = Presentation::Prop {
+        slot: 31,
+        viewer: None,
+        change: PropChange::Glide {
+            to: [3., 65., 1.],
+            yaw: 0.,
+            pitch: 0.,
+            ticks: 5,
+        },
+    };
+    // Leave room for two spawns with metadata and one public glide.
+    assert!(f.game.reserve(1018));
+    assert!(f.send(lantern(None, "minecraft:lantern")));
+    assert!(f.send(glide.clone()));
+    assert!(!f.send(glide.clone()));
+    assert!(!f.send(Presentation::ActionBar {
+        viewer: Some(a.gameprofile.id),
+        text: "too late".into()
+    }));
+    let (c, mut late) = viewer_in(&f.engine.server, &f.world)?;
+    f.game.tick(&f.world);
+    assert!(collect(&c, &mut late).await?.displays.is_empty());
+    assert_eq!(collect(&a, &mut first).await?.metadata.len(), 2);
+    assert_eq!(collect(&b, &mut second).await?.metadata.len(), 2);
+    f.game.tick(&f.world);
+    assert_eq!(collect(&c, &mut late).await?.displays.len(), 1);
+    assert!(f.send(glide));
+    for player in [a, b, c] {
+        player.client.clear_player();
+    }
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
     let f = Fixture::new().await?;
     let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;

@@ -17,7 +17,7 @@ use pumpkin_core::{
 use pumpkin_data::{item::Item, item_stack::ItemStack};
 use uuid::Uuid;
 
-use super::{Services, connected};
+use super::{Delivery, Services, connected};
 use crate::{actors, figures::send, items::Installed};
 
 // Bots identify slots without receiving guest handles or a separate channel.
@@ -48,6 +48,7 @@ impl Props {
         slot: u8,
         viewer: Option<Uuid>,
         change: PropChange,
+        packets: &mut Delivery,
     ) -> bool {
         if slot >= 32 {
             return false;
@@ -57,9 +58,10 @@ impl Props {
                 let Some(mut display) = Display::new(world, services, slot, viewer, body) else {
                     return false;
                 };
-                self.0.remove(&slot);
-                let mut packets = 1024;
-                display.sync(world, &mut packets);
+                if !self.remove(slot, packets) {
+                    return false;
+                }
+                display.sync(world, packets);
                 self.0.insert(slot, display);
                 true
             }
@@ -70,19 +72,30 @@ impl Props {
                 ticks,
             } => self.0.get_mut(&slot).is_some_and(|display| {
                 display.viewer.map(|(id, _)| id) == viewer
-                    && display.glide(world, to, yaw, pitch, ticks)
+                    && display.glide(world, to, yaw, pitch, ticks, packets)
             }),
-            PropChange::Remove => {
-                self.0.remove(&slot);
-                true
-            }
+            PropChange::Remove => self.remove(slot, packets),
         }
     }
 
-    pub(super) fn tick(&mut self, world: &World, services: &Services) {
-        // Bound catch-up work independently of the guest's packet budget.
-        // Leave unpaired viewers pending for the next boundary.
-        let mut packets = 1024;
+    fn remove(&mut self, slot: u8, packets: &mut Delivery) -> bool {
+        let Some(old) = self.0.get(&slot) else {
+            return true;
+        };
+        let count = old
+            .paired
+            .values()
+            .filter_map(|pair| pair.player.upgrade())
+            .filter(|p| connected(p))
+            .count();
+        if !packets.reserve(count) {
+            return false;
+        }
+        self.0.remove(&slot);
+        true
+    }
+
+    pub(super) fn tick(&mut self, world: &World, services: &Services, packets: &mut Delivery) {
         self.0.retain(|_, display| {
             if let Some(active) = &display.appearance.release
                 && services
@@ -97,7 +110,7 @@ impl Props {
                     pair.packed = None;
                 }
             }
-            display.sync(world, &mut packets);
+            display.sync(world, packets);
             true
         });
     }
@@ -267,7 +280,7 @@ impl Display {
             .clone()
     }
 
-    fn sync(&mut self, world: &World, packets: &mut usize) {
+    fn sync(&mut self, world: &World, packets: &mut Delivery) {
         let entity = self.entity;
         self.paired.retain(|_, pair| {
             let Some(player) = pair.player.upgrade() else {
@@ -293,7 +306,7 @@ impl Display {
         }
     }
 
-    fn pair(&mut self, world: &World, player: &Arc<Player>, packets: &mut usize) {
+    fn pair(&mut self, world: &World, player: &Arc<Player>, packets: &mut Delivery) {
         if !eligible(world, player) {
             return;
         }
@@ -313,7 +326,7 @@ impl Display {
             return;
         }
         let cost = if existing.is_some() { 1 } else { 2 };
-        if *packets < cost {
+        if !packets.reserve(cost) {
             return;
         }
         if existing.is_some() {
@@ -328,7 +341,6 @@ impl Display {
             self.unpair(id);
             send(player, [spawn, metadata]);
         }
-        *packets -= cost;
         self.paired.insert(
             id,
             Pair {
@@ -338,7 +350,15 @@ impl Display {
         );
     }
 
-    fn glide(&mut self, world: &World, to: [f64; 3], yaw: f32, pitch: f32, ticks: u8) -> bool {
+    fn glide(
+        &mut self,
+        world: &World,
+        to: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        ticks: u8,
+        packets: &mut Delivery,
+    ) -> bool {
         let offset = std::array::from_fn(|i| to[i] - self.anchor[i]);
         let Some(target) = pose(offset, yaw, pitch, self.body.scale) else {
             return false;
@@ -350,15 +370,22 @@ impl Display {
         let Some(packet) = actors::update_transform(self.entity, target, window) else {
             return false;
         };
+        let viewers: Vec<_> = self
+            .paired
+            .values()
+            .filter_map(|pair| pair.player.upgrade())
+            .filter(|player| eligible(world, player))
+            .collect();
+        if !packets.reserve(viewers.len()) {
+            return false;
+        }
         self.pose = target;
         self.body.at = to;
         self.body.yaw = yaw;
         self.body.pitch = pitch;
         self.appearance.initial = Default::default();
-        for pair in self.paired.values() {
-            if let Some(player) = pair.player.upgrade().filter(|p| eligible(world, p)) {
-                send(&player, [packet.clone()]);
-            }
+        for player in viewers {
+            send(&player, [packet.clone()]);
         }
         true
     }

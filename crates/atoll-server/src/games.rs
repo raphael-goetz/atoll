@@ -1242,10 +1242,7 @@ fn apply(
                     actions.clear(player);
                     true
                 }
-                Effect::Broadcast { text } => {
-                    ctx.broadcast_to_match(id, text);
-                    true
-                }
+                Effect::Broadcast { text } => actions.broadcast(text).is_some(),
                 Effect::Message { player, text } => ctx.message_match_player(id, player, &text),
                 Effect::Teleport { player, to } => actions.teleport(player, to),
                 Effect::SetBlock { pos, state } => ctx.set_block_in_match(id, pos, state).is_some(),
@@ -1257,7 +1254,9 @@ fn apply(
                     ctx.equip_in_match(id, player, &stacks)
                 }
                 Effect::Figure { entry, shown } => match (figures, ctx.match_world_id(id)) {
-                    (Some(switch), Some(world)) => switch(world, &entry, shown),
+                    (Some(switch), Some(world)) => {
+                        actions.reserve_figure() && switch(world, &entry, shown)
+                    }
                     _ => false,
                 },
                 // Scores stay in the game host until scoreboards are rendered.

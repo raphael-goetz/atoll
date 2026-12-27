@@ -64,6 +64,8 @@ impl Play {
             Effect::Message { .. } => (Capability::Messages, 1, 4096),
             Effect::Teleport { .. } => (Capability::Teleport, 1, 256),
             Effect::SetBlock { .. } => (Capability::Blocks, 1, 256),
+            Effect::Figure { .. } => (Capability::Figures, 1, 64),
+            Effect::Equip { .. } => (Capability::Kits, 1, 256),
             _ => return Ok(()),
         };
         let work = self.tick_work.entry(group).or_default();

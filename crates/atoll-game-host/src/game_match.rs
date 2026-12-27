@@ -656,7 +656,17 @@ impl GameMatch {
     /// Take the effects queued since the last call, in call order.
     pub fn take_effects(&mut self) -> Vec<Effect> {
         self.completed_effects = 0;
-        std::mem::take(&mut self.store.data_mut().data.effects)
+        let mut effects = std::mem::take(&mut self.store.data_mut().data.effects);
+        // Keep the last complete replacement for each member at its original
+        // position. Earlier commands must not trigger inventory synchronizations.
+        let mut equipped = std::collections::BTreeSet::new();
+        effects.reverse();
+        effects.retain(|effect| match effect {
+            Effect::Equip { player, .. } => equipped.insert(*player),
+            _ => true,
+        });
+        effects.reverse();
+        effects
     }
 
     fn data(&self) -> &MatchData {
@@ -1203,6 +1213,43 @@ mod tests {
             .ok_or("target directory")?
             .join("tmp");
         Ok(testing::fixtures(&target)?)
+    }
+
+    #[test]
+    fn equipment_coalesces_across_callbacks_and_figures_hit_the_tick_cap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::{figures, kits, types::HostError};
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("batch", "1")
+                .with_capability(Capability::Figures)
+                .with_capability(Capability::Kits),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "batch")?;
+        let player = Uuid::from_u128(1);
+        let id = game.player_joined(player, "One").ok_or("missing player")?;
+        let state = game.store.data_mut();
+        for n in 0..64 {
+            state.begin_callback();
+            assert!(kits::Host::equip(state, id, format!("kit{n}"), vec![]).is_ok());
+            assert!(figures::Host::show(state, "figure".into()).is_ok());
+        }
+        state.begin_callback();
+        assert!(matches!(
+            figures::Host::show(state, "figure".into()),
+            Err(HostError::LimitExceeded)
+        ));
+        let kits: Vec<_> = game
+            .take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                Effect::Equip { kit, .. } => Some(kit),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(kits, ["kit63"]);
+        Ok(())
     }
 
     #[test]

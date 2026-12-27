@@ -254,6 +254,20 @@ impl std::ops::Deref for Audience<'_> {
 }
 
 impl Audience<'_> {
+    fn public(&self) -> Vec<Arc<Player>> {
+        self.world
+            .players
+            .load()
+            .iter()
+            .filter(|player| {
+                !player.is_observing()
+                    && player.world().uuid == self.world.uuid
+                    && crate::scenes::connected(player)
+            })
+            .cloned()
+            .collect()
+    }
+
     fn member(&self, id: Uuid) -> Option<Arc<Player>> {
         self.world.get_player_by_uuid(id).filter(|p| {
             !p.is_observing()
@@ -303,8 +317,34 @@ impl MatchActions<'_> {
         let Some(player) = self.audience().member(id) else {
             return false;
         };
+        if !self.presentation.reserve(1) {
+            return false;
+        }
         player.send_system_message(&TextComponent::text(text.to_owned()));
         true
+    }
+
+    /// Send a single public message, returning None when it would exhaust
+    /// this boundary's delivery budget.
+    pub fn broadcast(&self, text: String) -> Option<usize> {
+        let text = TextComponent::text(text);
+        let recipients = self.audience().public();
+        if !self.presentation.reserve(recipients.len()) {
+            return None;
+        }
+        let mut sent = 0;
+        for player in recipients {
+            if crate::scenes::connected(&player) {
+                player.send_system_message(&text);
+                sent += 1;
+            }
+        }
+        Some(sent)
+    }
+
+    /// Reserve one change to an entry of the release for this audience.
+    pub fn reserve_figure(&self) -> bool {
+        self.presentation.figure(self.audience().public().len())
     }
 
     /// Is this recipient still on the sampled connection?
@@ -348,7 +388,7 @@ impl MatchActions<'_> {
 
     /// Position a participant, including one still completing a real respawn.
     pub fn teleport(&self, player: Uuid, at: [f64; 3]) -> bool {
-        self.players.teleport(self.audience(), player, at)
+        self.presentation.reserve(1) && self.players.teleport(self.audience(), player, at)
     }
 
     pub(crate) fn equip(
@@ -356,12 +396,21 @@ impl MatchActions<'_> {
         player: Uuid,
         kit: Vec<(usize, pumpkin_data::item_stack::ItemStack)>,
     ) -> bool {
-        self.players.equip(self.audience(), player, kit)
+        self.presentation.reserve(1) && self.players.equip(self.audience(), player, kit)
     }
 
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
-        self.players.apply(self.audience(), action)
+        use atoll_types::play::PlayerAction as A;
+        let work = match &action {
+            A::Hide { viewer: None, .. } | A::Watch { .. } | A::Revive { .. } => {
+                self.audience().public().len().saturating_mul(8)
+            }
+            A::Hide { .. } | A::Glow { .. } => 8,
+            A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
+            _ => 1,
+        };
+        self.presentation.reserve(work) && self.players.apply(self.audience(), action)
     }
 
     /// Return controls and the environment immediately. Timed displays finish
