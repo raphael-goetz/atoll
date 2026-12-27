@@ -182,3 +182,58 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
     assert!(history.contains("home-history"));
     server.abort();
 }
+
+#[tokio::test]
+async fn the_home_report_names_the_subject_and_opens_that_case() {
+    use atoll_auth::players::Subject;
+    use atoll_types::{
+        InstanceId,
+        players::{Destination, Profile},
+    };
+
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    Authenticator::new(store.clone())
+        .player_login(
+            Subject {
+                network,
+                player: "00000000-0000-4000-8000-000000000033".parse().unwrap(),
+            },
+            Profile {
+                name: "Guest33".into(),
+                skin: None,
+            },
+            Destination {
+                proxy: InstanceId::generate(),
+                backend: InstanceId::generate(),
+                world: "lobby".into(),
+            },
+        )
+        .unwrap();
+    let client = owner.clone().with_scope(Scope::Network(network));
+    let player = client
+        .read::<Value>("player.lookup", &json!({"name":"Guest33"}))
+        .await
+        .unwrap()
+        .output;
+    let report = change(
+        &client,
+        "moderation.case.open",
+        json!({"subject":player,"reason":"Advertising in chat","evidence":[]}),
+    )
+    .await;
+    let case = report["case_id"].as_str().unwrap();
+    open(
+        &owner,
+        &format!("/overview?network={network}"),
+        &[
+            "Guest33 was reported",
+            "Advertising in chat",
+            &format!("case={case}"),
+        ],
+    )
+    .await;
+    server.abort();
+}
