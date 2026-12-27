@@ -166,7 +166,16 @@ fn Rule(
     writable: bool,
 ) -> Element {
     let id = form::control(&field.path);
-    let changed = saved != field.value;
+    let differs = |other: &str| {
+        if let Some(unit) = super::duration::Unit::at(&field.path)
+            && let (Ok(value), Ok(other)) = (unit.parse(&field.value), unit.parse(other))
+        {
+            return value != other;
+        }
+        other != field.value
+    };
+    let changed = differs(&saved);
+    let custom = !default.is_empty() && differs(&default);
     let path = field.path.clone();
     let update = move |value: String| edit.write().form.set(&path, value);
     let reset = {
@@ -175,7 +184,7 @@ fn Rule(
         move |_| edit.write().form.set(&path, default.clone())
     };
     rsx! {
-        Setting { field_id:id.clone(),changed,custom:!default.is_empty() && field.value!=default,writable,on_reset:reset,
+        Setting { field_id:id.clone(),changed,custom,writable,on_reset:reset,
             if let Some((label,choices)) = options(&field.path) {
                 Select { id, label, value:field.value.clone(), error, disabled:!writable,
                     hint:choice_hint(&field,&default,choices),
@@ -255,6 +264,7 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
     let writable = allowed(session, "game.scaffold") && !actions.busy();
     let current = edit();
     let saved = current.base.form();
+    let fractional = template.fractional_times(&saved);
     let changed = current.dirty();
     let newer = changed
         && (latest.form() != saved
@@ -352,8 +362,13 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                         disabled:!writable || newer, pending:(actions.pending)().map(str::to_string), on_press:save }
                 }
             }
-            if template.uses_ticks() {
-                Details { label:"Technical details", p { "There are 20 ticks per second." } }
+            if !fractional.is_empty() {
+                Details { label:"Technical details",
+                    p { "Saved times use 20 ticks per second." }
+                    for time in fractional {
+                        p { "{time}" }
+                    }
+                }
             }
         }
     }

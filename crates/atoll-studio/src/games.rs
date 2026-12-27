@@ -2,6 +2,7 @@
 //! game's linked tabs share no edit buffers or plans across network changes.
 mod actions;
 mod detail;
+mod duration;
 mod form;
 mod model;
 mod new;

@@ -1,6 +1,7 @@
 //! The form of a template. It edits the JSON of `game.scaffold` in place: a
 //! field holds the text a person typed until the input is built.
 
+use super::duration::{self, Unit};
 use atoll_types::ApiError;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -24,10 +25,16 @@ pub(super) struct Template {
 }
 
 impl Template {
-    pub(super) fn uses_ticks(&self) -> bool {
+    pub(super) fn fractional_times(&self, saved: &Form) -> Vec<String> {
         self.numbers
             .iter()
-            .any(|n| n.group == "phase" || n.label.contains("ticks"))
+            .filter_map(|n| {
+                let ticks = saved.values["numbers"][&n.name].as_u64()?;
+                (Unit::at(&format!("/values/numbers/{}", n.name)) == Some(Unit::Ticks)
+                    && !ticks.is_multiple_of(20))
+                .then(|| format!("{} · {ticks} ticks", duration::label(&n.name, &n.label)))
+            })
+            .collect()
     }
 
     pub(super) fn description(&self) -> String {
@@ -248,12 +255,15 @@ impl Form {
         match value {
             Some(Value::String(text)) => text.clone(),
             Some(Value::Null) | None => String::new(),
-            Some(value) => value.to_string(),
+            Some(value) => match (Unit::at(path), value.as_i64()) {
+                (Some(unit), Some(n)) => unit.display(n),
+                _ => value.to_string(),
+            },
         }
     }
 
     fn field(&self, path: String, label: String, hint: Option<String>) -> Field {
-        let kind = if path.ends_with("/item") {
+        let kind = if path.ends_with("/item") || Unit::at(&path).is_some() {
             Kind::Text
         } else {
             Kind::Number
@@ -313,15 +323,24 @@ impl Form {
                 .flat_map(|t| &t.numbers)
                 .filter(|number| number.group == group)
                 .map(|n| {
-                    self.field(
-                        format!("/values/numbers/{}", n.name),
-                        if n.group == "phase" {
-                            format!("{} (ticks)", n.label)
-                        } else {
-                            n.label.clone()
-                        },
-                        Some(format!("{} to {}", n.min, n.max)),
-                    )
+                    let path = format!("/values/numbers/{}", n.name);
+                    if let Some(unit) = Unit::at(&path) {
+                        self.field(
+                            path,
+                            duration::label(&n.name, &n.label),
+                            Some(format!(
+                                "{} to {}",
+                                unit.display(n.min),
+                                unit.display(n.max)
+                            )),
+                        )
+                    } else {
+                        self.field(
+                            path,
+                            n.label.clone(),
+                            Some(format!("{} to {}", n.min, n.max)),
+                        )
+                    }
                 })
                 .collect();
             if group == "count" && grouped_players {
@@ -519,6 +538,13 @@ fn parse(value: &mut Value, path: &str, problems: &mut Vec<Problem>) {
             }
         }
         Value::String(text) if !path.ends_with("/item") && !path.ends_with("/kind") => {
+            if let Some(unit) = Unit::at(path) {
+                match unit.parse(text) {
+                    Ok(n) => *value = json!(n),
+                    Err(message) => problems.push(Problem::new(path, message)),
+                }
+                return;
+            }
             let text = text.trim();
             let number = text.parse::<i64>().map(|n| json!(n)).ok().or_else(|| {
                 let number = text.parse::<f64>().ok().filter(|n| n.is_finite())?;
@@ -579,13 +605,37 @@ mod tests {
         form.key = "house".into();
         assert_eq!(sections[1].fields[0].path, "/values/players");
         let duration = &sections[0].fields[0];
-        assert_eq!(duration.value, "45");
-        assert_eq!(duration.hint.as_deref(), Some("20 to 120"));
-        form.set(&duration.path, "60".into());
+        assert_eq!(duration.value, "0 min 45 s");
+        assert_eq!(duration.hint.as_deref(), Some("0 min 20 s to 2 min 0 s"));
+        form.set(&duration.path, "1 min 0 s".into());
         assert_eq!(
             form.input().unwrap()["values"]["numbers"]["hide_seconds"],
             60
         );
+    }
+
+    #[test]
+    fn editing_another_rule_keeps_the_exact_saved_tick_count() {
+        let template: Template = serde_json::from_value(json!({
+            "template":"parkour","title":"Parkour","summary":"",
+            "numbers":[{"group":"phase","name":"time_limit","label":"Time on the course","min":200,"max":72000}],
+            "values":{"players":8,"numbers":{"time_limit":12001}}
+        })).unwrap();
+        let mut form = Form::new(Some(&template));
+        form.key = "steps".into();
+        let path = "/values/numbers/time_limit";
+        assert_eq!(form.text(path), "10 min 0.05 s");
+        assert_eq!(
+            template.fractional_times(&form),
+            ["Time on the course · 12001 ticks"]
+        );
+        form.set("/values/players", "6".into());
+        assert_eq!(form.input().unwrap().pointer(path), Some(&json!(12001)));
+        form.set(path, "4 min 10 s".into());
+        assert_eq!(form.input().unwrap().pointer(path), Some(&json!(5000)));
+        form.set(path, "2:".into());
+        assert_eq!(form.input().unwrap_err()[0].path, path);
+        assert_eq!(form.text(path), "2:");
     }
 
     #[test]
