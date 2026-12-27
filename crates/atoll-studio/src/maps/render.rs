@@ -18,6 +18,8 @@ pub(super) fn Status(
     on_refresh: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = selection.route(session.network, None);
     let mut review = use_signal(|| None::<Plan>);
     let mut job = use_signal(|| None::<Value>);
     let mut pending = use_signal(|| false);
@@ -86,6 +88,7 @@ pub(super) fn Status(
             return;
         }
         let input = input.clone();
+        let destination = destination.clone();
         pending.set(true);
         spawn(async move {
             let client = (session.client)().confirm(&plan.digest);
@@ -94,6 +97,9 @@ pub(super) fn Status(
                 .await
             {
                 Ok(response) => {
+                    if let Some(feedback) = feedback {
+                        feedback.saved("Queued the preview.", destination);
+                    }
                     review.set(None);
                     if allowed(session, "job.get") {
                         job.set(Some(response.output));

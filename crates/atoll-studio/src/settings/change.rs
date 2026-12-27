@@ -25,6 +25,8 @@ pub(crate) fn Save(
     on_saved: EventHandler<Value>,
 ) -> Element {
     let session = use_context::<Session>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = use_route::<crate::Route>();
     let original = use_hook(|| request.peek().clone());
     let Some(change) = original else {
         return rsx! {};
@@ -89,12 +91,30 @@ pub(crate) fn Save(
             on_confirm: move |approved: Plan| {
                 if *pending.peek() || !session.connected() || request.peek().is_none() { return; }
                 let input = change.input.clone();
+                let destination = destination.clone();
                 pending.set(true);
                 spawn(async move {
                     let result = client().confirm(&approved.digest).apply::<Value>(change.op, &input, approved.plan_id, None).await;
                     pending.set(false);
                     match result {
                         Ok(receipt) => {
+                            if let Some(feedback) = feedback {
+                                feedback.saved(match change.op {
+                                    "account.create" => "Created a sign-in.",
+                                    "account.disable" => "Disabled the sign-in.",
+                                    "role.assign" => "Updated access.",
+                                    "network.create" => "Created a network.",
+                                    "token.create" => "Issued a program token.",
+                                    "token.revoke" => "Revoked the token.",
+                                    "token.rotate" => "Replaced the token.",
+                                    "backup.create" => "Requested a backup.",
+                                    "webhook.replay" => "Requested another delivery.",
+                                    "webhook.create" => "Added a destination.",
+                                    "discord.configure" => "Updated Discord settings.",
+                                    crate::retention::CHANGE => "Updated data retention.",
+                                    _ => "Saved settings.",
+                                }, destination);
+                            }
                             request.set(None);
                             on_saved.call(receipt.output);
                         }

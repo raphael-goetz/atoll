@@ -83,7 +83,7 @@ pub(crate) enum KeyAction {
 }
 
 /// The editable fields. `key` is the only secret and is never prefilled.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Default, PartialEq)]
 pub(crate) struct Form {
     pub(crate) kind: String,
     pub(crate) endpoint: String,
@@ -329,6 +329,7 @@ fn ProviderForm(
     on_saved: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     let client = session.client;
     let mut form = use_signal({
         let status = status.clone();
@@ -375,6 +376,9 @@ fn ProviderForm(
             match result {
                 Ok(_) => {
                     review.set(None);
+                    if let Some(feedback) = feedback {
+                        feedback.saved(done, route(session.network));
+                    }
                     notice.set(Some(Notice::Saved(done.into())));
                     on_saved.call(());
                 }

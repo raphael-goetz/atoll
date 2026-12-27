@@ -427,6 +427,8 @@ pub(super) fn Inspector(
             });
         }
     };
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = selection.clone();
     let apply = move |_| {
         if !writable || newer.peek().is_some() || !session.connected() || *pending.peek() {
             return;
@@ -437,13 +439,21 @@ pub(super) fn Inspector(
         pending.set(true);
         failure.set(None);
         let client = (session.client)();
+        let mut destination = destination.clone();
         spawn(async move {
             let result = item.save(client).await;
             pending.set(false);
             match result {
                 Ok(revision) => {
+                    if let Some(feedback) = feedback {
+                        destination.revision.clone_from(&revision);
+                        feedback.saved(
+                            "Saved a new map version.",
+                            destination.route(session.network, None),
+                        );
+                    }
                     review.set(None);
-                    announcement.set("Map metadata saved.".into());
+                    announcement.set("Saved a new map version.".into());
                     on_open_revision.call(revision);
                 }
                 Err(err) => report.call(err),

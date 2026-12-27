@@ -200,6 +200,7 @@ fn Operation(
         run
     });
     let network = scope.network.parse().ok();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     let submit = use_callback(move |action: Action| {
         let current = catalog.peek();
         let Some(op) = current.iter().find(|op| op.name == scope.target) else {
@@ -209,12 +210,16 @@ fn Operation(
             return;
         };
         let client = client();
+        let destination = crate::Route::operations(network, scope.target.clone());
         spawn(async move {
             let response = request.execute(client).await;
             let expired = matches!(&response, Err(e) if e.code == ErrorCode::Unauthorized);
-            let refresh = (action == Action::Apply && response.is_ok())
-                || matches!(&response, Err(e) if e.code == ErrorCode::Forbidden);
+            let saved = action == Action::Apply && response.is_ok();
+            let refresh = saved || matches!(&response, Err(e) if e.code == ErrorCode::Forbidden);
             if run.write().finish(request, response) {
+                if saved && let Some(feedback) = feedback {
+                    feedback.saved("Applied the change.", destination);
+                }
                 if expired {
                     on_expired.call(());
                 }

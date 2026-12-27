@@ -582,6 +582,8 @@ fn can_verify(catalog: &[atoll_types::OperationDescriptor]) -> bool {
 #[component]
 pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<()>) -> Element {
     let route = use_route::<crate::Route>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let return_to = route.clone();
     let on_insights = matches!(route, crate::Route::Insights { .. });
     let mut mode = use_signal(|| "draft".to_owned());
     let mut kind = use_signal(|| "item".to_owned());
@@ -746,6 +748,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         }
         applying.set(true);
         error.set(None);
+        let return_to = return_to.clone();
         spawn(async move {
             let operation = current["operation"].as_str().unwrap_or_default().to_owned();
             let token = current["plan"]["approval_token"]
@@ -768,6 +771,9 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             let next = flow.write().applied(&output);
             match next {
                 Next::Stage(stage) => {
+                    if let Some(feedback) = feedback {
+                        feedback.saved("Opened a draft.", return_to);
+                    }
                     let scope = json!({"mode": "draft", "kind": stage["draft"]["kind"],
                         "environment": drafted_in()});
                     running.set(Some(AssistantRun {
@@ -799,6 +805,9 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                     editor.set(staged.and_then(|staged| {
                         staged_editor(network, &drafted_in(), &current["input"], &staged, &output)
                     }));
+                    if let Some(feedback) = feedback {
+                        feedback.saved(note, editor().map_or(return_to, |(route, _)| route));
+                    }
                     exchanges.write().push(AssistantExchange {
                         prompt: "Confirm change".into(),
                         mode: "apply".into(),

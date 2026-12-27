@@ -26,6 +26,8 @@ pub(super) fn Threads(
     on_locate: EventHandler<(String, [i32; 3])>,
 ) -> Element {
     let session = use_context::<Session>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
+    let destination = selection.route(session.network, None);
     let target = selection.input();
     let mut threads = use_resource(move || {
         let target = target.clone();
@@ -42,7 +44,7 @@ pub(super) fn Threads(
     let mut notice = use_signal(String::new);
     let writable = allowed(session, "map.comment");
     let plan = use_callback(move |(change, label): (Value, String)| {
-        if *pending.peek() {
+        if *pending.peek() || !session.connected() {
             return;
         }
         let input = json!({"target":selection.input(),"change":change});
@@ -60,9 +62,10 @@ pub(super) fn Threads(
         let Some((approved, input, _)) = review() else {
             return;
         };
-        if *pending.peek() {
+        if *pending.peek() || !session.connected() {
             return;
         }
+        let destination = destination.clone();
         pending.set(true);
         spawn(async move {
             match (session.client)()
@@ -71,6 +74,9 @@ pub(super) fn Threads(
                 .await
             {
                 Ok(_) => {
+                    if let Some(feedback) = feedback {
+                        feedback.saved("Updated the discussion.", destination);
+                    }
                     review.set(None);
                     reply.set(None);
                     if input["change"]["action"] != "resolve" {
