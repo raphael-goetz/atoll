@@ -800,7 +800,10 @@ mod tests {
         let revision = maps.put(&manifest).unwrap();
         let index = manifest.regions["region/r.0.0.mca"];
         let chunk = maps.index(index).unwrap().slots[&0].blob;
-        let expected = [revision, manifest.metadata, level, index, chunk]
+        let expected = [revision, manifest.metadata, index, chunk]
+            .into_iter()
+            .chain(manifest.files.values().copied())
+            .collect::<std::collections::HashSet<_>>()
             .into_iter()
             .map(|id| maps.store.blobs().get(id).unwrap().len() as u64)
             .sum::<u64>();
