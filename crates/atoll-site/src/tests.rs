@@ -4,7 +4,7 @@ use anyhow::Result;
 use tempfile::tempdir;
 
 use crate::{
-    art::PICTURES,
+    art::{PICTURES, Picture},
     export,
     facts::*,
     page::{self, Page},
@@ -174,6 +174,17 @@ fn a_missing_font_preserves_an_existing_handout() -> Result<()> {
 }
 
 #[test]
+fn readme_shows_the_current_network() -> Result<()> {
+    let path = "design/network.svg";
+    assert!(fs::read_to_string(root().join("README.md"))?.contains(path));
+    assert!(
+        fs::read_to_string(root().join(path))? == Picture::Map.svg(),
+        "run cargo xtask site and copy target/site/network.svg to {path}"
+    );
+    Ok(())
+}
+
+#[test]
 fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     let html = page::render(Page::Home, None, false);
     for value in [ATOLL_MS, PAPER_MS] {
@@ -209,6 +220,9 @@ fn luminance(hex: &str) -> f64 {
 
 #[test]
 fn site_text_meets_four_and_a_half_and_graphics_meet_three_in_both_themes() {
+    // The press kit shows each logo on the other's solid background in both themes.
+    let [(_, _, white), (_, _, black)] = crate::press::LOGOS;
+    assert!((luminance(white) + 0.05) / (luminance(black) + 0.05) >= 4.5);
     let css = include_str!("../../../design/tokens.css");
     for theme in ["dark", "light"] {
         let block = css
