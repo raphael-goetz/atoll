@@ -445,6 +445,8 @@ async fn deployment_pins_the_light_of_the_tested_game_definition() {
     // A Kraken edit supersedes the scaffold form and needs fresh evidence.
     f.patch(draft, &id, "/settings/dynamic_light", json!(false))
         .await;
+    let edited = f.read("game.get", hill.clone()).await;
+    assert_eq!(edited["values"]["dynamic_light"], false);
     let error = f.refused("game.deploy", hill.clone()).await;
     assert_eq!(error.code, ErrorCode::Conflict);
     f.test("hill").await;

@@ -1095,7 +1095,7 @@ struct GameView {
     key: String,
     name: String,
     template: Template,
-    /// Values of the last scaffold. Edits of single entries are not in here.
+    /// Last scaffold values, with the current light setting when the definition is valid.
     values: Values,
     /// Seed of the test matches.
     seed: u64,
@@ -1203,16 +1203,21 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
             schema: row.schema.clone(),
         })
         .collect();
+    let draft_id = open_draft(&cms, Some(&known))?;
+    let mut values = known.values;
     let (problems, candidate) = match state {
-        Ok(now) => (Vec::new(), Some(now.candidate)),
+        Ok(now) => {
+            values.dynamic_light = now.dynamic_light;
+            (Vec::new(), Some(now.candidate))
+        }
         Err(issues) => (issues, None),
     };
     Ok(GameView {
         key: input.key,
-        draft_id: open_draft(&cms, Some(&known))?,
+        draft_id,
         name: known.name,
         template: known.template,
-        values: known.values,
+        values,
         seed: known.seed,
         entries,
         component: known.component,
