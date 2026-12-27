@@ -1,0 +1,227 @@
+//! Owner-supplied pictures and pixel-aligned versions of the Studio mark.
+
+use std::{collections::BTreeMap, fs, io::Cursor, path::Path};
+
+use anyhow::{Result, ensure};
+use atoll_ui::{ISLAND_MARK_RECTS, IslandMark};
+use dioxus::prelude::*;
+
+pub(crate) const SHOTS: [(&str, &str); 3] = [
+    ("studio-new-game.webp", "The three steps to a new game"),
+    ("studio-content.webp", "Items, sounds and other content"),
+    ("studio-map.webp", "A map in 3D"),
+];
+
+const CARD: (u32, u32) = (1200, 630);
+const SCREEN: (u32, u32) = (1440, 900);
+
+/// Keep the bytes we checked, so a replacement mid-build cannot change the output.
+pub(crate) fn pictures(root: &Path, issues: &mut Vec<String>) -> BTreeMap<String, Vec<u8>> {
+    let dir = root.join("crates/atoll-site/pictures");
+    let mut files = BTreeMap::new();
+    for name in SHOTS
+        .map(|(file, _)| file)
+        .into_iter()
+        .chain(["preview.png"])
+    {
+        let bytes = match fs::read(dir.join(name)) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                if error.kind() == std::io::ErrorKind::NotFound {
+                    issues.push(format!("{name} is missing."));
+                } else {
+                    issues.push(format!("{name} could not be read."));
+                }
+                continue;
+            }
+        };
+        let (size, (width, height), kind) = if name == "preview.png" {
+            (png_size(&bytes), CARD, "PNG")
+        } else {
+            (webp_size(&bytes), SCREEN, "WebP")
+        };
+        if size == Some((width, height)) {
+            files.insert(name.to_owned(), bytes);
+        } else {
+            issues.push(format!(
+                "{name} must be a valid {width} × {height} {kind} image."
+            ));
+        }
+    }
+    files
+}
+
+fn png_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let mut options = png::DecodeOptions::default();
+    options.set_ignore_adler32(false);
+    options.set_skip_ancillary_crc_failures(false);
+    options.set_ignore_text_chunk(true);
+    options.set_ignore_iccp_chunk(true);
+    let mut decoder = png::Decoder::new_with_options(Cursor::new(bytes), options);
+    let header = decoder.read_header_info().ok()?;
+    let size = (header.width, header.height);
+    if size == CARD {
+        let mut reader = decoder.read_info().ok()?;
+        while reader.next_row().ok()?.is_some() {}
+        reader.finish().ok()?;
+    }
+    Some(size)
+}
+
+/// Read the canvas and frame dimensions without adding a WebP codec. Check
+/// every RIFF chunk boundary, including the padding after odd-length chunks.
+fn webp_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    fn le32(bytes: &[u8]) -> Option<u32> {
+        Some(u32::from_le_bytes(bytes.try_into().ok()?))
+    }
+    fn le24(bytes: &[u8]) -> u32 {
+        u32::from_le_bytes([bytes[0], bytes[1], bytes[2], 0])
+    }
+    let (header, mut chunks) = bytes.split_at_checked(12)?;
+    if &header[..4] != b"RIFF"
+        || &header[8..] != b"WEBP"
+        || le32(&header[4..8])? as usize != bytes.len() - 8
+    {
+        return None;
+    }
+    let mut canvas = None;
+    let mut frame = None;
+    while !chunks.is_empty() {
+        let (chunk, data) = chunks.split_at_checked(8)?;
+        let length = le32(&chunk[4..])? as usize;
+        let (body, rest) = data.split_at_checked(length)?;
+        chunks = rest.get(length % 2..)?;
+        match &chunk[..4] {
+            b"VP8X" => {
+                if canvas.is_some() || body.len() != 10 {
+                    return None;
+                }
+                canvas = Some((1 + le24(&body[4..7]), 1 + le24(&body[7..10])));
+            }
+            b"VP8 " => {
+                let (key, payload) = body.split_at_checked(10)?;
+                let tag = le24(&key[..3]);
+                if frame.is_some()
+                    || tag & 1 != 0
+                    || &key[3..6] != b"\x9d\x01\x2a"
+                    || (tag >> 5) as usize >= payload.len()
+                {
+                    return None;
+                }
+                let size = le32(&key[6..])?;
+                frame = Some((size & 0x3fff, (size >> 16) & 0x3fff));
+            }
+            b"VP8L" => {
+                if frame.is_some() || body.len() <= 5 || body[0] != 0x2f {
+                    return None;
+                }
+                let size = le32(&body[1..5])?;
+                if size >> 29 != 0 {
+                    return None;
+                }
+                frame = Some((1 + (size & 0x3fff), 1 + ((size >> 14) & 0x3fff)));
+            }
+            _ => {}
+        }
+    }
+    frame.filter(|size| canvas.is_none_or(|value| &value == size))
+}
+
+pub(crate) fn icons() -> Result<BTreeMap<String, Vec<u8>>> {
+    let mark = dioxus::ssr::render_element(rsx! { IslandMark { size: 32 } });
+    let svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" color="#FAFAFA" role="img"><title>Atoll</title><rect width="32" height="32" fill="#000000"/>{mark}</svg>"##
+    );
+    Ok(BTreeMap::from([
+        ("icon.svg".into(), svg.into_bytes()),
+        ("favicon.png".into(), icon_png(32, 2)?),
+        // Leave the palm clear of the rounded home-screen mask.
+        ("apple-touch-icon.png".into(), icon_png(180, 9)?),
+    ]))
+}
+
+fn icon_png(side: usize, scale: usize) -> Result<Vec<u8>> {
+    let margin = (side - 16 * scale) / 2;
+    let mut pixels = vec![[0_u8; 3]; side * side];
+    for &(x, y, width, height) in ISLAND_MARK_RECTS {
+        let [x, y, width, height] = [x, y, width, height].map(usize::from);
+        ensure!(
+            x + width <= 16 && y + height <= 16,
+            "IslandMark exceeds its grid"
+        );
+        let left = margin + x * scale;
+        let top = margin + y * scale;
+        for row in top..top + height * scale {
+            let start = row * side + left;
+            pixels[start..start + width * scale].fill([250; 3]);
+        }
+    }
+    let mut bytes = Vec::new();
+    let size = u32::try_from(side)?;
+    let mut encoder = png::Encoder::new(&mut bytes, size, size);
+    encoder.set_color(png::ColorType::Rgb);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(pixels.as_flattened())?;
+    writer.finish()?;
+    Ok(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn missing_corrupt_and_wrong_size_pictures_are_reported_together() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let dir = root.path().join("crates/atoll-site/pictures");
+        fs::create_dir_all(&dir)?;
+        fs::write(dir.join(SHOTS[0].0), b"RIFF")?;
+        fs::write(dir.join("preview.png"), icon_png(32, 2)?)?;
+        let mut issues = Vec::new();
+        assert!(pictures(root.path(), &mut issues).is_empty());
+        assert_eq!(issues.len(), 4);
+        for (file, _) in SHOTS {
+            assert!(issues.iter().any(|issue| issue.starts_with(file)));
+        }
+        assert!(issues.iter().any(|issue| issue.contains("1200 × 630")));
+        Ok(())
+    }
+
+    #[test]
+    fn screenshot_size_requires_a_complete_webp_frame() -> Result<()> {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("pictures");
+        let bytes = fs::read(dir.join(SHOTS[0].0))?;
+        assert_eq!(webp_size(&bytes), Some(SCREEN));
+        assert!(webp_size(&bytes[..bytes.len() - 1]).is_none());
+        let card = fs::read(dir.join("preview.png"))?;
+        assert_eq!(png_size(&card), Some(CARD));
+        assert!(png_size(&card[..card.len() - 1]).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn icons_use_the_studio_mark_on_a_whole_pixel_grid() -> Result<()> {
+        let images = icons()?;
+        let svg = std::str::from_utf8(&images["icon.svg"])?;
+        assert!(svg.contains("ui-mark") && svg.contains("<title>Atoll</title>"));
+        for (name, side, scale) in [("favicon.png", 32, 2), ("apple-touch-icon.png", 180, 9)] {
+            let mut reader = png::Decoder::new(Cursor::new(&images[name])).read_info()?;
+            let mut rgb = vec![0; side * side * 3];
+            let info = reader.next_frame(&mut rgb)?;
+            assert_eq!(info.width as usize, side);
+            assert_eq!(info.height as usize, side);
+            let margin = (side - scale * 16) / 2;
+            for (i, pixel) in rgb.chunks_exact(3).enumerate() {
+                let (x, y) = (i % side, i / side);
+                let ink = ISLAND_MARK_RECTS.iter().any(|&(left, top, w, h)| {
+                    let [left, top, w, h] = [left, top, w, h].map(usize::from);
+                    (margin + left * scale..margin + (left + w) * scale).contains(&x)
+                        && (margin + top * scale..margin + (top + h) * scale).contains(&y)
+                });
+                assert_eq!(pixel, if ink { &[250; 3] } else { &[0; 3] });
+            }
+        }
+        Ok(())
+    }
+}
