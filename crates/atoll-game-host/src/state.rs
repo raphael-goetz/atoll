@@ -67,6 +67,8 @@ pub(crate) struct Member {
     pub(crate) joined: std::time::SystemTime,
 }
 
+pub(crate) type Timers = BTreeMap<(u64, u32), (u32, u32)>;
+
 /// The candidate receives a private copy until all replay callbacks succeed.
 #[derive(Clone, Default)]
 pub(crate) struct MatchData {
@@ -78,7 +80,7 @@ pub(crate) struct MatchData {
     pub(crate) tick: u64,
     pub(crate) round_active: bool,
     /// Due tick and insertion order, then timer ID and tag.
-    pub(crate) timers: BTreeMap<(u64, u32), (u32, u32)>,
+    pub(crate) timers: Timers,
     pub(crate) next_timer: u32,
     pub(crate) scores: BTreeMap<(String, Uuid), i32>,
     pub(crate) effects: Vec<Effect>,

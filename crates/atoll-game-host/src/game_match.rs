@@ -37,6 +37,7 @@ pub enum MatchStatus {
 #[derive(Default)]
 struct Publication {
     round: u32,
+    before_start: Option<crate::state::Timers>,
     records: Vec<RoundRecord>,
     ticked: bool,
 }
@@ -677,6 +678,7 @@ impl GameMatch {
             records,
             ticked,
             round,
+            before_start,
         }) = self.staged.take()
         else {
             return false;
@@ -699,6 +701,14 @@ impl GameMatch {
             self.publish(record, valid);
         }
         if !valid {
+            if current
+                && self.status == MatchStatus::Running
+                && let Some(timers) = before_start
+            {
+                // Restore cancellations as well as additions. Never reuse
+                // handles that the guest saw during a rejected callback.
+                self.data_mut().timers = timers;
+            }
             self.writes = Arc::new(());
             // A start trap can leave claims from an earlier join on this
             // map. A replaced world already reclaimed its own claims.
@@ -1043,6 +1053,9 @@ impl GameMatch {
                 remaining -= 1;
                 is_cleanup(effect)
             });
+        }
+        if let Some(staged) = &mut self.staged {
+            staged.before_start = Some(self.store.data().data.timers.clone());
         }
         self.round = self.round.saturating_add(1);
         self.data_mut().round_active = true;
@@ -1783,6 +1796,33 @@ mod tests {
         ));
         assert_eq!(game.take_effects(), [Effect::Clear(None)]);
         assert!(game.take_effects().is_empty());
+        Ok(())
+    }
+
+    #[test]
+    fn a_refused_start_restores_cancelled_timers_and_discards_new_ones()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::timers;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("warmup", "1").with_capability(Capability::Timers),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "warmup")?;
+        let old = timers::Host::schedule(game.store.data_mut(), 10, 77).unwrap();
+        let before = game.data().timers.clone();
+        game.begin_sample();
+        assert!(game.start_round());
+        assert_eq!(game.pending_timers(), 2);
+        let refused = game.data().next_timer;
+        assert!(timers::Host::cancel(game.store.data_mut(), old).unwrap());
+        assert!(!game.finish_sample(false));
+        assert_eq!(game.data().timers, before);
+        game.begin_sample();
+        assert!(game.start_round());
+        assert!(game.finish_sample(true));
+        assert_eq!(game.pending_timers(), 2);
+        assert!(!timers::Host::cancel(game.store.data_mut(), refused).unwrap());
         Ok(())
     }
 
