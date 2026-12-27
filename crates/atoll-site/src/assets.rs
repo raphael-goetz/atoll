@@ -7,8 +7,11 @@ use atoll_ui::{ISLAND_MARK_RECTS, IslandMark};
 use dioxus::prelude::*;
 
 pub(crate) const SHOTS: [(&str, &str); 3] = [
+    (
+        "studio-home.webp",
+        "Home: what needs you, who plays and what is open",
+    ),
     ("studio-new-game.webp", "The three steps to a new game"),
-    ("studio-content.webp", "Items, sounds and other content"),
     ("studio-map.webp", "A map in 3D"),
 ];
 

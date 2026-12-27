@@ -136,6 +136,19 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         .unwrap()
         .0;
     assert!(load.contains(&format!("With {PLAYERS} test players")));
+    for html in [&home, &press] {
+        let shots = attributes(html, "src=\"")
+            .filter(|file| file.ends_with(".webp"))
+            .collect::<Vec<_>>();
+        assert_eq!(
+            shots,
+            [
+                "studio-home.webp",
+                "studio-new-game.webp",
+                "studio-map.webp"
+            ]
+        );
+    }
     for (index, (file, alt)) in SHOTS.into_iter().enumerate() {
         assert!(press.contains(&format!("download=\"{file}\"")));
         assert!(home.contains(&format!("href=\"{file}\"")));
@@ -489,6 +502,7 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         ("press.html", 300),
         ("fonts/*", 604800),
         ("network.svg", 604800),
+        ("studio-home.webp", 604800),
         ("studio-new-game.webp", 604800),
     ] {
         assert!(headers.contains(&format!(
