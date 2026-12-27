@@ -470,6 +470,9 @@ checkpoint intervals and checks consistency without a time threshold.
 
 ## Upgrade
 
+Upgrade the node agents before enabling [map lighting on Arena](../architecture/distros.md#dynamic-lighting)
+because older agents reject assignments that require `dynamic_light` as `invalid_manifest`.
+
 ### Before the upgrade: Discord links are dropped
 
 Links between a Minecraft player and a Discord account that an earlier version
