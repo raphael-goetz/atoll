@@ -2,6 +2,7 @@
 //! remains authoritative even when a consumer only needs a few modeled fields.
 
 pub mod contents;
+mod lighting;
 pub(crate) mod links;
 mod nbt;
 pub mod schematic;
@@ -442,13 +443,7 @@ fn decode(
             }
             for (i, section) in list.iter().enumerate() {
                 let section = section.compound("sections")?;
-                let y = match section.get("Y") {
-                    Some(Tag::Int(y)) => Some(*y),
-                    Some(Tag::Short(y)) => Some(i32::from(*y)),
-                    Some(Tag::Integral(y)) => i32::try_from(*y).ok(),
-                    _ => None,
-                }
-                .ok_or_else(|| invalid(format!("sections[{i}].Y"), "missing or invalid height"))?;
+                let y = height(section, i)?;
                 let decoded = Section::decode(section, i, side)?;
                 if sections.insert(y, decoded).is_some() {
                     return Err(invalid(format!("sections[{i}].Y"), "duplicate section"));
@@ -491,6 +486,16 @@ fn entity_position(root: &Compound<'_>, position: [i32; 2]) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn height(section: &Compound<'_>, i: usize) -> Result<i32> {
+    match section.get("Y") {
+        Some(Tag::Int(y)) => Some(*y),
+        Some(Tag::Short(y)) => Some(i32::from(*y)),
+        Some(Tag::Integral(y)) => i32::try_from(*y).ok(),
+        _ => None,
+    }
+    .ok_or_else(|| invalid(format!("sections[{i}].Y"), "missing or invalid height"))
 }
 
 fn check_position(root: &Compound<'_>, keys: [&str; 2], position: [i32; 2]) -> Result<()> {

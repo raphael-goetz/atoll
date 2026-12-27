@@ -249,7 +249,9 @@ impl MapStore {
         metadata.validate()?;
         next.parents = vec![parent];
         next.metadata = self.put(metadata)?;
-        self.finish(next)
+        let world = self.finish(next)?;
+        crate::platform::lobby::remember_lit(world.id(), Some(parent));
+        Ok(world)
     }
 
     /// Stage a child with updated pack, registry and runtime requirements.
@@ -261,7 +263,9 @@ impl MapStore {
         let mut next = self.manifest(parent)?;
         next.parents = vec![parent];
         next.dependencies = dependencies;
-        self.finish(next)
+        let world = self.finish(next)?;
+        crate::platform::lobby::remember_lit(world.id(), Some(parent));
+        Ok(world)
     }
 
     pub(crate) fn finish(&self, manifest: Manifest) -> Result<Prepared> {

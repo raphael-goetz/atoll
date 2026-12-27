@@ -79,6 +79,18 @@ pub struct ResolvedMap {
     pub channel: Option<(String, u64)>,
     #[serde(skip)]
     scope: String,
+    /// Proof binding the exact reviewed source to its private lighting copy.
+    #[serde(skip)]
+    lighting: Option<(BlobId, BlobId)>,
+}
+
+impl ResolvedMap {
+    /// The digest sent to the server. A lobby with missing or stale light
+    /// receives a derived snapshot. Its publication still names `revision`.
+    pub fn delivery_revision(&self) -> BlobId {
+        self.lighting
+            .map_or(self.revision, |(_, delivery)| delivery)
+    }
 }
 
 impl MapSource {
@@ -148,6 +160,17 @@ pub struct InstancePin {
     pub ready: bool,
     #[schemars(skip)]
     scope: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schemars(skip)]
+    reviewed: Option<BlobId>,
+}
+
+impl InstancePin {
+    /// The publication is the durable root. A private lighting copy can
+    /// always be reconstructed from it, even after a process restart.
+    pub fn source(&self) -> BlobId {
+        self.reviewed.unwrap_or(self.revision)
+    }
 }
 
 type Lifetime = (InstanceId, u64);
@@ -162,7 +185,7 @@ pub(crate) fn roots(tx: &impl ReadTransaction) -> Result<Vec<BlobId>> {
                 tx.get(INSTANCES, &key)?
                     .ok_or(WorldError::Conflict)?
                     .value
-                    .revision,
+                    .source(),
             );
         }
     }
@@ -278,8 +301,29 @@ impl MapStore {
         roster: &Roster,
         runtime: ReleaseRuntime,
     ) -> Result<ResolvedMap> {
-        self.resolve_checked(tx, scope, sources, roster, runtime, |revision| {
-            self.check_arena_delivery(revision)
+        self.resolve_checked(tx, scope, sources, roster, runtime, |selection| {
+            self.check_arena_delivery(selection.revision)
+        })
+    }
+
+    /// Resolve a static lobby against the same publication, roster and
+    /// runtime checks as an arena. A bad lighting input can skip a variant.
+    pub fn resolve_lobby(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: &str,
+        sources: &[MapSource],
+        roster: &Roster,
+        runtime: ReleaseRuntime,
+    ) -> Result<ResolvedMap> {
+        self.resolve_checked(tx, scope, sources, roster, runtime, |selection| {
+            let source = selection.revision;
+            self.check_arena_delivery(source)?;
+            let delivery = self.lobby_revision(source)?;
+            if source != delivery {
+                selection.lighting = Some((source, delivery));
+            }
+            Ok(())
         })
     }
 
@@ -290,7 +334,7 @@ impl MapStore {
         sources: &[MapSource],
         roster: &Roster,
         runtime: ReleaseRuntime,
-        check: impl Fn(BlobId) -> Result<()>,
+        check: impl Fn(&mut ResolvedMap) -> Result<()>,
     ) -> Result<ResolvedMap> {
         if roster.players == 0
             || !roster.teams.is_empty()
@@ -359,6 +403,7 @@ impl MapStore {
                         capabilities,
                         registry: deps.registry,
                         channel,
+                        lighting: None,
                     },
                 ));
             }
@@ -367,11 +412,11 @@ impl MapStore {
             (*max, choice.map, choice.release, choice.channel.clone())
         });
         let mut tried = HashSet::new();
-        for (_, source, choice) in choices {
+        for (_, source, mut choice) in choices {
             if !tried.insert(choice.revision) {
                 continue;
             }
-            match check(choice.revision) {
+            match check(&mut choice) {
                 Ok(()) => return Ok(choice),
                 Err(error) => {
                     let error = skip(source, choice.release, error)?;
@@ -405,7 +450,11 @@ impl MapStore {
         resolved: &ResolvedMap,
     ) -> Result<()> {
         let release = release::release(tx, &resolved.scope, resolved.map, resolved.release)?;
-        if release.candidate.revision != resolved.revision {
+        if release.candidate.revision != resolved.revision
+            || resolved
+                .lighting
+                .is_some_and(|(source, _)| source != resolved.revision)
+        {
             return Err(WorldError::Conflict);
         }
         if let Some((name, generation)) = &resolved.channel {
@@ -419,7 +468,8 @@ impl MapStore {
         let pin = InstancePin {
             map: resolved.map,
             release: resolved.release,
-            revision: resolved.revision,
+            revision: resolved.delivery_revision(),
+            reviewed: resolved.lighting.map(|(source, _)| source),
             capabilities: resolved.capabilities.clone(),
             ready: false,
             scope: resolved.scope.clone(),
@@ -480,16 +530,16 @@ impl MapStore {
         instance: InstanceId,
         generation: u64,
         revision: BlobId,
-    ) -> Result<crate::ValidationProfile> {
+    ) -> Result<(BlobId, crate::ValidationProfile)> {
         let (pin, record) = self.store.read(|tx| {
             let pin = Self::instance_pin(tx, instance, generation)?.ok_or(WorldError::NotFound)?;
             let record = release::release(tx, &pin.scope, pin.map, pin.release)?;
             Ok((pin, record))
         })?;
-        if pin.revision != revision || record.candidate.revision != revision {
+        if pin.revision != revision || record.candidate.revision != pin.source() {
             return Err(WorldError::Conflict);
         }
-        Ok(record.profile.profile)
+        Ok((pin.source(), record.profile.profile))
     }
 
     /// Commit authenticated remote preparation in the same transaction as
@@ -527,8 +577,14 @@ impl MapStore {
             let record = release::release(tx, &pin.scope, pin.map, pin.release)?;
             Ok((row, record))
         })?;
-        if row.value.ready || row.value.revision != release.candidate.revision {
+        if row.value.ready || row.value.source() != release.candidate.revision {
             return Err(WorldError::Conflict);
+        }
+        if row.value.reviewed.is_some() {
+            // A local runtime exports by digest from the store itself. Stage
+            // its derived objects after checking the publication off the writer.
+            self.validate_published(row.value.source(), &release.profile.profile)?;
+            self.stage_lobby_copy(row.value.source(), row.value.revision)?;
         }
         self.restore(row.value.revision, &release.profile.profile, runtime)?;
         row.value.ready = true;

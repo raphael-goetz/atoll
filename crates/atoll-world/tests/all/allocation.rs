@@ -209,6 +209,106 @@ fn roster(players: u32) -> Roster {
 }
 
 #[test]
+fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
+    let mut world = TestWorld::managed();
+    let maps = &world.maps;
+    let blobs = world.store.blobs();
+    let metadata = maps.metadata(world.base.id()).unwrap();
+    let mut manifest = maps.manifest(world.base.id()).unwrap();
+    let region = manifest
+        .regions
+        .iter_mut()
+        .find(|(path, _)| path.ends_with("r.0.0.pump"))
+        .unwrap()
+        .1;
+    let mut index = maps.index(*region).unwrap();
+    // A native frame with an older, short Java column. The flag claims
+    // complete light, but no section contains any. Keep the opaque tag.
+    let mut nbt = fixture::terrain(false);
+    nbt.pop();
+    nbt.extend(b"\x03\0\x0bDataVersion");
+    nbt.extend(atoll_world::DATA_VERSION.to_be_bytes());
+    nbt.extend(b"\x03\0\x04xPos\0\0\0\0\x03\0\x04zPos\0\0\0\0");
+    nbt.extend(b"\x01\0\x09isLightOn\x01");
+    let opaque = b"\x08\0\x06opaque\0\x02\xc0\x80";
+    nbt.extend(opaque);
+    nbt.push(0);
+    let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
+    frame.extend(xxhash_rust::xxh64::xxh64(&nbt, 0).to_be_bytes());
+    frame.extend(zrip::compress(&nbt, 1).unwrap());
+    index.slots.get_mut(&0).unwrap().blob = blobs.put(&frame).unwrap();
+    *region = blobs.put(&serde_json::to_vec(&index).unwrap()).unwrap();
+    world.base = maps
+        .verify(blobs.put(&serde_json::to_vec(&manifest).unwrap()).unwrap())
+        .unwrap();
+    let release = world.deploy(&metadata, None);
+    let original = release.candidate.revision;
+    let sources = [channel(&release)];
+    let players = roster(1);
+    let resolve = || {
+        world
+            .store
+            .read(|tx| Ok(maps.resolve_lobby(tx, "test", &sources, &players, world.runtime())?))
+            .unwrap()
+    };
+    let selected = resolve();
+    let delivery = selected.delivery_revision();
+    assert_ne!(delivery, original);
+    assert_eq!(selected.revision, original);
+    assert_eq!(delivery, resolve().delivery_revision());
+    assert_eq!(
+        world
+            .resolve_arena(&sources, &players)
+            .unwrap()
+            .delivery_revision(),
+        original
+    );
+    assert!(
+        blobs.get(delivery).is_err(),
+        "preview wrote to the editor store"
+    );
+
+    let instance = world.pin(&selected);
+    let pin = world.pinned(instance, 1).unwrap();
+    assert_eq!(pin.revision, delivery);
+    assert_eq!(pin.source(), original);
+    assert!(maps.arena_objects(instance, 1, original).is_err());
+    let objects = maps.arena_objects(instance, 1, delivery).unwrap();
+    let copy = world.root.path().join("lobby");
+    let (_, restored) = MapStore::restore_arena_metadata(delivery, objects, &copy).unwrap();
+    assert_eq!(restored, metadata);
+    assert!(
+        blobs.get(delivery).is_err(),
+        "delivery changed the published store"
+    );
+
+    let mut runtime = MemoryRuntime::default();
+    maps.prepare_instance(instance, 1, &mut runtime).unwrap();
+    assert_eq!(runtime.revision, Some(delivery));
+    let terrain = |revision| {
+        maps.chunk(
+            revision,
+            "minecraft:overworld",
+            atoll_world::chunk::ChunkKind::Terrain,
+            0,
+            0,
+        )
+        .unwrap()
+        .into_data()
+        .unwrap()
+    };
+    assert_eq!(terrain(original).nbt, nbt);
+    let lit = terrain(delivery);
+    assert!(lit.nbt.windows(opaque.len()).any(|w| w == opaque));
+    assert!(lit.sections.contains_key(&19));
+    assert!(lit.sections.values().any(|s| s.sky_light.is_some()));
+    assert_eq!(
+        lit.sections[&3].blocks,
+        terrain(original).sections[&3].blocks
+    );
+}
+
+#[test]
 fn variant_selection_uses_roster_team_layout_capabilities_and_stable_ties() {
     let world = TestWorld::new();
     let mut metadata = world.maps.metadata(world.base.id()).unwrap();

@@ -1,14 +1,14 @@
 //! Small authored worlds made of block cuboids, for example the arena of a
 //! game template. The same input always stages the same revision.
 
-mod daylight;
+pub(crate) mod daylight;
 mod light;
+pub(crate) mod lobby;
 
 use std::{collections::BTreeMap, io::Write};
 
 use atoll_store::Storage as _;
 use flate2::{Compression, GzBuilder};
-use xxhash_rust::xxh64::xxh64;
 
 use crate::{
     ChunkObject, DATA_VERSION, GAME_VERSION, Generator, MapMetadata, MapStore, Prepared,
@@ -57,12 +57,12 @@ fn text(out: &mut Vec<u8>, value: &str) {
     out.extend(value.as_bytes());
 }
 
-fn named(out: &mut Vec<u8>, tag: u8, name: &str) {
+pub(crate) fn named(out: &mut Vec<u8>, tag: u8, name: &str) {
     out.push(tag);
     text(out, name);
 }
 
-fn int(out: &mut Vec<u8>, name: &str, value: i32) {
+pub(crate) fn int(out: &mut Vec<u8>, name: &str, value: i32) {
     named(out, 3, name);
     out.extend(value.to_be_bytes());
 }
@@ -217,6 +217,11 @@ fn section(out: &mut Vec<u8>, y: i32, blocks: &[u8], states: &[BlockState], ligh
         }
     }
     out.push(0);
+    light_arrays(out, y, light);
+    out.push(0);
+}
+
+pub(crate) fn light_arrays(out: &mut Vec<u8>, y: i32, light: &ChunkLight) {
     for (name, arrays) in [("BlockLight", &light.block), ("SkyLight", &light.sky)] {
         if let Some(levels) = arrays.get(&y) {
             named(out, 7, name);
@@ -224,7 +229,6 @@ fn section(out: &mut Vec<u8>, y: i32, blocks: &[u8], states: &[BlockState], ligh
             out.extend(levels.iter());
         }
     }
-    out.push(0);
 }
 
 fn chunk(
@@ -362,12 +366,7 @@ impl MapStore {
                     &states,
                     lights.get(&[x, z]).unwrap_or(&open),
                 );
-                let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
-                frame.extend(xxh64(&nbt, 0).to_be_bytes());
-                frame.extend(
-                    zrip::compress(&nbt, 1)
-                        .map_err(|_| invalid("blocks", "cannot compress a chunk"))?,
-                );
+                let frame = crate::region::native_frame(&nbt)?;
                 let region = [x.div_euclid(32), z.div_euclid(32)];
                 let slot = (x.rem_euclid(32) + 32 * z.rem_euclid(32)) as u16;
                 regions
@@ -408,7 +407,9 @@ impl MapStore {
             crate::tree::GENERATOR_SETTINGS.into(),
             self.store.blobs().put(&void_settings()?)?,
         );
-        self.finish(manifest)
+        let world = self.finish(manifest)?;
+        lobby::remember_lit(world.id(), None);
+        Ok(world)
     }
 }
 
