@@ -70,7 +70,20 @@ pub(super) fn plural(schema: &str) -> String {
         .map_or_else(|| words(schema), |k| k.2.into())
 }
 
+/// Game scaffolds reserve games:<game>/kit/<team>. A kit has no separate
+/// display name, so read its team from the path, never from an item's name.
+pub(super) fn game_path(key: &str) -> Option<(&str, &str)> {
+    key.strip_prefix("games:")?.split_once('/')
+}
+
 pub(super) fn words(key: &str) -> String {
+    if let Some((_, path)) = game_path(key)
+        && let Some(team) = path.strip_prefix("kit/")
+        && !team.is_empty()
+        && !team.contains('/')
+    {
+        return format!("{} kit", words(team));
+    }
     let path = key.split_once(':').map_or(key, |(_, path)| path);
     let joined = path
         .split(['_', '-', '.', '/'])

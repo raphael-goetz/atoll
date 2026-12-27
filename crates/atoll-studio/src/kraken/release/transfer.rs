@@ -212,7 +212,7 @@ pub(super) fn Transfer(
                 }
             }
             details { class: "ui-disclosure",
-                summary { "Technical details" }
+                summary { "Files and revisions" }
                 div { class: "kr-stack",
                     if let Some(id) = publisher {
                         CopyField { label: "Published by", value: id, compact: true }

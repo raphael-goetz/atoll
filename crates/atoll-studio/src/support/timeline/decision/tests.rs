@@ -1,0 +1,200 @@
+use atoll_api::Limits;
+use atoll_auth::{Authenticator, players::Subject};
+use atoll_store::Store;
+use atoll_types::{
+    InstanceId, NetworkId, Scope,
+    moderation::{Explanation, SanctionKind, SanctionScope},
+    players::{Destination, Profile},
+    sanctions::Issue,
+};
+
+use super::*;
+use crate::route_tests::{change, member, open, sample_network, serve_raw};
+
+async fn login(client: &Client, store: &Store, network: NetworkId) -> PlayerRef {
+    Authenticator::new(store.clone())
+        .player_login(
+            Subject {
+                network,
+                player: "00000000-0000-4000-8000-000000000033".parse().unwrap(),
+            },
+            Profile {
+                name: "Diver".into(),
+                skin: None,
+            },
+            Destination {
+                proxy: InstanceId::generate(),
+                backend: InstanceId::generate(),
+                world: "cove".into(),
+            },
+        )
+        .unwrap();
+    client
+        .read("player.lookup", &json!({"name":"Diver"}))
+        .await
+        .unwrap()
+        .output
+}
+
+async fn report(client: &Client, subject: PlayerRef) -> Decision {
+    let filed = change(
+        client,
+        "moderation.case.open",
+        json!({
+            "subject":subject, "reason":"Review this chat message"
+        }),
+    )
+    .await;
+    let id = serde_json::from_value(filed["case_id"].clone()).unwrap();
+    let case = client
+        .read::<View>("moderation.case.get", &json!({"id":id}))
+        .await
+        .unwrap()
+        .output
+        .case;
+    assert_eq!(case.status, "open");
+    Decision {
+        id,
+        subject,
+        revision: case.revision,
+        open: true,
+    }
+}
+
+fn timed_ban(decision: Decision) -> Value {
+    let starts_at = Timestamp::now();
+    json!(Issue {
+        subject: decision.subject,
+        expected_revision: 0,
+        case_id: decision.id,
+        reason: "Repeated messages".into(),
+        address: None,
+        kind: SanctionKind::Ban,
+        scope: SanctionScope::Network,
+        explanation: Explanation::plain("Repeated messages"),
+        starts_at,
+        expires_at: starts_at.checked_add(std::time::Duration::from_secs(600)),
+    })
+}
+
+async fn sanctions(client: &Client, subject: PlayerRef) -> Vec<Value> {
+    let page = client
+        .read::<Value>("sanction.list", &json!({"subject":subject}))
+        .await
+        .unwrap()
+        .output;
+    page["items"].as_array().unwrap().clone()
+}
+
+#[tokio::test]
+async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let client = owner.clone().with_scope(Scope::Network(network));
+    let player = login(&client, &store, network).await;
+    let clear = report(&client, player).await;
+    open(
+        &owner,
+        &format!("/reports?network={network}"),
+        &["Kick, mute or ban", "Nothing wrong", ">Claim<"],
+    )
+    .await;
+    let input = clear.dismiss();
+    let plan = client.plan(RESOLVE, &input).await.unwrap();
+    let mut unexpected = plan.clone();
+    unexpected.impact.approvals.push("ops.production".into());
+    assert!(
+        clear
+            .apply(&client, RESOLVE, &input, &unexpected)
+            .await
+            .is_err()
+    );
+    let mut different = plan.clone();
+    different.impact.changes["revision"] = json!(clear.revision + 1);
+    assert!(
+        clear
+            .apply(&client, RESOLVE, &input, &different)
+            .await
+            .is_err()
+    );
+    let result = clear.apply(&client, RESOLVE, &input, &plan).await.unwrap();
+    let events = result["case"]["timeline"].as_array().unwrap();
+    assert_eq!(result["case"]["status"], "resolved");
+    assert!(events[1]["kind"]["claimed"].is_object());
+    assert_eq!(events[2]["kind"]["resolved"]["resolution"], "no_action");
+    assert!(sanctions(&client, player).await.is_empty());
+
+    let decision = report(&client, player).await;
+    let input = timed_ban(decision);
+    let plan = client.plan("sanction.issue", &input).await.unwrap();
+    let result = decision
+        .apply(&client, "sanction.issue", &input, &plan)
+        .await
+        .unwrap();
+    let events = result["case"]["timeline"].as_array().unwrap();
+    assert_eq!(result["case"]["status"], "resolved");
+    assert!(events[1]["kind"]["claimed"].is_object());
+    assert_eq!(events[2]["kind"]["resolved"]["note"], "Repeated messages");
+    let items = sanctions(&client, player).await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["case_id"], json!(decision.id));
+    assert_eq!(items[0]["original"]["kind"], "ban");
+    assert_eq!(items[0]["original"]["expires_at"], input["expires_at"]);
+    assert_eq!(
+        events[2]["kind"]["resolved"]["resolution"]["sanctioned"],
+        items[0]["original"]["id"]
+    );
+    assert!(
+        decision
+            .apply(&client, "sanction.issue", &input, &plan)
+            .await
+            .is_err()
+    );
+    assert_eq!(sanctions(&client, player).await.len(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn another_moderators_claim_prevents_the_issue_even_after_a_refresh() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let other = member(&owner, &store, &base, network, "moderator")
+        .await
+        .with_scope(Scope::Network(network));
+    let client = owner.with_scope(Scope::Network(network));
+    let player = login(&client, &store, network).await;
+    let decision = report(&client, player).await;
+    let input = timed_ban(decision);
+    let plan = client.plan("sanction.issue", &input).await.unwrap();
+    let claimed = change(
+        &other,
+        CLAIM,
+        json!({
+            "id":decision.id, "expected_revision":decision.revision, "change":"claim"
+        }),
+    )
+    .await;
+    assert!(
+        decision
+            .apply(&client, "sanction.issue", &input, &plan)
+            .await
+            .is_err()
+    );
+    let current = Decision {
+        revision: claimed["case"]["revision"].as_u64().unwrap(),
+        open: false,
+        ..decision
+    };
+    assert!(
+        current
+            .apply(&client, "sanction.issue", &input, &plan)
+            .await
+            .is_err()
+    );
+    assert!(sanctions(&client, player).await.is_empty());
+    server.abort();
+}

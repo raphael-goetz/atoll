@@ -166,6 +166,54 @@ fn say(pipeline: &mut Pipeline, sender: PlayerRef, audience: &Everyone, text: &s
     assert!(sent.record.delivered > 0);
 }
 
+/// Use the same player in the live directory, public chat, a report and a ticket.
+pub(crate) async fn player_pages(
+    store: &Store,
+) -> (Client, NetworkId, PlayerRef, tokio::task::JoinHandle<()>) {
+    use atoll_moderation::support;
+    use atoll_store::Storage;
+
+    let (host, mut pipeline) = serve(store).await;
+    let network = host.network;
+    host.join("Diver", "00000000-0000-4000-8000-000000000033");
+    let scoped = host
+        .owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    let reference = scoped
+        .read::<PlayerRef>("player.lookup", &json!({"name":"Diver"}))
+        .await
+        .unwrap()
+        .output;
+    say(
+        &mut pipeline,
+        reference,
+        &Everyone(vec![reference, PlayerRef::generate()]),
+        "See you on the pier",
+    );
+    store
+        .write(|tx| {
+            support::send(
+                tx,
+                network,
+                reference,
+                OperationId::generate(),
+                "My boat is gone",
+                support::Via::Game,
+                Timestamp::now(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    change(
+        &scoped,
+        "moderation.case.open",
+        json!({"subject":reference, "reason":"Check the pier"}),
+    )
+    .await;
+    (host.owner, network, reference, host.server)
+}
+
 #[tokio::test]
 async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view() {
     let tmp = tempfile::tempdir().unwrap();

@@ -2,11 +2,32 @@
 //! The client already owns CSRF, confirmation headers and retry identities.
 
 use atoll_client::Client;
-use atoll_types::{ApiError, CallRequest, ErrorCode, Impact, Page, Plan};
+use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, Impact, Page, Plan};
 use dioxus::prelude::ReadableExt;
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::Cms;
+
+/// One page serves both publication attribution and change ordering.
+#[derive(Deserialize, Clone, PartialEq)]
+pub(super) struct Evidence {
+    pub action: String,
+    pub target: String,
+    pub sequence: u64,
+    pub after: String,
+    pub actor: Value,
+    pub at: String,
+}
+
+// Draft IDs are strings and manifests contain integer numbers only. Sorting
+// the keys produces the same compact bytes as the audit writer.
+pub(super) fn evidence_key(value: &mut Value) -> String {
+    value.sort_all_objects();
+    blake3::hash(value.to_string().as_bytes())
+        .to_hex()
+        .to_string()
+}
 
 pub(crate) async fn collect(
     client: &Client,
@@ -39,6 +60,23 @@ pub(crate) async fn collect(
 }
 
 impl Cms {
+    pub(super) async fn audit(self, cursor: Option<Cursor>) -> Result<Page<Evidence>, ApiError> {
+        let request = CallRequest {
+            input: json!({"limit":32}),
+            cursor,
+            ..CallRequest::default()
+        };
+        let response = self.result(
+            (self.session.client)()
+                .invoke::<Page<Evidence>>("kraken.history.audit", &request)
+                .await,
+        )?;
+        Ok(Page {
+            items: response.output.items,
+            next_cursor: response.next_cursor,
+        })
+    }
+
     pub(super) fn can(self, name: &str) -> bool {
         let name = format!("kraken.{name}");
         self.session.catalog.read().iter().any(|op| op.name == name)

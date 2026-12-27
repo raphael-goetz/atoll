@@ -93,10 +93,84 @@ pub(super) fn use_map(game: &Game) -> Resource<Result<Option<Pin>, ApiError>> {
     }))
 }
 
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Deserialize)]
+struct Previews {
+    revision: String,
+    isometric: Option<String>,
+    thumbnail: Option<String>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl Previews {
+    fn presets(&self, revision: &str) -> impl Iterator<Item = &'static str> {
+        [
+            ("isometric", &self.isometric),
+            ("overhead", &self.thumbnail),
+        ]
+        .into_iter()
+        .filter_map(move |(preset, digest)| {
+            (self.revision == revision && digest.as_ref().is_some_and(|id| !id.is_empty()))
+                .then_some(preset)
+        })
+    }
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+#[derive(Debug, PartialEq)]
+struct Crop {
+    left: usize,
+    top: usize,
+    width: usize,
+    height: usize,
+    ground: [u8; 3],
+}
+
+/// Both cameras leave transparent space around the occupied terrain. Sample
+/// the two edges of each occupied row so a large building in the middle
+/// doesn't determine the colour of the ground outside the overhead view.
+#[cfg(any(target_arch = "wasm32", test))]
+fn crop(rgba: &[u8], width: usize) -> Option<Crop> {
+    let stride = width.checked_mul(4)?;
+    if stride == 0 || !rgba.len().is_multiple_of(stride) {
+        return None;
+    }
+    let (mut left, mut top) = (width, rgba.len() / stride);
+    let (mut right, mut bottom) = (0, 0);
+    let mut edges = std::collections::BTreeMap::new();
+    for (y, row) in rgba.chunks_exact(stride).enumerate() {
+        let mut occupied = row
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p[3] != 0);
+        let Some((x, first)) = occupied.next() else {
+            continue;
+        };
+        let (end, last) = occupied.next_back().unwrap_or((x, first));
+        left = left.min(x);
+        top = top.min(y);
+        right = right.max(end + 1);
+        bottom = y + 1;
+        for &[r, g, b, _] in [first, last] {
+            *edges.entry([r, g, b]).or_insert(0usize) += 1;
+        }
+    }
+    let (ground, _) = edges.into_iter().max_by_key(|(_, n)| *n)?;
+    Some(Crop {
+        left,
+        top,
+        width: right - left,
+        height: bottom - top,
+        ground,
+    })
+}
+
 /// The thumbnail endpoint needs the network scope header. A plain img URL
 /// would lose that scope, and the Studio policy disallows data URLs.
 #[cfg(target_arch = "wasm32")]
-async fn draw(pin: Pin, id: &str, iso: bool, session: Session) -> Option<()> {
+async fn draw(pin: &Pin, id: &str, preset: &str, session: Session) -> Option<String> {
     use wasm_bindgen_futures::JsFuture;
     use web_sys::{
         AbortController, Blob, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, Request,
@@ -114,7 +188,6 @@ async fn draw(pin: Pin, id: &str, iso: bool, session: Session) -> Option<()> {
     let abort = Fetch(AbortController::new().ok()?);
     let init = RequestInit::new();
     init.set_signal(Some(&abort.0.signal()));
-    let preset = if iso { "isometric" } else { "overhead" };
     let url = format!(
         "/v1/maps/{}/{}/thumbnail?preset={preset}",
         pin.map, pin.revision
@@ -143,57 +216,110 @@ async fn draw(pin: Pin, id: &str, iso: bool, session: Session) -> Option<()> {
         .ok()?
         .dyn_into()
         .ok()?;
+    let width = bitmap.width();
+    let height = bitmap.height();
+    if width == 0 || height == 0 || width > 1024 || height > 1024 {
+        bitmap.close();
+        return None;
+    }
+    canvas.set_width(width);
+    canvas.set_height(height);
     let drawn = context.draw_image_with_image_bitmap(&bitmap, 0., 0.);
     bitmap.close();
-    drawn.ok()
+    drawn.ok()?;
+    let pixels = context
+        .get_image_data(0., 0., width.into(), height.into())
+        .ok()?;
+    let bounds = crop(&pixels.data().0, width as usize)?;
+    canvas.set_width(bounds.width as u32);
+    canvas.set_height(bounds.height as u32);
+    context
+        .put_image_data(&pixels, -(bounds.left as f64), -(bounds.top as f64))
+        .ok()?;
+    let [r, g, b] = bounds.ground;
+    Some(format!("rgb({r} {g} {b})"))
+}
+
+/// A game can appear before its map finishes rendering. Poll only while
+/// this revision is mounted and missing, then keep the decoded canvas.
+#[cfg(target_arch = "wasm32")]
+async fn load(pin: Pin, id: String, session: Session) -> Option<(&'static str, String)> {
+    let revision = pin.revision.to_string();
+    let input = json!({"map":pin.map.to_string(), "revision":revision});
+    while allowed(session, "tiles.status") && allowed(session, "tiles.thumbnail") {
+        match read::<Previews>(&(session.client)(), "tiles.status", &input).await {
+            Ok(status) => {
+                for preset in status.presets(&revision) {
+                    if let Some(ground) = draw(&pin, &id, preset, session).await {
+                        return Some((preset, ground));
+                    }
+                }
+            }
+            Err(e) if e.code == ErrorCode::Unauthorized => {
+                session.expired.call(());
+                return None;
+            }
+            Err(e) if e.code == ErrorCode::Forbidden => return None,
+            Err(_) => {}
+        }
+        crate::live::interval().await;
+    }
+    None
 }
 
 #[component]
 pub(super) fn Picture(
-    template: String,
+    template: Option<String>,
     pin: Option<Pin>,
     #[props(default)] alternate: bool,
 ) -> Element {
+    if let Some(pin) = pin {
+        return rsx! { Photo { key:"{pin.map}/{pin.revision}", pin, template, alternate } };
+    }
     rsx! {
-        span { class:"games-picture", aria_hidden:"true",
-            Art { template, alternate }
-            if let Some(pin) = pin {
-                Photo { key:"{pin.map}/{pin.revision}/{alternate}", pin, alternate }
-            }
+        if let Some(template)=template {
+            span { class:"games-picture", aria_hidden:"true", Art { template, alternate } }
         }
     }
 }
 
 #[component]
-fn Photo(pin: Pin, alternate: bool) -> Element {
-    let loaded = use_signal(|| false);
+fn Photo(pin: Pin, template: Option<String>, alternate: bool) -> Element {
+    let loaded = use_signal(|| None::<(&'static str, String)>);
+    let preview = loaded.read();
+    let pending = preview.is_none() && template.is_none();
     let id = format!(
-        "game-picture-{}-{alternate}-{}",
+        "game-picture-{}-{}",
         pin.map,
         dioxus::core::current_scope_id().0
     );
     #[cfg(target_arch = "wasm32")]
     let session = use_context::<Session>();
     rsx! {
-        canvas { id:id.clone(), class:"ui-pixelated", width:"256", height:"256", hidden:!loaded(),
-            onmounted:move |_| {
-                #[cfg(target_arch = "wasm32")]
-                {
-                    let mut loaded = loaded;
-                    let (pin, id) = (pin.clone(), id.clone());
-                    spawn(async move {
-                        let found = draw(pin.clone(), &id, alternate, session).await.is_some()
-                            || draw(pin, &id, !alternate, session).await.is_some();
-                        loaded.set(found);
-                    });
+        if pending {
+            p { class:"games-note", "The picture of this map is being made." }
+        }
+        span { class:"games-picture", aria_hidden:"true", hidden:pending,
+            canvas { id:id.clone(), class:"ui-pixelated", hidden:preview.is_none(),
+                "data-preset":preview.as_ref().map(|(preset,_)|*preset),
+                background_color:preview.as_ref().filter(|(preset,_)|*preset=="overhead").map(|(_,ground)|ground.clone()),
+                onmounted:move |_| {
+                    #[cfg(target_arch = "wasm32")]
+                    {
+                        let mut loaded = loaded;
+                        let (pin, id) = (pin.clone(), id.clone());
+                        spawn(async move { loaded.set(load(pin, id, session).await); });
+                    }
                 }
+            }
+            if preview.is_none() {
+                if let Some(template)=template { Art { template, alternate } }
             }
         }
     }
 }
 
-/// Small, original pixel scenes. The second game of a kind gets a dusk sky
-/// and a different camera if both presets have been rendered.
+/// Small, original pixel scenes. The second game of a kind gets a dusk sky.
 #[component]
 fn Art(template: String, alternate: bool) -> Element {
     let sky = if alternate {
@@ -243,6 +369,54 @@ fn Art(template: String, alternate: bool) -> Element {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_pinned_revision_chooses_isometric_then_overhead_without_guessing() {
+        let mut status: Previews = serde_json::from_value(json!({
+            "revision":"published","thumbnail":"top","isometric":"side"
+        }))
+        .unwrap();
+        assert_eq!(
+            status.presets("published").collect::<Vec<_>>(),
+            ["isometric", "overhead"]
+        );
+        assert!(status.presets("earlier").next().is_none());
+        status.isometric = None;
+        assert_eq!(
+            status.presets("published").collect::<Vec<_>>(),
+            ["overhead"]
+        );
+        status.thumbnail = None;
+        assert!(status.presets("published").next().is_none());
+    }
+
+    #[test]
+    fn transparent_margins_and_a_house_in_the_middle_do_not_shrink_or_tint_the_map() {
+        let mut rgba = vec![0_u8; 8 * 5 * 4];
+        assert_eq!(crop(&rgba, 8), None);
+        for y in 1..4 {
+            for x in 2..7 {
+                let i = (8 * y + x) * 4;
+                let pixel = if x == 2 || x == 6 {
+                    [50, 160, 40, 255]
+                } else {
+                    [90, 90, 90, 255]
+                };
+                rgba[i..i + 4].copy_from_slice(&pixel);
+            }
+        }
+        assert_eq!(
+            crop(&rgba, 8),
+            Some(Crop {
+                left: 2,
+                top: 1,
+                width: 5,
+                height: 3,
+                ground: [50, 160, 40],
+            })
+        );
+        assert_eq!(crop(&rgba[..rgba.len() - 1], 8), None);
+    }
 
     #[test]
     fn different_templates_and_two_houses_have_distinct_fallback_pictures() {

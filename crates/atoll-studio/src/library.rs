@@ -30,9 +30,9 @@ pub(crate) const MAX_ASSET_BYTES: u64 = 32 * 1024 * 1024;
 pub(crate) const MAX_WORLD_BYTES: u64 = 1 << 30;
 
 /// Label of the control that overwrites an existing library asset.
-pub(crate) const REPLACE_LABEL: &str = "Replace an existing file at this path";
+const REPLACE_LABEL: &str = "Replace an existing file at this path";
 /// What replacing does to content that is already published.
-pub(crate) const REPLACE_HINT: &str =
+const REPLACE_HINT: &str =
     "Content that already uses the old file keeps it until you choose the file again.";
 
 /// Where the bytes of an upload come from.
@@ -351,23 +351,47 @@ pub(crate) fn LeftOut(findings: Value) -> Element {
     }
 }
 
-/// Choose a file and store it in the asset library. Calls `on_done` with
-/// the registered entry, which carries the `path` and `hash` to bind.
+fn file_details(path: &str, hash: &str) -> Element {
+    rsx! {
+        Details { label: "File details",
+            CopyField { label: "Library path", value: path, compact: true }
+            CopyField { label: "BLAKE3", value: hash, compact: true }
+        }
+    }
+}
+
+/// Choose a file or store an already checked Blockbench project. Both
+/// workflows lock the destination and file together before sending bytes.
 #[component]
 pub(crate) fn AssetUpload(
     id: String,
     label: String,
     accept: String,
     folder: String,
-    #[props(default = "custom".to_owned())] namespace: String,
     #[props(default)] texture: String,
-    on_done: EventHandler<Value>,
-    #[props(default)] disabled: bool,
+    project: Option<(String, Rc<Vec<u8>>)>,
+    on_done: Option<EventHandler<Value>>,
 ) -> Element {
     let session = use_context::<Session>();
-    let mut phase = use_signal(|| Phase::Idle);
-    let mut source = use_signal(|| None::<Source>);
-    let mut path = use_signal(String::new);
+    let checked = project.is_some();
+    let mut phase = use_signal(|| match &project {
+        Some((name, bytes)) => Phase::Chosen {
+            name: name.clone(),
+            size: bytes.len() as u64,
+        },
+        None => Phase::Idle,
+    });
+    let mut source = use_signal(|| {
+        project
+            .as_ref()
+            .map(|(_, bytes)| Source::Bytes(bytes.clone()))
+    });
+    let mut path = use_signal(|| {
+        project
+            .as_ref()
+            .map(|(name, _)| suggest_path("custom", &folder, name))
+            .unwrap_or_default()
+    });
     let mut replace = use_signal(|| false);
     let current = phase();
     let can = session
@@ -375,7 +399,7 @@ pub(crate) fn AssetUpload(
         .read()
         .iter()
         .any(|op| op.name == "asset.register");
-    let blocked = disabled || current.busy() || !can;
+    let blocked = current.busy() || !can;
     let start = move |_| {
         if blocked || phase.peek().busy() {
             return;
@@ -387,7 +411,12 @@ pub(crate) fn AssetUpload(
         else {
             return;
         };
-        let kind = used_as(&name, &texture).to_owned();
+        let kind = if checked {
+            "blockbench"
+        } else {
+            used_as(&name, &texture)
+        }
+        .to_owned();
         let overwrite = *replace.peek();
         let client = (session.client)();
         // Lock the selection synchronously, before a second click can start
@@ -398,14 +427,27 @@ pub(crate) fn AssetUpload(
             percent: 0,
         });
         spawn(async move {
-            if let Ok(entry) = upload_asset(client, phase, bytes, target, kind, overwrite).await {
+            if let Ok(entry) = upload_asset(client, phase, bytes, target, kind, overwrite).await
+                && let Some(on_done) = on_done
+            {
                 on_done.call(entry);
             }
         });
     };
     rsx! {
-        div { class: "ce-upload", role: "group", aria_label: "{label}",
-            FileDropzone { id: id.clone(), label: label.clone(), accept, max_bytes: MAX_ASSET_BYTES,
+        div { class: "ce-upload k-stack", role: "group", aria_label: "{label}",
+            if checked {
+                match &current {
+                    Phase::Sending { name, percent, .. } => rsx! {
+                        atoll_ui::Progress { label: "Uploading {name}", value: f64::from(*percent) }
+                    },
+                    Phase::Confirming { .. } => rsx! { p { aria_busy: "true", "Checking the project…" } },
+                    Phase::Failed { message, .. } => rsx! { p { class: "ui-field-error", role: "alert", "{message}" } },
+                    _ if !can => rsx! { p { class: "ui-field-help", "Ask an administrator for permission to save models." } },
+                    _ => rsx! {},
+                }
+            } else {
+              FileDropzone { id: id.clone(), label: label.clone(), accept, max_bytes: MAX_ASSET_BYTES,
                 disabled: blocked,
                 hint: if can { "Atoll checks the file before adding it to this network’s library." } else { "Ask someone with permission to add files." },
                 files: current.entry(),
@@ -416,28 +458,36 @@ pub(crate) fn AssetUpload(
                 on_choose: {
                     let mut phase = phase;
                     let folder = folder.clone();
-                    let namespace = namespace.clone();
                     move |files: Vec<ChosenFile>| {
                         let Some(file) = files.into_iter().next() else { return };
-                        path.set(suggest_path(&namespace, &folder, &file.name));
+                        path.set(suggest_path("custom", &folder, &file.name));
                         replace.set(false);
                         source.set(Some(Source::chosen(&file)));
                         phase.set(Phase::Chosen { name: file.name.clone(), size: file.size });
                     }
                 }
+              }
             }
-            if matches!(current, Phase::Chosen { .. } | Phase::Failed { .. }) {
+            if can && matches!(current, Phase::Chosen { .. } | Phase::Failed { .. }) {
                 TextField { id: "{id}-path", label: "Library path", value: path(), disabled: blocked,
-                    hint: "Where Atoll will save the file. Keep the suggested path or choose another.",
+                    hint: "Keep this path or choose another.",
                     on_edit: move |value| { path.set(value); replace.set(false); } }
                 Checkbox { id: "{id}-replace", label: REPLACE_LABEL, checked: replace(), hint: REPLACE_HINT,
                     disabled: blocked, on_toggle: move |on| replace.set(on) }
-                Button { label: if replace() { "Replace file" } else { "Upload to library" }, icon: Glyph::Plus,
+                Button { id: "{id}-save",
+                    label: if replace() { "Replace file" } else if checked { "Save to library" } else { "Upload to library" },
+                    variant: if checked { ButtonVariant::Game } else { ButtonVariant::Secondary }, icon: Glyph::Plus,
                     disabled: blocked || path().trim().is_empty(), on_press: start }
             }
             if let Phase::Done { result, .. } = &current {
-                p { role: "status", class: "ui-field-help",
-                    "Stored as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
+                if checked {
+                    p { role: "status", "Saved to the asset library." }
+                    p { class: "ui-field-help", "Choose this file under Model when editing an item, block or piece of furniture." }
+                    {file_details(result["path"].as_str().unwrap_or_default(), result["hash"].as_str().unwrap_or_default())}
+                } else {
+                    p { role: "status", class: "ui-field-help",
+                        "Stored as " code { {result["path"].as_str().unwrap_or_default().to_owned()} }
+                    }
                 }
                 EmbeddedTextures { entry: result.clone() }
             }
@@ -621,10 +671,7 @@ pub(crate) fn AssetField(
             }
             if !choose_only {
                 if !hash.is_empty() {
-                    Details { label: "File details", open: false,
-                        CopyField { label: "Library path", value: path, compact: true }
-                        CopyField { label: "BLAKE3", value: hash, compact: true }
-                    }
+                    {file_details(path, hash)}
                 }
                 Details { label: "Upload a new file", open: false,
                     AssetUpload { id: "{id}-upload", label: "New file for {label}", accept, folder,

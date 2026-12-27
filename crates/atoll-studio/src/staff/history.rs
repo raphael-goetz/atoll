@@ -58,7 +58,7 @@ pub(crate) fn day(at: Timestamp) -> String {
     at.into_jiff().strftime("%Y-%m-%d").to_string()
 }
 
-fn label(day: &str, today: &str) -> String {
+pub(crate) fn label(day: &str, today: &str) -> String {
     if day == today {
         return "Today".into();
     }
@@ -72,9 +72,9 @@ fn label(day: &str, today: &str) -> String {
         |_| day.into(),
         |at| {
             let pattern = if today.get(..4) == day.get(..4) {
-                "%-d %b"
+                "%-d %B"
             } else {
-                "%-d %b %Y"
+                "%-d %B %Y"
             };
             at.into_jiff().strftime(pattern).to_string()
         },
@@ -192,6 +192,15 @@ pub(crate) fn History(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dates_use_local_days_and_unambiguous_month_names() {
+        let today = "2026-01-01";
+        assert_eq!(label(today, today), "Today");
+        assert_eq!(label("2025-12-31", today), "Yesterday");
+        assert_eq!(label("2025-12-27", today), "27 December 2025");
+        assert_eq!(label("2026-01-03", "2026-01-06"), "3 January");
+    }
 
     #[test]
     fn groups_once_per_round_for_the_selected_identity_and_local_day() {

@@ -1,9 +1,9 @@
 //! The same navigation, presence data and name lookup on each Players tab.
 use std::collections::BTreeMap;
 
-use atoll_types::{GroupId, NetworkId};
+use atoll_types::{GroupId, NetworkId, players::PlayerRef};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, EmptyKind, EmptyState, Glyph, TextField, TextKind,
+    Button, Choice, EmptyKind, EmptyState, Glyph, TextField, TextKind,
     page::{PageHead, PageTab, PageTabs, SidePanel},
 };
 use dioxus::prelude::*;
@@ -60,7 +60,7 @@ impl Tab {
         let has = |op| offers(&catalog, op);
         match self {
             Self::Online => has(DIRECTORY),
-            Self::Everyone => has("player.lookup") || has("player.summary"),
+            Self::Everyone => has("player.list"),
             Self::Chat => has(STREAM),
             Self::Support => has(support::inbox::LIST),
             Self::Reports => has("moderation.case.list") || has("moderation.case.get"),
@@ -74,11 +74,21 @@ struct ServerGroup {
     name: String,
 }
 
-#[derive(Clone, PartialEq, Deserialize)]
+#[derive(Deserialize)]
+struct Game {
+    name: String,
+    development: Option<Deployment>,
+    live: Option<Deployment>,
+}
+
+#[derive(Deserialize)]
+struct Deployment {
+    group_id: GroupId,
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct Server {
     pub id: atoll_types::InstanceId,
-    pub group_id: GroupId,
-    #[serde(skip)]
     pub name: String,
 }
 
@@ -88,6 +98,7 @@ pub(crate) struct Roster {
     pub tab: Tab,
     pub address: Memo<String>,
     pub entries: Resource<Result<Listing, atoll_types::ApiError>>,
+    pub presence_changes: Signal<u64>,
     pub servers: Resource<Result<Vec<Server>, atoll_types::ApiError>>,
     pub searched: Signal<Option<(atoll_types::players::PlayerRef, String)>>,
     pub query: Signal<String>,
@@ -210,33 +221,83 @@ async fn servers(
     let client = (workspace.client)();
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
-    let mut servers: Vec<Server> = control::list(&client, "instance.list", input).await?;
-    let mut copies = BTreeMap::<GroupId, usize>::new();
-    servers.sort_by_key(|s| (s.group_id, s.id));
-    servers.retain_mut(|server| {
-        let Some(group) = groups.iter().find(|g| g.id == server.group_id) else {
-            return false;
+    let instances = control::list(&client, "instance.list", input).await?;
+    let mut names = BTreeMap::new();
+    if offers(&workspace.catalog.read(), "game.get") {
+        use futures_util::{StreamExt, stream};
+        // A group with the same prefix can also have been created by hand.
+        // Match deployment IDs before replacing its chosen display name.
+        let keys = groups
+            .iter()
+            .filter_map(|group| {
+                group
+                    .name
+                    .strip_prefix("play-")
+                    .or_else(|| group.name.strip_prefix("game-"))
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let client = &client;
+        let mut games = stream::iter(keys)
+            .map(|key| async move { client.read::<Game>("game.get", &json!({"key": key})).await })
+            .buffer_unordered(2);
+        while let Some(game) = games.next().await {
+            match game {
+                Ok(response) => {
+                    let game = response.output;
+                    for deployment in [game.development, game.live].into_iter().flatten() {
+                        names.insert(deployment.group_id, game.name.clone());
+                    }
+                }
+                Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(server_names(groups, instances, &names))
+}
+
+fn server_names(
+    groups: Vec<ServerGroup>,
+    instances: Vec<crate::instances::Replica>,
+    names: &BTreeMap<GroupId, String>,
+) -> Vec<Server> {
+    let mut running = BTreeMap::<GroupId, Vec<_>>::new();
+    for instance in instances {
+        if instance.running() && !instance.canary && !instance.retiring {
+            running
+                .entry(instance.base.group_id)
+                .or_default()
+                .push(instance.base.id);
+        }
+    }
+    let mut servers = Vec::new();
+    for group in groups {
+        let Some(mut instances) = running.remove(&group.id) else {
+            continue;
         };
-        let number = copies.entry(group.id).or_default();
-        *number += 1;
-        server.name = crate::words::copy(&group.name, *number);
-        true
-    });
-    for server in &mut servers {
-        if copies.get(&server.group_id) == Some(&1)
-            && let Some(group) = groups.iter().find(|g| g.id == server.group_id)
-        {
-            server.name.clone_from(&group.name);
+        let name = names.get(&group.id).unwrap_or(&group.name);
+        instances.sort();
+        let single = instances.len() == 1;
+        for (index, id) in instances.into_iter().enumerate() {
+            let name = if single {
+                name.clone()
+            } else {
+                crate::words::copy(name, index + 1)
+            };
+            servers.push(Server { id, name });
         }
     }
     servers.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(servers)
+    servers
 }
 
 fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     let client = workspace.client;
     let query = use_signal(String::new);
     let searched = use_signal(|| None);
+    let mut presence_changes = use_signal(|| 0u64);
     let mut entries = use_resource(move || async move {
         if !offers(&workspace.catalog.read(), DIRECTORY) {
             return Ok(Listing::default());
@@ -264,6 +325,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
                     match stream.recv().await {
                         Ok(event) => {
                             after = event.cursor;
+                            presence_changes += 1;
                             entries.restart();
                         }
                         Err(error) => break error,
@@ -301,6 +363,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         tab,
         address,
         entries,
+        presence_changes,
         servers,
         searched,
         query,
@@ -338,6 +401,14 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
     let search = offers(&workspace.catalog.read(), "player.lookup");
     rsx! {
         div { class: "players-desk",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape && !event.is_composing()
+                    && event.default_action_enabled() && roster.selected().is_some() {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    nav.push(roster.base());
+                }
+            },
             div { class: "players-main",
                 PageHead { title: "Players", actions: search.then(|| rsx! { Search {} }) }
                 PageTabs { label: "Players", current: tab.href(network), tabs }
@@ -366,6 +437,25 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
     }
 }
 
+/// Suggestions come from the already authorized live roster. Keep a
+/// reference rather than a row index while joins and departures reorder it.
+fn online_matches(roster: Roster) -> Vec<Entry> {
+    let query = roster.query.read().trim().to_ascii_lowercase();
+    if query.is_empty() {
+        return Vec::new();
+    }
+    let entries = roster.entries.read();
+    let Some(Ok(list)) = &*entries else {
+        return Vec::new();
+    };
+    list.players
+        .iter()
+        .filter(|row| row.name.to_ascii_lowercase().starts_with(&query))
+        .take(6)
+        .cloned()
+        .collect()
+}
+
 #[component]
 fn Search() -> Element {
     let workspace = use_context::<Workspace>();
@@ -375,10 +465,61 @@ fn Search() -> Element {
     let mut problem = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
     let mut attempt = use_signal(|| 0u64);
+    let mut expanded = use_signal(|| false);
+    let mut selected = use_signal(|| None::<PlayerRef>);
+    let matches = online_matches(roster);
+    let visible = expanded() && !matches.is_empty();
+    let choose = use_callback(move |(reference, name): (PlayerRef, String)| {
+        attempt += 1;
+        pending.set(false);
+        expanded.set(false);
+        selected.set(None);
+        problem.set(None);
+        roster.searched.set(Some((reference, name)));
+        if roster.selected().as_deref() != Some(&reference.to_string()) {
+            nav.push(roster.profile(reference));
+        }
+    });
+    let keyboard = move |event: KeyboardEvent| {
+        if event.is_composing() || !event.default_action_enabled() {
+            return;
+        }
+        match event.key() {
+            Key::Escape if visible => {
+                expanded.set(false);
+                selected.set(None);
+            }
+            Key::ArrowUp | Key::ArrowDown => {
+                let rows = online_matches(roster);
+                if rows.is_empty() {
+                    return;
+                }
+                let index = rows
+                    .iter()
+                    .position(|row| Some(row.reference) == selected());
+                let next = if event.key() == Key::ArrowDown {
+                    index.map_or(0, |i| (i + 1) % rows.len())
+                } else {
+                    index.filter(|i| *i != 0).unwrap_or(rows.len()) - 1
+                };
+                expanded.set(true);
+                selected.set(Some(rows[next].reference));
+            }
+            _ => return,
+        }
+        event.prevent_default();
+        event.stop_propagation();
+    };
     rsx! {
-        form { class: "players-search", role: "search", aria_label: "Find a player", autocomplete: "off",
+        form { id: "find-player", class: "players-search", role: "search",
+            aria_label: "Find a player", aria_busy: "{pending}", autocomplete: "off",
+            onkeydown: keyboard,
             onsubmit: move |event| {
                 event.prevent_default();
+                if let Some(row) = online_matches(roster).into_iter().find(|row| Some(row.reference) == selected()) {
+                    choose.call((row.reference,row.name));
+                    return;
+                }
                 let name = (roster.query)().trim().to_owned();
                 if name.is_empty() || pending() { return; }
                 let token = attempt();
@@ -389,13 +530,16 @@ fn Search() -> Element {
                     if *attempt.peek() != token { return; }
                     pending.set(false);
                     match result {
-                        Ok(found) => {
-                            roster.searched.set(Some((found.output, name)));
-                            nav.push(roster.profile(found.output));
-                        }
+                        Ok(found) => choose.call((found.output, name)),
                         Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => workspace.expired.call(()),
-                        Err(error) if error.code == atoll_types::ErrorCode::NotFound =>
-                            problem.set(Some("No player found. Enter the full current name.".into())),
+                        Err(error) if error.code == atoll_types::ErrorCode::NotFound => {
+                            if roster.tab == Tab::Everyone {
+                                // A prefix can have several matches in the table.
+                                expanded.set(false);
+                            } else {
+                                problem.set(Some("Choose an online match or enter a full name. Search Everyone for earlier visits.".into()));
+                            }
+                        },
                         Err(_) => problem.set(Some("Couldn’t look up this player. Try again.".into())),
                     }
                 });
@@ -406,10 +550,80 @@ fn Search() -> Element {
                     attempt += 1;
                     pending.set(false);
                     problem.set(None);
+                    expanded.set(!value.trim().is_empty());
+                    selected.set(None);
                     roster.query.set(value);
                 } }
-            Button { id: "find-player", label: "Find", variant: ButtonVariant::Secondary,
-                pending: pending().then(|| "Finding".to_owned()), disabled: roster.query.read().trim().is_empty(), submit: true }
+            if visible {
+                ul { class: "players-matches", aria_label: "Online matches",
+                    for row in matches {
+                        li { key: "{row.reference}",
+                            button { r#type: "button", id: "match-{row.reference}",
+                                class: if selected() == Some(row.reference) { "players-selected" },
+                                aria_current: (selected() == Some(row.reference)).then_some("true"),
+                                onclick: {
+                                    let candidate = (row.reference, row.name.clone());
+                                    move |_| choose.call(candidate.clone())
+                                },
+                                strong { "{row.name}" }
+                                span { class: "ui-caption", "{roster.location(&row)}" }
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::instances::Replica;
+    use atoll_types::InstanceId;
+
+    #[test]
+    fn only_running_copies_are_numbered_and_games_use_their_names() {
+        let game = GroupId::generate();
+        let lobby = GroupId::generate();
+        let instance = |group_id: GroupId, intent: &str, phase: &str| -> Replica {
+            serde_json::from_value(json!({
+                "id": InstanceId::generate(), "group_id":group_id, "intent":intent, "phase":phase,
+                "generation":1, "port":25565, "revision":1, "node_id":atoll_types::NodeId::generate()
+            })).unwrap()
+        };
+        let mut canary = instance(game, "run", "ready");
+        canary.canary = true;
+        let mut retiring = instance(lobby, "run", "allocated");
+        retiring.retiring = true;
+        let names = server_names(
+            vec![
+                ServerGroup {
+                    id: game,
+                    name: "play-manor".into(),
+                },
+                ServerGroup {
+                    id: lobby,
+                    name: "lobby".into(),
+                },
+            ],
+            vec![
+                canary,
+                retiring,
+                instance(game, "run", "ready"),
+                instance(game, "stop", "stopped"),
+                instance(lobby, "run", "allocated"),
+                instance(lobby, "drain", "ready"),
+                instance(lobby, "run", "ready"),
+            ],
+            &BTreeMap::from([(game, "Ghost House".into())]),
+        );
+        assert_eq!(
+            names
+                .into_iter()
+                .map(|server| server.name)
+                .collect::<Vec<_>>(),
+            ["Ghost House", "lobby 1", "lobby 2"]
+        );
     }
 }

@@ -6,7 +6,10 @@ r#"
 .games-picture { display:block; position:relative; inline-size:100%; aspect-ratio:18/11; overflow:hidden }
 .ui-thing-picture .games-picture { block-size:100%; aspect-ratio:auto }
 .games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated }
-.games-picture canvas[hidden] { display:none }
+.games-picture canvas[data-preset=overhead] { object-fit:contain }
+.games-picture canvas[data-preset=isometric] { background:var(--art-basalt) }
+.games-picture[hidden],.games-picture canvas[hidden] { display:none }
+.games-map .games-picture { max-inline-size:42rem }
 .games code { user-select:all }
 .games-wizard { gap:var(--space-6); overflow-wrap:anywhere }
 .games-wizard > p:first-child { color:var(--muted) }

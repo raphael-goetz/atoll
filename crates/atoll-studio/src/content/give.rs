@@ -406,8 +406,7 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
         }
     };
     rsx! {
-        section { class: "ce-preview", aria_labelledby: "ce-give-title",
-            h3 { id: "ce-give-title", "Try it in the game" }
+        section { class: "ce-preview", aria_label: "Give this {noun} to a player",
             {body}
             if allowed && !id.is_empty() {
                 div { class: "ui-row",
@@ -530,7 +529,7 @@ fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Elem
         });
     };
     rsx! {
-        p { class: "ui-field-help", "Enter your name or another player’s. You’ll get the published {noun}, without changes waiting here." }
+        p { class: "ui-field-help", "You can give yourself or another player the published {noun}." }
         div { class: "ce-target",
             if options.len() > 1 {
                 Select { id: "ce-give-server", label: "Server", value: instance, options, disabled: pending(),
@@ -539,7 +538,7 @@ fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Elem
                 p { "Server · {server.label}" }
             }
             TextField { id: "ce-give-player", label: "Player name", value: player(), required: true, disabled: pending(),
-                hint: "Must be online on this server. A UUID works too.",
+                hint: "Use the name or UUID of a player on this server.",
                 on_edit: move |value| player.set(value) }
             NumberField { id: "ce-give-count", label: "Amount", value: count(), min: 1, max: i32::from(limit), required: true, disabled: pending(),
                 hint: format!("One stack holds up to {limit}."),

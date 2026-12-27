@@ -3,8 +3,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use atoll_content::{Item, Rarity as ItemRarity, RichText, rich_text::Kind};
-use atoll_ui::{Badge, Button, Choice, Rarity, Select, StructuredView, TextField, TextKind};
+use atoll_content::{Item, RichText, rich_text::Kind};
+use atoll_ui::{Button, Choice, Select, StructuredView, TextField, TextKind};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -132,24 +132,18 @@ fn tooltip(item: &Item, locale: &str) -> Element {
             div { for span in text { {rich(&json!(span))} } }
         }
     };
-    let rarity = item.components.rarity.map(|tier| match tier {
-        ItemRarity::Common => Rarity::Common,
-        ItemRarity::Uncommon => Rarity::Uncommon,
-        ItemRarity::Rare => Rarity::Rare,
-        ItemRarity::Epic => Rarity::Epic,
-    });
     rsx! {
         div { class: "ui-page kr-preview", "data-kind": "item",
             {runs(name)}
             for row in lore { {runs(row)} }
         }
         div { class: "ui-row",
-            if let Some(rarity) = rarity { Badge { label: "{rarity:?}", rarity } }
-            code { "{item.material}" }
+            if let Some(rarity) = item.components.rarity { span { class: "kr-subtle", "{rarity:?}" } }
+            span { class: "kr-subtle", {crate::kraken::names::words(item.material.as_str())} }
             if let Some(count) = item.components.max_stack_size { span { "Stack limit {count}" } }
         }
         if let Some(fallback) = &item.fallback {
-            p { class: "ui-field-help", "Without the pack · {fallback.label} ({fallback.material})" }
+            p { class: "ui-field-help", "Without the pack · {fallback.label} (" {crate::kraken::names::words(fallback.material.as_str())} ")" }
         }
     }
 }
@@ -396,11 +390,8 @@ pub(in crate::kraken) fn Preview(draft: String, id: String) -> Element {
                 rsx! { Locales { draft, id, entry: entry.clone(), signature: signature.clone() } }
             }
             _ => rsx! {
-                details { class: "ui-disclosure",
-                    summary { "Technical details" }
-                    StructuredView { id: "kr-preview-payload", label: text(entry, "key"),
-                        value: entry["payload"].clone(), initially_expanded: true }
-                }
+                StructuredView { id: "kr-preview-payload", label: text(entry, "key"),
+                    value: entry["payload"].clone(), initially_expanded: true }
             },
         },
         Some(Err(message)) => rsx! {
@@ -473,10 +464,17 @@ mod tests {
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
-        for term in ["Marke", "Hier einsteigen", "Rare", "Stack limit 16"] {
+        for term in [
+            "Marke",
+            "Hier einsteigen",
+            "Rare",
+            "Paper",
+            "Stack limit 16",
+        ] {
             assert!(html.contains(term), "missing {term}: {html}");
         }
         assert!(!html.contains("Board here"));
+        assert!(!html.contains("minecraft:paper"));
     }
 
     #[test]
