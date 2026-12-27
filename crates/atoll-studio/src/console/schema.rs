@@ -183,6 +183,7 @@ pub(super) struct Form {
     // Externally tagged selectors (e.g. player.resolve) take exactly one property.
     pub variant: Option<usize>,
     whole_input: bool,
+    schema: Value,
 }
 
 impl Form {
@@ -190,7 +191,9 @@ impl Form {
         for field in &mut self.fields {
             if field.kind == Kind::Secret
                 || (field.kind == Kind::Json
-                    && serde_json::from_str(&field.raw).is_ok_and(|value| contains_secret(&value)))
+                    && serde_json::from_str::<Value>(&field.raw).is_ok_and(|value| {
+                        contains_secret(&value, &self.schema, self.whole_input, &field.name)
+                    }))
             {
                 field.raw.clear();
             }
@@ -210,7 +213,18 @@ impl Form {
                 continue;
             }
             let value = match field.parse() {
-                Ok(Some(value)) if field.kind != Kind::Secret && !contains_secret(&value) => value,
+                Ok(Some(value))
+                    if field.kind != Kind::Secret
+                        && (field.kind != Kind::Json
+                            || !contains_secret(
+                                &value,
+                                &self.schema,
+                                self.whole_input,
+                                &field.name,
+                            )) =>
+                {
+                    value
+                }
                 other => {
                     secret |= field.kind == Kind::Secret || other.is_ok();
                     template = true;
@@ -241,6 +255,7 @@ impl Form {
                 .collect();
             return Self {
                 fields,
+                schema: schema.clone(),
                 ..Self::default()
             };
         }
@@ -263,12 +278,14 @@ impl Form {
                 fields,
                 variant: Some(0),
                 whole_input: false,
+                schema: schema.clone(),
             };
         }
         Self {
             fields: vec![Field::new(schema, "input", root, true)],
             variant: None,
             whole_input: true,
+            schema: schema.clone(),
         }
     }
 
@@ -294,14 +311,50 @@ impl Form {
     }
 }
 
-fn contains_secret(value: &Value) -> bool {
-    match value {
-        Value::Array(values) => values.iter().any(contains_secret),
-        Value::Object(object) => object
-            .iter()
-            .any(|(key, value)| kind(key, &Value::Null) == Kind::Secret || contains_secret(value)),
-        _ => false,
+fn contains_secret(value: &Value, schema: &Value, whole: bool, name: &str) -> bool {
+    if whole {
+        return public_copy(value, schema) != *value;
     }
+    let input = json!({(name):value});
+    public_copy(&input, schema) != input
+}
+
+/// Keep the request itself intact for the signed change. Only a separate
+/// copy without credentials is eligible for display in a proposal.
+pub(crate) fn public_copy(value: &Value, schema: &Value) -> Value {
+    fn clean(value: &mut Value, root: &Value, schema: &Value) {
+        let schema = resolve(root, schema);
+        match value {
+            Value::Array(values) => {
+                for child in values {
+                    clean(child, root, &schema["items"]);
+                }
+            }
+            Value::Object(object) => object.retain(|name, child| {
+                let property = schema["properties"]
+                    .get(name.as_str())
+                    .or_else(|| {
+                        schema["oneOf"].as_array()?.iter().find_map(|branch| {
+                            resolve(root, branch)["properties"].get(name.as_str())
+                        })
+                    })
+                    .unwrap_or(&Value::Null);
+                let inner = resolve(root, property);
+                if property["writeOnly"] == true
+                    || property["format"] == "password"
+                    || kind(name, inner) == Kind::Secret
+                {
+                    return false;
+                }
+                clean(child, root, inner);
+                true
+            }),
+            _ => {}
+        }
+    }
+    let mut copy = value.clone();
+    clean(&mut copy, schema, schema);
+    copy
 }
 
 // Password inputs silently remove CR and LF. Inspect the native clipboard

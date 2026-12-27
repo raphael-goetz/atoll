@@ -17,6 +17,7 @@ use serde_json::Value;
 
 use run::{Action, Run};
 use schema::Control;
+pub(crate) use schema::public_copy;
 
 // Session changes and account setup have dedicated controls.
 pub(crate) fn unlisted(name: &str) -> Option<&'static str> {

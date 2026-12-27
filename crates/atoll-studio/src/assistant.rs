@@ -125,7 +125,10 @@ pub(crate) fn fields(changes: &Value, root: &Value) -> Vec<(String, String)> {
 pub(crate) fn plan_view(planned: &Value, step: Step, schema: &Value) -> AssistantPlan {
     let plan = &planned["plan"];
     let impact = &plan["impact"];
-    let effects = fields(&impact["changes"], schema);
+    let effects = fields(
+        &crate::console::public_copy(&impact["changes"], schema),
+        schema,
+    );
     let strings = |value: &Value| {
         value
             .as_array()
@@ -156,9 +159,9 @@ pub(crate) fn plan_view(planned: &Value, step: Step, schema: &Value) -> Assistan
             .is_some_and(|steps| steps.iter().any(|s| s.get("restart").is_some()))
         || operation == "group.rollout.begin" && changes["rollout"]["status"] == "running";
     if server_change {
-        warnings.push("Apply starts or replaces a server. Its code can read the secrets granted to it. Review those names before applying.".into());
+        warnings.push("This starts or replaces a server. Its code can read the secrets granted to it. Review their names before confirming.".into());
     } else if operation == "group.deploy.promote" {
-        warnings.push("Apply puts the candidate into service and drains the previous server. Future starts keep the candidate’s secret grants.".into());
+        warnings.push("This opens the new server and lets players finish on the previous one. The new server keeps its access to secrets after a restart.".into());
     }
     AssistantPlan {
         step: match step {
@@ -859,8 +862,16 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             .unwrap_or_default();
         (
             planned.map(|p| plan_view(p, flow.step(), &schema)),
-            planned.and_then(|p| serde_json::from_value::<Plan>(p["plan"].clone()).ok()),
-            planned.and_then(|p| serde_json::to_string_pretty(&p["input"]).ok()),
+            planned.and_then(|p| {
+                let mut proposal = serde_json::from_value::<Plan>(p["plan"].clone()).ok()?;
+                proposal.impact.changes =
+                    crate::console::public_copy(&proposal.impact.changes, &schema);
+                Some(proposal)
+            }),
+            planned.and_then(|p| {
+                serde_json::to_string_pretty(&crate::console::public_copy(&p["input"], &schema))
+                    .ok()
+            }),
         )
     };
     let choices = match selected().as_str() {
@@ -1067,6 +1078,22 @@ mod tests {
         // A new turn without a plan clears a proposal left from before.
         flow.turn(&json!({"answer":"hi","draft":{"kind":"item"}}));
         assert_eq!(flow, Flow::default());
+    }
+
+    #[test]
+    fn proposed_changes_keep_keys_out_of_every_display_copy() {
+        let schema = json!({
+            "$defs":{"Credential":{"properties":{"value":{"type":"string","writeOnly":true}}}},
+            "properties":{"sources":{"type":"array","items":{"$ref":"#/$defs/Credential"}}}
+        });
+        let input =
+            json!({"sources":[{"name":"test","value":"private"}],"nested":{"api_key":"private"}});
+        let display = crate::console::public_copy(&input, &schema);
+        assert_eq!(display, json!({"sources":[{"name":"test"}],"nested":{}}));
+        let planned = json!({"input":input,"plan":{"impact":{"changes":input}}});
+        let view = plan_view(&planned, Step::Change, &schema);
+        assert!(!format!("{view:?}").contains("private"));
+        assert_eq!(planned["input"]["sources"][0]["value"], "private");
     }
 
     #[test]

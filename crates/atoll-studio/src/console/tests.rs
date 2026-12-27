@@ -243,12 +243,15 @@ fn multiline_secret_pastes_are_refused_before_password_input_normalization() {
 #[test]
 fn nested_credentials_are_omitted_from_examples_and_cleared_after_use() {
     let mut form = Form::new(&json!({"properties":{
-        "entries":{"type":"array"}, "limits":{"type":"object"}
+        "entries":{"type":"array"}, "limits":{"type":"object"},
+        "credentials":{"type":"object","properties":{"value":{"type":"string","writeOnly":true}}}
     }}));
     let private = atoll_types::OperationId::generate().to_string();
     for field in &mut form.fields {
         field.raw = if field.name == "entries" {
             json!([{"provider":{"api_key":private}}]).to_string()
+        } else if field.name == "credentials" {
+            json!({"value":private}).to_string()
         } else {
             json!({"limit":3}).to_string()
         };
