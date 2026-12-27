@@ -7,11 +7,15 @@ use super::*;
 use crate::{Distro, Engine, EngineConfig, WorldKind};
 
 #[test]
-fn characters_turn_to_each_visitor_and_return_to_their_authored_facing() {
+fn only_characters_that_follow_viewers_turn_away_from_their_authored_facing() {
     let origin = [0., 64., 0.];
-    let step = |at, head| look_at(origin, 0., at, head);
+    let step = |at, head| look_at(origin, 0., at, head, true);
     let left = [-2., 64., 2.];
     let right = [2., 64., 2.];
+    for at in [left, right] {
+        let facing = pack_degrees(90.);
+        assert_eq!(look_at(origin, 90., at, facing, false), facing);
+    }
     assert_eq!(step(left, 0), 5);
     assert_eq!(step(right, 0), 251);
     assert_eq!(step(left, 32), 32);
@@ -53,6 +57,7 @@ async fn a_click_on_a_shown_figure_from_another_world_is_refused()
         body: Body::Character {
             skin: None,
             slim: false,
+            follow_viewer: false,
         },
         place: SoundPlacement::Map { map: "duel".into() },
         world: None,

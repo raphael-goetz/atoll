@@ -134,10 +134,12 @@ holds world coordinates in blocks, and `yaw` the facing in degrees: 0 south, 90
 west, 180 north, -90 east. `world` names another dimension than the server's
 default one. `view_range` limits how far players see the NPC, from 4 to 128
 blocks, 48 by default. An NPC without a placement is not shown.
-Within eight blocks, each viewer sees the character turn its head towards
-them, up to 75 degrees either side of the placed facing.
+By default the character keeps the placed facing. With `"follow_viewer": true`,
+each viewer within eight blocks sees the character turn its head towards
+them, up to 75 degrees either side of that facing.
 
-Skins from the pack, `placements` and `view_range` need version 3 of the schema.
+Skins from the pack, `placements` and `view_range` need schema version 3 or
+later. `follow_viewer` needs version 4.
 
 ## Hologram
 

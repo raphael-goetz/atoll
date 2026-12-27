@@ -741,7 +741,7 @@ fn an_entry_of_a_version_that_is_not_installed_names_the_installed_ones()
         (
             NPC,
             2,
-            "Version 2 of the content type atoll.npc is not installed in this network. Installed: 3",
+            "Version 2 of the content type atoll.npc is not installed in this network. Installed: 4",
         ),
         (
             "hub.quest",
@@ -762,7 +762,7 @@ fn an_entry_of_a_version_that_is_not_installed_names_the_installed_ones()
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
-fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
+fn npcs_join_the_pack_from_version_three_and_turn_only_by_request()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{Kraken, ListFilter, builtin::in_pack};
     use atoll_store::Store;
@@ -779,6 +779,11 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
     payload["dialogue"].as_array_mut().unwrap().remove(0);
     let npc: Npc = serde_json::from_value(payload.clone())?;
     assert!(npc.placements.is_empty());
+    assert!(!npc.follow_viewer);
+    let mut tracking = payload.clone();
+    tracking["follow_viewer"] = json!(true);
+    schema(&catalog, NPC).validate_shape(&tracking)?;
+    assert!(serde_json::from_value::<Npc>(tracking)?.follow_viewer);
 
     for version in 1..=NPC_VERSION {
         let mut schema = schema(&catalog, NPC);
@@ -787,17 +792,18 @@ fn npcs_of_earlier_versions_have_no_place_and_stay_out_of_the_pack()
         cms.register_schema(schema)?;
         let key = format!("hub:guide_{version}").parse()?;
         cms.create(key, NPC, version, payload.clone())?;
-        assert_eq!(in_pack(NPC, version), version == NPC_VERSION);
+        assert_eq!(in_pack(NPC, version), version >= 3);
     }
     let rows = cms.list(&ListFilter::Schema(NPC.into()), 10, None)?.items;
     let graph = rows.into_iter().map(|row| (row.id, row)).collect();
     let content = cms.hud_content(&graph, BTreeMap::new())?;
-    let versions: Vec<_> = content
+    let mut versions: Vec<_> = content
         .entries
         .iter()
         .map(|entry| graph[&entry.id].schema_version)
         .collect();
-    assert_eq!(versions, [NPC_VERSION]);
+    versions.sort_unstable();
+    assert_eq!(versions, [3, 4]);
     Ok(())
 }
 

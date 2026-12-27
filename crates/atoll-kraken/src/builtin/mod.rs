@@ -64,9 +64,10 @@ pub const VERSION: u32 = 1;
 /// Version of the menu and NPC schemas. Version 1 could not name an operation
 /// and needed grants that no built-in role holds. Its entries stay valid.
 pub const INTERACTION_VERSION: u32 = 2;
-/// Version of the NPC schema. Version 3 adds places, a view range and slim
-/// arms, and makes the skin optional. Entries of the first two stay valid.
-pub const NPC_VERSION: u32 = 3;
+/// Version 3 adds places, a view range and slim arms, and makes the skin optional.
+pub const NPC_PACK_VERSION: u32 = 3;
+/// Version 4 lets a character turn its head towards nearby viewers.
+pub const NPC_VERSION: u32 = 4;
 /// Version 2 adds an optional count of players at a route's destination.
 pub const HOLOGRAM_VERSION: u32 = 2;
 /// Permanent custom item identity.
@@ -92,7 +93,7 @@ pub const MOB: &str = "atoll.mob";
 /// Animated Blockbench model that mobs refer to by permanent ID.
 pub const RIG: &str = "atoll.rig";
 /// Schemas whose definitions become part of a Java pack. See [in_pack] for
-/// NPCs and furniture, which only join it since [NPC_VERSION] and
+/// NPCs and furniture, which only join it since [NPC_PACK_VERSION] and
 /// [FURNITURE_VERSION].
 pub const PACK_SCHEMAS: [&str; 9] = [
     FONT,
@@ -109,7 +110,7 @@ pub const PACK_SCHEMAS: [&str; 9] = [
 /// A release without any of them needs no pack.
 pub fn in_pack(schema: &str, version: u32) -> bool {
     PACK_SCHEMAS.contains(&schema)
-        || schema == NPC && version >= NPC_VERSION
+        || schema == NPC && version >= NPC_PACK_VERSION
         || schema == FURNITURE && version >= FURNITURE_VERSION
 }
 

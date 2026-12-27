@@ -2577,7 +2577,7 @@ async fn publish_entries(
             | "atoll.scene"
             | "atoll.sound_emitter"
             | "atoll.hologram" => 2,
-            "atoll.npc" => 3,
+            "atoll.npc" => 4,
             _ => 1,
         };
         let added = change(

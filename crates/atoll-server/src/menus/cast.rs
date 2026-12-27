@@ -292,6 +292,7 @@ impl Role {
                 Body::Character {
                     skin: npc.skin.as_ref().map(atoll_content::Npc::texture),
                     slim: npc.slim,
+                    follow_viewer: npc.follow_viewer,
                 },
                 npc.view_range,
                 npc.hidden,

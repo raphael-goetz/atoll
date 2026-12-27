@@ -140,7 +140,7 @@ pub(super) fn entries(
         NPC,
         NPC_VERSION,
         json!({
-            "locales":locales, "name":text(&words.name), "view_range":32,
+            "locales":locales, "name":text(&words.name), "view_range":32, "follow_viewer":true,
             "placements":placement(marker("caretaker")?),
             "dialogue":dialogue(&words, network, &route),
         }),

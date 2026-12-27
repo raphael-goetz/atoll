@@ -72,6 +72,8 @@ pub enum Body {
         skin: Option<String>,
         /// The skin has slim arms.
         slim: bool,
+        /// Turn the head towards each nearby viewer.
+        follow_viewer: bool,
     },
     /// Floating text.
     Text {
@@ -253,7 +255,10 @@ struct Paired {
 
 /// A character looks at each nearby visitor independently. Limit the turn
 /// relative to the body, then ease towards that angle by at most 8° per tick.
-fn look_at(origin: [f64; 3], facing: f32, viewer: [f64; 3], current: u8) -> u8 {
+fn look_at(origin: [f64; 3], facing: f32, viewer: [f64; 3], current: u8, follow_viewer: bool) -> u8 {
+    if !follow_viewer {
+        return pack_degrees(facing);
+    }
     let [dx, dy, dz] = std::array::from_fn(|i| viewer[i] - origin[i]);
     let horizontal = dx * dx + dz * dz;
     let target = if horizontal > 0.01 && horizontal + dy * dy <= 64.0 {
@@ -403,7 +408,12 @@ impl Shown {
             );
             events.push(FigureEvent::Paired(player, id));
         }
-        if let Body::Character { skin, slim } = &self.spec.body {
+        if let Body::Character {
+            skin,
+            slim,
+            follow_viewer,
+        } = &self.spec.body
+        {
             for (viewer, paired) in &mut self.viewers {
                 let Some(session) = sessions.get(viewer) else {
                     continue;
@@ -413,6 +423,7 @@ impl Shown {
                     self.spec.yaw,
                     session.position,
                     paired.head,
+                    *follow_viewer,
                 );
                 if head != paired.head {
                     paired.head = head;

@@ -445,7 +445,7 @@ so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
 in the content explorer of Kraken CMS installs all types. Repeating it changes
 nothing. A differing registered version is a conflict. `atoll.menu` is at
-version 2, `atoll.npc` at version 3 and `atoll.hologram` at version 2. A host
+version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
 valid. To use
 the new actions in one of them, move it with the `version` field of
