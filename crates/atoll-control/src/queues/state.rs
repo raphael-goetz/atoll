@@ -13,7 +13,9 @@ use atoll_store::{
 use atoll_types::{GroupId, NetworkId, PlayerId, Timestamp, players::SessionEpoch};
 use serde::{Deserialize, Serialize};
 
-use super::{Attachment, Countdown, MatchFailure, Position, QueuePolicy, QueueView, TicketView};
+use super::{
+    Attachment, Countdown, Entrance, MatchFailure, Position, QueuePolicy, QueueView, TicketView,
+};
 
 const LEASE_SECONDS: u32 = 30;
 const ROSTER_SECONDS: u32 = 60;
@@ -37,6 +39,8 @@ struct Ticket {
     arrived: Timestamp,
     priority: u8,
     room: Option<GroupId>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    menu: bool,
     live_until: Timestamp,
     expires: Timestamp,
     ready: bool,
@@ -143,6 +147,45 @@ impl Book {
         !self.leases.is_empty() || self.entries.values().any(|ticket| ticket.expires > now)
     }
 
+    /// Resolve under the queue writer before checking sanctions or parties.
+    /// A player reconnecting at the lobby address still owns their menu
+    /// ticket until grace expires. An explicit fallback never selects a room.
+    pub(crate) fn address<'a>(
+        &self,
+        policy: &'a QueuePolicy,
+        now: Timestamp,
+        player: PlayerId,
+        entrance: &'a Entrance,
+    ) -> Result<&'a str, SeatError> {
+        let group = match entrance {
+            Entrance::Menu { group } => *group,
+            Entrance::Address(host) => {
+                if host.is_empty() || policy.room(host).is_some() {
+                    return Ok(host);
+                }
+                let Some(group) = self
+                    .entries
+                    .get(&player)
+                    .filter(|t| t.menu && t.expires > now)
+                    .and_then(|t| t.room)
+                else {
+                    return Ok(host);
+                };
+                group
+            }
+        };
+        let room = policy
+            .rooms
+            .iter()
+            .find(|r| r.group == group)
+            .ok_or(SeatError::Ineligible)?;
+        // A host with a trailing dot can normalize to another virtual host.
+        if policy.room(&room.host).is_none_or(|r| r.group != group) {
+            return Err(SeatError::Ineligible);
+        }
+        Ok(&room.host)
+    }
+
     pub(crate) fn join(
         &mut self,
         policy: &QueuePolicy,
@@ -188,6 +231,7 @@ impl Book {
             priority: 0,
             arrived: now,
             room: group,
+            menu: false,
             ready: false,
             rank: None,
             live_until: now,
@@ -247,6 +291,11 @@ impl Book {
             .get_mut(&key.player)
             .filter(|t| t.owner == key.owner)
             .ok_or(SeatError::Stale)
+    }
+
+    pub(crate) fn mark_menu(&mut self, key: Attachment) -> Result<(), SeatError> {
+        self.ticket(key)?.menu = true;
+        Ok(())
     }
 
     pub(crate) fn leave(
@@ -455,6 +504,13 @@ impl Book {
         }
         let room = ticket.room.and_then(|group| self.rooms.get(&group));
         Ok(Position {
+            menu_host: ticket.room.filter(|_| ticket.menu).and_then(|group| {
+                policy
+                    .rooms
+                    .iter()
+                    .find(|r| r.group == group)
+                    .map(|r| r.host.clone())
+            }),
             deferred: ticket.reason,
             offer: ticket
                 .offer

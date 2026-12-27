@@ -175,10 +175,28 @@ impl Attachment {
     }
 }
 
+/// What selected the line. The proxy supplies the group from the reviewed
+/// menu route. The authority resolves it against the current room policy.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
+pub enum Entrance {
+    /// Java virtual host. An empty host always asks for lobby admission.
+    Address(String),
+    /// A player already on the network chose a game.
+    Menu {
+        /// Exact destination, even if a different game now uses its address.
+        group: GroupId,
+    },
+}
+
 /// A position comes from the last shared ranking. None means a new ticket
 /// has not yet been included in a ranking pass.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct Position {
+    /// Use the selected room's address for gameplay routing. A menu ticket
+    /// keeps this distinction on reconnect so cancellation returns to a lobby.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub menu_host: Option<String>,
     /// Last server-verified reason to keep waiting.
     pub deferred: Option<atoll_routing::matchmaking::Deferred>,
     /// One-use claim handoff to an exact generation, only after readiness.

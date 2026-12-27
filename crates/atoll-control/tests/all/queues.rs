@@ -11,7 +11,7 @@ use std::{
 
 use atoll_control::{
     admission::Authority,
-    queues::{QueuePolicy, RoomPolicy},
+    queues::{Entrance, QueuePolicy, RoomPolicy},
 };
 use atoll_routing::{
     Purpose, Replica, RouteRequest,
@@ -184,6 +184,103 @@ fn room() -> RoomPolicy {
         countdown_seconds: 10,
         short_seconds: 3,
     }
+}
+
+#[test]
+fn menu_and_address_share_one_line_and_reconnect_keeps_the_chosen_game() {
+    let rule = RoomPolicy {
+        capacity: 2,
+        shorten_at: 2,
+        ..room()
+    };
+    let another = RoomPolicy {
+        host: "another.example".into(),
+        ..room()
+    };
+    let (a, now) = clock(QueuePolicy {
+        rooms: vec![rule.clone(), another.clone()],
+        grace_seconds: 5,
+        ..Default::default()
+    });
+    let click = |id, group| {
+        a.enqueue_at(
+            player(id),
+            &Entrance::Menu { group },
+            &[],
+            Default::default(),
+        )
+    };
+    assert!(matches!(
+        click(1, GroupId::generate()),
+        Err(SeatError::Ineligible)
+    ));
+    let (old, position) = click(1, rule.group).unwrap();
+    assert_eq!(position.menu_host.as_ref(), Some(&rule.host));
+    let direct = a.enqueue(player(2), &rule.host, &[]).unwrap();
+    assert!(matches!(click(3, rule.group), Err(SeatError::Full)));
+    assert!(matches!(
+        a.enqueue(player(3), &rule.host, &[]),
+        Err(SeatError::Full)
+    ));
+    let before = a.inspect_queues().unwrap().tickets[0].ticket;
+    a.leave_queue(old, true).unwrap();
+    now.store(1, SeqCst);
+    assert!(matches!(
+        a.enqueue(player(1), &another.host, &[]),
+        Err(SeatError::Ineligible)
+    ));
+    let (restored, position) = a
+        .enqueue_with_position(player(1), "lobby.example", &[])
+        .unwrap();
+    assert_eq!(position.menu_host.as_ref(), Some(&rule.host));
+    assert_eq!(position.group, Some(rule.group));
+    a.leave_queue(old, false).unwrap();
+    now.store(2, SeqCst);
+    let pulse = a
+        .queue_positions(&[(restored, true), (direct, true)])
+        .unwrap();
+    assert_eq!(pulse.queued, 2);
+    let first = pulse.positions[0].as_ref().unwrap();
+    let second = pulse.positions[1].as_ref().unwrap();
+    assert_eq!((first.rank, second.rank), (Some(1), Some(2)));
+    assert_eq!(second.menu_host, None);
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].ticket, before);
+    a.leave_queue(restored, true).unwrap();
+    now.store(8, SeqCst);
+    let (_, position) = a
+        .enqueue_with_position(player(1), "lobby.example", &[])
+        .unwrap();
+    assert!(!position.room);
+    assert_eq!(position.menu_host, None);
+}
+
+#[test]
+fn cancelling_a_menu_ticket_ends_the_countdown_and_frees_the_place() {
+    let rule = room();
+    let (a, _) = clock(QueuePolicy {
+        rooms: vec![rule.clone()],
+        ..Default::default()
+    });
+    let member = player(1);
+    let (menu, _) = a
+        .enqueue_at(
+            member,
+            &Entrance::Menu { group: rule.group },
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+    let other = a.enqueue(player(2), &rule.host, &[]).unwrap();
+    a.queue_positions(&[(menu, true), (other, true)]).unwrap();
+    assert!(a.queue_position(other, true).unwrap().remaining.is_some());
+    a.leave_queue(menu, false).unwrap();
+    let (lobby, position) = a.enqueue_with_position(member, "", &[]).unwrap();
+    assert!(!position.room);
+    assert_eq!(position.menu_host, None);
+    assert_eq!(a.queue_position(other, true).unwrap().remaining, None);
+    a.leave_queue(menu, false).unwrap();
+    assert!(a.queue_position(lobby, true).is_ok());
+    assert_eq!(a.inspect_queues().unwrap().queued, 2);
 }
 
 #[test]
