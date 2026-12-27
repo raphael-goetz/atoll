@@ -1,11 +1,14 @@
 r#"
-.map-library > .ui-row { align-items:end }
-.map-library > .ui-row .ui-field { flex:1 1 16rem; max-inline-size:32rem }
-.map-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,17rem),1fr)); gap:var(--space-4) }
-.map-thumb { display:grid; place-items:center; inline-size:100%; block-size:100% }
+.map-library,.map-page { min-inline-size:0; gap:var(--space-5); overflow-wrap:anywhere; container:map-page / inline-size }
+.map-filters { align-items:end }
+.map-filters > .ui-field { flex:1 1 16rem; max-inline-size:32rem }
+.map-filters details > summary { cursor:pointer; padding-block:var(--space-2) }
+.map-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,20rem),1fr)); gap:var(--space-5) }
+.map-thumb { display:grid; place-items:center; inline-size:100%; block-size:100%; overflow:hidden; background:var(--canvas-band) }
 .map-thumb canvas { object-fit:contain; inline-size:100%; block-size:100%; min-block-size:0 }
-.map-branches { display:grid; grid-template-columns:minmax(0,1fr); justify-items:start; gap:var(--space-1) }
-.map-branches a,.map-title a { max-inline-size:100%; gap:var(--space-2) }
+.map-facts,.map-branches { display:grid; gap:var(--space-1); min-inline-size:0 }
+.map-branches { justify-items:start }
+.map-branches a { max-inline-size:100% }
 .map-title { gap:var(--space-3) }
 .map-title details { margin-inline-start:auto }
 .map-title code { user-select:all }
