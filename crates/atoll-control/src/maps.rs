@@ -132,6 +132,36 @@ pub(crate) fn followed_lobby(
     Ok(Some(source))
 }
 
+// A content-only change keeps the serving map contract, including named
+// channels, its project and any non-default roster. A reviewed scaffold can
+// explicitly select a different map for this release.
+pub(crate) fn following_binding(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    network: NetworkId,
+    group: &crate::Group,
+    release: atoll_types::ReleaseId,
+) -> Result<Option<Binding>, ApiError> {
+    let serving = tx
+        .get(BINDINGS, &(network, group.template_id, group.revision))?
+        .map(|row| row.value);
+    let Some(source) = followed_lobby(tx, cms, network, group.template_id, release)? else {
+        return Ok(serving);
+    };
+    let scope = format!("network:{network}");
+    if serving.as_ref().is_some_and(|binding| {
+        binding.scope == scope && binding.sources == std::slice::from_ref(&source)
+    }) {
+        return Ok(serving);
+    }
+    Ok(Some(Binding {
+        scope,
+        sources: vec![source],
+        roster: lobby_roster(),
+        registry: None,
+    }))
+}
+
 // Each candidate has the same process manifest, which also pins the content
 // registry. Only reuse a revision that template.publish would bind identically.
 pub(crate) fn followed_revision(
@@ -139,16 +169,16 @@ pub(crate) fn followed_revision(
     network: NetworkId,
     template: TemplateId,
     candidates: impl Iterator<Item = u64>,
-    expected: Option<&MapSource>,
+    expected: Option<&Binding>,
 ) -> Result<Option<u64>, ApiError> {
     for revision in candidates {
         let binding = tx.get(BINDINGS, &(network, template, revision))?;
         let matches = match (binding, expected) {
             (None, None) => true,
-            (Some(row), Some(source)) => {
-                row.value.scope == format!("network:{network}")
-                    && row.value.sources == std::slice::from_ref(source)
-                    && row.value.roster == lobby_roster()
+            (Some(row), Some(expected)) => {
+                row.value.scope == expected.scope
+                    && row.value.sources == expected.sources
+                    && row.value.roster == expected.roster
             }
             _ => false,
         };
@@ -244,7 +274,7 @@ pub(crate) fn reject_raw_map(manifest: &Manifest) -> Result<(), ApiError> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct Binding {
+pub(crate) struct Binding {
     scope: String,
     sources: Vec<MapSource>,
     roster: Roster,
@@ -254,6 +284,24 @@ struct Binding {
 }
 
 impl Binding {
+    pub(crate) fn publication(
+        self,
+        template: PublishTemplate,
+    ) -> Result<(PublishMapTemplate, Boundary), ApiError> {
+        let scope = if self.scope == "local" {
+            Boundary::Installation
+        } else if self.scope == format!("network:{}", template.network_id) {
+            Boundary::Network(template.network_id)
+        } else {
+            return Err(forbidden());
+        };
+        Ok((PublishMapTemplate {
+            template,
+            sources: self.sources,
+            roster: self.roster,
+        }, scope))
+    }
+
     fn preview_change(&mut self, change: &ChannelChange) -> bool {
         let mut affected = false;
         for source in &mut self.sources {
@@ -773,7 +821,15 @@ fn following_a_release_reuses_only_a_revision_with_the_reviewed_map() {
         .unwrap();
     store
         .read(|tx| {
-            let select = |range, source| followed_revision(tx, network, template, range, source);
+            let select = |range, source: Option<&MapSource>| {
+                let expected = source.map(|source| Binding {
+                    scope: format!("network:{network}"),
+                    sources: vec![source.clone()],
+                    roster: lobby_roster(),
+                    registry: None,
+                });
+                followed_revision(tx, network, template, range, expected.as_ref())
+            };
             assert_eq!(select(1..=4, Some(&reviewed))?, None);
             assert_eq!(select(1..=5, Some(&reviewed))?, Some(5));
             assert_eq!(select(1..=5, Some(&other))?, Some(2));

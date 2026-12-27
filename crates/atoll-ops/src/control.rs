@@ -303,12 +303,16 @@ where
         if matches!(Self::NAME, "scene.play" | "scene.stop") {
             ctx.principal.authorize("players.read", None)?;
         }
-        let mut prepared = input.preview(
-            tx,
-            &ctx.service::<WriteServices>()?.store,
-            boundary(ctx)?,
-            Timestamp::now(),
-        )?;
+        let store = &ctx.service::<WriteServices>()?.store;
+        let scope = boundary(ctx)?;
+        let now = Timestamp::now();
+        let mut prepared = if Self::NAME == "template.publish"
+            && let Ok(step) = ctx.service::<domain::FollowStep>()
+        {
+            input.preview_follow(tx, store, scope, now, step)?
+        } else {
+            input.preview(tx, store, scope, now)?
+        };
         let mut preview = Preview {
             observed: prepared.observed.clone(),
             impact: prepared.impact.clone(),

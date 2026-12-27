@@ -283,6 +283,7 @@ fn prepare(
     // only load in part is blocked here, before anything is built or pinned.
     let cms = Kraken::new(store.clone(), step.network_id);
     project(&cms, "preview", &cms.release(step.release)?)?;
+    store.read(|tx| Ok(step.check_lobby_map(tx, store)?))?;
     if needs_pack(store, step.network_id, step.release)? {
         crate::packs::publish_followed(store, audit, step.network_id, step.release)?;
     }
@@ -318,7 +319,7 @@ async fn advance(
         None => {
             let published = change(
                 registry,
-                ctx,
+                &ctx.clone().with_service(step.clone()),
                 "template.publish",
                 json!({"network_id": step.network_id, "template_id": step.template_id, "manifest": step.manifest}),
             )

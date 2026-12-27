@@ -430,6 +430,25 @@ pub struct PublishTemplate {
 impl Change for PublishTemplate {
     type Output = Revision;
 
+    fn preview_follow(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        step: &crate::FollowStep,
+    ) -> Result<Prepared<Revision>, ApiError> {
+        if scope != Boundary::Installation {
+            return Err(crate::forbidden());
+        }
+        if let Some((bound, project)) = step.map_publication(tx, store, self)? {
+            return bound
+                .preview(tx, store, project, now)
+                .map(|prepared| prepared.map(|output| output.template));
+        }
+        self.preview(tx, store, scope, now)
+    }
+
     fn component(&self) -> bool {
         self.manifest.game.is_some()
     }

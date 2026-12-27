@@ -122,6 +122,19 @@ pub trait Change: DeserializeOwned + JsonSchema + Send + 'static {
     /// errors with the input until preview so a saved receipt can replay.
     fn prepare_apply(&self, _store: &Store, _scope: Boundary) {}
 
+    /// Preview a controller publication with its serving group identified.
+    /// Only the content follower supplies this context. It is never a request field.
+    fn preview_follow(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        _step: &crate::FollowStep,
+    ) -> Result<Prepared<Self::Output>, ApiError> {
+        self.preview(tx, store, scope, now)
+    }
+
     /// Names granted by publishing a revision or binding one to a service.
     /// Scaling and restarting an existing binding do not change its grants.
     /// Check the boundary before reading any state: this runs before

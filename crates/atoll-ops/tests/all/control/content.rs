@@ -14,6 +14,8 @@ use atoll_types::GroupId;
 
 #[path = "content/reload.rs"]
 mod reload;
+#[path = "content/lobby.rs"]
+mod lobby;
 
 const FOLLOW: &str = "group.content.set";
 

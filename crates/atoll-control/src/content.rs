@@ -279,6 +279,58 @@ pub struct FollowStep {
     pub release: ReleaseId,
 }
 
+impl FollowStep {
+    fn publication(&self) -> crate::PublishTemplate {
+        crate::PublishTemplate {
+            network_id: self.network_id,
+            template_id: self.template_id,
+            manifest: self.manifest.clone(),
+        }
+    }
+
+    pub(crate) fn map_publication(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        input: &crate::PublishTemplate,
+    ) -> Result<Option<(crate::PublishMapTemplate, Boundary)>, ApiError> {
+        if self.manifest.distro != "lobby" {
+            return Ok(None);
+        }
+        let state = Snapshot::load(tx, self.network_id)?;
+        let group = state.desired.group(self.group_id)?;
+        let cms = Kraken::new(store.clone(), self.network_id);
+        let serving = state.desired.manifest(group.template_id, group.revision)?;
+        if group.revision != self.expected_revision || group.template_id != self.template_id
+            || input.network_id != self.network_id || input.template_id != self.template_id
+            || group.content.as_ref().map(|p| &p.follow) != Some(&self.follow)
+            || input.manifest != self.manifest || self.manifest != follow(&cms, serving, self.release)?
+        {
+            return Err(crate::conflict("The lobby changed before publication"));
+        }
+        let binding = crate::maps::following_binding(tx, &cms, self.network_id, group, self.release)?;
+        if let Some(revision) = self.revision
+            && crate::maps::followed_revision(tx, self.network_id, self.template_id,
+                std::iter::once(revision), binding.as_ref())?.is_none()
+        {
+            return Err(crate::conflict("The lobby map changed before publication"));
+        }
+        binding.map(|binding| binding.publication(self.publication())).transpose()
+    }
+
+    /// Validate the next release against the selected map outside the writer,
+    /// even when the process revision already exists. Its channels can move.
+    pub fn check_lobby_map(&self, tx: &impl ReadTransaction, store: &Store) -> Result<(), ApiError> {
+        if let Some((publication, scope)) = self.map_publication(tx, store, &self.publication())? {
+            publication.preview(tx, store, scope, Timestamp::now()).map_err(|mut error| {
+                error.message = format!("Cannot use this content release with the lobby map. {}", error.message);
+                error
+            })?;
+        }
+        Ok(())
+    }
+}
+
 /// Why a pass did not begin the rollout of a followed release.
 #[derive(Clone, Debug)]
 pub struct Blocked {
@@ -553,7 +605,7 @@ fn next(
         .flat_map(|t| &t.revisions)
         .filter_map(|(&revision, m)| (m == &manifest).then_some(revision));
     let revision = if manifest.distro == "lobby" {
-        let expected = match crate::maps::followed_lobby(tx, cms, network, template, release) {
+        let expected = match crate::maps::following_binding(tx, cms, network, group, release) {
             Ok(source) => source,
             Err(error) => return blocked(Some(release), error),
         };
