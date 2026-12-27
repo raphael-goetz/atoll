@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Book, QueuePolicy, QueueSettings, QueueView};
+use super::{Book, MatchPhase, QueuePolicy, QueueSettings, QueueView};
 use crate::{
     Boundary, Change, GroupKind, Prepared, Query, conflict, invalid, repository::Snapshot,
     routing::authorize,
@@ -132,6 +132,46 @@ impl PendingSettings {
     }
 }
 
+impl QueueView {
+    /// Check a proposed change before its new destinations are created.
+    /// Waiting players keep their exact room, including during reconnect
+    /// grace. Running rounds already own their roster and deadline, but
+    /// still need their managed room to drive completion and cleanup.
+    pub fn check_destinations(
+        &self,
+        before: &QueuePolicy,
+        after: &QueuePolicy,
+    ) -> Result<(), ApiError> {
+        let changed: std::collections::BTreeSet<_> = before
+            .rooms
+            .iter()
+            .filter(|room| !after.rooms.contains(room))
+            .map(|room| room.group)
+            .collect();
+        if (before.lobby != after.lobby && (!self.tickets.is_empty() || !self.matches.is_empty()))
+            || self
+                .tickets
+                .iter()
+                .any(|ticket| ticket.room.is_some_and(|id| changed.contains(&id)))
+            || self.matches.iter().any(|lease| {
+                changed.contains(&lease.group)
+                    && (!matches!(lease.phase, MatchPhase::Running | MatchPhase::Closing)
+                        || !before.rooms.iter().any(|room| {
+                            room.group == lease.group
+                                && after.room(&room.host).is_some_and(|next| {
+                                    next.group == room.group && next.matchmaking.is_some()
+                                })
+                        }))
+            })
+        {
+            return Err(conflict(
+                "Drain outstanding queue tickets before changing destinations",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl Change for SetQueueSettings {
     type Output = QueueSettings;
 
@@ -152,12 +192,10 @@ impl Change for SetQueueSettings {
         if self.expected_revision != current.revision {
             return Err(conflict("Queue policy changed. Refresh its revision"));
         }
-        if (current.policy.rooms != self.policy.rooms || current.policy.lobby != self.policy.lobby)
-            && load(tx, self.network_id)?.active(now)
-        {
-            return Err(conflict(
-                "Drain outstanding queue tickets before changing destinations",
-            ));
+        if current.policy.rooms != self.policy.rooms || current.policy.lobby != self.policy.lobby {
+            load(tx, self.network_id)?
+                .inspect(now)
+                .check_destinations(&current.policy, &self.policy)?;
         }
         let targets = self
             .policy
@@ -235,6 +273,72 @@ mod tests {
     use atoll_types::{PlayerId, insights::Range, players::SessionEpoch};
 
     use super::*;
+
+    #[test]
+    fn a_launch_keeps_other_lines_and_the_room_that_finishes_a_round() {
+        use crate::queues::{MatchView, RoomPolicy};
+        use atoll_routing::seats::ReservationId;
+
+        let group = GroupId::generate();
+        let now = Timestamp::now();
+        let room = RoomPolicy {
+            host: "play-example.localhost".into(),
+            group,
+            minimum: 1,
+            capacity: 2,
+            shorten_at: 2,
+            countdown_seconds: 2,
+            short_seconds: 0,
+            matchmaking: Some(
+                serde_json::from_value(json!({
+                    "revision":1, "teams":1, "team_size":2,
+                    "prepare_seconds":90, "round_seconds":1800
+                }))
+                .unwrap(),
+            ),
+        };
+        let before = QueuePolicy {
+            rooms: vec![room.clone()],
+            ..Default::default()
+        };
+        let mut book = Book::default();
+        let member = Member {
+            player: PlayerId(Default::default()),
+            epoch: SessionEpoch::generate(),
+            reference: None,
+        };
+        book.join(&before, now, member, &room.host, &[]).unwrap();
+        let waiting = book.inspect(now);
+        let mut added = before.clone();
+        added.rooms.push(RoomPolicy {
+            host: "play-another.localhost".into(),
+            group: GroupId::generate(),
+            ..room
+        });
+        waiting.check_destinations(&before, &added).unwrap();
+        added.rooms[0].minimum = 2;
+        assert!(waiting.check_destinations(&before, &added).is_err());
+        let mut running = QueueView::default();
+        running.matches.push(MatchView {
+            id: ReservationId::generate(),
+            group,
+            instance: atoll_types::InstanceId::generate(),
+            generation: 1,
+            slot: Some(1),
+            phase: MatchPhase::Starting,
+            deadline: now,
+            players: 1,
+            reason: None,
+        });
+        assert!(running.check_destinations(&before, &added).is_err());
+        running.matches[0].phase = MatchPhase::Running;
+        running.check_destinations(&before, &added).unwrap();
+        assert!(
+            running
+                .check_destinations(&before, &QueuePolicy::default())
+                .is_err()
+        );
+    }
 
     #[test]
     fn expired_tickets_stay_with_their_original_lobby() {
