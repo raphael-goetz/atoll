@@ -184,6 +184,14 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
         items.iter().map(|step| step.done).collect::<Vec<_>>(),
         [true, true, false, false, false]
     );
+    let lobby = page.open.iter_mut().find(|p| p.lobby).unwrap();
+    lobby.address = Some("localhost".into());
+    lobby.local_only = true;
+    let items = steps::checklist(&facts, &page, network).unwrap();
+    let html = dioxus::ssr::render_element(rsx! {
+        steps::FirstSteps { items, on_close: |_| {} }
+    });
+    assert!(html.contains("Copy address") && html.contains("Only from this computer"));
     facts.games = Some(parse(
         json!([{"key":"race","name":"Race","published":true}]),
     ));

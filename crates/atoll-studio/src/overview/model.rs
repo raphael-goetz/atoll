@@ -59,6 +59,7 @@ pub(super) struct Place {
     pub href: String,
     pub detail: String,
     pub address: Option<String>,
+    pub local_only: bool,
     pub template: String,
     pub round: Option<String>,
     pub picture: Option<(String, String)>,
@@ -291,6 +292,9 @@ impl Home {
                 href: route.to_string(),
                 picture,
                 address,
+                local_only: host
+                    .filter(|h| h.address.is_some())
+                    .map_or_else(|| join.is_some_and(|j| j.local_only), |h| h.local_only),
                 template: game.map_or_else(String::new, |g| g.template.clone()),
                 detail: place_detail(waking, players, waiting, lobby, name),
                 round: if lobby { None } else { round(&serving) },
