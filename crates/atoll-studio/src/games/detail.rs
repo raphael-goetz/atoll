@@ -256,7 +256,7 @@ fn GamePage(
                 if let Some(template)=template { Rules { edit, template, latest:game.clone() } }
             },
             "map" => rsx! { GameMap { game:game.clone(),pin } },
-            "rounds" => rsx! { Rounds { game_key:game.key.clone(),full:true,refresh } },
+            "rounds" => rsx! { Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:true,refresh } },
             "versions" => rsx! { Versions { game:game.clone(),history } },
             _ => rsx! {
                 div { class:"games-overview",
@@ -265,7 +265,7 @@ fn GamePage(
                             Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),report:report.clone(),previous }
                         }
                         if can_read {
-                            Rounds { game_key:game.key.clone(),full:false,refresh }
+                            Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:false,refresh }
                         } else {
                             p { "Ask an administrator for access to player results." }
                         }

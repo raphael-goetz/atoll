@@ -20,6 +20,7 @@ r#"
 .games-overview { grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:2.5rem; align-items:start }
 .games-sections { gap:var(--space-8); align-content:start }
 .games-section,.games-story-body,.games-error { gap:var(--space-3); align-content:start }
+.games :is(.games-section,.games-sections,.games-gallery,.games-error) > .ui-btn { justify-self:start }
 .games-entry { gap:var(--space-2) }
 .games-entry .games-picture { margin-block-end:var(--space-3); border:1px solid var(--card-edge) }
 .games-stations { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); list-style:none; margin:0 0 var(--space-6); padding:0 }
