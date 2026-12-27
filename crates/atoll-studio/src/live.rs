@@ -9,6 +9,9 @@ use atoll_ui::Connection;
 use dioxus::prelude::*;
 use serde::Deserialize;
 
+mod kept;
+pub(crate) use kept::{Kept, RefreshNotice, use_kept};
+
 const HISTORY: usize = 50;
 const MAX_STREAMS: usize = 4;
 
