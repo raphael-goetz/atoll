@@ -196,24 +196,60 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &["different environment"],
     )
     .await;
-    open(
-        &base,
-        &route(queue(&draft), "dev"),
-        &[
-            "Checks passed",
-            "Welcome aboard",
-            "Willkommen",
-            "Prepare to publish",
-            "What players will see",
-        ],
-    )
-    .await;
-    let requested = change(
-        &staff,
-        "kraken.review.request",
-        json!({"draft_id":draft,"expected":1}),
-    )
-    .await;
+    {
+        use crate::route_tests::{interact, settle};
+        use dioxus::prelude::VirtualDom;
+        use dioxus_history::{History, MemoryHistory};
+        use std::rc::Rc;
+
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&route(
+            queue(&draft),
+            "dev",
+        )));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(base.clone());
+        dom.rebuild_in_place();
+        let preview = settle(
+            &mut dom,
+            "the checked changes and both translations",
+            |html| {
+                [
+                    "Checks passed",
+                    "Welcome aboard",
+                    "Willkommen",
+                    "Prepare to publish",
+                    "What players will see",
+                ]
+                .iter()
+                .all(|text| html.contains(text))
+                    && !html.contains("Waiting for the comparison")
+            },
+        )
+        .await;
+        assert!(!preview.contains("Who needs to review"));
+        interact(&mut dom, "kr-submit", None);
+        settle(
+            &mut dom,
+            "a checked version ready for publication",
+            |html| html.contains("Publish to Development"),
+        )
+        .await;
+        interact(&mut dom, "kraken-release.publish", None);
+        settle(
+            &mut dom,
+            "the final scope and plan before publishing",
+            |html| {
+                html.contains("What will happen") && html.contains("Servers and proxies can switch")
+            },
+        )
+        .await;
+        // Closing the page with a reviewed plan must leave players unaffected.
+    }
+    let unchanged = read(&staff, "environment.get", json!({"environment":"dev"})).await;
+    assert!(unchanged["active"].is_null());
+    let requested = read(&staff, "draft.get", json!({"draft_id":draft})).await;
+    assert!(requested["candidate"].is_string());
     let candidate = json!({"draft_id":draft,"candidate":requested["candidate"]});
     let mut comment = candidate.clone();
     comment["text"] = json!("Both locales checked.");
