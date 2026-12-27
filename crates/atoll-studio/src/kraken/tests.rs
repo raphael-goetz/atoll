@@ -630,8 +630,13 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .output;
     let (rendered, _) =
         super::packs::render_draft(&after, next["draft_id"].as_str().unwrap()).unwrap();
-    assert!(rendered.contains("Compared with") && rendered.contains("Modified"));
-    assert_eq!(after["summary"]["diff"]["base"], release);
-    assert!(after["summary"]["diff"]["modified"].as_u64().unwrap() > 0);
+    let diff = &after["summary"]["diff"];
+    assert_eq!(diff["base"], release);
+    let changed = diff["modified"].as_u64().unwrap();
+    assert!(changed > 0);
+    assert!(rendered.contains("Changes since the previous build"));
+    assert!(rendered.contains(&format!("{changed} changed")));
+    assert!(rendered.contains("Download size"));
+    assert!(!rendered.contains(release.as_str().unwrap()));
     server.abort();
 }
