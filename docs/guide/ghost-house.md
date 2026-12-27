@@ -70,6 +70,8 @@ One haunted player gets three turns. With two or three haunted players,
 each gets two. With four or more, each gets one. A new colour means a new
 plate, preferably far from the last. Check slot 9 again, or find the next
 hidden key. Alone, the line above your hotbar tells you which floor to search.
+While Trail is active, it also tells you which way to turn. It points straight
+towards the target, so look for stairs or a doorway if a wall is in the way.
 
 The boss bar counts turns. Several players can use the same plate. The
 target starts at 80% of all turns, rounded up. Completed turns count even
