@@ -39,7 +39,9 @@ pub(super) struct Facts {
     pub tokens: Option<Vec<Token>>,
     pub changes: Option<Vec<Change>>,
     pub blocked: BTreeSet<GroupId>,
+    pub visited: bool,
     pub can_configure: bool,
+    pub can_invite: bool,
     pub failures: BTreeSet<&'static str>,
     pub complete: bool,
 }
@@ -204,6 +206,13 @@ pub(super) struct Token {
 pub(super) struct Account {
     pub id: AccountId,
     pub display_name: String,
+    pub state: String,
+    pub assignments: Vec<Assignment>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct Assignment {
+    pub scope: Option<Scope>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -495,6 +504,7 @@ async fn installation_reads(
     {
         let mut data = facts.write();
         data.can_configure = access.actions.contains("backup.configure");
+        data.can_invite = access.actions.contains("account.create");
         if !access.reads.contains("account.list") {
             data.accounts = None;
             data.failures.remove("team");
@@ -597,6 +607,7 @@ pub(super) async fn refresh(
     installation: Option<Client>,
     access: &Access,
     mut facts: Signal<Facts>,
+    setup: bool,
 ) -> Result<(), ApiError> {
     let client = (session.client)();
     let network = async {
@@ -606,6 +617,27 @@ pub(super) async fn refresh(
         network_reads(&client, network, access, facts).await?;
         if access.reads.contains("group.scaling.plan") {
             placement(&client, network, facts).await?;
+        }
+        if setup && access.reads.contains("insights.activity") && !facts.peek().visited {
+            let lobbies: Vec<_> = facts
+                .peek()
+                .groups
+                .iter()
+                .flatten()
+                .filter(|g| g.kind == "lobby")
+                .map(|g| g.id)
+                .collect();
+            for id in lobbies {
+                let input = json!({"group":id, "range":"90d"});
+                match read::<Activity>(&client, "insights.activity", &input).await {
+                    Ok(data) if data.peak > 0 => {
+                        facts.write().visited = true;
+                        break;
+                    }
+                    Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+                    _ => {}
+                }
+            }
         }
         Ok(())
     };

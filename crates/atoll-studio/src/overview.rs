@@ -5,6 +5,7 @@ mod changes;
 mod data;
 mod model;
 mod places;
+mod steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -65,13 +66,18 @@ fn Now(access: Access) -> Element {
     let session = use_context::<Session>();
     let installation = use_hook(crate::origin_client);
     let facts = use_signal(Facts::default);
+    let setup = session
+        .network
+        .filter(|&id| steps::eligible(id, &access, Timestamp::now()));
+    let mut closed = use_signal(|| setup.is_none_or(steps::closed));
     let permissions = access.clone();
     let mut refresh = use_future(move || {
         let access = permissions.clone();
         let installation = installation.clone();
         async move {
             loop {
-                if data::refresh(session, installation.clone(), &access, facts)
+                let show_steps = !*closed.peek();
+                if data::refresh(session, installation.clone(), &access, facts, show_steps)
                     .await
                     .is_err()
                 {
@@ -86,6 +92,18 @@ fn Now(access: Access) -> Element {
     let live = session.live.read();
     let join = live.join.as_ref();
     let home = Home::new(&facts, &access, session.network, join, Timestamp::now());
+    let steps = setup
+        .filter(|_| !closed())
+        .and_then(|id| steps::checklist(&facts, &home, id));
+    let complete = steps
+        .as_ref()
+        .is_some_and(|items| items.iter().all(|item| item.done));
+    use_effect(use_reactive((&complete,), move |(complete,)| {
+        if complete && let Some(id) = setup {
+            steps::close(id);
+            closed.set(true);
+        }
+    }));
     actions::use_actions(
         home.open
             .iter()
@@ -101,7 +119,9 @@ fn Now(access: Access) -> Element {
     );
 
     let local = join.is_some_and(|j| j.local_only && j.address.is_some());
-    let title = if !facts.complete && home.needs.is_empty() {
+    let title = if steps.is_some() && !complete {
+        "Set up your network".into()
+    } else if !facts.complete && home.needs.is_empty() {
         "Checking your network".into()
     } else {
         home.title()
@@ -139,14 +159,21 @@ fn Now(access: Access) -> Element {
                         div { Button { label: "Choose a network", on_press: session.switch_network } }
                     }
                 }
-                {figures(&facts, &home)}
+                if let (Some(id), Some(items)) = (setup, steps.filter(|_| !complete)) {
+                    steps::FirstSteps { items, on_close: move |_| {
+                        steps::close(id);
+                        closed.set(true);
+                    } }
+                } else {
+                    {figures(&facts, &home)}
                     if !home.needs.is_empty() { Needs { items: home.needs } }
                     if !home.open.is_empty() { OpenPlaces { items: home.open } }
                     else if !choose && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
                         div { Button { label: "Add servers", shell_link: true,
                             href: Route::groups(session.network).to_string() } }
                     }
-                {latest(&facts, live.visible())}
+                    {latest(&facts, live.visible())}
+                }
                 if !facts.complete {
                     Waiting { what: "your network" }
                 }

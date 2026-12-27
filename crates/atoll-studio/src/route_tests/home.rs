@@ -109,3 +109,39 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
     .await;
     server.abort();
 }
+
+#[tokio::test]
+async fn closing_first_steps_shows_the_scoped_readings_without_installation_tiles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+        "/overview?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "first steps or refresh error", |html| {
+        html.contains("First steps") || html.contains("Some information is missing")
+    })
+    .await;
+    assert!(!html.contains("Some information is missing"), "{html}");
+    assert!(html.contains("Give someone else access") && !html.contains("players online"));
+    interact(&mut dom, "home-dismiss-steps", None);
+    let html = settle(&mut dom, "Home readings", |html| {
+        html.contains("players online")
+    })
+    .await;
+    assert!(
+        html.contains("Backups are not configured") && html.contains("games open"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("First steps")
+            && !html.contains("Control uptime")
+            && !html.contains("Authorized operations")
+    );
+    server.abort();
+}

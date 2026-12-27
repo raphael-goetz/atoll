@@ -1,5 +1,5 @@
 use super::*;
-use atoll_types::{GroupId, NetworkId};
+use atoll_types::{AccountId, GroupId, NetworkId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -148,6 +148,42 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     let html = dioxus::ssr::render_element(rsx! { OpenPlaces { items: page.open } });
     assert!(html.contains("Only from this computer") && html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
+}
+
+#[test]
+fn first_steps_require_observations_and_do_not_hide_urgent_work() {
+    let network = NetworkId::generate();
+    let mut facts = network_with_lobby(GroupId::generate());
+    facts.can_invite = true;
+    facts.games = Some(vec![]);
+    facts.accounts = Some(parse(
+        json!([{"id":AccountId::generate(),"display_name":"Owner",
+        "state":"active","assignments":[{"scope":null}]}]),
+    ));
+    let mut page = home(&facts, network);
+    let items = steps::checklist(&facts, &page, network).unwrap();
+    assert_eq!(
+        items.iter().map(|step| step.done).collect::<Vec<_>>(),
+        [true, true, false, false, false]
+    );
+    facts.games = Some(parse(
+        json!([{"key":"race","name":"Race","published":true}]),
+    ));
+    page.games = Some(1);
+    facts.accounts.as_mut().unwrap().push(parse(
+        json!({"id":AccountId::generate(),"display_name":"Helper",
+        "state":"active","assignments":[{"scope":{"network":network}}]}),
+    ));
+    assert!(
+        steps::checklist(&facts, &page, network)
+            .unwrap()
+            .iter()
+            .all(|step| step.done)
+    );
+    facts.support = Some(parse(
+        json!([{"player":"guest","waiting_since":Timestamp::now(),"unanswered":1}]),
+    ));
+    assert!(steps::checklist(&facts, &home(&facts, network), network).is_none());
 }
 
 #[test]

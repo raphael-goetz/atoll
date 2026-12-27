@@ -67,6 +67,7 @@ pub(super) struct Home {
     pub games: Option<usize>,
     pub starting: bool,
     pub running: usize,
+    pub lobby_visited: bool,
     pub unknown: bool,
 }
 
@@ -235,6 +236,9 @@ impl Home {
                     .map(u64::from)
                 })
                 .sum::<Option<u64>>();
+            if lobby && players.is_some_and(|p| p > 0) {
+                self.lobby_visited = true;
+            }
             let waiting = data.queues.as_ref().map(|q| {
                 q.tickets
                     .iter()
@@ -539,4 +543,18 @@ fn place_detail(
         parts.push(format!("{} waiting", format_number(n)));
     }
     parts.join(", ")
+}
+
+pub(super) fn team_ready(data: &Facts, network: NetworkId) -> bool {
+    data.accounts
+        .iter()
+        .flatten()
+        .filter(|a| {
+            a.state == "active"
+                && a.assignments
+                    .iter()
+                    .any(|role| applies(role.scope.as_ref(), Some(network)))
+        })
+        .count()
+        >= 2
 }

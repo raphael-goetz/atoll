@@ -22,7 +22,11 @@ r#"
 .home-picture canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }
 .home-copy:empty { display:none }
 .home-copy code { user-select:all }
-.home-change { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:var(--space-2) }
+.home-steps-title,.home-change { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:var(--space-2) }
+.home-steps-title { margin-block-end:var(--space-3) }
+.home-steps-title h2 { margin:0 }
+.home-step { color:var(--muted); display:flex }
+.home-step[data-done=true] { color:var(--success) }
 .home-change { min-block-size:3.25rem; padding-block:var(--space-2); border-block-end:1px solid var(--card-edge) }
 .home-change time { color:var(--muted); font:400 .8125rem/1.46 var(--font-body) }
 @media (width < 768px) {
