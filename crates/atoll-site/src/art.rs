@@ -102,12 +102,14 @@ fn network() -> String {
 
 // Stepped bands of deep water taper into individual wave crests at the edge.
 // A transparent perimeter lets the page canvas show through in either theme.
+// Everything stops within 80 seconds and rests in the still frame: there and
+// back three times, and three and a half trips to end halfway along a route.
 const SEA: &str = r##"
 <style>
 @media screen and (prefers-reduced-motion:no-preference) {
-  .tide {animation:tide 6s steps(4) infinite alternate}
-  .boat {animation:moor 13s steps(14) infinite alternate}
-  .heel {animation:walk .45s steps(2) infinite alternate}
+  .tide {animation:tide 6s steps(4) 6 alternate}
+  .boat {animation:moor 13s steps(14) 6 alternate}
+  .heel {animation:walk .45s steps(2) 128 alternate}
 }
 @keyframes tide {to {opacity:.42}}
 @keyframes moor {to {transform:translate(4px,-6px)}}
@@ -166,7 +168,7 @@ fn route(name: &str, path: &str, color: &str, delay: u8) -> String {
 @supports (offset-path:path("M0 0H1")) {{
   .{name} {{transform:none;offset-path:path("{path}");offset-rotate:0deg;offset-distance:50%;offset-anchor:0 0}}
   @media screen and (prefers-reduced-motion:no-preference) {{
-    .{name} {{animation:{name} 18s steps(72) -{delay}s infinite}}
+    .{name} {{animation:{name} 18s steps(72) -{delay}s 3.5}}
   }}
 }}
 @keyframes {name} {{0% {{offset-distance:0%}} 100% {{offset-distance:100%}}}}

@@ -1,9 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 224" width="320" height="224" shape-rendering="crispEdges" role="img"><title>A boat approaches the lobby. Players follow dotted routes between four island servers in a dark sea.</title>
 <style>
 @media screen and (prefers-reduced-motion:no-preference) {
-  .tide {animation:tide 6s steps(4) infinite alternate}
-  .boat {animation:moor 13s steps(14) infinite alternate}
-  .heel {animation:walk .45s steps(2) infinite alternate}
+  .tide {animation:tide 6s steps(4) 6 alternate}
+  .boat {animation:moor 13s steps(14) 6 alternate}
+  .heel {animation:walk .45s steps(2) 128 alternate}
 }
 @keyframes tide {to {opacity:.42}}
 @keyframes moor {to {transform:translate(4px,-6px)}}
@@ -24,7 +24,7 @@
 @supports (offset-path:path("M0 0H1")) {
   .out {transform:none;offset-path:path("M83 106Q94 69 126 60");offset-rotate:0deg;offset-distance:50%;offset-anchor:0 0}
   @media screen and (prefers-reduced-motion:no-preference) {
-    .out {animation:out 18s steps(72) -7s infinite}
+    .out {animation:out 18s steps(72) -7s 3.5}
   }
 }
 @keyframes out {0% {offset-distance:0%} 100% {offset-distance:100%}}
@@ -41,7 +41,7 @@
 @supports (offset-path:path("M0 0H1")) {
   .home {transform:none;offset-path:path("M137 177Q108 162 89 119");offset-rotate:0deg;offset-distance:50%;offset-anchor:0 0}
   @media screen and (prefers-reduced-motion:no-preference) {
-    .home {animation:home 18s steps(72) -10s infinite}
+    .home {animation:home 18s steps(72) -10s 3.5}
   }
 }
 @keyframes home {0% {offset-distance:0%} 100% {offset-distance:100%}}
@@ -58,7 +58,7 @@
 @supports (offset-path:path("M0 0H1")) {
   .farm {transform:none;offset-path:path("M184 61Q220 66 233 100");offset-rotate:0deg;offset-distance:50%;offset-anchor:0 0}
   @media screen and (prefers-reduced-motion:no-preference) {
-    .farm {animation:farm 18s steps(72) -8s infinite}
+    .farm {animation:farm 18s steps(72) -8s 3.5}
   }
 }
 @keyframes farm {0% {offset-distance:0%} 100% {offset-distance:100%}}
@@ -75,7 +75,7 @@
 @supports (offset-path:path("M0 0H1")) {
   .night {transform:none;offset-path:path("M232 113Q223 156 196 175");offset-rotate:0deg;offset-distance:50%;offset-anchor:0 0}
   @media screen and (prefers-reduced-motion:no-preference) {
-    .night {animation:night 18s steps(72) -5s infinite}
+    .night {animation:night 18s steps(72) -5s 3.5}
   }
 }
 @keyframes night {0% {offset-distance:0%} 100% {offset-distance:100%}}
