@@ -150,12 +150,16 @@ impl Home {
             self.needs.push(item);
         }
         if let Some(reports) = &data.reports {
-            for report in reports.iter().filter(|case| !case.claimed) {
+            for report in reports {
                 let mut item = Need::new(
                     Priority::Waiting,
                     Glyph::Shield,
-                    "A player’s report needs review",
-                    "Nobody has taken this report yet",
+                    "A player’s report is still open",
+                    if report.claimed {
+                        "A moderator is looking into it."
+                    } else {
+                        "Nobody has taken this report yet."
+                    },
                     "Review",
                     Route::Support {
                         network: Some(network.to_string()),

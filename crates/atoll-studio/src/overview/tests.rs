@@ -354,3 +354,31 @@ fn an_unusable_game_key_leads_to_the_scoped_games_list() {
     let game: data::Game = parse(json!({"key":"two/parts","name":"Race","published":true}));
     assert_eq!(game.route(network), Route::games(Some(network), None));
 }
+
+#[test]
+fn each_unresolved_report_leads_to_its_own_case_oldest_first() {
+    let network = NetworkId::generate();
+    let older = atoll_types::CaseId::generate();
+    let newer = atoll_types::CaseId::generate();
+    let facts = Facts {
+        reports: Some(parse(json!([
+            {"id":newer, "opened":"2026-03-01T10:01:00Z", "claimed":false},
+            {"id":older, "opened":"2026-03-01T10:00:00Z", "claimed":true}
+        ]))),
+        ..Default::default()
+    };
+    let page = home(&facts, network);
+    assert_eq!(page.needs.len(), 2);
+    for (item, case) in page.needs.iter().zip([older, newer]) {
+        assert_eq!(
+            item.href,
+            Route::Support {
+                network: Some(network.to_string()),
+                case: Some(case.to_string())
+            }
+            .to_string()
+        );
+    }
+    assert!(page.needs[0].detail.contains("A moderator"));
+    assert!(page.needs[1].detail.contains("Nobody"));
+}
