@@ -93,6 +93,7 @@ fn players(data: &Activity, period: Period) -> Element {
         .any(|n| *n > 0.0)
     {
         return rsx! {
+            h3 { "When do people play?" }
             p { "No player activity in this period. Try a longer range or another server." }
         };
     }
