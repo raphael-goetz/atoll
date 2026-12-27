@@ -156,7 +156,7 @@ fn GhostHouse() -> Element {
                 div {
                     h2 { "Ghost House" }
                     p { "Match each coloured key to its lock and get out before the last heartbeat. Go in alone and the house hunts you. It can hear a key turn from farther away than it can hear you run." }
-                    p { class: "origin", "We built our first game with the same tools you can use to make yours." }
+                    p { class: "origin", "Its rules are written with the same game SDK you can use for yours." }
                 }
             }
         }
