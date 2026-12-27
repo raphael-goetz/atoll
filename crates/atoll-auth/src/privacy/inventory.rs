@@ -64,7 +64,7 @@ const WRITERS: &[(&str, usize, &str)] = &[
     ("atoll/src/session.rs", 3, "local login"),
     ("atoll/src/up/seed.rs", 1, "bootstrap"),
     ("atoll/src/up/status.rs", 1, "health"),
-    ("atoll-build/src/journal.rs", 3, "edits"),
+    ("atoll-build/src/journal.rs", 5, "edits"),
     (
         "atoll-content/src/rich_text/metrics/measure.rs",
         2,
