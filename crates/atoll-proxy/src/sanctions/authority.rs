@@ -789,12 +789,16 @@ impl Host {
                 if !principal.allows(READ) {
                     return Err(StatusCode::FORBIDDEN);
                 }
+                let close = || {
+                    self.auth
+                        .player_disconnect(session.subject(), epoch)
+                        .map_err(status)
+                };
                 if let Some(cluster) = &self.cluster {
-                    cluster.disconnect(player, proxy, epoch)?;
+                    cluster.disconnect(player, proxy, epoch, close)?;
+                } else {
+                    close()?;
                 }
-                self.auth
-                    .player_disconnect(session.subject(), epoch)
-                    .map_err(status)?;
                 self.detach(&mut sessions, player);
                 return encode(());
             }

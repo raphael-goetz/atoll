@@ -420,12 +420,16 @@ impl Cluster {
         player: PlayerId,
         proxy: InstanceId,
         epoch: SessionEpoch,
+        close: impl FnOnce() -> Result<(), StatusCode>,
     ) -> Result<(), StatusCode> {
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
         let lease = state
             .current(proxy, player, epoch)
             .map_err(|_| StatusCode::CONFLICT)?;
         self.release(lease).map_err(|_| UNAVAILABLE)?;
+        // Seat retirement is idempotent. Keep the owner until the live
+        // session is durably closed, so a failed write can be retried.
+        close()?;
         state.owners.remove(&player);
         Ok(())
     }

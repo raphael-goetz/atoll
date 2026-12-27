@@ -446,6 +446,39 @@ fn a_restarted_menu_move_can_settle_or_close_without_an_inventory() {
 }
 
 #[test]
+fn a_restarted_menu_move_can_retry_a_failed_disconnect_after_seat_retirement() {
+    let dir = tempfile::tempdir().unwrap();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let (handle, lobby, limbo) = interrupted_move(Store::open(dir.path()).unwrap(), edges);
+    let host = &handle.0;
+    let cluster = host.cluster.as_ref().unwrap();
+    // The seat write succeeded, then closing the live session failed.
+    assert_eq!(
+        cluster.disconnect(lobby.player, edges[0], limbo.epoch, || Err(UNAVAILABLE)),
+        Err(UNAVAILABLE)
+    );
+    assert_eq!(handle.counts().unwrap().total(), 1);
+    // The listener has only the old epoch and retries that same report.
+    host.respond(
+        Principal::new("fixture", [READ]),
+        edges[0],
+        Request::Disconnect {
+            player: lobby.player,
+            epoch: lobby.epoch,
+        },
+        None,
+    )
+    .unwrap();
+    assert!(
+        recover_edge_sessions(&host.store, host.network)
+            .unwrap()
+            .is_empty()
+    );
+    assert_eq!(handle.counts().unwrap().total(), 0);
+    login(host, edges[1], lobby.player).unwrap();
+}
+
+#[test]
 fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
     use atoll_control::queues::{Position, QueuePolicy, RoomPolicy};
 
