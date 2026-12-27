@@ -9,10 +9,13 @@ use dioxus::prelude::*;
 pub(crate) const SHOTS: [(&str, &str); 3] = [
     (
         "studio-home.webp",
-        "Home: what needs you, who plays and what is open",
+        "Home with players online, three open games and a short list of things to do",
     ),
-    ("studio-new-game.webp", "The three steps to a new game"),
-    ("studio-map.webp", "A map in 3D"),
+    (
+        "studio-new-game.webp",
+        "Choosing a template for a new game",
+    ),
+    ("studio-map.webp", "A map seen from above"),
 ];
 
 const CARD: (u32, u32) = (1200, 630);
