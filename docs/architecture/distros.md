@@ -333,22 +333,23 @@ primary world stays empty. `RunningEngine::create_match` opens a separate
 Pumpkin overworld per match from a published revision, the directory that
 [`MapStore::export`](../../crates/atoll-world/README.md) wrote for it.
 The snapshot is checked like a lobby source and held with a shared lock while
-any match uses it. Terrain, entities and POIs are read from it on demand.
+any match uses it. A match with map lighting pins the entire stored overworld,
+including gaps and one surrounding ring of air. Otherwise it loads terrain
+outside the spawn area on demand.
 Without a snapshot a match starts on initialized air. The
 [arena adapter](../../crates/atoll-pumpkin/src/arena.rs) returns once the
 pinned area is loaded. The match is then `ready`. Every chunk of the pinned
 area must be complete in the snapshot or absent. A chunk saved halfway through
 generation never finishes loading without a generator, and creation fails
-after ten seconds. `start_match` marks it
+after ten seconds (60 seconds for lit snapshots). Once loaded, a lit map
+also completes its initial light calculation before admission. `start_match` marks it
 `running` for a game host. A full instance refuses another match.
 
 Each match keeps its overlay in memory: changed chunks, block entities,
 entities, scheduled ticks, scoreboard, weather and time. Nothing is written.
 The private match directory holds only empty storage folders and is removed
-with the match. Chunks in the pinned area never unload. With map lighting,
-every chunk loaded during the round stays loaded until reset or close.
-With the default brightness, unchanged chunks outside the pinned area
-unload as usual. A changed chunk stays in memory when it unloads,
+with the match. Chunks in the pinned area never unload. Unchanged chunks
+outside the pinned area unload as usual. A changed chunk stays in memory when it unloads,
 together with its block entities, scheduled ticks and entity records, and the
 next load returns it instead of the snapshot.
 Entity records count as changed once their entities were active.
@@ -364,7 +365,7 @@ add about 1 KiB, and block entities, scheduled ticks and entity records add
 their own data. The default full-bright light is dropped when a chunk unloads
 and applied again when it loads. A chunk with four mixed sections therefore
 costs about 17 KiB, and 1,000 changed chunks about 17 MiB. Loaded chunks cost
-about 96 KiB more each for their full-bright light. No limit applies yet, so
+about 96 KiB more each for their full-bright light. With full brightness,
 a long match on a large map grows with the area its players change.
 
 `reset_match` opens a fresh world from the same revision, waits for its
@@ -474,17 +475,18 @@ map can receive light. A map that marks incorrect nonzero values as complete
 can still show daylight under a roof. The client applies the game's time
 and weather to sky light.
 
-The loader checks up to eight neighbours on the existing compute pool and
-leaves the snapshot alone. If a neighbour changes during the check, the
-scheduler retries once. It pauses block writes and light propagation in
-that match during the final check, retry and publication.
+On Dev and on Arena with map lighting, the stored overworld must fit within
+24 by 24 chunks, counting gaps. Deployment checks the revision index and
+the server checks the mounted map. Each match holds that rectangle and a
+one-chunk margin until reset or close. The margin covers the full horizontal
+reach of a level 15 source. The compute pool checks each chunk against its
+eight neighbours before play. The snapshot stays unchanged.
 
 Each match propagates block changes on its own tick budget. Players watching
 the affected chunks receive changed light sections after the block updates.
-Large changes can take several ticks. Memory grows with the area visited,
-including about 2 KiB per nonuniform section per layer. Keep lit matches on
-bounded maps. Reset opens the original map again.
-See [P210–P214 and P226–P229](../../vendor/PATCHES.md) and the
+Large changes can take several ticks. Each nonuniform section adds about
+2 KiB per light layer. Reset opens the original map again.
+See [P210–P214 and P228](../../vendor/PATCHES.md) and the
 [Java bot test](../../crates/atoll-server/tests/all/arena_light.rs).
 
 ## Hosting a build project
