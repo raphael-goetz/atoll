@@ -233,6 +233,10 @@ interface results {
     /// Commit the result of the current round. Allowed once per round; the host
     /// writes it together with the round's statistics when the round ends.
     commit: func(outcome: round-result) -> result<_, host-error>;
+
+    /// Commit a winning team label even if a player has the same name.
+    /// Requires a winner and shares the same one-result limit as commit.
+    commit-team: func(outcome: round-result) -> result<_, host-error>;
 }
 
 /// Capability `figures`: NPCs and holograms of the release on this match's map.

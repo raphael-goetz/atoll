@@ -57,7 +57,7 @@ pub struct Placement {
 pub struct RoundResult {
     /// Winning team or player label, none for a draw or no contest.
     pub winner: Option<String>,
-    /// Host-verified identity when the winning label names a roster member.
+    /// Host-verified identity for an individual winner. A team has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub winner_player: Option<Uuid>,
     /// Places by player.

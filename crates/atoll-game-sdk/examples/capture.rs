@@ -68,7 +68,7 @@ fn position(spec: &str) -> Option<Vec3> {
 impl Capture {
     fn conclude(&mut self, ctx: &Ctx, winner: Option<&str>) {
         self.live = false;
-        let outcome = winner.map_or_else(Outcome::draw, Outcome::winner);
+        let outcome = winner.map_or_else(Outcome::draw, Outcome::team);
         let label = winner.unwrap_or("draw");
         let outcome = outcome
             .ranked(&self.points.ranking())

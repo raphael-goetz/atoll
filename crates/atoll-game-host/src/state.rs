@@ -96,6 +96,7 @@ pub(crate) struct MatchData {
     pub(crate) result_at: Option<std::time::SystemTime>,
     /// Result committed for the current round.
     pub(crate) result: Option<RoundResult>,
+    pub(crate) team_result: bool,
     /// Last known positions by handle, set by the engine adapter each tick.
     pub(crate) positions: BTreeMap<u32, [f64; 3]>,
 }
@@ -112,6 +113,7 @@ impl MatchData {
     pub(crate) fn discard_round(&mut self) {
         self.round_stats.clear();
         self.result = None;
+        self.team_result = false;
         self.result_at = None;
     }
 }
@@ -651,8 +653,21 @@ impl stats::Host for MatchState {
 
 impl results::Host for MatchState {
     fn commit(&mut self, result: results::RoundResult) -> Result<(), HostError> {
+        self.commit_result(result, false)
+    }
+
+    fn commit_team(&mut self, result: results::RoundResult) -> Result<(), HostError> {
+        self.commit_result(result, true)
+    }
+}
+
+impl MatchState {
+    fn commit_result(&mut self, result: results::RoundResult, team: bool) -> Result<(), HostError> {
         self.call(Some(Capability::Results))?;
-        if !self.data.round_active || self.data.result.is_some() {
+        if !self.data.round_active
+            || self.data.result.is_some()
+            || (team && result.winner.is_none())
+        {
             return Err(HostError::InvalidArgument);
         }
         if let Some(winner) = &result.winner
@@ -682,9 +697,10 @@ impl results::Host for MatchState {
             });
         }
         let summary = self.text(result.summary)?;
-        // A guest supplies a label, never the identity. Bind it while the
-        // roster still exists, even when the game awards no placements.
-        let winner_player = result.winner.as_ref().and_then(|winner| {
+        // A team name never grants a player a win. Older components still
+        // use the original label lookup, including its departure check.
+        let individual = result.winner.as_ref().filter(|_| !team);
+        let winner_player = individual.and_then(|winner| {
             let mut matching = self
                 .data
                 .roster
@@ -694,7 +710,7 @@ impl results::Host for MatchState {
             matching.next().is_none().then_some(first.uuid)
         });
         if winner_player.is_none()
-            && result.winner.as_ref().is_some_and(|winner| {
+            && individual.is_some_and(|winner| {
                 self.data
                     .departing
                     .iter()
@@ -703,6 +719,7 @@ impl results::Host for MatchState {
         {
             return Err(HostError::InvalidHandle);
         }
+        self.data.team_result = team;
         self.data.result_at = Some(std::time::SystemTime::now());
         self.data.result = Some(RoundResult {
             winner: result.winner,

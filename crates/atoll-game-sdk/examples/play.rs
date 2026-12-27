@@ -150,7 +150,7 @@ impl Game for Chase {
         *remaining = remaining.saturating_sub(1);
         if *remaining == 0 {
             let result = if self.tagged {
-                Outcome::winner("pursuer")
+                Outcome::team("pursuer")
             } else {
                 Outcome::draw()
             };

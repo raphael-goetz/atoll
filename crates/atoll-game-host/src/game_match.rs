@@ -756,6 +756,7 @@ impl GameMatch {
         let data = self.data_mut();
         let finished = outcome == RoundOutcome::Finished;
         let result = data.result.take().filter(|_| finished);
+        data.team_result = false;
         let result_at = data.result_at.take().filter(|_| finished);
         let sessions: Vec<_> = std::mem::take(&mut data.round_stats)
             .into_values()
@@ -995,7 +996,12 @@ impl GameMatch {
             if let Some(member) = data.roster.remove(&handle) {
                 data.departing.push(member.name);
             }
-            if data.result.as_ref().is_some_and(|result| {
+            if data.team_result {
+                // A departed player's score cannot cancel a team's victory.
+                if let Some(result) = &mut data.result {
+                    result.placements.retain(|p| p.player != uuid);
+                }
+            } else if data.result.as_ref().is_some_and(|result| {
                 result.winner_player == Some(uuid)
                     || result
                         .placements
@@ -2114,6 +2120,44 @@ mod tests {
                 if both { 2 } else { 1 }
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn departing_first_place_cannot_revoke_a_team_result() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("award", "1").with_capability(Capability::Results),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "award")?;
+        let uuid = Uuid::from_u128(1);
+        let player = game.player_joined(uuid, "Blue").ok_or("missing player")?;
+        assert!(game.start_round());
+        let result = |winner| results::RoundResult {
+            winner,
+            placements: vec![results::Placement {
+                player,
+                rank: 1,
+                score: 2,
+            }],
+            summary: String::new(),
+        };
+        let state = game.store.data_mut();
+        assert!(results::Host::commit_team(state, result(None)).is_err());
+        assert!(results::Host::commit_team(state, result(Some("blue".to_owned()))).is_ok());
+        assert!(results::Host::commit(state, result(None)).is_err());
+        game.player_left(uuid);
+        game.end_round(RoundOutcome::Finished);
+        let result = game
+            .take_unsettled()
+            .pop()
+            .and_then(|r| r.result)
+            .ok_or("team win")?;
+        assert_eq!(result.winner.as_deref(), Some("blue"));
+        assert!(result.winner_player.is_none());
+        assert!(result.placements.is_empty());
         Ok(())
     }
 
