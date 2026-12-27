@@ -1,13 +1,20 @@
 //! Case operations: revision-pinned plans, exactly one concurrent claim and duty checks.
 #![cfg(test)]
 
-use std::time::Duration;
+use std::{
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
 
 use atoll_chat::{Audience, Enforcement, Pipeline, Preference};
 use atoll_moderation::cases::{self, Filing, Reporter, Status};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
-    Registry, WriteServices, audit::AuditRow,
+    RecentReads, Registry, WriteServices,
+    audit::{AuditRow, Outcome},
 };
 use atoll_store::{Storage, Store, WriteTx};
 use atoll_types::{
@@ -556,4 +563,82 @@ async fn cases_of_one_person_are_found_behind_any_number_of_others() {
             .await
             .is_empty()
     );
+}
+
+#[derive(Default)]
+struct Rows(Arc<Mutex<Vec<AuditRow>>>);
+impl AuditSink for Rows {
+    fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+        Ok(())
+    }
+    fn access(&self, _: &mut WriteTx, row: AuditRow) -> Result<(), ApiError> {
+        self.0.lock().unwrap().push(row);
+        Ok(())
+    }
+}
+
+struct Revocable(Arc<AtomicBool>);
+impl Authority for Revocable {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        if self.0.load(Ordering::SeqCst) {
+            return Err(ApiError::new(ErrorCode::Forbidden, "Role changed"));
+        }
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_repeated_read_is_checked_each_time_and_recorded_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let revoked = Arc::new(AtomicBool::new(false));
+    let rows = Arc::new(Mutex::new(vec![]));
+    let recent = Arc::new(RecentReads::default());
+    let reader = || {
+        let mut principal = Principal::new(AccountId::generate().to_string(), ["moderation.read"])
+            .authenticated(
+                PrincipalKind::Staff,
+                TokenId::generate(),
+                Revocable(revoked.clone()),
+            );
+        principal.scope = format!("network:{network}");
+        // Each request builds its own services, as the host does.
+        let services =
+            WriteServices::new(store.clone(), Rows(rows.clone())).with_recent_reads(recent.clone());
+        Context::new(principal).with_service(services)
+    };
+    let read = async |ctx: &Context, input: Value| {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        registry
+            .dispatch(&ctx.fresh(), "moderation.case.list", call)
+            .await
+    };
+    let first = reader();
+    let any = json!({"limit":5});
+    for _ in 0..4 {
+        read(&first, any.clone()).await.unwrap();
+    }
+    assert_eq!(rows.lock().unwrap().len(), 1);
+    // Another subject and another session are other reads.
+    let one = json!({"limit":5, "subject":PlayerRef::generate()});
+    read(&first, one.clone()).await.unwrap();
+    read(&first, one).await.unwrap();
+    assert_eq!(rows.lock().unwrap().len(), 2);
+    read(&reader(), any.clone()).await.unwrap();
+    assert_eq!(rows.lock().unwrap().len(), 3);
+
+    // A lost right refuses the next read, and each refusal is on record.
+    revoked.store(true, Ordering::SeqCst);
+    for _ in 0..2 {
+        let error = read(&first, any.clone()).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+    let seen = rows.lock().unwrap();
+    assert_eq!(seen.len(), 5);
+    assert!(seen[3..].iter().all(|row| row.outcome == Outcome::Denied));
 }

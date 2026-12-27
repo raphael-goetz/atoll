@@ -906,12 +906,12 @@ mod tests {
         let selected = download(&store, &ctx, job, now).unwrap();
         store
             .write(|tx| {
-                (selected.recheck)(&ctx, tx)?;
+                (selected.recheck)(&ctx, &atoll_store::View::Writer(tx))?;
                 restrict_lifetime(tx, 1)?;
                 restrict_lifetime(tx, 24)?;
                 // A request already encoding the ZIP must not release the old
                 // access window after a concurrent policy change.
-                assert!((selected.recheck)(&ctx, tx).is_err());
+                assert!((selected.recheck)(&ctx, &atoll_store::View::Writer(tx)).is_err());
                 Ok(())
             })
             .unwrap();
@@ -924,11 +924,11 @@ mod tests {
         let current = download(&store, &ctx, job, now).unwrap();
         store
             .write(|tx| {
-                (current.recheck)(&ctx, tx)?;
+                (current.recheck)(&ctx, &atoll_store::View::Writer(tx))?;
                 let mut row = tx.get(FILES, &job)?.unwrap();
                 row.value.expires = Some(now);
                 tx.put(FILES, &job, &row.value, Some(row.version))?;
-                assert!((current.recheck)(&ctx, tx).is_err());
+                assert!((current.recheck)(&ctx, &atoll_store::View::Writer(tx)).is_err());
                 Ok(())
             })
             .unwrap();

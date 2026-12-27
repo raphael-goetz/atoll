@@ -140,6 +140,11 @@ impl Principal {
         self.authorize(capability, None).is_ok()
     }
 
+    /// Check a grant in the transaction of a [`crate::ReadCheck`].
+    pub fn allows_in(&self, capability: &str, tx: &atoll_store::View<'_>) -> bool {
+        self.authorize(capability, tx.writer()).is_ok()
+    }
+
     pub(crate) fn authorize(&self, capability: &str, tx: Option<&WriteTx>) -> Result<(), ApiError> {
         if self.id.trim().is_empty()
             || self.scope.trim().is_empty()

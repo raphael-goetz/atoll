@@ -63,7 +63,8 @@ use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{
-    Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices, is_stale_plan,
+    Applied, AuditEvent, AuditSink, Mutation, Preview, RecentReads, ReviewRules, WriteServices,
+    is_stale_plan,
 };
 pub use plans::{ReviewerAuthority, discard_plan};
 pub use previews::{RenderService, mark_render_roots};
@@ -143,10 +144,11 @@ pub trait Operation: Send + Sync + 'static {
     const IDEMPOTENT: bool;
 }
 
-/// A final authorization check on the selected data in the audit transaction.
-/// Read from the supplied transaction so concurrent changes cannot slip in.
+/// A final authorization check on the selected data, in the audit transaction
+/// or, for a repeated read, in a snapshot taken after the read. Read from the
+/// supplied transaction so concurrent changes cannot slip in.
 pub type ReadCheck =
-    Arc<dyn Fn(&Context, &atoll_store::WriteTx) -> Result<(), ApiError> + Send + Sync>;
+    Arc<dyn Fn(&Context, &atoll_store::View<'_>) -> Result<(), ApiError> + Send + Sync>;
 
 /// An asynchronous query. Only operations with [Risk::Read] may register here.
 pub trait ReadOperation: Operation {
