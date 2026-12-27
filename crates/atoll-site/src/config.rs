@@ -1,0 +1,325 @@
+//! Parse one private TOML file. Report field names, never the owner's values.
+
+use std::{fs, path::Path};
+
+use toml::{Table, Value};
+use url::Url;
+
+pub(crate) struct Publish {
+    pub(crate) address: String,
+    pub(crate) email: String,
+    pub(crate) repository: Option<String>,
+    pub(crate) licence: Option<String>,
+    pub(crate) join: Option<Join>,
+    pub(crate) imprint: Option<Imprint>,
+    pub(crate) host: Host,
+}
+
+pub(crate) struct Join {
+    pub(crate) label: String,
+    pub(crate) link: String,
+}
+
+pub(crate) struct Imprint {
+    pub(crate) name: String,
+    pub(crate) address: Vec<String>,
+}
+
+pub(crate) struct Host {
+    pub(crate) name: String,
+    pub(crate) country: String,
+}
+
+pub(crate) fn read(path: &Path, issues: &mut Vec<String>) -> Option<Publish> {
+    let Ok(text) = fs::read_to_string(path) else {
+        issues.push("The publish file is missing or unreadable.".into());
+        return None;
+    };
+    match toml::from_str::<Table>(&text) {
+        Ok(fields) => parse(&fields, issues),
+        Err(error) => {
+            // Displaying a TOML error verbatim would print the private input.
+            let line = error
+                .span()
+                .map_or(1, |span| text[..span.start].lines().count().max(1));
+            issues.push(format!(
+                "The publish file needs valid TOML near line {line}."
+            ));
+            None
+        }
+    }
+}
+
+pub(crate) fn local_path(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase().replace('\\', "/");
+    [
+        "file:/",
+        "/users/",
+        "/home/",
+        "/private/",
+        "/tmp/",
+        "/var/folders/",
+        "/volumes/",
+        ":/users/",
+        "/.lazyboard/",
+        "/target/final/",
+    ]
+    .iter()
+    .any(|prefix| lower.contains(prefix))
+}
+
+fn example(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    lower.starts_with("example ")
+        || lower == "example"
+        || lower.contains(".invalid")
+        || ["example.com", "example.net", "example.org", ".example/"]
+            .iter()
+            .any(|domain| lower.contains(domain))
+        || lower.ends_with(".example")
+}
+
+fn check_text(name: &str, value: &str, issues: &mut Vec<String>) {
+    if value.trim().is_empty() {
+        issues.push(format!("{name} cannot be blank."));
+    } else if example(value) {
+        issues.push(format!("{name} still has an example value."));
+    } else if value.chars().any(char::is_control) {
+        issues.push(format!("{name} must fit on one line."));
+    }
+    if local_path(value) {
+        issues.push(format!("{name} contains a local path."));
+    }
+    if value.to_ascii_uppercase().contains("TODO") {
+        issues.push(format!("{name} still contains TODO."));
+    }
+    if value.to_ascii_lowercase().contains("noindex") {
+        issues.push(format!("{name} still contains noindex."));
+    }
+}
+
+fn field(fields: &Table, name: &str, issues: &mut Vec<String>) -> String {
+    let key = name.rsplit('.').next().unwrap_or(name);
+    let Some(value) = fields.get(key).and_then(Value::as_str) else {
+        issues.push(format!("{name} must be supplied as text."));
+        return String::new();
+    };
+    let value = value.trim();
+    check_text(name, value, issues);
+    value.to_string()
+}
+
+fn keys(table: &Table, prefix: &str, allowed: &[&str], issues: &mut Vec<String>) {
+    for name in table.keys().filter(|key| !allowed.contains(&key.as_str())) {
+        if name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-'))
+        {
+            issues.push(format!("{prefix}{name} is not a publish field."));
+        } else {
+            issues.push("The publish file contains an unknown field.".into());
+        }
+    }
+}
+
+pub(crate) fn https(value: &str) -> bool {
+    value.starts_with("https://")
+        && !value.starts_with("https:///")
+        && !value.contains(['\\', '"', '<', '>'])
+        && !value.contains(char::is_whitespace)
+        && Url::parse(value).is_ok_and(|url| {
+            url.has_host()
+                && url.username().is_empty()
+                && url.password().is_none()
+                && url
+                    .host_str()
+                    .is_some_and(|host| host != "localhost" && !host.ends_with(".localhost"))
+        })
+}
+
+fn link(fields: &Table, name: &str, issues: &mut Vec<String>) -> String {
+    let value = field(fields, name, issues);
+    if !value.is_empty() && !https(&value) {
+        issues.push(format!("{name} must be an https link without credentials."));
+    }
+    value
+}
+
+fn mailbox(value: &str) -> bool {
+    let Some((local, domain)) = value.split_once('@') else {
+        return false;
+    };
+    !local.is_empty()
+        && !local.starts_with('.')
+        && !local.ends_with('.')
+        && !local.contains("..")
+        && local
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"._+-".contains(&c))
+        && domain.contains('.')
+        && domain.split('.').all(|label| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || c == b'-')
+        })
+}
+
+fn parse(fields: &Table, issues: &mut Vec<String>) -> Option<Publish> {
+    let before = issues.len();
+    keys(
+        fields,
+        "",
+        &[
+            "address",
+            "email",
+            "repository",
+            "licence",
+            "join",
+            "imprint",
+            "host",
+        ],
+        issues,
+    );
+    let address = link(fields, "address", issues);
+    if address.ends_with('/') || address.contains(['#', '?']) {
+        issues.push("address must have no trailing slash, query or fragment.".into());
+    }
+    let email = field(fields, "email", issues);
+    if !email.is_empty() && !mailbox(&email) {
+        issues.push("email must be a contact email address.".into());
+    }
+    let repository = fields
+        .contains_key("repository")
+        .then(|| link(fields, "repository", issues));
+    let licence = fields
+        .contains_key("licence")
+        .then(|| field(fields, "licence", issues));
+    let empty = Table::new();
+    let join = fields.get("join").map(|value| {
+        let join = value.as_table().unwrap_or(&empty);
+        keys(join, "join.", &["label", "link"], issues);
+        Join {
+            label: field(join, "join.label", issues),
+            link: link(join, "join.link", issues),
+        }
+    });
+    let host = fields
+        .get("host")
+        .and_then(Value::as_table)
+        .unwrap_or(&empty);
+    keys(host, "host.", &["name", "country"], issues);
+    let host = Host {
+        name: field(host, "host.name", issues),
+        country: field(host, "host.country", issues),
+    };
+    let imprint = match fields.get("imprint") {
+        Some(Value::Boolean(false)) => None,
+        Some(Value::Table(imprint)) => {
+            keys(imprint, "imprint.", &["name", "address"], issues);
+            let name = field(imprint, "imprint.name", issues);
+            let mut address = Vec::new();
+            if let Some(lines) = imprint
+                .get("address")
+                .and_then(Value::as_array)
+                .filter(|lines| !lines.is_empty())
+            {
+                for (i, line) in lines.iter().enumerate() {
+                    let line = line.as_str().unwrap_or_default().trim();
+                    check_text(&format!("imprint.address[{}]", i + 1), line, issues);
+                    address.push(line.to_string());
+                }
+            } else {
+                issues.push("imprint.address needs at least one address line in a list.".into());
+            }
+            Some(Imprint { name, address })
+        }
+        _ => {
+            issues.push("imprint needs a name and address, or an explicit false.".into());
+            None
+        }
+    };
+    (before == issues.len()).then_some(Publish {
+        address,
+        email,
+        repository,
+        licence,
+        join,
+        imprint,
+        host,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn errors(input: &str) -> String {
+        let mut issues = Vec::new();
+        assert!(parse(&toml::from_str(input).unwrap(), &mut issues).is_none());
+        issues.join("\n")
+    }
+
+    #[test]
+    fn all_required_keys_are_named_at_once() {
+        let missing = errors("");
+        for field in ["address", "email", "host.name", "host.country", "imprint"] {
+            assert!(missing.contains(field), "{field}");
+        }
+    }
+
+    #[test]
+    fn every_sample_field_is_rejected_even_when_optional() {
+        let report = errors(include_str!("../publish.example.toml"));
+        for field in [
+            "address",
+            "email",
+            "repository",
+            "licence",
+            "join.label",
+            "join.link",
+            "host.name",
+            "host.country",
+            "imprint.name",
+            "imprint.address",
+        ] {
+            assert!(
+                report.contains(&format!("{field} ")) || report.contains(&format!("{field}[")),
+                "{field}"
+            );
+        }
+    }
+
+    #[test]
+    fn field_errors_do_not_echo_the_owners_values() {
+        let report = errors(
+            r#"
+address = "http://isles.test/"
+email = "unusable"
+repository = "file:///private"
+imprint = true
+[join]
+link = "http://join.test"
+[host]
+name = "TODO"
+country = " "
+"#,
+        );
+        for key in [
+            "address must be an https",
+            "trailing slash",
+            "email",
+            "repository",
+            "imprint",
+            "join.link",
+            "join.label",
+            "host.name",
+            "host.country",
+        ] {
+            assert!(report.contains(key), "{key}");
+        }
+        assert!(!report.contains("unusable"));
+    }
+}
