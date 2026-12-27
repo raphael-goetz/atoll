@@ -597,7 +597,12 @@ pub(crate) fn DiscordForm(
         return rsx! {
             div {class:"ui-row settings-heading",
                 p { "Discord account linking · Off" }
-                Button { id:"integrations-discord-setup",label:"Set up",on_press:move |_|editing.set(true) }
+                Button { id:"integrations-discord-setup",label:"Set up",on_press:move |_|{
+                    // Reopening can happen before the effect for a removed key has run.
+                    typed.set(String::new());
+                    invalid.set(None);
+                    editing.set(true);
+                } }
             }
         };
     }
