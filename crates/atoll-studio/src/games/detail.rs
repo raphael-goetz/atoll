@@ -341,6 +341,9 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
         .filter(|n| (minimum..=maximum).contains(n));
     let can_test = editable && allowed(session, "game.test");
     let can_launch = game.release_id.is_some() && allowed(session, "game.launch");
+    // An old pass is useful history, but game.launch checks the current
+    // runtime. Review a new test first and keep opening a separate decision.
+    let recheck = can_launch && !running && next == Next::Open && earlier.is_some();
     rsx! {
         ol { class:"games-stations",aria_label:"Game progress",
             li { "data-done":"true",
@@ -363,7 +366,7 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
                     if can_test {
                         Button { id:"game-test",label:"Test with bots",variant,disabled,on_press:move |_| actions.start.call(Change::Test) }
                     } else if editable { p { "Ask someone with permission to run the test." } }
-                } else if can_test && actions.job.read().is_none() && !game.reports.is_empty() {
+                } else if can_test && !recheck && actions.job.read().is_none() && !game.reports.is_empty() {
                     Button { id:"game-retest",label:"Test again",variant:ButtonVariant::Quiet,size:ControlSize::Small,
                         disabled,on_press:move |_| actions.start.call(Change::Test) }
                 }
@@ -396,18 +399,24 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
                 } else if !allowed(session,"instance.list") { p { "Ask for access to servers to see who can join." } }
                 else { p { "Closed" } }
                 if can_launch && game.needs_opening() && !running {
-                    if next==Next::Open {
+                    if recheck {
+                        if !can_test { p { "Ask someone to test this game on the updated server first." } }
+                        else if actions.job.read().is_none() { p { "First, bots need to check this game on the updated server." } }
+                    } else if next==Next::Open {
                         Details { label:"Room settings",
                             TextField { id:"game-open-minimum",label:"Players needed",kind:TextKind::Number,value:needed(),
                                 error:selected.is_none().then(||format!("Choose {minimum} to {maximum} players.")),
                                 on_edit:move |value| needed.set(value) }
                         }
                     }
-                    Button { id:"game-launch",label:"Open to players",
-                        variant:if next==Next::Open { variant } else { ButtonVariant::Quiet },
-                        disabled:disabled || (next==Next::Open && selected.is_none()),
-                        on_press:move |_| actions.start.call(Change::Launch { release:None,
-                            minimum:if next==Next::Open { selected } else { None } }) }
+                    if !recheck || (can_test && actions.job.read().is_none()) {
+                        Button { id:"game-launch",label:"Open to players",
+                            variant:if next==Next::Open { variant } else { ButtonVariant::Quiet },
+                            disabled:disabled || (!recheck && next==Next::Open && selected.is_none()),
+                            on_press:move |_| actions.start.call(if recheck { Change::TestBeforeOpening } else {
+                                Change::Launch { release:None, minimum:if next==Next::Open { selected } else { None } }
+                            }) }
+                    }
                 } else if next==Next::Open && !can_launch {
                     p { "Ask an administrator to open this game." }
                 }
