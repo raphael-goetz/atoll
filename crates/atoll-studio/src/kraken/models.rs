@@ -579,34 +579,38 @@ fn PreviewInGame(
     );
     let current = selected.map(|s| s.instance.clone()).unwrap_or_default();
     let locked = pending() || planned.read().is_some();
-    let mut plan = move |name: &'static str, key: &str, input: Result<Value, String>| {
-        if *pending.peek() || planned.peek().is_some() || !cms.connected() {
-            return;
-        }
-        let input = match input {
-            Ok(input) => input,
-            Err(message) => return error.set(Some(message)),
-        };
-        let label = describe(name, &input, key);
-        let server = server.clone();
-        error.set(None);
-        done.set(None);
-        pending.set(true);
-        spawn(async move {
-            match (cms.session.client)().plan(name, &input).await {
-                Ok(plan) => planned.set(Some(Order {
-                    name,
-                    input,
-                    plan,
-                    label,
-                    server,
-                    open: false,
-                })),
-                Err(e) => error.set(Some(e.message)),
+    let prepare = use_callback(
+        move |(name, key, input): (&'static str, String, Result<Value, String>)| {
+            if *pending.peek() || planned.peek().is_some() || !cms.connected() {
+                return;
             }
-            pending.set(false);
-        });
-    };
+            let input = match input {
+                Ok(input) => input,
+                Err(message) => return error.set(Some(message)),
+            };
+            let label = describe(name, &input, &key);
+            let server = server.clone();
+            error.set(None);
+            done.set(None);
+            pending.set(true);
+            spawn(async move {
+                match (cms.session.client)().plan(name, &input).await {
+                    Ok(plan) => planned.set(Some(Order {
+                        name,
+                        input,
+                        plan,
+                        label,
+                        server,
+                        open: false,
+                    })),
+                    Err(e) => error.set(Some(e.message)),
+                }
+                pending.set(false);
+            });
+        },
+    );
+    let plan =
+        move |name: &'static str, key: &str, input| prepare.call((name, key.to_owned(), input));
     let confirm = move |reviewed: Plan| {
         let Some(order) = planned() else {
             return;
