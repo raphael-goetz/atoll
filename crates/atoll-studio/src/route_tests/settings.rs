@@ -176,12 +176,13 @@ async fn invitations_require_review_and_create_no_implicit_role() {
         .with_root_context(history)
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
-    settle(&mut dom, "the installation team", |html| {
+    let html = settle(&mut dom, "the installation team", |html| {
         html.contains("team-invite")
             && html.contains("Tokens for programs")
             && html.contains("May do everything, in all networks.")
     })
     .await;
+    assert!(html.contains("<h2>People who can sign in</h2>"));
     let account = owner
         .read::<Vec<Value>>("account.list", &json!({}))
         .await
@@ -196,6 +197,7 @@ async fn invitations_require_review_and_create_no_implicit_role() {
     assert!(!html.contains("Remove Owner") && !html.contains("Disable sign-in"));
     interact(&mut dom, &format!("access-{id}-trigger"), None);
     interact(&mut dom, "team-invite", None);
+    assert!(dioxus::ssr::render(&dom).contains("<h2>Invite somebody</h2>"));
     interact(&mut dom, "invite-name", Some("Workshop builder"));
     interact(&mut dom, "invite-handle", Some("workshop"));
     let password = OperationId::generate().to_string();
