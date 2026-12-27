@@ -139,7 +139,7 @@ pub(crate) fn use_names() -> Names {
             offers(&catalog, "player.resolve"),
         )
     });
-    let mut previous = use_signal(|| access());
+    let mut previous = use_signal(|| access.cloned());
     use_effect(move || {
         let allowed = access();
         if allowed != *previous.peek() {
@@ -387,6 +387,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             report: None,
         }));
     }
+    let visit_known = visit.as_ref().is_some_and(|row| row.visits.is_some());
     let nav = use_navigator();
     let toggle = move |action| active.set(if active() == action { "" } else { action });
     let can_move = entry
@@ -433,11 +434,11 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         if row.online { span { class: "players-muted", "Online" } }
                         else if let Some(at) = row.last_seen {
                             span { class: "players-muted", "Last here " When { at: at.to_string() } }
-                        } else { span { class: "players-muted", "No visits retained" } }
+                        } else { span { class: "players-muted", "No visits on record" } }
                     } else if data.is_none() {
                         Waiting { what: "sessions" }
                     } else if can("player.sessions") && history.is_some() {
-                        p { class: "ui-caption", "No retained sessions for this player." }
+                        p { class: "ui-caption", "No visits on record." }
                     }
                 }
             }
@@ -546,6 +547,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     if let Some(id) = privacy_job().and_then(|job| job["job_id"].as_str().map(str::to_owned)) {
                         CopyField { label: "Job ID", value: id }
                     }
+                    if visit_known { p { "Visits and hours count what Atoll still keeps. Older visits may have been removed." } }
                     if let Some(person) = person {
                         CopyField { label: "Player UUID", value: person.player.to_string() }
                         for link in &person.links {

@@ -44,7 +44,7 @@ pub(crate) struct KnownPlayer {
     pub online: bool,
     pub last_seen: Option<Timestamp>,
     first_seen: Option<Timestamp>,
-    visits: Option<u64>,
+    pub(crate) visits: Option<u64>,
     seconds: Option<u64>,
 }
 
@@ -381,7 +381,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                                     Row::Visit(player) => rsx! { td { class: "players-muted",
                                         if let Some(at) = player.last_seen {
                                             "Last here " When { at: at.to_string() }
-                                        } else { "No visits retained" }
+                                        } else { "No visits on record" }
                                     } },
                                 }
                             }
