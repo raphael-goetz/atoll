@@ -123,6 +123,10 @@ pub(crate) const CSS: &str = r#"
 .site .press .artwork img { max-height:16rem; object-fit:contain }
 .site .press .artwork a:first-child { grid-column:1/-1 }
 .site .press .artwork a:first-child img { max-height:none }
+@media print {
+  .site .press .logos img { print-color-adjust:exact }
+  .site .press :is(.logos,.artwork) a { break-inside:avoid }
+}
 @media (width < 48rem) {
   .site .press section,.site .press .logos,.site .press .artwork { grid-template-columns:minmax(0,1fr) }
 }
