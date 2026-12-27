@@ -1,0 +1,727 @@
+//! Invite somebody in one dialog: who, what they may do, and the text to hand
+//! over. The host has no single operation for this, so two reviewed changes
+//! run one after the other. Each plan is kept until its outcome is known: a
+//! repeated apply of the same plan returns the first receipt, which is why a
+//! second try cannot create a second account.
+use super::super::private;
+use super::{Account, Role, directory, roles, scope_name};
+use crate::{
+    instances::{failure, read},
+    networks::Network,
+    workspace::Session,
+};
+use atoll_client::Client;
+use atoll_types::{AccountId, ApiError, ErrorCode, Plan, Scope};
+use atoll_ui::{
+    Button, ButtonVariant, Choice, ReadState, Select, TextField, TextKind,
+    page::{self, Details, Steps},
+};
+use dioxus::prelude::*;
+use serde::Serialize;
+use serde_json::{Value, json};
+use zeroize::Zeroizing;
+
+const HANDLE: usize = 64;
+
+/// Serialized straight into the request. Never keep it as a JSON value, which
+/// could not be wiped.
+#[derive(Serialize)]
+struct NewAccount<'a> {
+    handle: &'a str,
+    display_name: &'a str,
+    password: &'a str,
+}
+
+/// Everything that the third step reviews. Fixed when the review opens.
+#[derive(Clone, PartialEq)]
+struct Person {
+    name: String,
+    handle: String,
+    role: String,
+    scope: Option<Scope>,
+}
+
+impl Person {
+    fn grant(&self, account: AccountId) -> Value {
+        json!({"account_id":account,"role":self.role,"scope":self.scope,"remove":false})
+    }
+}
+
+#[derive(Clone, PartialEq)]
+enum Stage {
+    /// Nothing is written yet.
+    Asking,
+    /// The host didn't answer. The sign-in may or may not exist.
+    Unsure(String),
+    /// The sign-in exists without its role.
+    NoRights(String),
+    Done,
+}
+
+fn plain(c: char) -> &'static str {
+    match c {
+        'ä' | 'æ' => "ae",
+        'ö' | 'œ' => "oe",
+        'ü' => "ue",
+        'ß' => "ss",
+        'à' | 'á' | 'â' | 'ã' | 'å' | 'ą' => "a",
+        'ç' | 'ć' | 'č' => "c",
+        'è' | 'é' | 'ê' | 'ë' | 'ę' | 'ě' => "e",
+        'ì' | 'í' | 'î' | 'ï' => "i",
+        'ł' => "l",
+        'ñ' | 'ń' => "n",
+        'ò' | 'ó' | 'ô' | 'õ' | 'ø' => "o",
+        'ř' => "r",
+        'ś' | 'š' => "s",
+        'ù' | 'ú' | 'û' | 'ů' => "u",
+        'ý' | 'ÿ' => "y",
+        'ź' | 'ż' | 'ž' => "z",
+        _ => "",
+    }
+}
+
+fn free(handle: &str, taken: &[String]) -> bool {
+    !taken.iter().any(|used| used.eq_ignore_ascii_case(handle))
+}
+
+/// A sign-in name from a person's name: lower case, allowed letters, unused.
+fn suggest(name: &str, taken: &[String]) -> String {
+    let mut base = String::new();
+    for c in name.trim().chars().flat_map(char::to_lowercase) {
+        if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+            base.push(c);
+        } else if c.is_whitespace() || c == '.' {
+            if !base.is_empty() && !base.ends_with('.') {
+                base.push('.');
+            }
+        } else {
+            base.push_str(plain(c));
+        }
+    }
+    // Only ASCII is left. Keep room for a number.
+    base.truncate(HANDLE - 6);
+    let base = base.trim_matches(['.', '-', '_']);
+    let base = match (base, name.trim()) {
+        ("", "") => return String::new(),
+        ("", _) => "member",
+        (base, _) => base,
+    };
+    if free(base, taken) {
+        return base.to_owned();
+    }
+    (2u32..)
+        .map(|n| format!("{base}{n}"))
+        .find(|candidate| free(candidate, taken))
+        .unwrap_or_default()
+}
+
+fn check(
+    name: &str,
+    handle: &str,
+    own: Option<&str>,
+    taken: &[String],
+) -> Result<(), &'static str> {
+    if name.is_empty() || name.len() > 128 || name.contains(char::is_control) {
+        return Err("Enter a name of up to 128 characters.");
+    }
+    if handle.is_empty()
+        || handle.len() > HANDLE
+        || !handle
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
+    {
+        return Err("Use up to 64 letters, numbers, dots, dashes or underscores as sign-in name.");
+    }
+    if !free(handle, taken) {
+        return Err("Somebody already uses this sign-in name. Choose another one.");
+    }
+    if own.is_some_and(|p| p.chars().count() < 12 || p.len() > 1024) {
+        return Err(
+            "Use at least 12 characters for the password, or leave it empty and Atoll makes one.",
+        );
+    }
+    Ok(())
+}
+
+fn invitation(address: &str, handle: &str, password: &str) -> Zeroizing<String> {
+    let mut text = Zeroizing::new(String::with_capacity(
+        address.len() + handle.len() + password.len() + 64,
+    ));
+    for part in [
+        "Studio: ",
+        address,
+        "\nSign-in name: ",
+        handle,
+        "\nPassword: ",
+        password,
+    ] {
+        text.push_str(part);
+    }
+    text
+}
+
+fn uncertain(error: &ApiError) -> bool {
+    error.retryable && error.code != ErrorCode::Conflict
+}
+
+#[component]
+pub(super) fn Invite(
+    client: Signal<Client>,
+    people: Vec<Account>,
+    roles: Vec<Role>,
+    /// `true` when the list of people may have changed.
+    on_close: EventHandler<bool>,
+) -> Element {
+    let session = use_context::<Session>();
+    let networks = directory(session);
+    let several = networks.len() > 1;
+    let none = matches!(&*session.networks.read(), ReadState::Empty);
+    let mut step = use_signal(|| 1usize);
+    let mut name = use_signal(String::new);
+    let mut handle = use_signal(String::new);
+    let mut edited = use_signal(|| false);
+    let mut own = use_signal(|| Zeroizing::new(String::new()));
+    let role = use_signal(String::new);
+    let target = use_signal(|| first_target(session.network, &networks));
+    let mut problem = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| None::<&'static str>);
+    let mut stage = use_signal(|| Stage::Asking);
+    let mut person = use_signal(|| None::<Person>);
+    // The password exists only while the third step is open.
+    let mut password = use_signal(|| Zeroizing::new(String::new()));
+    let mut create = use_signal(|| None::<Plan>);
+    let mut account = use_signal(|| None::<AccountId>);
+    let grant = use_signal(|| None::<Plan>);
+    let copied = use_signal(|| None::<bool>);
+    let mut warned = use_signal(|| false);
+
+    let taken = people.iter().map(|p| p.handle.clone()).collect::<Vec<_>>();
+    // Any existing account answers the question whether the caller may give a
+    // role: the host checks that before it looks at the account's own roles.
+    let probe = people.first().map(|p| p.id);
+    let chosen = if several {
+        super::boundary(&target())
+    } else if none {
+        Some(None)
+    } else {
+        // A list that couldn't be read is not an installation without networks.
+        networks.first().map(|n| Some(Scope::Network(n.id)))
+    };
+    let (first, more) = roles::cards(&roles, &chosen.clone().flatten(), several);
+    let card = first
+        .iter()
+        .chain(&more)
+        .find(|card| card.role == role())
+        .cloned();
+
+    let mut forget = move || {
+        password.set(Zeroizing::new(String::new()));
+        create.set(None);
+    };
+    let failed = move |error: &ApiError| {
+        if error.code == ErrorCode::Unauthorized {
+            session.expired.call(());
+        }
+    };
+
+    // Ask the host about both changes before it writes anything.
+    let review = use_callback(move |next: Person| {
+        if busy.peek().is_some() {
+            return;
+        }
+        let typed = own.peek().clone();
+        let secret = if typed.is_empty() {
+            private::password()
+        } else {
+            Some(typed)
+        };
+        let Some(secret) = secret else {
+            problem.set(Some(
+                "This browser couldn’t make a safe password. Go back and choose one under “More options”."
+                    .into(),
+            ));
+            return;
+        };
+        problem.set(None);
+        busy.set(Some("Checking"));
+        spawn(async move {
+            let client = client.peek().clone();
+            let result = async {
+                if let Some(probe) = probe {
+                    match client.dry_run("role.assign", &next.grant(probe)).await {
+                        Err(error) if error.code == ErrorCode::Forbidden => {
+                            return Err((
+                                2,
+                                "You can’t give this role, because you don’t have all of its rights yourself. Choose another one."
+                                    .to_owned(),
+                            ));
+                        }
+                        // The account may hold the role already. That is no
+                        // obstacle for the person being invited.
+                        Err(error) if error.code != ErrorCode::Conflict => {
+                            failed(&error);
+                            return Err((2, failure(&error)));
+                        }
+                        _ => {}
+                    }
+                }
+                client
+                    .plan(
+                        "account.create",
+                        &NewAccount {
+                            handle: &next.handle,
+                            display_name: &next.name,
+                            password: &secret,
+                        },
+                    )
+                    .await
+                    .map_err(|error| {
+                        failed(&error);
+                        match error.code {
+                            ErrorCode::Conflict => (
+                                1,
+                                format!(
+                                    "“{}” is taken. Choose another sign-in name.",
+                                    next.handle
+                                ),
+                            ),
+                            _ => (2, failure(&error)),
+                        }
+                    })
+            }
+            .await;
+            busy.set(None);
+            match result {
+                Ok(plan) => {
+                    create.set(Some(plan));
+                    password.set(secret);
+                    person.set(Some(next));
+                    stage.set(Stage::Asking);
+                    step.set(3);
+                }
+                Err((back, message)) => {
+                    step.set(back);
+                    problem.set(Some(message));
+                }
+            }
+        });
+    });
+
+    let apply = use_callback(move |()| {
+        if busy.peek().is_some() || !session.connected() {
+            return;
+        }
+        let (Some(next), Some(plan)) = (person.peek().clone(), create.peek().clone()) else {
+            return;
+        };
+        let secret = password.peek().clone();
+        problem.set(None);
+        busy.set(Some("Creating"));
+        spawn(async move {
+            let client = client.peek().clone();
+            let existing = *account.peek();
+            let id = match existing {
+                Some(id) => id,
+                None => {
+                    let created = client
+                        .clone()
+                        .confirm(&plan.digest)
+                        .apply::<AccountId>(
+                            "account.create",
+                            &NewAccount {
+                                handle: &next.handle,
+                                display_name: &next.name,
+                                password: &secret,
+                            },
+                            plan.plan_id,
+                            None,
+                        )
+                        .await;
+                    match created {
+                        Ok(receipt) => {
+                            account.set(Some(receipt.output));
+                            receipt.output
+                        }
+                        Err(error) => {
+                            busy.set(None);
+                            failed(&error);
+                            if uncertain(&error) {
+                                stage.set(Stage::Unsure(failure(&error)));
+                            } else {
+                                // This plan is spent and created nothing: the
+                                // host would have returned its receipt. Plan
+                                // again, which also names a taken sign-in name.
+                                stage.set(Stage::Asking);
+                                forget();
+                                step.set(2);
+                                problem.set(Some(if error.code == ErrorCode::Conflict {
+                                    "Nothing was created, because something changed or the review waited too long. Press “Next” to check it again.".into()
+                                } else {
+                                    failure(&error)
+                                }));
+                            }
+                            return;
+                        }
+                    }
+                }
+            };
+            let given = give(&client, &next, id, grant).await;
+            busy.set(None);
+            match given {
+                Ok(()) => stage.set(Stage::Done),
+                Err(error) => {
+                    failed(&error);
+                    stage.set(Stage::NoRights(failure(&error)));
+                }
+            }
+        });
+    });
+
+    let written = account().is_some();
+    let done = stage() == Stage::Done;
+    // The style sheet hides the buttons that no longer do anything.
+    let progress = match stage() {
+        Stage::Asking => "ui-stack",
+        Stage::Unsure(_) | Stage::NoRights(_) => "ui-stack invite-written",
+        Stage::Done => "ui-stack invite-written invite-done",
+    };
+    let close = move |()| {
+        // Escape or a click beside the dialog must not lose the password.
+        if account.peek().is_some() && copied.peek().is_none() && !*warned.peek() {
+            warned.set(true);
+            return;
+        }
+        let changed = account.peek().is_some() || matches!(&*stage.peek(), Stage::Unsure(_));
+        password.set(Zeroizing::new(String::new()));
+        own.set(Zeroizing::new(String::new()));
+        on_close.call(changed);
+    };
+    let mut finish = close;
+    let advance = move |_| {
+        problem.set(None);
+        match step() {
+            1 => {
+                let password = own.peek();
+                let password = (!password.is_empty()).then_some(password.as_str());
+                match check(name.peek().trim(), handle.peek().trim(), password, &taken) {
+                    Ok(()) => step.set(2),
+                    Err(message) => problem.set(Some(message.into())),
+                }
+            }
+            2 => {
+                let Some(chosen) = chosen.clone() else {
+                    problem.set(Some(
+                        if several {
+                            "Choose where the role applies."
+                        } else {
+                            "Couldn’t load the networks. Close this and try again."
+                        }
+                        .into(),
+                    ));
+                    return;
+                };
+                if role.peek().is_empty() {
+                    problem.set(Some("Choose what this person may do.".into()));
+                    return;
+                }
+                let scope = roles::place(&role.peek(), &chosen, several);
+                review.call(Person {
+                    name: name.peek().trim().to_owned(),
+                    handle: handle.peek().trim().to_ascii_lowercase(),
+                    role: role.peek().clone(),
+                    scope,
+                });
+            }
+            _ if done => {
+                warned.set(true);
+                finish(());
+            }
+            _ => apply.call(()),
+        }
+    };
+    let used = people.iter().map(|p| p.handle.clone()).collect::<Vec<_>>();
+    rsx! {
+        Steps { title:"Invite somebody", step:step(), of:3,
+            next:match (step(), stage()) {
+                (1 | 2, _) => "Next",
+                (_, Stage::Asking) => "Create the invitation",
+                (_, Stage::Done) => "Done",
+                _ => "Try again",
+            },
+            pending:busy().map(str::to_owned),
+            disabled:step()>1 && !done && !session.connected(),
+            on_cancel:close,
+            on_back:move |_| {
+                // Once the sign-in exists, or may exist, only finishing is left.
+                if written || matches!(&*stage.peek(), Stage::Unsure(_)) { return; }
+                problem.set(None);
+                forget();
+                step.set(step().saturating_sub(1).max(1));
+            },
+            on_next:advance,
+            if step()==1 {
+                h3 { "Who?" }
+                TextField { id:"invite-name", label:"Name", value:name(), required:true, autocomplete:"off",
+                    on_edit:move |v:String| {
+                        if !edited() { handle.set(suggest(&v, &used)); }
+                        name.set(v);
+                        problem.set(None);
+                    } }
+                TextField { id:"invite-handle", label:"Sign-in name", value:handle(), required:true, autocomplete:"off",
+                    on_edit:move |v:String| { edited.set(!v.is_empty()); handle.set(v); problem.set(None); } }
+                Details { label:"More options",
+                    TextField { id:"invite-password", kind:TextKind::Password, label:"Password", value:own.read().to_string(),
+                        autocomplete:"new-password", hint:"Leave this empty and Atoll makes a safe one. Your own needs at least 12 characters.",
+                        on_edit:move |v|{ own.set(Zeroizing::new(v)); problem.set(None); } }
+                }
+            } else if step()==2 {
+                h3 { "What may they do?" }
+                if several {
+                    Where { networks:networks.clone(), value:target }
+                }
+                if roles.is_empty() {
+                    p { role:"alert", "Couldn’t load the roles. Close this and try again." }
+                }
+                Cards { cards:first, role, problem }
+                if !more.is_empty() {
+                    Details { label:"More roles", open:more.iter().any(|card|card.role==role()),
+                        Cards { cards:more, role, problem }
+                    }
+                }
+                if let Some(rights) = roles.iter().find(|r|r.name==role()) {
+                    Details { label:"Every right in this role", p { {rights.capabilities.join(", ")} } }
+                }
+            } else if let Some(person) = person() { div { class:progress,
+                if !written {
+                    h3 { "What will happen" }
+                    p { "{person.name} can sign in as {person.handle}." }
+                    if let Some(card) = &card {
+                        p { "{person.name} gets the role “{card.title}” in {place_name(&person.scope, session)}. {card.detail}" }
+                    }
+                    if own.read().is_empty() {
+                        p { "Atoll makes the password and shows it to you once." }
+                    } else {
+                        p { "They sign in with the password you chose." }
+                    }
+                    if let Some(plan) = create() {
+                        Details { label:"Technical details",
+                            pre { {serde_json::to_string_pretty(&json!({
+                                "account.create":plan.impact.changes,
+                                "role.assign":{"role":person.role,"scope":person.scope},
+                                "digest":plan.digest,
+                            })).unwrap_or_default()} }
+                        }
+                    }
+                    if let Stage::Unsure(message) = stage() {
+                        p { role:"alert", "{message} The sign-in may exist already. Trying again won’t create a second one." }
+                    }
+                } else {
+                    h3 { "Give them this" }
+                    match stage() {
+                        Stage::NoRights(message) => rsx! {
+                            p { role:"alert", "{person.name} can sign in, but has no rights yet. {message}" }
+                        },
+                        Stage::Done => rsx! { p { role:"status", "{person.name} is on the team." } },
+                        _ => rsx! {},
+                    }
+                    Handover { handle:person.handle.clone(), password, copied }
+                    if warned() && copied().is_none() {
+                        p { role:"alert", "You haven’t copied the invitation. The password is gone once this closes. Close it again to leave without it." }
+                    }
+                }
+            } }
+            if let Some(message) = problem() { p { role:"alert", "{message}" } }
+        }
+    }
+}
+
+/// Give the role under its own plan. Keep that plan while the outcome is open.
+async fn give(
+    client: &Client,
+    person: &Person,
+    id: AccountId,
+    mut kept: Signal<Option<Plan>>,
+) -> Result<(), ApiError> {
+    let input = person.grant(id);
+    let earlier = kept.peek().clone();
+    let result = async {
+        let plan = match earlier {
+            Some(plan) => plan,
+            None => {
+                let plan = client.plan("role.assign", &input).await?;
+                kept.set(Some(plan.clone()));
+                plan
+            }
+        };
+        client
+            .clone()
+            .confirm(&plan.digest)
+            .apply::<Value>("role.assign", &input, plan.plan_id, None)
+            .await
+    }
+    .await;
+    let Err(error) = result else {
+        return Ok(());
+    };
+    if uncertain(&error) {
+        return Err(error);
+    }
+    // This plan is spent. The next try makes a new one, unless somebody gave
+    // the role in the meantime.
+    kept.set(None);
+    if error.code == ErrorCode::Conflict {
+        let people = read::<Vec<Account>>(client, "account.list", &json!({})).await?;
+        if people.iter().any(|p| {
+            p.id == id
+                && p.assignments
+                    .iter()
+                    .any(|a| a.role == person.role && a.scope == person.scope)
+        }) {
+            return Ok(());
+        }
+    }
+    Err(error)
+}
+
+fn first_target(current: Option<atoll_types::NetworkId>, networks: &[Network]) -> String {
+    current
+        .filter(|id| networks.iter().any(|n| n.id == *id))
+        .map(|id| id.to_string())
+        .unwrap_or_default()
+}
+
+fn place_name(scope: &Option<Scope>, session: Session) -> String {
+    match scope {
+        None => "all networks".into(),
+        scope => scope_name(scope, session),
+    }
+}
+
+#[component]
+fn Where(networks: Vec<Network>, mut value: Signal<String>) -> Element {
+    let mut options = vec![Choice::new("", "Choose where")];
+    options.extend(
+        networks
+            .iter()
+            .map(|n| Choice::new(n.id.to_string(), n.name.clone())),
+    );
+    options.push(Choice::new("all", "All networks"));
+    rsx! {
+        Select { id:"invite-where", label:"Where", value:value(), options, required:true, on_select:move |v|value.set(v) }
+    }
+}
+
+#[component]
+fn Cards(
+    cards: Vec<roles::Card>,
+    mut role: Signal<String>,
+    mut problem: Signal<Option<String>>,
+) -> Element {
+    rsx! {
+        div { class:"invite-roles",
+            for card in cards {
+                page::Choice { key:"{card.role}", title:card.title.clone(), detail:card.detail.clone(),
+                    selected:role()==card.role,
+                    on_select:{
+                        let name = card.role.clone();
+                        move |_| { role.set(name.clone()); problem.set(None); }
+                    } }
+            }
+        }
+    }
+}
+
+/// The only place that shows the password.
+#[component]
+fn Handover(
+    handle: String,
+    password: Signal<Zeroizing<String>>,
+    mut copied: Signal<Option<bool>>,
+) -> Element {
+    let address = private::address();
+    let text = invitation(&address, &handle, &password.read());
+    rsx! {
+        pre { id:"invitation", class:"settings-credential", {text.as_str()} }
+        Button { id:"invite-copy", label:"Copy the invitation",
+            variant:if copied()==Some(true) {ButtonVariant::Secondary} else {ButtonVariant::Game},
+            on_press:move |_| {
+                let text = invitation(&private::address(), &handle, &password.peek());
+                spawn(async move { copied.set(Some(private::copy(text).await)); });
+            } }
+        p { role:"status",
+            if copied()==Some(true) { "Copied. " }
+            else if copied()==Some(false) { "This browser didn’t allow copying. Select the text and copy it yourself. " }
+            "The password is shown only now, so send it privately."
+        }
+        if private::only_here(&address) { p { "They can only sign in on this computer." } }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_suggested_sign_in_name_is_allowed_and_free() {
+        let taken = ["lena".to_owned(), "Lena2".into(), "member".into()];
+        for (name, expected) in [
+            ("", ""),
+            ("  ", ""),
+            ("Mika", "mika"),
+            ("Lena", "lena3"),
+            ("Jörg  Müller", "joerg.mueller"),
+            ("Zoë O'Neil ", "zoe.oneil"),
+            ("Łukasz", "lukasz"),
+            ("Мария", "member2"),
+            ("...", "member2"),
+        ] {
+            assert_eq!(suggest(name, &taken), expected, "{name}");
+        }
+        let long = suggest(&"x".repeat(200), &["x".repeat(58)]);
+        assert_eq!(long.len(), 59);
+        assert!(check("Somebody", &long, None, &taken).is_ok());
+    }
+
+    #[test]
+    fn the_first_step_says_what_is_wrong() {
+        let taken = ["lena".to_owned()];
+        assert!(check("Lena", "lena.b", None, &taken).is_ok());
+        assert!(
+            check("", "mika", None, &taken)
+                .unwrap_err()
+                .contains("name")
+        );
+        assert!(
+            check("Lena", "LENA", None, &taken)
+                .unwrap_err()
+                .contains("already uses")
+        );
+        assert!(
+            check("Lena", "le na", None, &taken)
+                .unwrap_err()
+                .contains("letters")
+        );
+        assert!(
+            check("Lena", "mika", Some("too short"), &taken)
+                .unwrap_err()
+                .contains("12")
+        );
+        assert!(check("Lena", "mika", Some("long enough for it"), &taken).is_ok());
+    }
+
+    #[test]
+    fn nobody_gets_every_network_by_accident() {
+        let (a, b) = (
+            atoll_types::NetworkId::generate(),
+            atoll_types::NetworkId::generate(),
+        );
+        let networks = [Network {
+            id: a,
+            name: "Lagoon".into(),
+        }];
+        assert_eq!(first_target(Some(a), &networks), a.to_string());
+        assert_eq!(first_target(Some(b), &networks), "");
+        assert_eq!(first_target(None, &networks), "");
+        assert_eq!(super::super::boundary(""), None);
+    }
+}

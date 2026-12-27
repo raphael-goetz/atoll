@@ -87,6 +87,52 @@ fn taken(_to: &str, _text: &str) -> bool {
     cfg!(test)
 }
 
+/// The address that this Studio was opened at.
+pub(super) fn address() -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+        return origin;
+    }
+    "http://127.0.0.1:8080".into()
+}
+
+/// The host answers only at the address it was started with. A loopback
+/// address therefore leads nowhere on any other computer.
+pub(super) fn only_here(address: &str) -> bool {
+    let host = address.split_once("://").map_or(address, |(_, rest)| rest);
+    let host = host.split('/').next().unwrap_or_default();
+    let host = match host.strip_prefix('[') {
+        Some(rest) => rest.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    let host = host.to_ascii_lowercase();
+    host == "localhost"
+        || host.ends_with(".localhost")
+        || host
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
+}
+
+// 32 characters without 0, o, 1 and l, so that five random bits pick one
+// evenly and nobody mistakes one for another when typing it from paper.
+const LETTERS: &[u8; 32] = b"abcdefghijkmnpqrstuvwxyz23456789";
+
+/// Twenty random characters (100 bits) in four groups.
+pub(super) fn password() -> Option<Zeroizing<String>> {
+    let mut bytes = Zeroizing::new([0u8; 20]);
+    if !random(&mut bytes[..]) {
+        return None;
+    }
+    let mut text = Zeroizing::new(String::with_capacity(23));
+    for (index, byte) in bytes.iter().enumerate() {
+        if index > 0 && index % 5 == 0 {
+            text.push('-');
+        }
+        text.push(char::from(LETTERS[usize::from(byte & 31)]));
+    }
+    Some(text)
+}
+
 #[cfg(test)]
 pub(crate) mod fixture {
     use std::cell::{Cell, RefCell};
@@ -96,5 +142,46 @@ pub(crate) mod fixture {
         pub(crate) static BROKEN: Cell<bool> = const { Cell::new(false) };
         /// Everything that left Studio, with the file name or "clipboard".
         pub(crate) static TAKEN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_made_password_is_long_random_and_easy_to_read() {
+        let first = password().unwrap();
+        assert_eq!(first.len(), 23);
+        assert_eq!(first.split('-').map(str::len).collect::<Vec<_>>(), [5; 4]);
+        assert!(
+            first
+                .bytes()
+                .all(|b| b == b'-' || (b.is_ascii_alphanumeric() && !b"0o1l".contains(&b)))
+        );
+        assert_ne!(*first, *password().unwrap());
+        fixture::BROKEN.set(true);
+        assert!(password().is_none());
+        fixture::BROKEN.set(false);
+    }
+
+    #[test]
+    fn only_a_loopback_address_is_called_local() {
+        for address in [
+            "http://127.0.0.1:8080",
+            "http://localhost:8080",
+            "http://[::1]:8080",
+            "http://studio.localhost",
+        ] {
+            assert!(only_here(address), "{address}");
+        }
+        for address in [
+            "https://studio.example.net",
+            "http://192.168.1.20:8080",
+            "https://localhost.example.net",
+            "http://[2001:db8::1]:8080",
+        ] {
+            assert!(!only_here(address), "{address}");
+        }
     }
 }

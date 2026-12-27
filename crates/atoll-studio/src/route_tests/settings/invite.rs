@@ -1,0 +1,435 @@
+//! Inviting somebody against the real host, from the name to the sign-in.
+use super::backups::{Fault, Wire, mount, watched};
+use super::*;
+use crate::integrations::settings::private::fixture;
+
+/// A choice shows its title as text, so find the button around that text.
+fn choose(dom: &mut VirtualDom, title: &str) {
+    use dioxus::dioxus_core::TemplateNode;
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+    fn find(dom: &VirtualDom, node: &VNode, title: &str) -> Option<ElementId> {
+        if matches!(
+            node.template.roots,
+            [TemplateNode::Element { tag: "button", .. }]
+        ) && node
+            .dynamic_nodes
+            .iter()
+            .any(|child| matches!(child, DynamicNode::Text(text) if text.value == title))
+        {
+            return node.mounted_root(0, dom);
+        }
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                DynamicNode::Component(c) => {
+                    find(dom, c.mounted_scope(i, node, dom)?.try_root_node()?, title)
+                }
+                DynamicNode::Fragment(rows) => rows.iter().find_map(|row| find(dom, row, title)),
+                _ => None,
+            })
+    }
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let target = find(dom, dom.base_scope().root_node(), title)
+        .unwrap_or_else(|| panic!("missing choice {title}"));
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    dom.runtime().handle_event(
+        "click",
+        Event::new(Rc::new(data) as Rc<dyn Any>, true),
+        target,
+    );
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+async fn accounts(owner: &Client) -> Vec<Value> {
+    owner
+        .read::<Vec<Value>>("account.list", &json!({}))
+        .await
+        .unwrap()
+        .output
+}
+
+async fn account(owner: &Client, handle: &str) -> Option<Value> {
+    accounts(owner)
+        .await
+        .into_iter()
+        .find(|a| a["handle"] == handle)
+}
+
+/// Open the dialog and walk to the review of `name` as a moderator.
+async fn review(client: &Client, network: NetworkId, name: &str) -> VirtualDom {
+    let mut dom = mount(client, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the team", |html| {
+        html.contains("team-invite") && html.contains("access-")
+    })
+    .await;
+    // The roles arrive on their own.
+    interact(&mut dom, "team-invite", None);
+    interact(&mut dom, "invite-name", Some(name));
+    press(&mut dom, "Next");
+    settle(&mut dom, "the roles", |html| {
+        html.contains("What may they do?") && html.contains("More roles")
+    })
+    .await;
+    choose(&mut dom, "Moderator");
+    press(&mut dom, "Next");
+    settle(&mut dom, "the review", |html| {
+        html.contains("Create the invitation") && html.contains("What will happen")
+    })
+    .await;
+    dom
+}
+
+/// The password in the text that was copied.
+fn copied() -> (String, String) {
+    let taken = fixture::TAKEN.take();
+    let [(to, text)] = taken.as_slice() else {
+        panic!("expected one copied invitation");
+    };
+    assert_eq!(to, "clipboard");
+    let password = text.rsplit_once("Password: ").unwrap().1.to_owned();
+    (text.clone(), password)
+}
+
+fn signs_in(store: &Store, handle: &str, password: &str) -> bool {
+    Authenticator::new(store.clone())
+        .login(handle, password, "fixture")
+        .is_ok()
+}
+
+async fn team() -> (
+    tempfile::TempDir,
+    Store,
+    Client,
+    tokio::task::JoinHandle<()>,
+    String,
+    Wire,
+    NetworkId,
+) {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, base, wire) = watched(&store).await;
+    let network = sample_network(&owner, &store).await;
+    fixture::TAKEN.take();
+    (tmp, store, owner, server, base, wire, network)
+}
+
+#[tokio::test]
+async fn an_invitation_creates_the_sign_in_with_its_role_and_shows_the_password_once() {
+    let (_tmp, store, owner, server, _, _, network) = team().await;
+    let mut dom = review(&owner, network, "Lena Weiß").await;
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("Lena Weiß can sign in as lena.weiss."));
+    assert!(html.contains("gets the role “Moderator” in lagoon."));
+    assert!(html.contains("but not forever"));
+    assert!(
+        account(&owner, "lena.weiss").await.is_none(),
+        "only planned"
+    );
+    press(&mut dom, "Create the invitation");
+    let html = settle(&mut dom, "the invitation", |html| {
+        html.contains("Lena Weiß is on the team.")
+    })
+    .await;
+    assert!(html.contains("The password is shown only now"));
+    assert!(html.contains("They can only sign in on this computer."));
+    interact(&mut dom, "invite-copy", None);
+    settle(&mut dom, "the copied invitation", |html| {
+        html.contains("Copied.")
+    })
+    .await;
+    let (text, password) = copied();
+    assert!(text.contains("Studio: http") && text.contains("Sign-in name: lena.weiss"));
+    assert!(html.contains(&password));
+    assert!(signs_in(&store, "lena.weiss", &password));
+    assert_eq!(
+        account(&owner, "lena.weiss").await.unwrap()["assignments"],
+        json!([{"role":"moderator","scope":{"network":network}}])
+    );
+    press(&mut dom, "Done");
+    let html = settle(&mut dom, "the new member", |html| {
+        html.contains("<strong>Lena Weiß</strong>") && !html.contains("Give them this")
+    })
+    .await;
+    assert!(!html.contains(&password) && !html.contains("No rights yet"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_taken_name_and_a_role_beyond_ones_own_rights_create_nothing() {
+    let (_tmp, store, owner, server, base, _, network) = team().await;
+    let mut dom = review(&owner, network, "Mika").await;
+    // Somebody else takes the name while the review is open.
+    let taken = json!({"handle":"mika","display_name":"Other","password":OperationId::generate().to_string()});
+    change(&owner, "account.create", taken).await;
+    press(&mut dom, "Create the invitation");
+    settle(&mut dom, "the changed review", |html| {
+        html.contains("Nothing was created")
+    })
+    .await;
+    press(&mut dom, "Next");
+    settle(&mut dom, "the taken name", |html| {
+        html.contains("“mika” is taken. Choose another sign-in name.")
+            && html.contains("invite-handle")
+    })
+    .await;
+    assert_eq!(accounts(&owner).await.len(), 2);
+
+    // An administrator of the installation may invite, but holds no right to
+    // punish players and cannot hand it out.
+    let password = OperationId::generate().to_string();
+    let admin = change(
+        &owner,
+        "account.create",
+        json!({"handle":"admin","display_name":"Admin","password":password}),
+    )
+    .await;
+    change(
+        &owner,
+        "role.assign",
+        json!({"account_id":admin,"role":"admin"}),
+    )
+    .await;
+    let token = Authenticator::new(store.clone())
+        .login("admin", &password, "fixture")
+        .unwrap()
+        .token;
+    let admin = Client::new(&base).unwrap().cookie(token);
+    let mut dom = mount(&admin, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the team", |html| {
+        html.contains("team-invite") && html.contains("access-")
+    })
+    .await;
+    interact(&mut dom, "team-invite", None);
+    // A name that is in the list already is never suggested.
+    interact(&mut dom, "invite-name", Some("Mika"));
+    assert!(dioxus::ssr::render(&dom).contains("value=\"mika2\""));
+    interact(&mut dom, "invite-handle", Some("mika"));
+    press(&mut dom, "Next");
+    assert!(dioxus::ssr::render(&dom).contains("Somebody already uses this sign-in name."));
+    interact(&mut dom, "invite-handle", Some("mika2"));
+    press(&mut dom, "Next");
+    settle(&mut dom, "the roles", |html| html.contains("More roles")).await;
+    choose(&mut dom, "Moderator");
+    press(&mut dom, "Next");
+    settle(&mut dom, "the refusal", |html| {
+        html.contains("You can’t give this role")
+    })
+    .await;
+    assert!(account(&owner, "mika2").await.is_none());
+    // The dialog is still usable with a role that this person may give.
+    choose(&mut dom, "Builder");
+    press(&mut dom, "Next");
+    settle(&mut dom, "the review", |html| {
+        html.contains("Create the invitation")
+    })
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn a_failed_role_is_named_and_tried_again_without_a_second_account() {
+    let (_tmp, store, owner, server, _, wire, network) = team().await;
+    let mut dom = review(&owner, network, "Lena").await;
+    wire.fail_next("account.create", Fault::LoseAnswer);
+    wire.fail_next("role.assign", Fault::Refuse);
+    press(&mut dom, "Create the invitation");
+    settle(&mut dom, "the open outcome", |html| {
+        html.contains("Trying again won’t create a second one.")
+    })
+    .await;
+    press(&mut dom, "Try again");
+    let html = settle(&mut dom, "the missing role", |html| {
+        html.contains("Lena can sign in, but has no rights yet.")
+    })
+    .await;
+    assert!(
+        html.contains("id=\"invitation\""),
+        "the password is not lost"
+    );
+    assert_eq!(
+        account(&owner, "lena").await.unwrap()["assignments"],
+        json!([])
+    );
+    // The first attempt to leave warns that the password would be gone.
+    press(&mut dom, "Cancel");
+    assert!(dioxus::ssr::render(&dom).contains("You haven’t copied the invitation."));
+    // The answer to the second attempt is lost after the host carried it out.
+    wire.fail_next("role.assign", Fault::LoseAnswer);
+    press(&mut dom, "Try again");
+    settle(&mut dom, "another failure", |html| {
+        html.contains("no rights yet") && html.contains("title=\"Try again\"")
+    })
+    .await;
+    press(&mut dom, "Try again");
+    settle(&mut dom, "the finished invitation", |html| {
+        html.contains("Lena is on the team.")
+    })
+    .await;
+    assert_eq!(accounts(&owner).await.len(), 2);
+    assert_eq!(
+        account(&owner, "lena").await.unwrap()["assignments"],
+        json!([{"role":"moderator","scope":{"network":network}}])
+    );
+    interact(&mut dom, "invite-copy", None);
+    settle(&mut dom, "the copied invitation", |html| {
+        html.contains("Copied.")
+    })
+    .await;
+    let password = copied().1;
+    assert!(signs_in(&store, "lena", &password));
+    assert!(wire.contains(&password), "the tap works");
+    assert!(!wire.address_contains(&password));
+    server.abort();
+}
+
+#[tokio::test]
+async fn somebody_without_rights_stands_in_the_list_with_a_button() {
+    let (_tmp, _store, owner, server, _, wire, network) = team().await;
+    let mut dom = review(&owner, network, "Lena").await;
+    wire.fail_next("role.assign", Fault::Refuse);
+    press(&mut dom, "Create the invitation");
+    settle(&mut dom, "the missing role", |html| {
+        html.contains("has no rights yet")
+    })
+    .await;
+    press(&mut dom, "Cancel");
+    press(&mut dom, "Cancel");
+    settle(&mut dom, "the person in the list", |html| {
+        html.contains("No rights yet.") && !html.contains("Give them this")
+    })
+    .await;
+    let id = account(&owner, "lena").await.unwrap()["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    interact(&mut dom, &format!("choose-role-{id}"), None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains(&format!("role-{id}")) && html.contains("Give role"));
+    server.abort();
+}
+
+#[tokio::test]
+async fn an_own_password_signs_in_and_is_never_shown_before_the_end() {
+    let (_tmp, store, owner, server, _, _, network) = team().await;
+    let mut dom = mount(&owner, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the team", |html| {
+        html.contains("team-invite") && html.contains("access-")
+    })
+    .await;
+    interact(&mut dom, "team-invite", None);
+    interact(&mut dom, "invite-name", Some("Noor"));
+    interact(&mut dom, "invite-password", Some("short"));
+    press(&mut dom, "Next");
+    assert!(dioxus::ssr::render(&dom).contains("Use at least 12 characters"));
+    let own = OperationId::generate().to_string();
+    interact(&mut dom, "invite-password", Some(&own));
+    press(&mut dom, "Next");
+    settle(&mut dom, "the roles", |html| html.contains("More roles")).await;
+    press(&mut dom, "Next");
+    assert!(dioxus::ssr::render(&dom).contains("Choose what this person may do."));
+    choose(&mut dom, "Viewer");
+    press(&mut dom, "Next");
+    let html = settle(&mut dom, "the review", |html| {
+        html.contains("the password you chose")
+    })
+    .await;
+    assert!(!html.contains(&own));
+    press(&mut dom, "Create the invitation");
+    settle(&mut dom, "the invitation", |html| html.contains(&own)).await;
+    assert!(signs_in(&store, "noor", &own));
+    server.abort();
+}
+
+#[tokio::test]
+async fn with_several_networks_the_dialog_asks_where_and_says_what_changes() {
+    let (_tmp, _store, owner, server, _, _, network) = team().await;
+    change(
+        &owner,
+        "network.create",
+        json!({"name":"reef","budget":{"cpu_millis":1000,"memory_mib":1024}}),
+    )
+    .await;
+    let mut dom = mount(&owner, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the team", |html| {
+        html.contains("team-invite") && html.contains("access-")
+    })
+    .await;
+    interact(&mut dom, "team-invite", None);
+    interact(&mut dom, "invite-name", Some("Noor"));
+    press(&mut dom, "Next");
+    let html = settle(&mut dom, "the roles", |html| {
+        html.contains("More roles") && html.contains("invite-where")
+    })
+    .await;
+    // The network on the screen is the default, and the team belongs to all.
+    assert!(html.contains("Can’t invite people or punish players."));
+    interact(&mut dom, "invite-where", Some(""));
+    choose(&mut dom, "Administrator");
+    press(&mut dom, "Next");
+    assert!(dioxus::ssr::render(&dom).contains("Choose where the role applies."));
+    interact(&mut dom, "invite-where", Some("all"));
+    assert!(dioxus::ssr::render(&dom).contains("invites people and makes backups"));
+    press(&mut dom, "Next");
+    settle(&mut dom, "the review", |html| {
+        html.contains("gets the role “Administrator” in all networks.")
+    })
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_sentences_about_roles_match_the_rights_of_the_host() {
+    let (_tmp, _store, owner, server, _, _, network) = team().await;
+    let roles = owner
+        .read::<Vec<Value>>("role.list", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    let has = |role: &str, right: &str| {
+        roles.iter().find(|r| r["name"] == role).unwrap()["capabilities"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|c| c == right)
+    };
+    // "Handles reports, reads the chat, and can kick, mute or ban, but not forever."
+    for right in ["moderation.read", "moderation.chat", "moderation.sanction"] {
+        assert!(has("moderator", right), "{right}");
+    }
+    for role in ["moderator", "duty.sanctions"] {
+        assert!(has(role, "moderation.sanction") && !has(role, "moderation.permanent"));
+    }
+    assert!(!has("duty.sanctions", "moderation.read"));
+    // "Changes maps and uploads. Somebody else publishes them."
+    assert!(has("builder", "maps.write") && has("builder", "content.write"));
+    assert!(!has("builder", "content.publish") && !has("builder", "maps.release"));
+    // "Runs servers, invites people, makes backups. Can't punish players."
+    for right in ["network.write", "auth.admin", "backups.run", "maps.write"] {
+        assert!(has("admin", right), "{right}");
+    }
+    assert!(!has("admin", "moderation.sanction"));
+    assert!(has("developer", "network.scale") && has("developer", "instance.files"));
+    assert!(has("supporter", "support.respond") && has("supporter", "support.notes"));
+    assert!(!has("viewer", "network.write") && !has("viewer", "network.scale"));
+    assert!(has("duty.audit", "audit.read") && has("duty.links", "players.links"));
+
+    let mut dom = mount(&owner, &format!("/settings/team?network={network}"));
+    settle(&mut dom, "the team", |html| html.contains("access-")).await;
+    interact(&mut dom, "team-invite", None);
+    interact(&mut dom, "invite-name", Some("Noor"));
+    press(&mut dom, "Next");
+    let html = settle(&mut dom, "the roles", |html| html.contains("More roles")).await;
+    let (first, more) = html.split_once("More roles").unwrap();
+    let first = first.rsplit_once("What may they do?").unwrap().1;
+    for title in ["Moderator", "Builder", "Administrator"] {
+        assert!(first.contains(title), "{title}");
+    }
+    assert!(more.contains("Support") && more.contains("Viewer"));
+    // Every built-in role has its own words, and an owner is not offered.
+    assert!(!html.contains("Made for this installation"));
+    assert!(!first.contains(">Owner") && !html.contains("invite-where"));
+    server.abort();
+}
