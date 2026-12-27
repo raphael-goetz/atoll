@@ -22,6 +22,8 @@ Notifications in Discord and linked Discord accounts are optional. See
 
 ## Handle a player
 
+Open **Players → Everyone** or use `player.list` with `players.read` in a network to see retained visits, newest first. Filter by name `prefix` and pass `next_cursor` back as `cursor` with the same prefix and a `limit` of 1–100.
+
 1. Find the player reference: `player.lookup {name}`.
 2. Open a case: `moderation.case.open {subject, reason, evidence: [...]}`.
    Evidence entries are references such as message IDs or screenshot links.
