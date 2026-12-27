@@ -552,6 +552,9 @@ async fn gather(
 }
 
 fn file_name(path: &str) -> &str {
+    if path.starts_with("studio:models/item/picture_") {
+        return "Item picture";
+    }
     path.rsplit(['/', ':']).next().unwrap_or(path)
 }
 
@@ -618,7 +621,16 @@ pub(crate) fn AssetField(
     let mut choices = rows
         .into_iter()
         .flatten()
-        .map(|a| Choice::new(a.path.clone(), a.path.clone()))
+        .map(|a| {
+            Choice::new(
+                a.path.clone(),
+                if a.path.starts_with("studio:models/item/picture_") {
+                    "Item picture".to_owned()
+                } else {
+                    a.path.clone()
+                },
+            )
+        })
         .collect::<Vec<_>>();
     // A library path must have a namespace. This action cannot mask a file.
     const UPLOAD: &str = ":upload";

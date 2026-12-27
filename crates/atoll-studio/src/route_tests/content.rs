@@ -94,6 +94,8 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     })
     .await;
     assert!(!history.current_route().contains("Moon"));
+    let looks = dioxus::ssr::render(&dom);
+    assert!(looks.contains("Use a picture") && looks.contains("Use a model (.bbmodel or .json)"));
     interact(&mut dom, "kr-add-trigger", None);
     interact(&mut dom, "kr-add-menu-item-0", None);
     let picker = settle(

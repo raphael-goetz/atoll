@@ -4,6 +4,7 @@ mod designer;
 mod fields;
 mod guard;
 mod merge;
+mod picture;
 mod undo;
 
 use std::{
@@ -755,6 +756,7 @@ fn PreviewPane(
     let picture = super::picture::available(&family, &payload);
     let model = crate::content::supported(&family);
     let rich = super::review::rich;
+    let picker = try_use_context::<picture::Picker>().filter(|_| item);
     let mut languages = use_signal(|| localized);
     let sample = payload["text"]["packaged"]
         .as_str()
@@ -784,6 +786,8 @@ fn PreviewPane(
         .is_some_and(|rows| !rows.is_empty());
     rsx! {
         aside { class:"ce-preview-column k-stack", aria_label:"Preview",
+            ondragover:move |event| { if picker.is_some() { event.prevent_default(); } },
+            ondrop:move |event| { if let Some(picker)=picker { picture::on_drop(event,picker); } },
             if item && (styled || has_lore) {
                 div { class:"ce-tooltip",
                     for span in payload["display_name"].as_array().into_iter().flatten() { {rich(span)} }
@@ -913,7 +917,15 @@ fn Editor(doc: Document, history: bool) -> Element {
     } else {
         document != saved.base || require_save()
     };
-    let guard = use_edits(dirty || pending() || comparison.read().is_some());
+    let writable = saved.read_only.is_none()
+        && cms.can(if new { "draft.add" } else { "draft.patch" })
+        && (!saved.draft.is_empty() || cms.can("draft.create"));
+    let picker = picture::use_picker(
+        body,
+        writable && !pending() && !history && definition.schema["id"] == "atoll.item",
+    );
+    let working = pending() || (picker.busy)();
+    let guard = use_edits(dirty || working || comparison.read().is_some());
     let editing = Editing {
         guard,
         record,
@@ -925,9 +937,6 @@ fn Editor(doc: Document, history: bool) -> Element {
         handoff,
         replace_url,
     };
-    let writable = saved.read_only.is_none()
-        && cms.can(if new { "draft.add" } else { "draft.patch" })
-        && (!saved.draft.is_empty() || cms.can("draft.create"));
     let mut edit_key = use_signal(|| saved.key.is_empty());
     let mut key_issue = key_error(&saved.key);
     let family = text(&definition.schema["id"]);
@@ -940,7 +949,7 @@ fn Editor(doc: Document, history: bool) -> Element {
         }
         errors
     };
-    let available = writable && !pending() && cms.connected() && comparison.read().is_none();
+    let available = writable && !working && cms.connected() && comparison.read().is_none();
     let ready = available && key_issue.is_none() && errors.is_empty() && dirty;
     let last_error = failure()
         .filter(|(version, _)| *version == tick)
@@ -1020,7 +1029,8 @@ fn Editor(doc: Document, history: bool) -> Element {
     };
     let state = rsx! {
         span { role:"status", class:"ui-field-help",
-            if pending() { "Saving…" }
+            if (picker.busy)() { "Adding picture…" }
+            else if pending() { "Saving…" }
             else if last_error.is_some() { "Could not save. Your edits are still here." }
             else if require_save() { "{notice}" }
             else if issues > 0 && dirty { if issues == 1 { "Check one field" } else { "Check {issues} fields" } }
@@ -1039,7 +1049,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                     variant:ButtonVariant::Game, disabled:!ready, on_press:move |_|save.call(None) }
             } else if saved.staged && saved.changes > 0 {
                 Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
-                    disabled:pending() || dirty, on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
+                    disabled:working || dirty, on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
             }
             if writable {
                 ContextMenu { id:"kr-edits", label:"More actions", subject:title.clone(),
@@ -1136,7 +1146,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                 }
             }
         }
-        LeavePrompt { pending:pending(), can_save:ready, action:"Save draft and leave", on_save:move |_| save.call(None) }
+        LeavePrompt { pending:working, can_save:ready, action:"Save draft and leave", on_save:move |_| save.call(None) }
     }
 }
 

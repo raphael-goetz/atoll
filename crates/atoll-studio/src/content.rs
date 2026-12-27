@@ -410,6 +410,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
     let local_file = rsx! {
         p { class: "ui-field-help",
             if path.is_empty() { "Choose a Blockbench project (.bbmodel) or a Java model (.json)." }
+            else if path.starts_with("studio:models/item/picture_") { "Choose a file to compare with the item picture." }
             else if expected.len() == 64 { "Choose a file to compare with {path}." }
             else { "Choose {path} to preview it." }
         }

@@ -114,7 +114,7 @@ impl Body {
     }
 
     // The first item property creates its container in the same undo step.
-    fn add(&mut self, path: &str, value: Value) {
+    pub(super) fn add(&mut self, path: &str, value: Value) {
         self.remember_empty(path, &value);
         if let Some(name) = path.strip_prefix("/components/")
             && !name.contains('/')
@@ -920,6 +920,9 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: boo
                     _ => rsx! {
                         section { class:"ce-section k-stack",
                             h3 { "{title}" }
+                            if item && group==Group::Looks && path.is_empty() {
+                                super::picture::Choices { body:form.body }
+                            }
                             {controls}
                         }
                     },
