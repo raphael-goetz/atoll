@@ -113,6 +113,8 @@ const SEA: &str = r##"
 @keyframes moor {to {transform:translate(4px,-6px)}}
 @keyframes walk {to {transform:translateY(-1px)}}
 </style>
+<path fill="#061327" d="M37 148h47v47H63v4H31v-3H15v-4H6v-8h5v-6H7v-8h9v-7h21z"/>
+<path fill="#0A2545" d="M29 163h37v18H56v7H16v-6h-4v-5h11v-6h6z"/>
 <path fill="#061327" d="M92 12h26V7h31V4h34v5h19v7h19v7h23v5h-9v5h29v8h21v6h-8v4h20v7h10v10h-5v7h11v9h-5v8h11v15h-7v6h5v10h-8v9h-9v10h-16v7h7v5h-23v8h9v6h-22v7h-14v9h-20v6h6v6h-18v7h-16v5h-29v6h-33v-5h-18v-6h-24v-7H68v-6H42v-4H24v-8H13v-7h9v-6H8v-9h19v-6H17v-6h13v-7H16v-7H5v-10h7v-7H2V99h7V88h11V77h-7v-6h19V60h10v-6h18v-8h14v-5H63v-5h25v-7h12v-8H78v-4h14z"/>
 <path fill="#0A2545" d="M107 38h9V26h17V16h34v5h23v6h15v9h18v7h18v8h25v7h-5v6h23v7h14v9h-5v5h12v14h-6v8h8v8h-12v10h-8v8h-22v7h-13v8h-14v11h-15v7h-11v8h7v5h-22v12h-17v8h-34v-6h-18v-9h-14v-6H99v-6H71v-7H40v-8h10v-7H38v-11h13v-6H31v-9H17v-11h7V99h-7v-7h18V79h20V68h18v-8h17v-8h17z"/>
 <path fill="#0C3356" d="M87 81h17V69h20V57h17V45h26v6h17v11h22v10h14v12h25v8h13v11h12v12h-18v12h-18v13h-14v6h-19v9h-17v7h-36v-7h-21v-8h-17v-10H91v-11H64v-8H47v-13h20V92h20z"/>
@@ -205,6 +207,13 @@ fn support() -> String {
 <path fill="#322A59" d="M15 48h66v6H15zM21 54h5v5h-5zM69 54h5v5h-5z"/>
 <path fill="#FFA978" d="M15 46h66v3H15zM17 50h62v1H17zM20 44h6v2h-6zM69 44h6v2h-6z"/>
 <path fill="#FFDC74" d="M15 46h66v1H15zM17 49h10v1H17zM66 49h13v1H66z"/>
+<path fill="#754560" d="M18 29h3v17h-3zM76 37h3v9h-3zM25 51h2v3h-2zM46 51h2v3h-2zM66 51h2v3h-2z"/>
+<path fill="#FFBC7A" d="M18 30h1v15h-1zM76 37h3v1h-3zM20 42h6v1h-6zM70 44h7v1h-7z"/>
+<path fill="#322A59" d="M15 30h9v8h-9zM17 28h5v2h-5z"/>
+<path fill="#FFB900" d="M16 31h7v5h-7zM18 56h5v1h-5zM21 59h5v1h-5z"/>
+<path fill="#FFF1C2" d="M18 31h3v4h-3z"/>
+<path fill="#40AE91" d="M79 40h2v5h-2zM81 42h3v2h-3zM82 40h3v2h-3z"/>
+<path fill="#86E3AE" d="M80 36h2v5h-2zM82 38h3v2h-3z"/>
 <g transform="translate(36 47) scale(2)">{}</g><g transform="translate(60 47) scale(2)">{}</g>
 <path fill="#86E3AE" d="M14 6h30v14h-8v4h-3v-2h-3v-2H14z"/>
 <path fill="#A2F2FF" d="M53 8h26v13H65v2h-3v2h-3v-4h-6z"/>
