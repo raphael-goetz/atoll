@@ -8,7 +8,7 @@ mod versions;
 
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, DropdownMenu, MenuItem, Progress, ProgressVariant, Select,
+    Button, ButtonVariant, Choice, ContextMenu, MenuItem, Progress, ProgressVariant, Select,
     Status, StatusPill, TextField, TextKind,
     page::{Ago, CopyField, Details, PageHead},
 };
@@ -270,7 +270,7 @@ pub(super) fn More(on_refresh: EventHandler<()>, #[props(default)] versions: boo
         )
     };
     rsx! {
-        DropdownMenu { id: "kr-publish-options", label: "⋯", subject: if versions { "Versions" } else { "Publish" },
+        ContextMenu { id: "kr-publish-options", label: "More actions", subject: if versions { "Versions" } else { "Publish" },
             items: vec![
                 MenuItem::new("other", page),
                 MenuItem::new("refresh", if versions { "Refresh" } else { "Refresh and run checks again" }),

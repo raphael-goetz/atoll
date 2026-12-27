@@ -22,7 +22,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use atoll_content::{Block, Diagnostic, Furniture, Item, Severity};
 use atoll_model::rig::Motion;
 use atoll_ui::{
-    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, DropdownMenu, FileDropzone,
+    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, ContextMenu, FileDropzone,
     FileEntry, FileStatus, Glyph, MenuItem, Select, Status, StatusPill, Tag, TagTone,
     page::Details,
 };
@@ -419,7 +419,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
         section { class: "ce-preview", aria_label: "3D preview",
             if item {
                 div { class: if loaded { "ce-picture-tools" } else { "ce-preview-tools" },
-                    DropdownMenu { id:"ce-tools", label:"⋯", subject:"Item preview",
+                    ContextMenu { id:"ce-tools", label:"More actions", subject:"Item preview",
                         items: {
                             let mut tools = Vec::new();
                             if loaded { tools.push(MenuItem::new("view","View details")); }

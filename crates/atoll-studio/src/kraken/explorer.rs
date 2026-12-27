@@ -13,7 +13,7 @@ use std::{
 };
 
 use atoll_ui::{
-    Button, ButtonVariant, Choice, DropdownMenu, EmptyKind, EmptyState, Glyph, MenuItem, Modal,
+    Button, ButtonVariant, Choice, ContextMenu, EmptyKind, EmptyState, Glyph, MenuItem, Modal,
     ModalKind, SearchField, Select, Skeleton,
     page::{Details, PageHead, ThingCard},
     preferences,
@@ -290,7 +290,7 @@ fn Tools(on_refresh: EventHandler<()>, on_import: EventHandler<()>) -> Element {
     }
     items.push(MenuItem::new("refresh", "Refresh"));
     rsx! {
-        DropdownMenu { id:"kr-tools",label:"⋯",subject:"Content",items,
+        ContextMenu { id:"kr-tools",label:"More actions",subject:"Content",items,
             on_select:move |key:String|match key.as_str() {
                 "pack"=>cms.go(View::Packs),
                 "versions"=>cms.go(View::Release{draft:String::new()}),

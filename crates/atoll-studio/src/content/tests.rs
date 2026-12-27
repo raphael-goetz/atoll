@@ -306,6 +306,7 @@ fn the_preview_renders_its_states_on_the_server() {
     });
     assert!(item.contains("3D preview"));
     assert!(item.contains("ce-tools-trigger"));
+    assert!(item.contains("More actions for Item preview"));
     assert!(!item.contains("Preview model"));
     assert!(item.contains("No model loaded"));
     let furniture = dioxus::ssr::render_element(rsx! {
