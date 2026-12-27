@@ -318,6 +318,21 @@ fn review_rejects_retargeting_disconnection_changed_input_and_conflicts() {
 }
 
 #[test]
+fn a_receipt_keeps_only_the_confirmed_reference_until_the_next_edit() {
+    let mut run = planned();
+    let id = run.review.as_ref().unwrap().plan.plan_id;
+    let request = run
+        .begin(Action::Apply, &descriptor(), &scope(), true)
+        .unwrap();
+    assert!(run.confirmed.is_none());
+    run.finish(request, Ok(Reply::Output(response(json!({"ok":true})))));
+    assert_eq!(run.confirmed, Some((id, "reviewed-digest".into())));
+    assert!(run.review.is_none());
+    run.edit(0, String::new());
+    assert!(run.confirmed.is_none() && run.response().is_none());
+}
+
+#[test]
 fn only_a_failed_answer_leaves_the_outcome_of_an_apply_open() {
     for (code, uncertain) in [(ErrorCode::Conflict, false), (ErrorCode::Unavailable, true)] {
         let mut run = planned();

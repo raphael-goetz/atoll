@@ -371,6 +371,10 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
                 details { class: "ui-disclosure",
                     summary { "Technical details" }
                     CopyField { label: "Trace", value: response.trace_id.to_string(), compact: true }
+                    if let Some((id, digest)) = &state.confirmed {
+                        CopyField { label: "Plan", value: id.to_string(), compact: true }
+                        CopyField { label: "Digest", value: digest.clone(), compact: true }
+                    }
                 }
                 if let Some(next) = next {
                     Toolbar { label: "Result pages", actions: vec![next] }
