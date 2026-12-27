@@ -235,6 +235,7 @@ struct Entry {
 pub(crate) struct Audience<'a> {
     world: &'a World,
     sessions: Option<&'a BTreeMap<Uuid, i32>>,
+    delivery: Option<&'a std::sync::Weak<()>>,
 }
 
 impl<'a> From<&'a Arc<World>> for Audience<'a> {
@@ -242,6 +243,7 @@ impl<'a> From<&'a Arc<World>> for Audience<'a> {
         Self {
             world,
             sessions: None,
+            delivery: None,
         }
     }
 }
@@ -287,6 +289,7 @@ pub struct MatchActions<'tick> {
     pub(crate) generation: u64,
     pub(crate) lifetime: std::sync::Weak<()>,
     pub(crate) sessions: Option<Arc<BTreeMap<Uuid, i32>>>,
+    pub(crate) delivery: Option<std::sync::Weak<()>>,
     players: Arc<players::GamePlayers>,
     pub(crate) world: Arc<World>,
     presentation: Arc<presentation::GamePresentation>,
@@ -323,7 +326,17 @@ impl MatchActions<'_> {
         Audience {
             world: &self.world,
             sessions: self.sessions.as_deref(),
+            delivery: self.delivery.as_ref(),
         }
+    }
+
+    /// Whether this world and the batch's guest round are both still live.
+    pub fn live(&self) -> bool {
+        self.lifetime.strong_count() != 0
+            && self
+                .delivery
+                .as_ref()
+                .is_none_or(|lease| lease.strong_count() != 0)
     }
 
     pub(crate) fn message(&self, id: Uuid, text: &str) -> bool {
@@ -505,6 +518,7 @@ impl Arena {
             generation: entry.resets,
             lifetime: Arc::downgrade(&entry.lifetime),
             sessions: None,
+            delivery: None,
             players: Arc::clone(&entry.players),
             world: Arc::clone(&entry.world),
             presentation: Arc::clone(&entry.presentation),

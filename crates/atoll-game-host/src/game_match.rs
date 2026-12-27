@@ -1068,6 +1068,9 @@ impl GameMatch {
         if self.status != MatchStatus::Running || !self.data().round_active {
             return;
         }
+        // Revoke work already handed to the driver, including moves or
+        // equipment waiting for a respawn. Closing cues get their own lease.
+        self.writes = Arc::new(());
         {
             let data = self.data_mut();
             data.round_active = false;
@@ -1692,6 +1695,7 @@ mod tests {
         assert!(game.start_round());
         assert_ne!(setup.strong_count(), 0);
         game.end_round(RoundOutcome::Aborted);
+        assert_eq!(setup.strong_count(), 0);
         let old = game.delivery();
         assert!(game.start_round());
         assert_eq!(old.strong_count(), 0);

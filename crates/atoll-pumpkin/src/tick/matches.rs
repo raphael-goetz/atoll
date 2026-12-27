@@ -135,9 +135,14 @@ impl TickContext<'_> {
     }
 
     /// Bind private game commands to the roster that produced this batch.
-    pub fn for_sessions(mut self, sessions: std::collections::BTreeMap<Uuid, i32>) -> Self {
+    pub fn for_sessions(
+        mut self,
+        sessions: std::collections::BTreeMap<Uuid, i32>,
+        delivery: Option<Weak<()>>,
+    ) -> Self {
         if let Some((_, actions)) = &mut self.pinned {
             actions.sessions = Some(Arc::new(sessions));
+            actions.delivery = delivery;
         }
         self
     }

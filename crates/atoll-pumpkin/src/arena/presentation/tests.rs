@@ -352,6 +352,7 @@ async fn props_follow_the_socket_pack_and_retire_with_the_item() -> Result {
     let stale = crate::arena::Audience {
         world: &f.world,
         sessions: Some(&sessions),
+        delivery: None,
     };
     assert!(!f.game.apply(
         stale,

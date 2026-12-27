@@ -1233,7 +1233,7 @@ fn apply(
             dropped.note(id, "batch because the world changed");
             continue;
         }
-        let ctx = ctx.for_sessions(sessions);
+        let ctx = ctx.for_sessions(sessions, delivery);
         let Some(actions) = ctx.game_actions(id) else {
             dropped.note(id, "batch because the match is unavailable");
             continue;
@@ -1242,13 +1242,13 @@ fn apply(
             dropped.note(id, "batch because the world changed");
             continue;
         }
-        if delivery.is_some_and(|lease| lease.strong_count() == 0) {
-            actions.clear(None);
-            dropped.note(id, "batch because the game or round changed");
-            continue;
-        }
         let current = |player: Uuid| actions.recipient(player);
         for effect in effects {
+            if !actions.live() {
+                actions.clear(None);
+                dropped.note(id, "batch because the game or round changed");
+                break;
+            }
             if !effect.targets_current(current) {
                 dropped.note(id, "effect because the connection changed");
                 continue;

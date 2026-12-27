@@ -50,8 +50,8 @@ impl Session {
 #[derive(Default)]
 struct Actor {
     connection: Weak<Player>,
-    start: Option<Vector3<f64>>,
-    kit: Option<Kit>,
+    start: Option<Pending<Vector3<f64>>>,
+    kit: Option<Pending<Kit>>,
     team: u8,
     down: bool,
     condition: Condition,
@@ -60,6 +60,21 @@ struct Actor {
 }
 
 type Kit = Vec<(usize, ItemStack)>;
+
+// Keep the same revocable lease as the originating batch. The next
+// capture can precede the cleanup command for a just-ended round.
+struct Pending<T> {
+    value: T,
+    delivery: Option<Weak<()>>,
+}
+
+impl<T> Pending<T> {
+    fn current(self) -> Option<T> {
+        self.delivery
+            .is_none_or(|lease| lease.strong_count() != 0)
+            .then_some(self.value)
+    }
+}
 
 fn equip_now(player: &Player, kit: Kit) {
     use pumpkin_inventory::inventory::{Clearable, Inventory as _};
@@ -498,10 +513,10 @@ impl GamePlayers {
                     .get_mut(player)
                     .map(|actor| (actor.kit.take(), actor.start.take()))
                     .unwrap_or_default();
-                if let Some(kit) = kit {
+                if let Some(kit) = kit.and_then(Pending::current) {
                     equip_now(player, kit);
                 }
-                if let Some(at) = start {
+                if let Some(at) = start.and_then(Pending::current) {
                     player.request_teleport(at, 0., 0.);
                 }
             }
@@ -552,7 +567,10 @@ impl GamePlayers {
             return false;
         }
         if awaiting_spawn(&player) {
-            self.state().actor(&player).kit = Some(kit);
+            self.state().actor(&player).kit = Some(Pending {
+                value: kit,
+                delivery: world.delivery.cloned(),
+            });
             player.request_respawn();
         } else {
             if let Some(actor) = self.state().get_mut(&player) {
@@ -582,7 +600,10 @@ impl GamePlayers {
         let [x, y, z] = at;
         let at = Vector3::new(x, y, z);
         if awaiting_spawn(&player) {
-            self.state().actor(&player).start = Some(at);
+            self.state().actor(&player).start = Some(Pending {
+                value: at,
+                delivery: world.delivery.cloned(),
+            });
             player.request_respawn();
         } else {
             if let Some(actor) = self.state().get_mut(&player) {

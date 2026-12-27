@@ -645,6 +645,42 @@ async fn leaving_in_the_respawn_event_does_not_retrack_the_dead_body() -> Result
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ending_a_round_cancels_the_waiting_kit_and_move_before_cleanup() -> Result {
+    use pumpkin_data::item::Item;
+    use pumpkin_inventory::inventory::Inventory as _;
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    bot.player.set_client_loaded(false);
+    bot.player
+        .request_teleport(Vector3::new(4.5, 65., 4.5), 0., 0.);
+    let round = Arc::new(());
+    let lease = Arc::downgrade(&round);
+    let audience = || crate::arena::Audience {
+        world: &f.world,
+        sessions: None,
+        delivery: Some(&lease),
+    };
+    assert!(f.game.teleport(audience(), bot.id(), [8., 65., 8.]));
+    assert!(f.game.equip(
+        audience(),
+        bot.id(),
+        vec![(2, ItemStack::new(1, &Item::STICK))]
+    ));
+    assert!(
+        f.game
+            .state()
+            .get(&bot.player)
+            .is_some_and(|a| a.kit.is_some() && a.start.is_some())
+    );
+    drop(round);
+    bot.ack_respawn(&f.server).await?;
+    f.game.tick(&f.world, Some((2, 0)));
+    assert_eq!(bot.player.position(), Vector3::new(4.5, 65., 4.5));
+    assert!(bot.player.inventory.get_stack(2).is_empty());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_deaths_at_cleanup_and_between_rounds_resume_without_a_click() -> Result {
     let f = Fixture::new().await?;
     use pumpkin_data::item::Item;
