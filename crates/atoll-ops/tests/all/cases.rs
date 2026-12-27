@@ -480,3 +480,80 @@ async fn inbox_filters_mine_and_orders_by_wait_before_limiting() {
         .unwrap();
     assert_eq!(empty, json!([]));
 }
+
+#[tokio::test]
+async fn cases_of_one_person_are_found_behind_any_number_of_others() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let reader = staff(&store, network, &["moderation.read"]);
+    let actor = reader.principal.id.parse().unwrap();
+    let person = PlayerRef::generate();
+    let now = Timestamp::now();
+    let open = |network, subject, seconds| {
+        let at = now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        store
+            .write(|tx| {
+                Ok(cases::open(
+                    tx,
+                    network,
+                    actor,
+                    subject,
+                    "Chat".into(),
+                    &[],
+                    at,
+                )?)
+            })
+            .unwrap()
+            .case_id
+    };
+    let closed = open(network, person, 500);
+    store
+        .write(|tx| {
+            for (revision, edit) in [
+                (1, cases::Edit::Claim),
+                (
+                    2,
+                    cases::Edit::Resolve(cases::Resolution::NoAction, "Talked".into()),
+                ),
+            ] {
+                cases::edit(tx, network, closed, revision, actor, edit, now)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let waiting = open(network, person, 400);
+    open(NetworkId::generate(), person, 300);
+    for _ in 0..5 {
+        open(network, PlayerRef::generate(), 10);
+    }
+    let ids = async |input| {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        let rows = registry
+            .dispatch(&reader.fresh(), "moderation.case.list", call)
+            .await
+            .unwrap();
+        rows.as_array()
+            .unwrap()
+            .iter()
+            .map(|row| row["case"]["id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        ids(json!({"limit":2, "subject":person})).await,
+        [json!(waiting), json!(closed)]
+    );
+    assert_eq!(
+        ids(json!({"limit":1, "subject":person, "status":"open"})).await,
+        [json!(waiting)]
+    );
+    assert!(
+        ids(json!({"limit":9, "subject":PlayerRef::generate()}))
+            .await
+            .is_empty()
+    );
+}

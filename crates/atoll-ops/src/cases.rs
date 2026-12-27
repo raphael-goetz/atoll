@@ -306,6 +306,9 @@ struct ListCases {
     /// Only cases assigned to the authenticated account.
     #[serde(default)]
     mine: bool,
+    /// Only cases about this player.
+    #[serde(default)]
+    subject: Option<PlayerRef>,
     /// Start with the longest wait. An appeal starts a new wait.
     #[serde(default)]
     oldest_first: bool,
@@ -359,7 +362,7 @@ impl Operation for List {
     type Output = Vec<CaseView>;
     const NAME: &'static str = "moderation.case.list";
     const SUMMARY: &'static str = "List moderation cases";
-    const DESCRIPTION: &'static str = "Filter by status or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.";
+    const DESCRIPTION: &'static str = "Filter by status, by player or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.";
     const RISK: Risk = Risk::Read;
     const CAPABILITY: &'static str = "moderation.read";
     const IDEMPOTENT: bool = true;
@@ -404,6 +407,7 @@ fn select(
     let mut consider = |case: &Case| {
         if input.status.is_some_and(|s| s != case.status)
             || (input.mine && case.assignee != Some(actor))
+            || input.subject.is_some_and(|subject| subject != case.subject)
         {
             return;
         }
