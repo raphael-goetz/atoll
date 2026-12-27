@@ -56,8 +56,8 @@ pub(crate) const JAVA: &str = "26.4.1";
 
 // pitch/README.md — One command starts a whole network (slide image).
 // docs/guide/quickstart.md — Quickstart, steps 3–5. Plain terminal text only.
-pub(crate) const STUDIO: &str = "http://127.0.0.1:8080";
-pub(crate) const MINECRAFT: &str = "localhost:25565";
+pub(crate) const STUDIO: &str = "http://127.0.0.1:8080/";
+pub(crate) const MINECRAFT: &str = "127.0.0.1:25565";
 
 #[cfg(test)]
 mod tests {
@@ -212,12 +212,18 @@ mod tests {
     }
 
     #[test]
-    fn client_and_local_addresses_match_the_quickstart() {
+    fn terminal_sample_and_client_match_the_quickstart() {
         let pin = include_str!("../../../docs/adr/0003-minecraft-versions.md");
         assert!(pin.contains(&format!("| {JAVA} |")));
         let guide = include_str!("../../../docs/guide/quickstart.md");
-        for text in [STUDIO, MINECRAFT, JAVA] {
-            assert!(guide.contains(text), "{text}");
+        // The page shortens these lines and must not invent others.
+        for line in [
+            "Atoll is ready. ".to_owned(),
+            format!("Open Studio at {STUDIO} "),
+            format!("Connect with Minecraft Java {JAVA} at {MINECRAFT}."),
+        ] {
+            assert!(guide.contains(&line), "{line}");
         }
+        assert!(guide.contains("./atoll auth bootstrap"));
     }
 }

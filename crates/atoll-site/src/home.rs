@@ -203,14 +203,14 @@ fn Machine(single: bool) -> Element {
             div { class: "split command",
                 div {
                     h3 { "One command" }
-                    p { "Without game servers, Atoll used " strong { "{IDLE_MIB} MiB" } " after {IDLE_TIME}." }
+                    p { "Set up your account once. After that, one command starts the network. Without game servers, Atoll used " strong { "{IDLE_MIB} MiB" } " after {IDLE_TIME}." }
                 }
                 figure {
                     figcaption { Icon { glyph: Glyph::Terminal, size: 20 } "Terminal · shortened output" }
                     pre {
                         span { aria_hidden: "true", "$ " }
                         code { "atoll up" }
-                        samp { "\n\nAtoll is ready\nStudio: {STUDIO}\nMinecraft: {MINECRAFT}" }
+                        samp { "\n\nAtoll is ready.\nOpen Studio at {STUDIO}\nConnect with Minecraft Java {JAVA} at {MINECRAFT}." }
                     }
                 }
             }

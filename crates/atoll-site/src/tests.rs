@@ -82,8 +82,10 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
     assert!(home.contains("<ol role=\"list\">"));
     assert_eq!(home.matches("data-variant=\"game\"").count(), 1);
     assert!(home.contains("<header") && home.contains("<nav") && home.contains("<footer"));
-    assert!(home.contains(&format!("Studio: {STUDIO}")));
-    assert!(home.contains(&format!("Minecraft: {MINECRAFT}")));
+    assert!(home.contains(&format!("Open Studio at {STUDIO}\n")));
+    assert!(home.contains(&format!(
+        "Connect with Minecraft Java {JAVA} at {MINECRAFT}."
+    )));
     for file in ["index.html", "preview.html", "press.html", "numbers.html"] {
         let html = fs::read_to_string(path.join(file))?;
         check_document(&html);
