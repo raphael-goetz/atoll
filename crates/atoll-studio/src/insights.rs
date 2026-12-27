@@ -122,8 +122,9 @@ pub(super) fn Insights(network: Option<String>) -> Element {
     rsx! {
         PageHead { title: "Trends" }
         HomeTabs { trends: true }
-        Dashboard { key: "{network}/{activity}/{oversight}/{cases}/{names}",
-            network, activity, oversight, cases, names }
+        for key in [format!("{network}/{activity}/{oversight}/{cases}/{names}")] {
+            Dashboard { key: "{key}", network, activity, oversight, cases, names }
+        }
     }
 }
 

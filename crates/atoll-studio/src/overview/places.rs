@@ -27,7 +27,9 @@ pub(super) fn OpenPlaces(items: Vec<Place>) -> Element {
                             if place.local_only {
                                 span { class: "ui-page-detail", "Only from this computer" }
                             }
-                            CopyAddress { key: "{address}", address }
+                            for value in [address] {
+                                CopyAddress { key: "{value}", address: value }
+                            }
                         }
                         Button { label: "Open", shell_link: true, href: place.href }
                     },
