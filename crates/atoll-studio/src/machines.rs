@@ -287,6 +287,7 @@ fn use_poll<T: 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
     let task = use_future(move || async move {
         let mut updated = String::new();
         loop {
+            live::wait_until_visible().await;
             match load(client()).await {
                 Ok(data) => {
                     updated = Timestamp::now().to_string();

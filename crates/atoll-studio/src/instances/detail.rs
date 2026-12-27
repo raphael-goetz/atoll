@@ -146,6 +146,7 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
         loop {
+            live::wait_until_visible().await;
             match load(
                 &client(),
                 network,

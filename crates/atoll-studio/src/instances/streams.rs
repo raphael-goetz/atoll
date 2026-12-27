@@ -275,6 +275,7 @@ fn Poller(
         let contains = contains.clone();
         async move {
             loop {
+                live::wait_until_visible().await;
                 if position.peek().follow == Follow::Paused {
                     live::wait(500).await;
                     continue;

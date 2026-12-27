@@ -141,6 +141,7 @@ fn Directory(network: NetworkId) -> Element {
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
         loop {
+            live::wait_until_visible().await;
             match load_rows(&client(), network, allowed(&session, "game.get")).await {
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
@@ -159,7 +160,7 @@ fn Directory(network: NetworkId) -> Element {
                     rows.set(refresh_failed(previous, &updated.peek(), &error));
                 }
             }
-            live::wait(5_000).await;
+            live::wait(10_000).await;
         }
     });
     let mut adding = use_signal(|| false);

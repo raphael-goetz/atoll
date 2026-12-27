@@ -481,6 +481,7 @@ fn WaitingArea() -> Element {
     let mut directory = use_signal(|| ReadState::<Directory>::Loading);
     let mut refresh = use_future(move || async move {
         loop {
+            live::wait_until_visible().await;
             let input = json!({"world":"atoll:holding","limit":500});
             match read::<Directory>(&client(), "player.directory", &input).await {
                 Ok(players) => directory.set(ReadState::Ready(players)),
