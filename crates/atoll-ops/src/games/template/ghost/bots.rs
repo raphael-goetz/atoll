@@ -202,7 +202,16 @@ fn script(
                 steps.push(hear(None, "The hunt begins"));
             }
             steps.push(hear(Some(HAUNTED), "Key nearby"));
-            steps.push(use_item(0));
+            let [x, y, z] = at;
+            steps.push(Step {
+                told: Some(HAUNTED.into()),
+                act: Act::UseBlock {
+                    at: Place {
+                        setting: "origin".into(),
+                        offset: centre([x, y - 1, z]),
+                    },
+                },
+            });
             steps.push(hear(Some(HAUNTED), "Key found"));
             from = at;
         }
@@ -353,7 +362,7 @@ mod tests {
                 let (steps, failure) = script(seed, carried, 3, 4, false, 60).unwrap();
                 assert!(steps.len() <= 256 && failure.len() <= 256);
                 assert_eq!(
-                    steps.iter().any(|s| s.act == Act::UseItem { slot: 0 }),
+                    steps.iter().any(|s| matches!(s.act, Act::UseBlock { .. })),
                     !carried
                 );
                 assert_eq!(

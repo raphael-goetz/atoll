@@ -352,6 +352,11 @@ impl Game for House {
                 self.settings.face,
             );
         }
+        // Reserve 15 units for sight and one per seat for motion or a
+        // spectator knock. Each turn replaces motion with look + a short
+        // ray (three units). Only decorations spend the remainder.
+        let turns = r.seats.iter().filter(|s| s.opening.is_some()).count() as u8;
+        let mut spare = 64 - 15 - 16 - 2 * turns;
         let changed = objectives::progress(ctx, r, &self.manor);
         combat::resume(ctx, r, &self.gear);
         if changed != 0 && r.phase == Phase::Hunt {
@@ -427,11 +432,17 @@ impl Game for House {
         }
         for (i, s) in r.seats.iter().enumerate().filter(|(_, s)| s.active()) {
             let cadence = if s.opening.is_some() { 4 } else { SECOND };
+            // Every idle status line falls on that seat's glint tick.
+            let visible = r.phase == Phase::Hunt
+                && s.opening.is_none()
+                && now % 5 == i as u64 % 5
+                && spare >= 3
+                && {
+                    spare -= 3;
+                    objectives::glint(ctx, s)
+                };
             if now % cadence == i as u64 % cadence {
-                screen::line(ctx, s, r);
-            }
-            if r.phase == Phase::Hunt && now % 5 == i as u64 % 5 {
-                objectives::glint(ctx, s);
+                screen::line(ctx, s, r, visible);
             }
         }
 
@@ -466,6 +477,7 @@ impl Game for House {
             haunting.tick_lights(ctx, 16);
         } else {
             let hunt = (r.phase == Phase::Hunt).then_some((r.since, r.deadline));
+            haunting.query_limit = spare;
             haunting.tick(ctx, &self.present, hunt, 16);
         }
     }

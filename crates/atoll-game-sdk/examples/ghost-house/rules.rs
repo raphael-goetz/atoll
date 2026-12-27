@@ -161,6 +161,7 @@ pub(super) struct Seat {
     pub(super) colour: usize,
     pub(super) key_at: Vec3,
     pub(super) lock_at: Vec3,
+    pub(super) lock_face: Option<[f64; 2]>,
     pub(super) found: bool,
     pub(super) picked_at: Option<u64>,
     pub(super) opened: bool,
@@ -309,7 +310,7 @@ pub(super) struct Route {
 }
 
 impl Route {
-    pub(super) fn advance(&self, seat: &mut Seat) {
+    pub(super) fn advance(&self, seat: &mut Seat, manor: &Manor) {
         if seat.opened {
             return;
         }
@@ -318,6 +319,7 @@ impl Route {
                 distance2(seat.lock_at, self.locks[i])
             });
         seat.lock_at = self.locks[seat.colour];
+        seat.lock_face = manor.face(seat.lock_at);
         seat.key_index = (seat.key_index + 1) % self.keys.len();
         seat.key_at = self.keys[seat.key_index];
         seat.found = self.carried;
@@ -406,6 +408,7 @@ impl Round {
                     turns: if n == 1 { target } else { turns },
                     visited: 0,
                     lock_at: locks[colour],
+                    lock_face: manor.face(locks[colour]),
                     found: !ghost && settings.carried,
                     picked_at: None,
                     opened: false,

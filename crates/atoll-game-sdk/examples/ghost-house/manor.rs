@@ -15,6 +15,7 @@ pub(super) struct Manor {
     pub(super) haunted: Vec<Vec3>,
     pub(super) keys: Vec<Vec3>,
     pub(super) locks: Vec<Vec3>,
+    pub(super) faces: Vec<(Vec3, [f64; 2])>,
     pub(super) exits: Vec<Vec3>,
     pub(super) candles: Vec<Vec3>,
     pub(super) lamps: Vec<Vec3>,
@@ -23,6 +24,16 @@ pub(super) struct Manor {
 }
 
 fn points(ctx: &Ctx, key: &str, minimum: usize, fixture: bool) -> Result<Vec<Vec3>, String> {
+    read_points(ctx, key, minimum, fixture, &mut Vec::new())
+}
+
+fn read_points(
+    ctx: &Ctx,
+    key: &str,
+    minimum: usize,
+    fixture: bool,
+    faces: &mut Vec<(Vec3, [f64; 2])>,
+) -> Result<Vec<Vec3>, String> {
     let bad = || format!("Check {key} places. Use x y z separated by a semicolon.");
     let mut list = Vec::new();
     for raw in ctx
@@ -38,6 +49,14 @@ fn points(ctx: &Ctx, key: &str, minimum: usize, fixture: bool) -> Result<Vec<Vec
             axis().ok_or_else(bad)?,
             axis().ok_or_else(bad)?,
         );
+        let face = match (key, fields.next()) {
+            (_, None) => None, // Older maps supplied only the plate centre.
+            ("lock", Some("N")) => Some([0., -1.]),
+            ("lock", Some("S")) => Some([0., 1.]),
+            ("lock", Some("W")) => Some([-1., 0.]),
+            ("lock", Some("E")) => Some([1., 0.]),
+            _ => return Err(bad()),
+        };
         if fields.next().is_some()
             || x.abs() > 100.0
             || z.abs() > 100.0
@@ -56,6 +75,9 @@ fn points(ctx: &Ctx, key: &str, minimum: usize, fixture: bool) -> Result<Vec<Vec
         };
         if !list.contains(&at) {
             list.push(at);
+            if let Some(face) = face {
+                faces.push((at, face));
+            }
         }
     }
     if list.len() < minimum {
@@ -68,11 +90,13 @@ fn points(ctx: &Ctx, key: &str, minimum: usize, fixture: bool) -> Result<Vec<Vec
 
 impl Manor {
     pub(super) fn read(ctx: &Ctx) -> Result<Self, String> {
+        let mut faces = Vec::new();
         Ok(Self {
             ghosts: points(ctx, "ghost", 3, false)?,
             haunted: points(ctx, "haunted", 12, false)?,
             keys: points(ctx, "key", 15, false)?,
-            locks: points(ctx, "lock", 4, true)?,
+            locks: read_points(ctx, "lock", 4, true, &mut faces)?,
+            faces,
             exits: points(ctx, "exit", 2, false)?,
             candles: points(ctx, "candle", 0, true)?,
             lamps: points(ctx, "lamp", 0, true)?,
@@ -83,6 +107,13 @@ impl Manor {
                 cellar: points(ctx, "sound_cellar", 0, false)?,
             },
         })
+    }
+
+    pub(super) fn face(&self, plate: Vec3) -> Option<[f64; 2]> {
+        self.faces
+            .iter()
+            .find(|(pos, _)| *pos == plate)
+            .map(|(_, face)| *face)
     }
 
     pub(super) fn at_exit(&self, p: Vec3) -> bool {

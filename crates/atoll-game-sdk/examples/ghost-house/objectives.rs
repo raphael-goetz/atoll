@@ -10,8 +10,47 @@ use super::{
 };
 use atoll_game_sdk::{Ctx, Dust, ItemUse, Vec3};
 
+// Test the exposed surface, never the centre of a solid block. The same
+// ray governs hints, pickup, the first click and every tick of a turn.
+fn visible(ctx: &Ctx, s: &Seat) -> Option<Vec3> {
+    let eye = Vec3 {
+        y: s.pos.y + 1.62,
+        ..s.pos
+    };
+    let mut at = s.target();
+    if distance2(s.pos, at) > 36.0 {
+        return None;
+    }
+    if s.found {
+        let (dx, dz) = (eye.x - at.x, eye.z - at.z);
+        let [x, z] = s.lock_face.unwrap_or_else(|| {
+            if dx.abs() > dz.abs() {
+                [dx.signum(), 0.]
+            } else {
+                [0., dz.signum()]
+            }
+        });
+        if dx * x + dz * z < 0.5 {
+            return None;
+        }
+        at.x += x * 0.68;
+        at.z += z * 0.68;
+    } else {
+        at.y += 0.15;
+    }
+    ctx.line_clear(eye, at).unwrap_or(false).then_some(at)
+}
+
+fn lock_view(ctx: &Ctx, s: &Seat) -> Option<Vec3> {
+    let look = ctx.look(s.id).ok()?;
+    if !s.aiming(look) {
+        return None;
+    }
+    visible(ctx, s).map(|_| look)
+}
+
 pub(super) fn take(ctx: &Ctx, s: &mut Seat, gear: &Gear) {
-    if !s.near_key() {
+    if !s.near_key() || visible(ctx, s).is_none() {
         return;
     }
     s.found = true;
@@ -79,8 +118,10 @@ pub(super) fn use_item(
     }
     if round.phase == Phase::Hunt && !s.ghost {
         if used.slot == KEY_SLOT && used.item == gear.item(assets::KEY[s.colour]) && s.has_key() {
-            if let Ok(look) = ctx.look(s.id) {
+            if let Some(look) = lock_view(ctx, s) {
                 s.start_opening(ctx.tick(), settings.open, look);
+            } else {
+                s.missed_until = ctx.tick() + 2 * super::SECOND;
             }
             return;
         }
@@ -110,9 +151,9 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
         .filter(|(_, s)| s.active() && !s.ghost)
     {
         match round.phase {
-            Phase::Hunt if s.opening.is_some() && s.work_lock(ctx.tick(), ctx.look(s.id).ok()) => {
+            Phase::Hunt if s.opening.is_some() && s.work_lock(ctx.tick(), lock_view(ctx, s)) => {
                 combat::score(ctx, s.id, Score::Locks, s.completed as i32);
-                round.route.advance(s);
+                round.route.advance(s, manor);
                 changed |= 1 << i;
             }
             Phase::Escape if manor.at_exit(s.pos) => {
@@ -131,30 +172,17 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
 
 // Stagger by seat, not by player handle. Fresh handles after a reconnect
 // cannot put all fifteen glints in the same frame.
-pub(super) fn glint(ctx: &Ctx, s: &Seat) {
+pub(super) fn glint(ctx: &Ctx, s: &Seat) -> bool {
     if s.ghost || s.opened {
-        return;
+        return false;
     }
-    let mut at = s.target();
-    if distance2(s.pos, at) > 36.0 {
-        return;
-    }
-    if s.found {
-        // The plate is solid copper. Dust at its centre is occluded.
-        // Place the glint just outside the face nearest the viewer.
-        let dx = s.pos.x - at.x;
-        let dz = s.pos.z - at.z;
-        if dx.abs() > dz.abs() {
-            at.x += dx.signum() * 0.68;
-        } else {
-            at.z += dz.signum() * 0.68;
-        }
-    } else {
-        at.y += 0.65;
-    }
+    let Some(at) = visible(ctx, s) else {
+        return false;
+    };
     let mut dust = Dust::point(at, 4, COLOURS[s.colour].1);
     dust.spread = 0.13;
     check(ctx, ctx.particles(Some(s.id), dust));
+    true
 }
 
 pub(super) fn block(ctx: &Ctx, s: &mut Seat, gear: &Gear, at: atoll_game_sdk::BlockPos) {

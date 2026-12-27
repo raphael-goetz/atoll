@@ -32,13 +32,19 @@ fn sample(ctx: &Ctx, s: &mut Seat, at: Option<Vec3>, lights: bool) -> Person {
     s.previous = s.pos;
     // Scripted worlds can supply only positions. Real clients have exact
     // input flags, so a delayed sneak packet never sounds like a sprint.
-    let (sneak, run, swing) = match ctx.motion(s.id) {
-        Ok(Some((sneak, run, count))) => {
-            let swing = s.swings.replace(count).is_some_and(|last| count != last);
-            (sneak, run, swing)
+    // A turn is audible regardless of motion. Leave its query units for
+    // continuous checks of the plate, including on a full co-op roster.
+    let (sneak, run, swing) = if s.opening.is_some() && !lights {
+        (false, false, false)
+    } else {
+        match ctx.motion(s.id) {
+            Ok(Some((sneak, run, count))) => {
+                let swing = s.swings.replace(count).is_some_and(|last| count != last);
+                (sneak, run, swing)
+            }
+            Ok(None) => (step < 0.08, step >= 0.24, false),
+            Err(_) => (true, false, false),
         }
-        Ok(None) => (step < 0.08, step >= 0.24, false),
-        Err(_) => (true, false, false),
     };
     let noise = if s.opening.is_some() {
         Noise::Turn

@@ -260,21 +260,23 @@ fn trail_hint(s: &Seat, look: Vec3) -> String {
     )
 }
 
-pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
+pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round, visible: bool) {
     let now = ctx.tick();
     let trail = s.alone && abilities::following_trail(s, now);
-    let look = if round.phase == Phase::Hunt && s.opening.is_none() && (s.has_key() || trail) {
-        ctx.look(s.id).ok()
-    } else {
-        None
-    };
+    let look =
+        if round.phase == Phase::Hunt && s.opening.is_none() && ((visible && s.has_key()) || trail)
+        {
+            ctx.look(s.id).ok()
+        } else {
+            None
+        };
     let text = if let Some(lock) = s.opening {
         let tenths = lock.due.saturating_sub(now).div_ceil(2);
         let percent = 100 * (now - lock.start) / (lock.due - lock.start);
         format!("Opening · {percent}% · {}.{}s", tenths / 10, tenths % 10)
-    } else if round.phase == Phase::Hunt && s.near_key() {
+    } else if visible && s.near_key() {
         "Key nearby · Right-click the floor under the glint".into()
-    } else if s.has_key() && look.is_some_and(|v| s.aiming(v)) {
+    } else if visible && s.has_key() && look.is_some_and(|v| s.aiming(v)) {
         "Lock in reach · Right-click with slot 9 and keep aiming".into()
     } else if round.phase == Phase::Hunt && now < s.missed_until {
         format!(

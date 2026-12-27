@@ -466,7 +466,26 @@ pub(super) fn settings(
                 _ => map.markers[id].position.xyz,
             };
             let [x, y, z] = at;
-            points.push(format!("{x} {y} {z}"));
+            if group == "lock" {
+                // A plate is set into a wall. Its marker is the floor tile
+                // on the room side, even when approached from the side.
+                let [u, _, w] = map.markers[id].position.xyz.map(f64::floor);
+                let face = match [(u - x) as i32, (w - z) as i32] {
+                    [1, 0] => "E",
+                    [-1, 0] => "W",
+                    [0, 1] => "S",
+                    [0, -1] => "N",
+                    _ => {
+                        return Err(Issue::new(
+                            "/map/markers",
+                            format!("put {id} next to its plate"),
+                        ));
+                    }
+                };
+                points.push(format!("{x} {y} {z} {face}"));
+            } else {
+                points.push(format!("{x} {y} {z}"));
+            }
         }
         if points.len() < minimum {
             return Err(Issue::new(

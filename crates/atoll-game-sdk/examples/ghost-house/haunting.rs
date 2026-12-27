@@ -119,6 +119,7 @@ pub(super) struct Haunting {
     fixtures: Fixtures,
     sounds: Sounds,
     pub(super) released: bool,
+    pub(super) query_limit: u8,
     music_box: Option<u64>,
     first_whisper: Option<u64>,
     hunt_loop: u64,
@@ -183,6 +184,7 @@ impl Haunting {
             tuning,
             fixtures: Fixtures::new(candles, lamps, doors, candle, delay),
             sounds: sounds.clone(),
+            query_limit: 16,
             pursuit: Vec::with_capacity(3),
             pulses: Vec::with_capacity(16),
         }
@@ -196,6 +198,7 @@ impl Haunting {
         budget: u8,
     ) {
         let mut frame = Frame::new(ctx, budget);
+        frame.queries = self.query_limit.min(frame.queries);
         frame.released = self.released;
         if self.quiet_until != 0
             && ctx.tick() >= self.quiet_until

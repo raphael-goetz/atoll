@@ -78,9 +78,8 @@ fn crowded_round(cooperative: bool) {
     game.start_round();
     // The opening role titles arrive privately with each kit.
     let opening = frame(&mut game);
-    if cooperative {
-        game.set_world(std::sync::Arc::new(Catalog(Default::default())));
-    } else {
+    game.set_world(std::sync::Arc::new(Catalog(Default::default())));
+    if !cooperative {
         assert_eq!(opening.len(), 62);
     }
     let mut busiest = 0;

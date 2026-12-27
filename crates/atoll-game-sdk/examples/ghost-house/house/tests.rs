@@ -11,6 +11,7 @@ fn manor() -> Manor {
     Manor {
         ghosts: vec![point(-14., 0.), point(14., 0.), point(0., 28.)],
         haunted: vec![],
+        faces: vec![],
         keys: vec![],
         locks: vec![point(0., 14.), point(16., 16.)],
         exits: vec![point(0., -14.)],

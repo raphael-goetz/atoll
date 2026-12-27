@@ -30,7 +30,14 @@ fn info(options: &[(&str, &str)]) -> MatchInfo {
     let mut settings: Vec<_> = [
         ("haunted", line(0, 12, 10)),
         ("ghost", line(0, 3, -10)),
-        ("lock", line(0, 16, 30)),
+        (
+            "lock",
+            line(0, 16, 30)
+                .split(';')
+                .map(|p| format!("{p} N"))
+                .collect::<Vec<_>>()
+                .join(";"),
+        ),
         ("key", line(0, 24, 20)),
         ("exit", line(0, 2, 40)),
     ]
@@ -1661,4 +1668,86 @@ fn an_aimed_swing_or_arrow_can_only_banish_in_the_open_after_lights_on() {
         );
         assert_eq!(state(&g).phase, Phase::Escape);
     }
+}
+
+#[test]
+fn the_room_face_glints_from_the_side_but_never_through_the_panel() {
+    let mut g = with_options(2, &[]);
+    begin_hunt(&mut g);
+    let s = state(&g).seats[1].clone();
+    assert_eq!(s.lock_face, Some([0., -1.]));
+    let at = s.lock_at;
+    move_to(
+        &mut g,
+        1,
+        Vec3 {
+            x: at.x - 2.,
+            y: at.y - 1.5,
+            z: at.z - 1.,
+        },
+    );
+    g.tick(901);
+    assert!(
+        g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Particles(Some(id), dust)
+        if *id == s.id && dust.start.x == at.x && dust.start.z < at.z - 0.5))
+    );
+    move_to(
+        &mut g,
+        1,
+        Vec3 {
+            y: at.y - 1.5,
+            z: at.z + 2.,
+            ..at
+        },
+    );
+    g.mock().look.insert(s.id, Vec3 { z: -1., ..SOUTH });
+    g.tick(906);
+    use_item(&mut g, 1, assets::KEY[s.colour], KEY_SLOT);
+    assert!(state(&g).seats[1].opening.is_none());
+    assert!(
+        !g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Particles(Some(id), dust)
+        if *id == s.id && dust.color == super::rules::COLOURS[s.colour].1))
+    );
+}
+
+#[test]
+fn a_shelf_hides_the_key_and_a_door_interrupts_the_turn() {
+    let mut g = hunt(2);
+    let s = state(&g).seats[1].clone();
+    move_to(
+        &mut g,
+        1,
+        Vec3 {
+            x: s.key_at.x - 2.,
+            ..s.key_at
+        },
+    );
+    g.mock().obstructed = true;
+    g.tick(901);
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    assert!(!state(&g).seats[1].found);
+    assert!(
+        !g.mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::ActionBar(_, line)
+        if line.contains("Key nearby")))
+    );
+    g.mock().obstructed = false;
+    use_item(&mut g, 1, Kind::Runner.item(), 0);
+    aim(&mut g, 1);
+    g.tick(902);
+    turn_key(&mut g, 1);
+    g.mock().obstructed = true;
+    g.tick(961);
+    g.mock().obstructed = false;
+    g.tick(962);
+    assert!(state(&g).seats[1].opening.is_none());
+    assert_eq!(state(&g).seats[1].completed, 0);
 }
