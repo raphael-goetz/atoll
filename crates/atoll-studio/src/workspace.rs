@@ -209,6 +209,19 @@ fn ScopedWorkspace(
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
+    let details = use_context::<atoll_ui::page::TechnicalDetails>();
+    let show_details = (details.0)();
+    let toggle_details = use_callback(move |()| details.set(!(details.0)()));
+    crate::actions::use_actions(vec![crate::actions::Action::callback(
+        if show_details {
+            "Hide technical details"
+        } else {
+            "Show technical details"
+        },
+        "show hide technical details identifiers",
+        Glyph::Settings,
+        toggle_details,
+    )]);
     crate::actions::provide_feedback();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
@@ -303,6 +316,8 @@ fn ScopedWorkspace(
                     if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
                     else { p { "Signed in to Studio" } }
                     div { class: "ui-row", "Theme" Palette {} }
+                    atoll_ui::Switch { id: "studio-show-technical", label: "Show technical details",
+                        checked: show_details, on_toggle: move |value| details.set(value) }
                     Button { label: "Keyboard shortcuts", id: "studio-shortcuts", variant: ButtonVariant::Quiet,
                         on_press: move |_| shortcuts.set(true) }
                     Button { label: "Sign out", variant: ButtonVariant::Ghost, on_press: sign_out,

@@ -68,6 +68,8 @@ pub(super) fn build(root: &Path) -> Result<()> {
         .status()
         .context("generating Studio bindings")?;
     ensure!(status.success(), "wasm-bindgen exited with {status}");
+    let bytes = fs::metadata(bindings.join("studio_bg.wasm"))?.len();
+    println!("Studio WASM is {bytes} bytes after binding generation");
 
     let site = staging.path().join("site");
     fs::create_dir(&site)?;
@@ -177,7 +179,8 @@ fn build_app(root: &Path) -> Result<PathBuf> {
         .args([
             "build",
             "--locked",
-            "--release",
+            "--profile",
+            "studio-wasm",
             "--target",
             "wasm32-unknown-unknown",
             "-p",

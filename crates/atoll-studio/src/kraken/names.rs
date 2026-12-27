@@ -44,10 +44,6 @@ pub(super) fn built_in(schema: &str) -> bool {
     rank(schema) < KINDS.len()
 }
 
-pub(super) fn at(index: usize) -> Option<&'static str> {
-    KINDS.get(index).map(|row| row.0)
-}
-
 pub(super) fn incomplete(
     families: &std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
 ) -> bool {

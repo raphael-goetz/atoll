@@ -20,6 +20,7 @@ r#"
 .games-overview { grid-template-columns:minmax(0,2fr) minmax(0,1fr); gap:2.5rem; align-items:start }
 .games-sections { gap:var(--space-8); align-content:start }
 .games-section,.games-story-body,.games-error { gap:var(--space-3); align-content:start }
+.games :is(.games-section,.games-sections,.games-gallery,.games-error) > .ui-btn { justify-self:start }
 .games-entry { gap:var(--space-2) }
 .games-entry .games-picture { margin-block-end:var(--space-3); border:1px solid var(--card-edge) }
 .games-stations { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); list-style:none; margin:0 0 var(--space-6); padding:0 }
@@ -41,6 +42,7 @@ r#"
 .games-timeline { max-block-size:20rem; padding-inline-start:2rem; font-size:.8125rem }
 .games-fields { grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr)); align-items:start; gap:var(--space-4) var(--space-6) }
 .games-rule { display:grid; gap:var(--space-1); min-inline-size:0 }
+.games-rule[data-custom=false]:not(:focus-within) .ui-field-help { display:none }
 .games-changed { color:var(--accent); font-size:.8125rem }
 .games-save { position:sticky; inset-block-end:0; background:var(--canvas-band); padding:var(--space-4); border-block-start:1px solid var(--border) }
 .games-save > p { margin-inline-end:auto }

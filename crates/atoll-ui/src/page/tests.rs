@@ -52,6 +52,25 @@ fn first_step_guards_pending_actions_and_marks_the_selected_choice() {
 }
 
 #[test]
+fn ordinary_disclosures_and_error_codes_do_not_need_the_technical_preference() {
+    fn example() -> Element {
+        rsx! {
+            Details { label: "Technical details", "Machine ID" }
+            Details { label: "More options", "Change a rule" }
+            Details { label: "Technical details", error: true, "Failure code" }
+        }
+    }
+    let hidden = render(example);
+    assert!(!hidden.contains("Machine ID"));
+    assert!(hidden.contains("Change a rule") && hidden.contains("Failure code"));
+    let shown = render(|| {
+        use_context_provider(|| TechnicalDetails(Signal::new(true)));
+        example()
+    });
+    assert!(shown.contains("Machine ID"));
+}
+
+#[test]
 fn failures_offer_retry_and_keep_the_code_in_a_closed_disclosure() {
     let html = render(|| {
         rsx! {

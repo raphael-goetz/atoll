@@ -328,21 +328,9 @@ const SILENT: &str = "Accepted and queued, but the server has not answered yet. 
 /// The form under the preview of an item or a block.
 #[component]
 pub(crate) fn GiveToPlayer(schema: String, id: String, environment: String) -> Element {
-    // Load eligible servers only when asked. Hiding the form must preserve
-    // the in-flight delivery and its result, including an uncertain answer.
-    let mut shown = use_signal(|| None::<bool>);
-    let open = shown() == Some(true);
     rsx! {
-        div { class:"kr-stack",
-            div { class:"ui-row",
-                Button { id:"ce-give", label:"Give it to me in the game", expanded:open, controls:"ce-give-form",
-                    on_press:move |_|shown.set(Some(!open)) }
-            }
-            div { id:"ce-give-form", hidden:!open,
-                if shown().is_some() {
-                    Delivery { schema, id, environment }
-                }
-            }
+        super::OnDemand { id:"ce-give", label:"Give it to me in the game",
+            Delivery { schema, id, environment }
         }
     }
 }
@@ -529,7 +517,7 @@ fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Elem
         });
     };
     rsx! {
-        p { class: "ui-field-help", "You can give yourself or another player the published {noun}." }
+        p { class: "ui-field-help", "Players receive the published {noun}." }
         div { class: "ce-target",
             if options.len() > 1 {
                 Select { id: "ce-give-server", label: "Server", value: instance, options, disabled: pending(),
@@ -537,8 +525,7 @@ fn Form(servers: Vec<Server>, noun: &'static str, pending: Signal<bool>) -> Elem
             } else if let Some(server) = options.first() {
                 p { "Server · {server.label}" }
             }
-            TextField { id: "ce-give-player", label: "Player name", value: player(), required: true, disabled: pending(),
-                hint: "Use the name or UUID of a player on this server.",
+            TextField { id: "ce-give-player", label: "Player name or UUID", value: player(), required: true, disabled: pending(),
                 on_edit: move |value| player.set(value) }
             NumberField { id: "ce-give-count", label: "Amount", value: count(), min: 1, max: i32::from(limit), required: true, disabled: pending(),
                 hint: format!("One stack holds up to {limit}."),

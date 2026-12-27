@@ -81536,6 +81536,142 @@
         "title": "Challenge",
         "type": "object"
       },
+      "player.list.Input": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "cursor": {
+            "description": "Pass the continuation in the outer call envelope.",
+            "type": "null"
+          },
+          "limit": {
+            "description": "Page size, 50 by default.",
+            "format": "uint16",
+            "maximum": 100,
+            "minimum": 1,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "prefix": {
+            "description": "Case-insensitive beginning of the current Minecraft name.",
+            "maxLength": 16,
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "title": "PlayerListQuery",
+        "type": "object"
+      },
+      "player.list.Output": {
+        "$defs": {
+          "Cursor": {
+            "description": "An opaque continuation token. Clients pass the exact string back to the\nissuing operation without interpreting it or changing the query.",
+            "type": "string"
+          },
+          "KnownPlayer": {
+            "properties": {
+              "first_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the earliest retained visit."
+              },
+              "last_seen": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Last departure or most recent live confirmation, if retained."
+              },
+              "name": {
+                "type": "string"
+              },
+              "online": {
+                "type": "boolean"
+              },
+              "reference": {
+                "$ref": "#/components/schemas/player.list.Output/$defs/PlayerRef"
+              },
+              "seconds": {
+                "description": "Time connected across retained sessions, including the current one.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "visits": {
+                "description": "Continuous visits, including the current one. Transfers do not add visits.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "reference",
+              "name",
+              "online",
+              "last_seen",
+              "first_seen",
+              "visits",
+              "seconds"
+            ],
+            "type": "object"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "A batch of results and an optional continuation for the same query.",
+        "properties": {
+          "items": {
+            "description": "Results in the order defined by the operation.",
+            "items": {
+              "$ref": "#/components/schemas/player.list.Output/$defs/KnownPlayer"
+            },
+            "type": "array"
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/player.list.Output/$defs/Cursor"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Continuation token, or `null` when this is the last page."
+          }
+        },
+        "required": [
+          "items",
+          "next_cursor"
+        ],
+        "title": "Page",
+        "type": "object"
+      },
       "player.lookup.Input": {
         "additionalProperties": false,
         "properties": {
@@ -127605,6 +127741,89 @@
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/player.list": {
+      "post": {
+        "description": "Find players by current name prefix in this network. Returns retained visit counts and connected seconds. A known profile with no retained visits has no dates. Continue with the same prefix and the returned cursor.",
+        "operationId": "player.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/player.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/player.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List known players by newest visit",
+        "x-capability": "players.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
         "x-version": 1
       }
     },

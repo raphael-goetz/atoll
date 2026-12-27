@@ -141,75 +141,67 @@ pub(crate) fn title(_: &Route) -> &'static str {
     "Players"
 }
 
+pub(crate) fn available(catalog: &[atoll_types::OperationDescriptor]) -> bool {
+    offers(catalog, inbox::LIST) || offers(catalog, timeline::LIST)
+}
+
 pub(crate) fn navigation(
     network: Option<atoll_types::NetworkId>,
     catalog: &[atoll_types::OperationDescriptor],
     links: &mut Vec<atoll_ui::Destination>,
 ) {
-    let Some(network) = network else { return };
-    for (available, name, tab, icon) in [
-        (
-            offers(catalog, "player.lookup") || offers(catalog, "player.summary"),
-            "Everyone",
-            Tab::Everyone,
-            atoll_ui::Glyph::Players,
-        ),
-        (
-            offers(catalog, inbox::LIST),
-            "Support",
-            Tab::Support,
-            atoll_ui::Glyph::Shield,
-        ),
-    ] {
-        if available {
-            links.push(atoll_ui::Destination {
-                name: name.into(),
-                href: tab.href(network),
-                icon,
-                count: None,
-            });
-        }
+    if let Some(network) = network
+        && available(catalog)
+    {
+        links.push(atoll_ui::Destination {
+            name: "Inbox".into(),
+            href: Tab::Inbox.href(network),
+            icon: atoll_ui::Glyph::Shield,
+            count: None,
+        });
     }
 }
 
-/// Discord and older links to /support?case= still open the report directly.
+/// Both inbox addresses keep the selection in the URL. Older Discord links
+/// point to /support?case= and can name either a report or a conversation.
 #[component]
 pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element {
-    let route = use_route::<Route>();
     let address = router().full_route_string();
-    if case.as_deref().is_some_and(|id| id.starts_with("pref_")) {
+    let initial = parameter(&address, "ticket")
+        .or(case)
+        .or_else(|| parameter(&address, "case"));
+    if initial.as_deref().is_some_and(|id| id.starts_with("pref_")) {
         return rsx! { crate::players_board::PlayerStats { network } };
     }
-    if matches!(route, Route::Reports { .. })
-        || case.as_deref().is_some_and(|id| id.starts_with("case_"))
+    rsx! { Desk { tab: Tab::Inbox, inbox::Inbox { initial } } }
+}
+
+#[component]
+fn InboxFigures() -> Element {
+    let workload = use_context::<Workload>();
+    let roster = use_context::<crate::staff::Roster>();
+    if roster.selected().is_some()
+        || !workload
+            .summary
+            .read()
+            .as_ref()
+            .is_some_and(|summary| summary.as_ref().is_ok_and(|s| *s != Summary::default()))
     {
-        let case = case.or_else(|| parameter(&address, "case"));
-        return rsx! { Reports { network, case } };
+        return rsx! {};
     }
-    rsx! {
-        Desk { tab: Tab::Support,
-            inbox::Inbox { initial: parameter(&address, "ticket").or(case) }
-            Figures { reports: false }
-        }
-    }
+    rsx! { Details { label: "Technical details", Figures {} } }
 }
 
 #[component]
-pub(crate) fn Reports(network: Option<String>, case: Option<String>) -> Element {
-    rsx! {
-        Desk { tab: Tab::Reports,
-            timeline::Reports { selected: case }
-            Figures { reports: true }
-        }
-    }
-}
-
-#[component]
-fn Figures(reports: bool) -> Element {
+fn Figures() -> Element {
     let mut workload = use_context::<Workload>();
+    let session = use_context::<Session>();
     let current = workload.summary.read();
     match &*current {
-        Some(Ok(s)) => figures(s, reports),
+        Some(Ok(s)) => rsx! {
+            if offers(&session.catalog.read(), inbox::LIST) { {figures(s, false)} }
+            if offers(&session.catalog.read(), timeline::LIST) { {figures(s, true)} }
+        },
         Some(Err(error)) if error.code != ErrorCode::Forbidden => rsx! {
             Button { label: "Try loading figures again", variant: ButtonVariant::Ghost,
                 on_press: move |_| workload.summary.restart() }
@@ -280,13 +272,14 @@ fn figures(s: &Summary, reports: bool) -> Element {
     if rows.is_empty() {
         return rsx! {};
     }
-    let preference = if reports {
-        "reports-figures"
+    let heading = if reports {
+        "Reports and appeals"
     } else {
-        "support-figures"
+        "Conversations"
     };
     rsx! {
-        Details { label: "Figures", remember: preference, open: false,
+        section {
+            h3 { "{heading}" }
             dl { class: "players-figures",
                 for (title, value) in rows { div { dt { "{title}" } dd { "{value}" } } }
             }
@@ -313,10 +306,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn figures_stay_with_their_own_tab_and_omit_empty_measurements() {
+    fn inbox_figures_separate_reports_and_omit_empty_measurements() {
         let mut s = Summary::default();
         for reports in [false, true] {
-            assert!(!dioxus::ssr::render_element(figures(&s, reports)).contains("Figures"));
+            assert!(!dioxus::ssr::render_element(figures(&s, reports)).contains("<dl"));
         }
         s.open = 3;
         s.claimed = 2;

@@ -182,3 +182,12 @@ opt-level = 1
 [profile.release]
 lto = "thin"
 strip = "debuginfo"
+
+# Studio ships one browser module. Optimize across component and callback
+# instantiations without changing the server or the guest game profiles.
+[profile.studio-wasm]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+panic = "abort"
