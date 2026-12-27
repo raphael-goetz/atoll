@@ -268,10 +268,28 @@ async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_vi
         .find(|id| id.starts_with("open-player-"))
         .unwrap();
     interact(&mut dom, id, None);
-    settle(&mut dom, "the offline name and moderation action", |s| {
-        s.contains("<h2>Diver</h2>") && s.contains("profile-sanction") && s.contains("Last here")
-    })
+    let profile = settle(
+        &mut dom,
+        "the offline name, report and moderation action",
+        |s| {
+            s.contains("<h2>Diver</h2>")
+                && s.contains("profile-sanction")
+                && s.contains("Last here")
+                && s.contains("Reported for Check the pier")
+        },
+    )
     .await;
+    let case = profile
+        .split_once("id=\"open-case_")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    let history = profile.split_once("class=\"players-history\"").unwrap().1;
+    assert!(history.contains(&format!("case=case_{case}")));
+    assert!(history.contains(">Reported for Check the pier</a>"));
+    assert!(!history.contains(">Open report<"));
     let supporter = host.staff("answerer", "supporter").await;
     let page = render(
         &supporter,

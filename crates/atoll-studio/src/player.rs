@@ -21,7 +21,7 @@ use crate::{
     players_board::{KnownPlayer, cached_visit, lookup_visit},
     staff::{
         Move, Privacy, Roster, Tab,
-        history::History,
+        history::{Activity, History},
         offers,
         refresh::{use_kept, warning},
         sanctions::{self, SanctionForm},
@@ -377,15 +377,20 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         .and_then(Option::as_ref);
     let mut events = cases
         .iter()
-        .flat_map(|v| v.case.history())
+        .flat_map(|view| {
+            view.case.history().map(move |(at, text)| Activity {
+                at,
+                text,
+                report: Some(view.case.id),
+            })
+        })
         .collect::<Vec<_>>();
     if let Some(record) = record {
-        events.extend(
-            record
-                .past
-                .iter()
-                .map(|p| (p.at, format!("{} · {}. {}", p.action, p.status, p.reason))),
-        );
+        events.extend(record.past.iter().map(|p| Activity {
+            at: p.at,
+            text: format!("{} · {}. {}", p.action, p.status, p.reason),
+            report: None,
+        }));
     }
     let nav = use_navigator();
     let toggle = move |action| active.set(if active() == action { "" } else { action });
@@ -505,9 +510,6 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             crate::players_board::VisitInfo { reference, row: visit }
             History { sessions: history.cloned().unwrap_or_default(),
                 player: person.map(|p| p.player), activity: events }
-            if let Some(id) = open {
-                Link { class: "players-link", to: timeline::link(roster.network,id), "Open report" }
-            }
             if matches!(&*found, Some(Err(_))) {
                 Button { label: "Try loading reports again", on_press: move |_| reports.restart() }
             }

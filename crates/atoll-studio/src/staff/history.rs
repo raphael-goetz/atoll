@@ -2,7 +2,7 @@
 //! after the identity operation has authorized the exact reference.
 use std::collections::BTreeMap;
 
-use atoll_types::{PlayerId, Timestamp, players::Session};
+use atoll_types::{CaseId, PlayerId, Timestamp, players::Session};
 use atoll_ui::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -161,11 +161,18 @@ fn stay(start: Timestamp, end: Option<Timestamp>, location: &str) -> Option<Stri
     }
 }
 
+#[derive(Clone, PartialEq)]
+pub(crate) struct Activity {
+    pub at: Timestamp,
+    pub text: String,
+    pub report: Option<CaseId>,
+}
+
 #[component]
 pub(crate) fn History(
     sessions: Vec<Session>,
     player: Option<PlayerId>,
-    activity: Vec<(Timestamp, String)>,
+    activity: Vec<Activity>,
 ) -> Element {
     let roster = use_context::<Roster>();
     let workspace = use_context::<Workspace>();
@@ -185,7 +192,11 @@ pub(crate) fn History(
     }));
     let mut history = activity;
     if let (Some(id), Some(Ok(rows))) = (player, &*results.read()) {
-        history.extend(rounds(rows, id));
+        history.extend(rounds(rows, id).into_iter().map(|(at, text)| Activity {
+            at,
+            text,
+            report: None,
+        }));
     }
     for session in sessions {
         let location = roster
@@ -193,20 +204,24 @@ pub(crate) fn History(
             .map(|s| s.name)
             .unwrap_or_else(|| "the network".into());
         if let Some(sentence) = stay(session.started_at, session.ended_at, &location) {
-            history.push((session.started_at, sentence));
+            history.push(Activity {
+                at: session.started_at,
+                text: sentence,
+                report: None,
+            });
         }
     }
-    history.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    history.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     let total = history.len();
     let today = day(Timestamp::now());
-    let mut days = Vec::<(String, Vec<(Timestamp, String)>)>::new();
-    for (at, text) in history.into_iter().take(if all() { total } else { 6 }) {
-        let date = day(at);
+    let mut days = Vec::<(String, Vec<Activity>)>::new();
+    for entry in history.into_iter().take(if all() { total } else { 6 }) {
+        let date = day(entry.at);
         if days.last().is_none_or(|(last, _)| *last != date) {
             days.push((date, vec![]));
         }
         if let Some((_, lines)) = days.last_mut() {
-            lines.push((at, text));
+            lines.push(entry);
         }
     }
     rsx! {
@@ -218,8 +233,15 @@ pub(crate) fn History(
                     div { key: "{date}", class: "players-day",
                         span { class: "players-muted", "{label(&date, &today)}" }
                         div {
-                            for (at, text) in lines {
-                                p { "{text}" " " span { class: "ui-caption", When { at: at.to_string() } } }
+                            for entry in lines {
+                                p {
+                                    if let Some(case) = entry.report {
+                                        Link { to: crate::support::timeline::link(roster.network,case), "{entry.text}" }
+                                    } else {
+                                        "{entry.text}"
+                                    }
+                                    " " span { class: "ui-caption", When { at: entry.at.to_string() } }
+                                }
                             }
                         }
                     }
