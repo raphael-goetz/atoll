@@ -318,23 +318,26 @@ fn bars(
     }
 }
 
-/// A small single-series plot with an accessible text equivalent.
+/// A small single-series plot. Missing or unchanged samples draw no trend.
 #[component]
 pub fn Sparkline(
     samples: Vec<Option<f64>>,
     #[props(default)] kind: ChartKind,
     #[props(default = SeriesSlot::Circle)] slot: SeriesSlot,
 ) -> Element {
+    let mut readings = samples.iter().flatten().filter(|value| value.is_finite());
+    let Some(first) = readings.next() else {
+        return rsx! {};
+    };
+    if !readings.any(|value| value != first) {
+        return rsx! {};
+    }
     let domain = Domain::from_values(samples.iter().flatten().copied(), kind == ChartKind::Bar);
     let values = (0..samples.len())
         .map(|i| display(sample(&samples, i)))
         .collect::<Vec<_>>()
         .join(", ");
-    let summary = if values.is_empty() {
-        "No samples".to_owned()
-    } else {
-        format!("Trend, oldest first. {values}")
-    };
+    let summary = format!("Trend, oldest first. {values}");
     rsx! {
         span { class: "ui-spark", role: "img", aria_label: summary, "data-slot": "{slot as u8}",
             svg { "aria-hidden": "true", width: "100%", height: "32", view_box: "0 0 100 100", preserve_aspect_ratio: "none",
@@ -788,7 +791,7 @@ mod tests {
                 "role=\"img\" aria-label=\"Trend, oldest first. -2.5, No sample, 0, 2.5\""
             )
         );
-        assert!(html.contains("aria-label=\"No samples\""));
+        assert_eq!(html.matches("class=\"ui-spark\"").count(), 1);
         assert!(html.contains("aria-valuetext=\"15:00 UTC · Lobby -2.5 players\""));
         assert!(html.contains("left:12.5%;"));
         assert!(html.contains("top:50%;"));
@@ -802,6 +805,24 @@ mod tests {
         assert_eq!(html.matches("class=\"ui-plot-bar\"").count(), 7);
         assert_eq!(html.matches("height=\"50\"").count(), 4);
         assert!(!html.contains("NaN"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_sparkline_requires_two_distinct_finite_readings() {
+        for samples in [
+            vec![],
+            vec![Some(3.)],
+            vec![Some(3.), None, Some(3.)],
+            vec![Some(0.), Some(-0.), Some(f64::NAN), Some(f64::INFINITY)],
+        ] {
+            let html = dioxus::ssr::render_element(rsx! { Sparkline { samples } });
+            assert!(!html.contains("ui-spark") && !html.contains("<svg"));
+        }
+        let html = dioxus::ssr::render_element(rsx! {
+            Sparkline { samples: vec![Some(0.), Some(1.)] }
+        });
+        assert!(html.contains("ui-trend"));
     }
 
     #[test]
