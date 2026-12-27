@@ -155,10 +155,15 @@ must have a unique destination. Nested values retain their structure.
 At schema-declared reference pointers, use a full source key in the scan
 or a canonical Kraken content ID. Arrays are supported. Forward references
 are resolved before graph checks. Missing targets, wrong schema families,
-cycles and dependent proposals are quarantined.
+cycles and dependent proposals are quarantined. So is every row for a
+[map](kraken-gameplay.md) entry, because only the import of a published world
+can confirm its terrain.
 
 Operational collections such as player state, presence, counters, locks,
-sessions and caches are excluded even when a selector matches them. TTL,
+sessions and caches are excluded even when a selector matches them. The plan
+names the collection. If a collection holds content and only its name looks
+like that, for example `treasure_caches`, set `"content": true` in its mapping
+rule. TTL,
 scheduled deletion and cache flags also exclude a row. A rejected latest
 version cannot revive a previous value. Restrict source selection to known
 editorial collections. Names alone cannot identify personal data stored under

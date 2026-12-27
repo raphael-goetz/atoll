@@ -13,7 +13,7 @@ use atoll_pumpkin::{
     items::PreparedItems,
 };
 use atoll_store::BlobId;
-use atoll_types::TemplateId;
+use atoll_types::{ContentId, TemplateId};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
@@ -47,6 +47,7 @@ async fn prepare(
     data: PathBuf,
     capabilities: BTreeSet<String>,
     locale: String,
+    required: Option<(ContentId, String)>,
     runtimes: Runtimes,
 ) -> Result<Snapshot> {
     let source = request
@@ -54,7 +55,7 @@ async fn prepare(
         .as_ref()
         .map_err(|message| anyhow::anyhow!("{message}"))?;
     let active = content::load(
-        Some(content::Content::staged(request.instance, source)),
+        Some(content::Content::staged(request.instance, source, required)),
         &data,
         &capabilities,
         Some(request.release),
@@ -182,6 +183,7 @@ impl Activation {
 
 pub(super) struct Driver {
     locale: String,
+    required: Option<(ContentId, String)>,
     manifest: Option<BlobId>,
     sounds: Sounds,
     pending: Option<Pending>,
@@ -189,9 +191,15 @@ pub(super) struct Driver {
 }
 
 impl Driver {
-    pub(super) fn new(locale: String, manifest: Option<BlobId>, sounds: Sounds) -> Self {
+    pub(super) fn new(
+        locale: String,
+        required: Option<(ContentId, String)>,
+        manifest: Option<BlobId>,
+        sounds: Sounds,
+    ) -> Self {
         Self {
             locale,
+            required,
             manifest,
             sounds,
             pending: None,
@@ -268,6 +276,7 @@ impl Driver {
                     request.directory(),
                     report.capabilities.clone(),
                     self.locale.clone(),
+                    self.required.clone(),
                     Runtimes {
                         hud: actors.hud.clone(),
                         sounds: self.sounds.clone(),

@@ -121,7 +121,7 @@ impl ReloadInput {
         let mut publication = None;
         let (build, manifest, asks) = match (&self.key, self.revision) {
             (Some(key), None) => {
-                if kraken::network(ctx)? != network_id {
+                if super::network(ctx)? != network_id {
                     return Err(ApiError::new(
                         ErrorCode::Forbidden,
                         "Select this game's network",

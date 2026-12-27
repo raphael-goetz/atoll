@@ -37,12 +37,7 @@ impl Operation for Instances<Lookup> {
 
 impl ReadOperation for Instances<Lookup> {
     async fn execute(&self, ctx: &Context, input: Lookup) -> Result<DeliveryStatus, ApiError> {
-        if ctx.service::<atoll_kraken::distribution::Grant>().is_ok() {
-            return Err(ApiError::new(
-                ErrorCode::Forbidden,
-                "Restricted content view",
-            ));
-        }
+        crate::kraken::unrestricted(ctx)?;
         let target = LocateInstance {
             network_id: input.network_id,
             group_id: input.group_id,

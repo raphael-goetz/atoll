@@ -568,6 +568,13 @@ async fn an_export_enters_the_library_and_can_be_pasted() {
 
     let mut paste = fill();
     paste["edit"] = json!({"action": "schematic", "asset": path, "to": [0, 64, 0]});
+    // A caller who sees only selected entries has no access to the library.
+    use atoll_kraken::distribution::{ConsumerKind, Grant};
+    let reader = user
+        .fresh()
+        .with_service(Grant::new("translator", ConsumerKind::Studio, "dev"));
+    let refused = f.plan(&reader, "build.edit", &paste).await.unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Forbidden);
     f.change(&user.fresh(), "build.edit", &paste).await.unwrap();
     let last = f.fake.prepared.lock().unwrap().last().cloned().unwrap().1;
     assert!(

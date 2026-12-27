@@ -669,28 +669,24 @@ async fn survival_refreshes_both_players_in_place_until_a_block_needs_a_restart(
         viewer.check_wire(None, false)?;
     }
 
-    // The edit passes schema validation but the model cannot be compiled.
-    let bad = edit(
+    // The edit passes schema validation, but nobody uploaded the model. It
+    // ends at the review request, and the servers keep what they run.
+    let missing = json!({"path": "port:models/absent.json", "hash": "a".repeat(64)});
+    let refused = edit(
         &staff,
-        &[(
-            item,
-            json!([{"path": "/model", "value":
-        {"path": "port:models/absent.json", "hash": "a".repeat(64)}}]),
-        )],
+        &[(item, json!([{"path": "/model", "value": missing}]))],
     )
-    .await?;
-    world
-        .until(&staff, "the failed build on the group", |_, group| {
-            group["content"]["blocked"]["release"] == bad.as_str()
-                && group["content"]["blocked"]["message"].is_string()
-        })
-        .await?;
+    .await
+    .err()
+    .context("a release without its model was accepted")?;
+    let refused = format!("{refused:#}");
+    ensure!(refused.contains("port:models/absent.json"), "{refused}");
     check_live(&world, &staff, &initial, &balanced).await?;
     for viewer in [&mut fast, &mut slow] {
         viewer
             .open(&staff, &server, menu, "Pier")
             .await
-            .context("after the rejected build")?;
+            .context("after the refused model")?;
         viewer.check_wire(None, false)?;
     }
 

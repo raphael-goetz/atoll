@@ -132,6 +132,24 @@ impl Default for Compatibility {
     }
 }
 
+/// Start of the names of artifacts that are files of the asset library. The
+/// name of a build output never starts like this.
+const FILE: &str = "file:";
+
+/// Path in the asset library of an artifact that is one of the files the
+/// release was reviewed with. `None` for a build output.
+pub fn library_file(artifact: &str) -> Option<&str> {
+    artifact.strip_prefix(FILE)
+}
+
+/// Artifacts for the files that the host's release check read.
+pub(crate) fn file_artifacts(files: BTreeMap<String, BlobId>) -> BTreeMap<String, BlobId> {
+    files
+        .into_iter()
+        .map(|(path, digest)| (format!("{FILE}{path}"), digest))
+        .collect()
+}
+
 /// Outputs of a build of the exact resolved graph. Stage bytes in the blob store.
 #[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 pub struct BuildOutput {
@@ -158,6 +176,11 @@ pub struct ReleaseManifest {
     /// Complete immutable build outputs by logical name.
     #[schemars(with = "BTreeMap<String, String>")]
     pub artifacts: BTreeMap<String, BlobId>,
+    /// Whether the artifacts name every file of the asset library that the
+    /// content uses, which can be none. Releases of earlier versions do not
+    /// say it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bound: bool,
     /// Required runtime and pinned build inputs.
     pub compatibility: Compatibility,
     /// Canonical digest of content, artifacts and compatibility only.
@@ -166,6 +189,16 @@ pub struct ReleaseManifest {
 }
 
 impl ReleaseManifest {
+    /// Whether a caller's own compiler made the outputs. The files of the
+    /// asset library that a release is bound to are none.
+    pub(crate) fn compiled(&self) -> bool {
+        self.compatibility != Compatibility::default()
+            || self
+                .artifacts
+                .keys()
+                .any(|name| library_file(name).is_none())
+    }
+
     pub(crate) fn outputs(&self) -> impl Iterator<Item = BlobId> + '_ {
         self.artifacts
             .values()

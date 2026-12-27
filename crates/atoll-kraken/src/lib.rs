@@ -162,7 +162,13 @@ mod schema;
 mod storage;
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::collections::{BTreeSet, HashSet};
+use std::{
+    collections::{BTreeMap, BTreeSet, HashSet},
+    sync::{
+        Arc, Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 #[cfg(not(target_arch = "wasm32"))]
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTransaction};
@@ -185,7 +191,7 @@ pub use publish::Candidate;
 #[cfg(not(target_arch = "wasm32"))]
 pub use release::{
     BuildOutput, Compatibility, Environment, EnvironmentSettings, ReleaseAudit, ReleaseDiff,
-    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange, adopt_environment,
+    ReleaseKind, ReleaseManifest, ReviewPolicy, RevisionChange, adopt_environment, library_file,
 };
 pub use schema::{EditorMetadata, FieldHint, Schema};
 
@@ -210,7 +216,63 @@ pub struct Kraken<S = Store> {
     binding_permissions: HashSet<String>,
     in_use: BTreeSet<ReleaseId>,
     servers: Vec<operations::ServerDelivery>,
+    release_check: Option<Arc<ReleaseCheck>>,
+    operations: Option<Arc<BTreeSet<String>>>,
+    verified: Option<Arc<Verified>>,
 }
+
+/// Releases whose files and definitions were checked. Give a handle one with
+/// [Kraken::with_verified], run the decision, [close](Self::close) it and run
+/// the decision again inside the write transaction. That one then compares no
+/// file with its digest, which could take long while every other write waits.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug, Default)]
+pub struct Verified {
+    done: Mutex<HashSet<BlobId>>,
+    closed: AtomicBool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Verified {
+    /// Refuse every release that was not checked until now.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::Release);
+    }
+
+    fn done(&self) -> MutexGuard<'_, HashSet<BlobId>> {
+        self.done.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn contains(&self, check: BlobId) -> Result<bool> {
+        if self.done().contains(&check) {
+            return Ok(true);
+        }
+        if self.closed.load(Ordering::Acquire) {
+            return Err(release::conflict(
+                "the content changed at the same moment, create a new plan",
+            ));
+        }
+        Ok(false)
+    }
+}
+
+/// A changeset that asks for review, with everything it would release.
+#[cfg(not(target_arch = "wasm32"))]
+pub struct ProposedRelease<'a> {
+    /// Complete resolved graph, including pending edits of the draft.
+    pub content: &'a BTreeMap<ContentId, RevisionMetadata>,
+    /// Release that this one would follow in its environment.
+    pub parent: Option<ReleaseId>,
+    /// Earlier release that a partial restore takes entries from.
+    pub restores: Option<ReleaseId>,
+}
+
+/// Host check of a proposed release. It returns the files of the asset
+/// library that the release uses, by path, or `None` if the release keeps a
+/// pack whose files nobody recorded. See [Kraken::with_release_check].
+#[cfg(not(target_arch = "wasm32"))]
+pub type ReleaseCheck =
+    dyn Fn(&ProposedRelease<'_>) -> Result<Option<BTreeMap<String, BlobId>>> + Send + Sync;
 
 #[cfg(not(target_arch = "wasm32"))]
 impl<S: Storage> Kraken<S> {
@@ -223,6 +285,67 @@ impl<S: Storage> Kraken<S> {
             binding_permissions: HashSet::new(),
             in_use: BTreeSet::new(),
             servers: Vec::new(),
+            release_check: None,
+            operations: None,
+            verified: None,
+        }
+    }
+
+    /// Remember which releases were checked. See [Verified].
+    pub fn with_verified(mut self, verified: Arc<Verified>) -> Self {
+        self.verified = Some(verified);
+        self
+    }
+
+    /// Check every changeset with the host's pack compiler before it can enter
+    /// review. Only the host knows the asset files that entries refer to. The
+    /// check sees the entries that the release would hold, including those
+    /// that came in through a reference, and names the entry at fault in the
+    /// details of its error. It may run inside a write transaction, so it must
+    /// only read.
+    ///
+    /// The release is bound to the files that the check returns, see
+    /// [library_file]. Its digest covers them, it keeps their bytes, and it
+    /// takes them along into another environment. A handle without a check
+    /// looks at definitions and references only, and it cannot submit a
+    /// changeset on top of a release with files.
+    pub fn with_release_check(
+        mut self,
+        check: impl Fn(&ProposedRelease<'_>) -> Result<Option<BTreeMap<String, BlobId>>>
+        + Send
+        + Sync
+        + 'static,
+    ) -> Self {
+        self.release_check = Some(Arc::new(check));
+        self
+    }
+
+    /// Name every operation that a click could run. Saving or submitting an
+    /// action with another name is refused. A handle without the names
+    /// accepts each well-formed one, and the click then does nothing.
+    pub fn with_operations(mut self, names: impl IntoIterator<Item = String>) -> Self {
+        self.operations = Some(Arc::new(names.into_iter().collect()));
+        self
+    }
+
+    fn check_operations(&self, id: ContentId, schema: &str, payload: &Value) -> Result<()> {
+        use builtin::{FURNITURE, HOLOGRAM, MENU, NPC};
+        let Some(known) = &self.operations else {
+            return Ok(());
+        };
+        if !matches!(schema, MENU | NPC | HOLOGRAM | FURNITURE) {
+            return Ok(());
+        }
+        match builtin::named_operations(payload)
+            .into_iter()
+            .find(|(_, name)| !known.contains(*name))
+        {
+            None => Ok(()),
+            Some((path, _)) => Err(schema::field_error(
+                id,
+                &path,
+                "no operation that makes a change has this name",
+            )),
         }
     }
 
@@ -455,6 +578,7 @@ impl<S: Storage> Kraken<S> {
         let dependencies = schema.validate_as(id, &payload, &|permission| {
             self.binding_permissions.contains(permission)
         })?;
+        self.check_operations(id, &schema.id, &payload)?;
         if schema.id == builtin::GAME
             && let Some(previous) = parent
         {

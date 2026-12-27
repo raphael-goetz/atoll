@@ -335,6 +335,11 @@ impl Fixture {
         let job = self
             .change("game.test", json!({"key": key, "draft_id": draft}))
             .await;
+        self.finish(key, &job).await
+    }
+
+    /// Run a job of `game.test` to its end and return its report.
+    async fn finish(&self, key: &str, job: &Value) -> Value {
         for _ in 0..600 {
             // A waiting run releases its slot for a moment.
             if !self
@@ -368,6 +373,58 @@ fn registry() -> Registry {
 
 fn capture(values: Value) -> Value {
     json!({"template": "capture", "key": "hill", "name": "Hill", "values": values})
+}
+
+#[tokio::test]
+async fn a_translation_grant_does_not_expose_the_asset_library_or_games() {
+    use atoll_kraken::distribution::{ConsumerKind, EntryRule, Grant};
+
+    let f = Fixture::new().await;
+    let upload = f.upload(br#"{"parent":"minecraft:block/stone"}"#).await;
+    let path = "demo:models/stone.json";
+    let asset = f
+        .change(
+            "asset.register",
+            json!({
+                "upload":upload,"path":path,"used_as":"model"
+            }),
+        )
+        .await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let reader =
+        f.ctx
+            .fresh()
+            .with_service(
+                Grant::new("translator", ConsumerKind::Studio, "dev").allow(EntryRule {
+                    schema: atoll_kraken::builtin::MESSAGE.into(),
+                    fields: ["/locales/de".into()].into(),
+                    ..EntryRule::default()
+                }),
+            );
+    let mut exposed = Vec::new();
+    for (name, input) in [
+        ("asset.list", json!({})),
+        ("asset.get", json!({"path":path})),
+        ("asset.get", json!({"hash":asset["hash"]})),
+        ("game.list", json!({})),
+        ("game.get", json!({"key":"hill"})),
+        ("game.report", json!({"key":"hill"})),
+        // The dry run includes the component, scenario and draft candidate.
+        ("game.test", json!({"key":"hill"})),
+        ("game.publish", json!({"key":"hill"})),
+    ] {
+        f.read(name, input.clone()).await;
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        match f.ops.dispatch(&reader.fresh(), name, call).await {
+            Ok(_) => exposed.push(name),
+            Err(error) => assert_eq!(error.code, ErrorCode::Forbidden, "{name}"),
+        }
+    }
+    assert!(exposed.is_empty(), "{exposed:?}");
 }
 
 fn id_of(written: &Value, key: &str) -> Value {
@@ -935,6 +992,64 @@ async fn a_release_asks_for_every_changed_game_and_for_no_other() {
 }
 
 #[tokio::test]
+async fn a_test_of_a_draft_reports_that_its_pack_does_not_compile() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &hill["draft_id"];
+    let model = json!({"path": "demo:models/gone.json", "hash": "0".repeat(64)});
+    f.change(
+        "kraken.draft.add",
+        json!({
+            "draft_id": draft, "expected": f.version(draft).await, "key": "demo:token",
+            "schema": atoll_kraken::builtin::ITEM, "version": 1, "payload": {
+                "material": "minecraft:paper", "display_name": [{"text": "Token"}],
+                "model": model,
+            },
+        }),
+    )
+    .await;
+    // The job is accepted without the compiler. The last level names the file.
+    let report = f.test_draft("hill", draft).await;
+    assert_eq!(report["passed"], false, "{report}");
+    let levels = report["report"]["levels"].as_array().unwrap();
+    assert_eq!(levels[3]["passed"], true, "{report}");
+    let release = levels[4]["detail"].as_str().unwrap();
+    assert!(release.contains("demo:models/gone.json"), "{report}");
+}
+
+#[tokio::test]
+async fn a_test_counts_only_for_the_version_of_the_draft_that_was_played() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    let draft = &hill["draft_id"];
+    *f.lab.endless.lock().unwrap() = true;
+    let job = f.change("game.test", json!({"key": "hill"})).await;
+    while f.lab.runs.lock().unwrap().is_empty() {
+        f.ops.run_job_step(&f.store, |_| Ok(f.ctx.fresh())).unwrap();
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    // The game does not use this item, but the same release would hold it.
+    f.change(
+        "kraken.draft.add",
+        json!({
+            "draft_id": draft, "expected": f.version(draft).await, "key": "demo:token",
+            "schema": atoll_kraken::builtin::ITEM, "version": 1, "payload": {
+                "material": "minecraft:paper", "display_name": [{"text": "Token"}],
+            },
+        }),
+    )
+    .await;
+    *f.lab.endless.lock().unwrap() = false;
+    let report = f.finish("hill", &job).await;
+    let levels = report["report"]["levels"].as_array().unwrap();
+    assert_eq!(levels[3]["passed"], true, "{report}");
+    assert_eq!(levels[4]["passed"], false, "{report}");
+    let detail = levels[4]["detail"].as_str().unwrap();
+    assert!(detail.contains("changed after the test began"), "{report}");
+    assert_eq!(f.test("hill").await["passed"], true);
+}
+
+#[tokio::test]
 async fn an_older_release_and_another_draft_need_their_own_evidence() {
     let f = Fixture::new().await;
     let written = f.change("game.scaffold", capture(json!({}))).await;
@@ -975,6 +1090,25 @@ async fn an_older_release_and_another_draft_need_their_own_evidence() {
     assert!(refused.message.starts_with("hill: "), "{refused}");
     f.test_draft("hill", &other["draft_id"]).await;
     f.change("kraken.release.publish", publish).await;
+}
+
+#[tokio::test]
+async fn a_game_submitted_before_the_upgrade_is_submitted_again_when_it_is_published() {
+    let f = Fixture::new().await;
+    let hill = f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let draft = serde_json::from_value(hill["draft_id"].clone()).unwrap();
+    // Without the check of the host, like an earlier version.
+    let network = serde_json::from_value(f.network()).unwrap();
+    let cms =
+        atoll_kraken::Kraken::new(f.store.clone(), network).with_binding_permissions(["cms.write"]);
+    let version = cms.draft(draft).unwrap().edit_version;
+    let old = cms.submit_draft(draft, version).unwrap();
+    assert!(!old.checked);
+    let published = f.change("game.publish", json!({"key": "hill"})).await;
+    assert!(published["release_id"].is_string(), "{published}");
+    let now = cms.draft(draft).unwrap().candidate.unwrap();
+    assert!(cms.candidate(now).unwrap().checked);
 }
 
 #[tokio::test]

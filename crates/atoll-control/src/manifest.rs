@@ -405,10 +405,13 @@ impl Manifest {
                     return Err(ManifestError::ArtifactMismatch.at(path));
                 }
             }
+            // The files of the asset library went into the pack. No server
+            // loads them, so a damaged one must not stop a deployment.
             for pin in release
                 .artifacts
-                .values()
-                .copied()
+                .iter()
+                .filter(|(name, _)| atoll_kraken::library_file(name).is_none())
+                .map(|(_, pin)| *pin)
                 .chain(release.compatibility.allocation)
                 .chain(release.content.values().map(|item| item.digest))
             {
@@ -644,6 +647,7 @@ mod tests {
             .unwrap();
         let pack = store.blobs().put(b"pack").unwrap();
         let registry = store.blobs().put(b"registry").unwrap();
+        let texture = store.blobs().put(b"texture").unwrap();
         let candidate = cms
             .submit_with(draft.id, draft.edit_version, |_| {
                 Ok(BuildOutput {
@@ -697,9 +701,28 @@ mod tests {
             sandbox.validate(&store, network).unwrap_err().field_paths(),
             ["manifest.pack"]
         );
-        // Simulate an incomplete artifact cache by removing only the registry.
+        // A server does not load the files that its pack was built from.
+        let files = BTreeMap::from([("hub:textures/menu.png".to_owned(), texture)]);
+        let checked = cms
+            .clone()
+            .with_release_check(move |_| Ok(Some(files.clone())));
+        let draft = cms.create_draft("staging", "Files", author).unwrap();
+        let edits = [DraftEdit::Pin(menu.reference())];
+        let draft = cms
+            .save_draft(draft.id, draft.edit_version, &edits)
+            .unwrap();
+        let candidate = checked.submit_draft(draft.id, draft.edit_version).unwrap();
+        let bound = cms.publish(draft.id, candidate.digest, author).unwrap();
+        let mut other = lobby(&store);
+        other.content_release = Some(bound.release);
         let mut roots = cms.retained_blobs().unwrap();
         roots.extend(manifest.retained_blobs());
+        assert!(roots.remove(&texture));
+        store.blobs().gc(&roots, std::time::Duration::ZERO).unwrap();
+        assert!(store.blobs().verify(texture).is_err());
+        other.validate(&store, network).unwrap();
+        manifest.validate(&store, network).unwrap();
+        // Simulate an incomplete artifact cache by removing only the registry.
         roots.remove(&registry);
         store.blobs().gc(&roots, std::time::Duration::ZERO).unwrap();
         let error = manifest.validate(&store, network).unwrap_err();

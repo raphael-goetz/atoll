@@ -91,6 +91,64 @@ fn row(collection: &str, id: u128, text: &str) -> Value {
 }
 
 #[tokio::test]
+async fn editorial_mappings_cannot_certify_a_world_release() {
+    use atoll_kraken::builtin::{BindingCatalog, MAP, Map};
+
+    let site = Site::new();
+    site.cms
+        .register_builtins(&BindingCatalog::default())
+        .unwrap();
+    let projection = json!({
+        "world":"map_01J00000000000000000000001",
+        "release":"mrel_01J00000000000000000000001",
+        "manifest":"a".repeat(64), "evidence":"b".repeat(64), "component":"c".repeat(64),
+        "players":{"min":1,"max":1},
+        "dimensions":{"minecraft:overworld":null},
+        "spawns":{"start":{
+            "position":{"dimension":"minecraft:overworld","xyz":[0.5,65,0.5]},
+            "purpose":"start","safe_floor":true,"clear_headroom":true
+        }}
+    });
+    serde_json::from_value::<Map>(projection.clone())
+        .unwrap()
+        .validate()
+        .unwrap();
+    let mut entry = row("arenas", 1, "");
+    entry["data"] = projection;
+    let scan = site
+        .scan(
+            json!({"arenas":[entry]}),
+            json!([{"prefix":"arenas.","schema":MAP,"version":1,"target":"hub:arena"}]),
+        )
+        .await;
+    let plan = site.preview(&scan);
+    let receipt = site.apply(&scan, &plan).unwrap().1;
+    assert_eq!(plan.decisions[0].action, Action::Quarantine);
+    assert!(plan.decisions[0].target.is_none());
+    assert!(receipt.draft_id.is_none());
+}
+
+#[tokio::test]
+async fn a_matching_selector_cannot_import_persistent_cache_rows() {
+    let site = Site::new();
+    let scan = site
+        .scan(
+            json!({"caches":[row("caches", 1, "temporary")]}),
+            json!([{"prefix":"caches.","schema":"news","version":1,"target":"hub:notice"}]),
+        )
+        .await;
+    let plan = site.preview(&scan);
+    let receipt = site.apply(&scan, &plan).unwrap().1;
+    assert_eq!(plan.decisions[0].action, Action::Exclude);
+    assert!(receipt.draft_id.is_none());
+    assert!(
+        !serde_json::to_string(&receipt)
+            .unwrap()
+            .contains(&key("caches", 1))
+    );
+}
+
+#[tokio::test]
 async fn retained_history_references_reconciliation_and_atomic_retry() {
     let site = Site::new();
     let mut input: Value = serde_json::from_str(include_str!("fixtures/versions.json")).unwrap();
@@ -196,6 +254,33 @@ async fn retained_history_references_reconciliation_and_atomic_retry() {
     let candidate = site.cms.submit_draft(draft_id, draft.edit_version).unwrap();
     assert_eq!(candidate.manifest.content[&now.revision.id], now.revision);
     assert_eq!(site.cms.environments().unwrap(), before);
+}
+
+#[tokio::test]
+async fn a_content_collection_with_the_name_of_a_cache_can_be_mapped() {
+    let site = Site::new();
+    let source = key("treasure_caches", 1);
+    let plan = async |content: Option<bool>| {
+        let collections = json!({"treasure_caches": [row("treasure_caches", 1, "Gold")]});
+        let mut rule =
+            json!({"prefix":"treasure_caches.","schema":"news","version":1,"target":"hub:{uuid}"});
+        if let Some(content) = content {
+            rule["content"] = json!(content);
+        }
+        let scan = site.scan(collections, json!([rule])).await;
+        site.preview(&scan)
+    };
+    for content in [None, Some(false)] {
+        let plan = plan(content).await;
+        let decision = &plan.decisions[0];
+        assert_eq!(decision.action, Action::Exclude);
+        assert!(!decision.key.contains(&source));
+        let reason = decision.reason.as_deref().unwrap();
+        assert!(reason.contains("treasure_caches") && reason.contains("\"content\": true"));
+    }
+    let plan = plan(Some(true)).await;
+    assert_eq!(plan.decisions[0].action, Action::Create);
+    assert_eq!(plan.decisions[0].key, source);
 }
 
 #[tokio::test]

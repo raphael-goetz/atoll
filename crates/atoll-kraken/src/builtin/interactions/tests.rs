@@ -345,6 +345,27 @@ fn route_and_event_must_exist_in_the_exact_target_revision() {
 
 #[test]
 #[cfg(not(target_arch = "wasm32"))]
+fn menu_authors_cannot_name_an_unknown_operation() -> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let cms = crate::Kraken::new(
+        atoll_store::Store::open(dir.path())?,
+        atoll_types::NetworkId::generate(),
+    )
+    .with_binding_permissions(["cms.write"])
+    .with_operations(["group.scale".to_owned()]);
+    let menu = schema(&BindingCatalog::default(), MENU);
+    let mut payload = example(GUIDE, 1);
+    let action = |name: &str| json!({"kind":"run_operation","operation":name,"parameters":{}});
+    payload["pages"][1]["slots"][0]["action"] = action("group.scale");
+    cms.check_entry(&menu, &payload)?;
+    payload["pages"][1]["slots"][0]["action"] = action("unknown.change");
+    let error = cms.check_entry(&menu, &payload).unwrap_err();
+    assert_eq!(error.details["path"], "/pages/1/slots/0/action/operation");
+    Ok(())
+}
+
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
 fn reopened_catalog_guards_the_draft_then_publishes_the_authorized_interaction()
 -> Result<(), Box<dyn std::error::Error>> {
     use crate::{

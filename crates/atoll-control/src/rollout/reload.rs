@@ -9,6 +9,7 @@ use atoll_kraken::{
         BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HOLOGRAM, HUD, ITEM, MENU, MESSAGE, MOB, NPC,
         RIG, SOUND, SOUND_EMITTER,
     },
+    library_file,
 };
 use atoll_types::ReleaseId;
 
@@ -128,9 +129,16 @@ fn incompatible(
             "The block state allocation changed. Clients need to join again.".into(),
         ));
     }
+    // The files of the asset library reach players in the pack, and an entry
+    // names the ones that a server reads. Both have their own checks.
+    let launch = |release: &ReleaseManifest| {
+        let mut artifacts = release.artifacts.clone();
+        artifacts.retain(|name, _| library_file(name).is_none());
+        artifacts
+    };
     if old.environment != next.environment
         || old.compatibility != next.compatibility
-        || old.artifacts != next.artifacts
+        || launch(old) != launch(next)
     {
         return Ok(Some(
             "The environment, runtime requirements or launch artifacts changed.".into(),
@@ -581,8 +589,52 @@ pub(super) fn advance(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use atoll_store::BlobId;
-    use atoll_types::ContentId;
+    use atoll_kraken::{BuildOutput, DraftEdit, builtin::BindingCatalog};
+    use atoll_store::{BlobId, Storage as _};
+    use atoll_types::{AccountId, ContentId};
+
+    #[test]
+    fn a_new_library_file_stays_live_and_a_new_launch_artifact_does_not() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let cms = Kraken::new(store.clone(), NetworkId::generate());
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let text = json!({
+            "locales": {"network_default": "en", "required": ["en"]}, "placeholders": {},
+            "text": {"translations": {"en": "Hello"}, "packaged": "Hello"}
+        });
+        let publish = |entry: &str, library: bool, name: &str, bytes: &[u8]| {
+            let author = AccountId::generate();
+            let row = cms
+                .create(entry.parse().unwrap(), MESSAGE, 1, text.clone())
+                .unwrap();
+            let draft = cms.create_draft("dev", "Welcome", author).unwrap();
+            let edits = [DraftEdit::Pin(row.reference())];
+            let draft = cms
+                .save_draft(draft.id, draft.edit_version, &edits)
+                .unwrap();
+            let artifacts = BTreeMap::from([(name.to_owned(), store.blobs().put(bytes).unwrap())]);
+            let candidate = if library {
+                cms.clone()
+                    .with_release_check(move |_| Ok(Some(artifacts.clone())))
+                    .submit_draft(draft.id, draft.edit_version)
+            } else {
+                cms.submit_with(draft.id, draft.edit_version, |_| {
+                    Ok(BuildOutput {
+                        artifacts,
+                        ..BuildOutput::default()
+                    })
+                })
+            }
+            .unwrap();
+            cms.publish(draft.id, candidate.digest, author).unwrap()
+        };
+        let red = publish("hub:first", true, "hub:textures/coin.png", b"red");
+        let blue = publish("hub:second", true, "hub:textures/coin.png", b"blue");
+        assert!(incompatible(&cms, &red, &blue).unwrap().is_none());
+        let map = publish("hub:third", false, "map", b"map");
+        assert!(incompatible(&cms, &blue, &map).unwrap().is_some());
+    }
 
     #[test]
     fn a_queued_replica_must_still_serve_the_checked_pin_on_the_same_generation() {
@@ -645,6 +697,7 @@ mod tests {
                 parent: None,
                 content: BTreeMap::from([(id, sound)]),
                 artifacts: BTreeMap::new(),
+                bound: false,
                 compatibility: Default::default(),
                 digest,
             }

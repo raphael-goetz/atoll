@@ -20,6 +20,12 @@ pub(super) fn hud_dependencies(id: ContentId, payload: &Value) -> Result<Vec<Dep
     content::dependencies(id, hud.analyze())
 }
 
+fn pack_roots() -> Vec<&'static str> {
+    let mut roots = PACK_SCHEMAS.to_vec();
+    roots.extend([NPC, FURNITURE]);
+    roots
+}
+
 impl<S: Storage> Kraken<S> {
     /// Install the two pack-dependent schemas atomically. Safe to repeat on startup.
     pub fn register_huds(&self) -> Result<()> {
@@ -35,8 +41,16 @@ impl<S: Storage> Kraken<S> {
         graph: &BTreeMap<ContentId, RevisionMetadata>,
         assets: BTreeMap<Key, AssetHash>,
     ) -> Result<ContentSet> {
-        let mut roots = PACK_SCHEMAS.to_vec();
-        roots.extend([NPC, FURNITURE]);
-        self.frozen_content(graph, assets, &roots)
+        self.frozen_content(graph, assets, &pack_roots())
+    }
+
+    /// The same entries as [Self::hud_content], before anybody chose their
+    /// files. The set has no assets and is not validated, which the pack
+    /// compiler does once they are set.
+    pub fn pack_content(
+        &self,
+        graph: &BTreeMap<ContentId, RevisionMetadata>,
+    ) -> Result<ContentSet> {
+        self.decode_content(graph, &pack_roots())
     }
 }

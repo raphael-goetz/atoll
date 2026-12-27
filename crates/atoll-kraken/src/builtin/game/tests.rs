@@ -346,6 +346,71 @@ fn publish(cms: &crate::Kraken, pin: crate::RevisionRef) -> crate::Result<crate:
 type TestResult = Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn reviewers_see_when_new_game_and_block_entries_take_effect() -> TestResult {
+    use crate::{
+        builtin::BLOCK,
+        operations::{DiffKind, DiffTarget, DiffValue, SemanticDiff},
+    };
+
+    let dir = tempfile::tempdir()?;
+    let cms = crate::Kraken::new(
+        atoll_store::Store::open(dir.path())?,
+        atoll_types::NetworkId::generate(),
+    );
+    cms.register_builtins(&BindingCatalog::default())?;
+    let world = reviewed_world(&cms, "start");
+    let map = cms.import_map(
+        "reviewer",
+        world.candidate.map,
+        world.id,
+        MapImport::New("arena:map".parse()?),
+    )?;
+    let base = publish(&cms, map.reference())?;
+    let game = cms.create("arena:course".parse()?, GAME, 1, parkour(&map))?;
+    let block = cms.create(
+        "arena:tile".parse()?,
+        BLOCK,
+        1,
+        json!({
+            "carrier":"slab", "collision":"slab", "hardness":1.5, "light":4,
+            "model":{"path":"arena:tile.json","hash":"1".repeat(64)},
+            "fallback":"minecraft:stone_slab",
+            "tool":{"tag":"minecraft:pickaxes","required_for_drops":true}
+        }),
+    )?;
+    let draft = propose(&cms, &[game.reference(), block.reference()])?;
+    let mut query = SemanticDiff {
+        from: base.release,
+        to: DiffTarget::Draft(draft.id),
+        limit: Some(32),
+        cursor: None,
+    };
+    let mut activation = BTreeMap::new();
+    loop {
+        let page = cms.semantic_diff(&query)?;
+        for row in page.items {
+            if row.kind == DiffKind::Activation {
+                assert_eq!(row.path, "/activation");
+                assert_eq!(row.before, None);
+                activation.insert(row.id.unwrap(), row.after.unwrap());
+            }
+        }
+        query.cursor = page.next_cursor;
+        if query.cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(
+        activation,
+        BTreeMap::from([
+            (game.id, DiffValue::Value(json!("next_match"))),
+            (block.id, DiffValue::Value(json!("pack_ready"))),
+        ])
+    );
+    Ok(())
+}
+
+#[test]
 fn removing_any_linked_game_resource_reports_the_referring_field() -> TestResult {
     use crate::{
         DraftEdit, Kraken,

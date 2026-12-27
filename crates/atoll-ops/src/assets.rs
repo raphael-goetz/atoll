@@ -253,7 +253,9 @@ fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::new(ErrorCode::InvalidInput, message)
 }
 
+// The library lists files of every entry, published or not.
 fn store(ctx: &Context) -> Result<Store, ApiError> {
+    crate::kraken::unrestricted(ctx)?;
     Ok(ctx.service::<WriteServices>()?.store.clone())
 }
 

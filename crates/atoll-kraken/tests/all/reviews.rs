@@ -24,6 +24,27 @@ fn submit(cms: &Kraken, target: &str, author: AccountId) -> TestResult<Candidate
 }
 
 #[test]
+fn a_host_with_a_check_does_not_approve_a_submission_that_nobody_checked() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let earlier = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    let host = earlier.clone().with_release_check(|_| Ok(None));
+    let old = submit(&earlier, "production", AccountId::generate())?;
+    let reviewer = AccountId::generate();
+    let vote = |decision| host.review(old.draft, old.digest, reviewer, decision);
+    let refused = vote(Approve).unwrap_err();
+    assert_eq!(refused.code, ErrorCode::Conflict);
+    assert!(refused.message.contains("before the upgrade"), "{refused}");
+    assert_eq!(host.draft(old.draft)?.status, DraftStatus::InReview);
+    vote(Comment("Submit it again".into()))?;
+
+    let version = host.draft(old.draft)?.edit_version;
+    let new = host.submit_draft(old.draft, version)?;
+    let approved = host.review(new.draft, new.digest, reviewer, Approve)?;
+    assert_eq!(approved.status, DraftStatus::Approved);
+    Ok(())
+}
+
+#[test]
 fn edits_preserve_discussion_but_require_fresh_decisions() -> TestResult {
     let dir = tempfile::tempdir()?;
     let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());

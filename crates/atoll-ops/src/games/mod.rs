@@ -42,6 +42,13 @@ const MAX_GAMES: usize = 64;
 const MAX_REPORTS: usize = 5;
 const MAX_BUILDS: usize = 20;
 
+/// Network of a caller who may see whole games. A game is made of many entries
+/// and shows values that no release has yet.
+fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
+    crate::kraken::unrestricted(ctx)?;
+    crate::kraken::network(ctx)
+}
+
 const GAMES: Table<NetworkId, BTreeMap<String, Record>> = Table::new("ops.games", 1);
 
 /// The server build that games are tested with and deployed on.

@@ -208,13 +208,29 @@ impl Pager {
         } else {
             output.as_array()
         };
+        // What a domain page says besides its items, such as the summary of a
+        // comparison, belongs on each page.
+        let mut page = serde_json::Map::new();
+        if domain && let Some(fields) = output.as_object() {
+            page.extend(
+                fields
+                    .iter()
+                    .filter(|(name, _)| !matches!(name.as_str(), "items" | "next_cursor"))
+                    .map(|(name, value)| (name.clone(), value.clone())),
+            );
+        }
+        let room = if page.is_empty() {
+            budget
+        } else {
+            budget.saturating_sub(encoded(&page)?.len())
+        };
         if let Some(items) = items {
             // A single oversize element needs a lossless byte continuation.
             // Decide for the whole revision so offsets keep a single meaning.
             let mut fits = true;
             if bytes.len() > budget {
                 for item in items {
-                    if encoded(item)?.len() > budget {
+                    if encoded(item)?.len() > room {
                         fits = false;
                         break;
                     }
@@ -222,11 +238,12 @@ impl Pager {
             }
             if fits {
                 let rest = items.get(start..).ok_or_else(stale)?;
-                let end = start + page_len(rest, budget, MAX_ITEMS)?;
+                let end = start + page_len(rest, room, MAX_ITEMS)?;
                 let next = self.next(end, items.len(), &revision, next_domain)?;
-                return Ok(json!({
-                    "items": &items[start..end], "next_cursor": next, "result_ref": revision,
-                }));
+                page.insert("items".into(), json!(&items[start..end]));
+                page.insert("next_cursor".into(), json!(next));
+                page.insert("result_ref".into(), json!(revision));
+                return Ok(Value::Object(page));
             }
         }
         if bytes.len() <= budget {
@@ -297,6 +314,42 @@ fn page_len<T: Serialize>(items: &[T], budget: usize, max: usize) -> Result<usiz
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn release_diff_keeps_the_full_summary_on_each_detail_page() {
+        let principal = Principal::new("reader", ["content.read"]);
+        let summary = json!({
+            "added": 1, "changed": 0, "removed": 0, "counts": {"field": 3},
+            "total": 3, "build_pending": false
+        });
+        let items = [
+            json!({"path":"a".repeat(90)}),
+            json!({"path":"b".repeat(90)}),
+        ];
+        let output = json!({"items":items, "summary":summary, "next_cursor":"more"});
+        let mut cursor = None;
+        for item in items {
+            let pager = Pager::new(
+                &principal,
+                "kraken.release.diff",
+                &Value::Null,
+                cursor.as_deref(),
+            )
+            .unwrap();
+            let page = pager.read(output.clone(), true, 250).unwrap();
+            assert_eq!(page["summary"], summary);
+            assert_eq!(page["items"], json!([item]));
+            cursor = Some(page["next_cursor"].as_str().unwrap().to_owned());
+        }
+        let next = Pager::new(
+            &principal,
+            "kraken.release.diff",
+            &Value::Null,
+            cursor.as_deref(),
+        )
+        .unwrap();
+        assert_eq!(next.position.domain.as_deref(), Some("more"));
+    }
 
     #[test]
     fn rejects_expired_handles() {

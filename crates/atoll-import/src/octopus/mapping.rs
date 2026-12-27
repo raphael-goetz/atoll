@@ -23,20 +23,28 @@ pub struct Mapping {
     /// Source to destination top-level field names. Empty preserves all fields.
     #[serde(default)]
     pub fields: BTreeMap<String, String>,
+    /// The rows are content, although the collection is named like player or
+    /// service state, for example `treasure_caches`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub content: bool,
 }
 
 type Checked<T> = std::result::Result<T, &'static str>;
 
 impl Mapping {
+    pub(super) fn matches(&self, key: &str) -> bool {
+        self.key.as_deref() == Some(key) || self.prefix.as_ref().is_some_and(|p| key.starts_with(p))
+    }
+
     pub(super) fn select<'a>(
         rules: &'a [Self],
         key: &str,
     ) -> Checked<(usize, Cow<'a, Self>, ContentKey)> {
         let (namespace, uuid) = key.split_once('.').ok_or("invalid source key")?;
-        let mut matches = rules.iter().enumerate().filter(|(_, rule)| {
-            rule.key.as_deref() == Some(key)
-                || rule.prefix.as_ref().is_some_and(|p| key.starts_with(p))
-        });
+        let mut matches = rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| rule.matches(key));
         let (index, rule) = if rules.is_empty() {
             (
                 0,
@@ -47,6 +55,7 @@ impl Mapping {
                     version: 1,
                     target: "{namespace}:{uuid}".into(),
                     fields: BTreeMap::new(),
+                    content: false,
                 }),
             )
         } else {
@@ -140,6 +149,7 @@ pub(super) fn operational(namespace: &str) -> bool {
         matches!(
             s,
             "presence"
+                | "presences"
                 | "counter"
                 | "counters"
                 | "lock"
@@ -148,6 +158,7 @@ pub(super) fn operational(namespace: &str) -> bool {
                 | "sessions"
                 | "cache"
                 | "cached"
+                | "caches"
                 | "player"
                 | "players"
                 | "profile"

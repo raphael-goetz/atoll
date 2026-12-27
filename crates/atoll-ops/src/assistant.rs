@@ -1623,6 +1623,8 @@ async fn verify(
     // (check, entry, path, message)
     let mut problems: Vec<(&str, Option<ContentId>, String, String)> = Vec::new();
     let mut warnings: Vec<(Option<ContentId>, String)> = Vec::new();
+    // What the review request warns about, in whole sentences.
+    let mut effects: Vec<String> = Vec::new();
     if draft.kind == ReleaseKind::Changes && draft.changes.is_empty() {
         let message = "It has no changes yet, so nobody can review it";
         problems.push(("kraken.review.request", None, String::new(), message.into()));
@@ -1647,6 +1649,13 @@ async fn verify(
                         problems.push((check, id, text(&row["path"]), message));
                     }
                 }
+                effects.extend(
+                    output["warnings"]
+                        .as_array()
+                        .into_iter()
+                        .flatten()
+                        .map(text),
+                );
             }
             Err(error) if matches!(error.code, ErrorCode::InvalidInput | ErrorCode::Conflict) => {
                 let details = &error.details;
@@ -1684,7 +1693,7 @@ async fn verify(
                 format!("This draft removes entry {missing}, which is still needed here")
             } else if is_live(&cms, missing, &edge.schema) {
                 format!(
-                    "Entry {missing} was released after this draft was opened, or only in another environment. A review request uses its current version. The pack check could not include it, so bones and clips were not checked"
+                    "Entry {missing} was released after this draft was opened, or only in another environment. A review request uses its current version. The pack check could not include it, so bones and clips were not checked here. The review request checks them"
                 )
             } else {
                 format!(
@@ -1716,7 +1725,12 @@ async fn verify(
             true => subject,
             false => format!("{subject}, field {field}"),
         };
-        let message = message.trim_end_matches('.');
+        // A refused review request starts with the entry, like this sentence.
+        let message = key
+            .as_deref()
+            .and_then(|key| message.strip_prefix(key)?.strip_prefix(": "))
+            .unwrap_or(&message)
+            .trim_end_matches('.');
         findings.push(DraftFinding {
             message: format!("{place}: {message}."),
             entry,
@@ -1741,6 +1755,11 @@ async fn verify(
             notes.push(note);
         }
     }
+    notes.extend(effects.into_iter().map(|message| DraftNote {
+        message,
+        entry: None,
+        key: None,
+    }));
     Ok(Verification {
         draft_id,
         name: draft.name,
@@ -1960,17 +1979,24 @@ impl TakeTurn {
             .checked_duration_since(Instant::now())
             .unwrap_or_default()
             .saturating_sub(Duration::from_secs(1));
-        // A draft can only reference a model that exists in the library.
-        let models = LibraryModels::load(&store, &ctx.principal.scope)?;
+        // A draft can only reference a model that exists in the library. A
+        // caller who may not list the library learns no name from Tern.
+        let listed = kraken::unrestricted(ctx).is_ok();
+        let models = if listed {
+            LibraryModels::load(&store, &ctx.principal.scope)?
+        } else {
+            LibraryModels::default()
+        };
+        let listed = listed && settings.lists_library();
         let context = match &content {
             Some((kind, cms, _, mob)) => {
                 let local = settings.provider.kind == ProviderKind::Local;
                 let entries = match (kind, mob) {
-                    (_, Some(mob)) => mob.context(settings.lists_library(), local),
+                    (_, Some(mob)) => mob.context(listed, local),
                     (DraftKind::Menu, _) => menu_context(cms, &input.prompt, local)?,
                     _ => String::new(),
                 };
-                if settings.lists_library() {
+                if listed {
                     asset_context(&store, &ctx.principal.scope, *kind) + &entries
                 } else {
                     unlisted_context(*kind) + &entries
@@ -2272,6 +2298,7 @@ impl ReadOperation for Stage {
         // The library may have changed since the turn, and the user may have
         // edited the proposal.
         let (_, store) = scope(ctx)?;
+        kraken::unrestricted(ctx)?;
         let models = LibraryModels::load(&store, &ctx.principal.scope)?;
         let (schema, version) = draft_schema(draft.kind);
         // Without this grant the plan below is refused, so say nothing first.
