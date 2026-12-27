@@ -495,41 +495,33 @@ fn Problems(game: Game, only_map: bool) -> Element {
 fn GameMap(game: Game, mut pin: Resource<Result<Option<Pin>, ApiError>>) -> Element {
     let session = use_context::<Session>();
     let pin_read = pin.read();
-    let map = pin_read
-        .as_ref()
-        .and_then(|result| result.as_ref().ok())
-        .cloned()
-        .flatten();
     rsx! {
-        div { class:"games-overview",
-            div { class:"games-section",
-                h2 { "Game map" }
-                Picture { template:game.template.clone(),pin:map }
+        div { class:"games-section games-map",
+            match &*pin_read {
+                Some(Ok(Some(pin))) => rsx! {
+                    Picture { pin:pin.clone() }
+                    div { Button { label:"Open map",href:pin.route(session.network).to_string(),shell_link:true } }
+                },
+                Some(Ok(None)) => rsx! { p { "Ask for access to Maps to view this game’s map." } },
+                Some(Err(error)) => rsx! {
+                    Trouble { title:"Couldn’t load the map",body:read_message(error),on_retry:move |_| pin.restart() }
+                    Link { to:Route::maps(session.network), "Look in Maps" }
+                },
+                None => rsx! { Waiting { what:"the map" } },
             }
-            div { class:"games-section",
-                match &*pin_read {
-                    Some(Ok(Some(pin))) => rsx! { div { Button { label:"Open map",href:pin.route(session.network).to_string(),shell_link:true } } },
-                    Some(Ok(None)) => rsx! { p { "Ask for access to Maps to view this game’s map." } },
-                    Some(Err(error)) => rsx! {
-                        Trouble { title:"Couldn’t load the map",body:read_message(error),on_retry:move |_| pin.restart() }
-                        Link { to:Route::maps(session.network), "Look in Maps" }
-                    },
-                    None => rsx! { Waiting { what:"the map" } },
-                }
-                if game.problems.iter().any(map_problem) {
-                    Problems { game:game.clone(),only_map:true }
-                } else if game.candidate.is_some() {
-                    StateText { mood:Mood::Good,text:"No spawn or marker problems reported" }
-                }
-                if game.template=="ghost-house" {
-                    p { class:"games-note","The seed determines the house and where players start." }
-                } else {
-                    p { class:"games-note","Change starting points and markers under More rules." }
-                }
-                if allowed(session,"game.scaffold") {
-                    div { Button { label:"Edit map rules",size:ControlSize::Small,
-                        href:game_route(session.network,&game.key,"rules").to_string(),shell_link:true } }
-                }
+            if game.problems.iter().any(map_problem) {
+                Problems { game:game.clone(),only_map:true }
+            } else if game.candidate.is_some() {
+                StateText { mood:Mood::Good,text:"No spawn or marker problems reported" }
+            }
+            if game.template=="ghost-house" {
+                p { class:"games-note","The seed determines the house and where players start." }
+            } else {
+                p { class:"games-note","Change starting points and markers under More rules." }
+            }
+            if allowed(session,"game.scaffold") {
+                div { Button { label:"Edit map rules",size:ControlSize::Small,
+                    href:game_route(session.network,&game.key,"rules").to_string(),shell_link:true } }
             }
         }
     }
