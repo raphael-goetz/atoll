@@ -346,17 +346,31 @@ pub(crate) async fn settle(
     what: &str,
     done: impl Fn(&str) -> bool,
 ) -> String {
-    timeout(Duration::from_secs(8), async {
+    let mut last = String::new();
+    let shown = timeout(Duration::from_secs(8), async {
         loop {
             let html = dioxus::ssr::render(dom);
             if done(&html) {
                 assert_control_references(&html);
                 return html;
             }
+            last = html;
             dom.wait_for_work().await;
             dom.render_immediate(&mut NoOpMutations);
         }
     })
-    .await
-    .unwrap_or_else(|_| panic!("the page never showed {what}"))
+    .await;
+    shown.unwrap_or_else(|_| {
+        let page = last.rsplit_once("<main").map_or(&*last, |(_, page)| page);
+        let words = page
+            .split('<')
+            .filter_map(|part| part.split_once('>').map(|(_, text)| text.trim()))
+            .filter(|text| !text.is_empty())
+            .take(120)
+            .collect::<Vec<_>>();
+        panic!(
+            "the page never showed {what}. It showed {}",
+            words.join(" | ")
+        )
+    })
 }
