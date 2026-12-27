@@ -17,7 +17,7 @@ use atoll_routing::{
     Purpose,
     seats::{Member, RequestId, SeatError},
 };
-use atoll_types::{GroupId, Timestamp, moderation::Check};
+use atoll_types::{Timestamp, moderation::Check};
 use atoll_wire::{
     WireError, limbo, serverbound,
     switch::{self, BackendPacket, ClientPacket, ClientState},
@@ -274,7 +274,7 @@ impl<'a> Session<'a> {
     async fn join(&mut self) -> Result<(), ProxyError> {
         match self
             .play
-            .enter(&mut self.registration, &self.host, None)
+            .enter(&mut self.registration, Entrance::Address(self.host.clone()))
             .await
         {
             Err(ProxyError::Backend) => self.recover(true).await,
@@ -510,7 +510,7 @@ impl<'a> Session<'a> {
         self.play.abandon_held().await?;
         self.play
             .client
-            .leave_play(None, &self.play.target.gate)
+            .leave_play(None, &self.play.target.gate, None)
             .await?;
         self.play.target = target;
         self.play.configure(&mut self.registration).await?;
@@ -733,16 +733,26 @@ impl<'a> Session<'a> {
         tokio::select! {
             biased;
             () = revoked(&mut self.play.target.admission) => return Err(ProxyError::Denied),
-            result = self.play.client.leave_play(self.play.target.server.as_deref_mut(), &self.play.target.gate) => result?,
+            result = self.play.client.leave_play(
+                self.play.target.server.as_deref_mut(),
+                &self.play.target.gate,
+                self.play.waiting.as_mut(),
+            ) => result?,
+        }
+        // A final command can precede the acknowledgement on the wire.
+        // Retire the prepared seat before withdrawing its roster.
+        if self.play.waiting.as_ref().is_some_and(Waiting::cancelled) {
+            drop(target);
+            Self::report(request, Err(SwitchError::Stale));
+            return self.recover(false).await;
         }
         self.play.departing();
         self.play.target = target;
-        let room = request.as_ref().and_then(Request::room);
-        match self
-            .play
-            .enter(&mut self.registration, &self.host, room)
-            .await
-        {
+        let entrance = match request.as_ref().and_then(Request::room) {
+            Some(group) => Entrance::Menu { group },
+            None => Entrance::Fallback {},
+        };
+        match self.play.enter(&mut self.registration, entrance).await {
             Ok(()) => {
                 self.confirm();
                 self.since = Instant::now();
@@ -981,13 +991,13 @@ impl<'a> Session<'a> {
                 self.play.at(Step::Leaving);
                 self.play
                     .client
-                    .leave_play(None, &self.play.target.gate)
+                    .leave_play(None, &self.play.target.gate, self.play.waiting.as_mut())
                     .await?;
             }
             self.play.target = target;
             match self
                 .play
-                .enter(&mut self.registration, &self.host, None)
+                .enter(&mut self.registration, Entrance::Fallback {})
                 .await
             {
                 Err(ProxyError::Backend) => self.abandon(true).await?,
@@ -1142,15 +1152,27 @@ impl Play<'_> {
     async fn enter(
         &mut self,
         registration: &mut Registration,
-        host: &str,
-        room: Option<GroupId>,
+        entrance: Entrance,
     ) -> Result<(), ProxyError> {
+        if self.target.server.is_none()
+            && let Some(waiting) = &mut self.waiting
+            && waiting.cancelled()
+        {
+            let menu = waiting.menu();
+            waiting.reentered();
+            self.leave_game(QueueEnd::Cancelled).await?;
+            if !menu {
+                return self.disconnect("Cancelled").await;
+            }
+            self.configure(registration).await?;
+            self.enqueue(registration.member()?, Entrance::Address(String::new()))
+                .await?;
+            let reason = QueueEnd::Cancelled.message(self.german());
+            self.client.link.send(limbo::status(reason)?).await?;
+            return self.begin_wait().await;
+        }
         self.configure(registration).await?;
         if self.target.server.is_none() {
-            let entrance = match room {
-                Some(group) => Entrance::Menu { group },
-                None => Entrance::Address(host.into()),
-            };
             self.wait(Some(entrance), registration).await?;
         } else if let Some(mut waiting) = self.waiting.take() {
             waiting.confirmed();
@@ -1168,6 +1190,10 @@ impl Play<'_> {
         if let Some(entrance) = entrance {
             self.enqueue(registration.member()?, entrance).await?;
         }
+        self.begin_wait().await
+    }
+
+    async fn begin_wait(&mut self) -> Result<(), ProxyError> {
         if let Some(waiting) = &mut self.waiting {
             waiting
                 .begin(&mut self.client.link, self.client.state.locale())
@@ -1176,17 +1202,25 @@ impl Play<'_> {
         Ok(())
     }
 
-    /// The ticket is gone, the player is not. Within the grace period the
-    /// authority gives back the old place, afterwards a new one at the end.
+    /// Ask for the same place during grace. After that, a menu visitor
+    /// goes back to a lobby and an address arrival joins at the end.
     async fn requeue(&mut self, registration: &Registration, host: &str) -> Result<(), ProxyError> {
         tracing::warn!(
             connected_ms = self.started.elapsed().as_millis(),
-            "A waiting player's queue ticket expired, asking for a new one"
+            "A waiting player's queue lease expired, checking for a retained place"
         );
+        if let Some(waiting) = &self.waiting
+            && waiting.menu()
+            && let Some(ticket) = waiting.attachment()
+        {
+            return self
+                .enqueue(registration.member()?, Entrance::Resume { ticket })
+                .await;
+        }
         if let Some(waiting) = &mut self.waiting {
             waiting.lost();
         }
-        let lobby = self.waiting.as_ref().is_some_and(Waiting::returning);
+        let lobby = self.waiting.as_ref().is_some_and(Waiting::admission);
         let address = if lobby { "" } else { host };
         self.enqueue(registration.member()?, Entrance::Address(address.into()))
             .await
@@ -1211,6 +1245,13 @@ impl Play<'_> {
                         self.client.link.send(limbo::status(line)?).await?;
                     }
                     return Ok(());
+                }
+                Err(SeatError::Expired | SeatError::Stale)
+                    if matches!(entrance, Entrance::Resume { .. }) =>
+                {
+                    let reason = self.leave_game(QueueEnd::Expired).await?;
+                    notice = Some(reason.message(self.german()));
+                    entrance = Entrance::Address(String::new());
                 }
                 // A mode may be full or still have the player in a match.
                 // Try lobby admission once. An explicit return already asks
@@ -1429,6 +1470,19 @@ impl Play<'_> {
                     self.client.link.receive().await
                 }, if mode != Relay::AwaitingProof || self.held.has_room() => {
                     let packet = packet?;
+                    // This command belongs to the queue until confirmation,
+                    // including the time spent waiting for the server proof.
+                    // Peek without changing the order of held client state.
+                    if mode != Relay::Playing
+                        && let Some(waiting) = &mut self.waiting
+                        && matches!(
+                            ClientState::default().observe(&packet, true),
+                            Ok(ClientPacket::Command("cancel") | ClientPacket::ChatCommand("cancel"))
+                        )
+                        && waiting.cancel_during_move()
+                    {
+                        return Err(ProxyError::Backend);
+                    }
                     let packet = if mode == Relay::AwaitingProof {
                         self.held.hold(packet)
                     } else {
@@ -1658,6 +1712,167 @@ impl Play<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn cancellation_during_cutover_releases_the_seat_and_returns_to_lobby()
+    -> anyhow::Result<()> {
+        use crate::{
+            Backend, MojangVerifier, ProxyConfig, StaticDirectory,
+            placement::Server,
+            transport::{Link, Phase, Side},
+        };
+        use atoll_control::{
+            admission::Authority,
+            queues::{QueuePolicy, RoomPolicy},
+        };
+        use atoll_types::GroupId;
+        use atoll_wire::FrameWriter;
+        use std::{net::Ipv4Addr, sync::Arc};
+        use tokio::net::{TcpListener, TcpStream};
+
+        for stage in [Step::Leaving, Step::AwaitingServer, Step::ConfirmingSeat] {
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+            let addr = listener.local_addr()?;
+            let group = GroupId::generate();
+            let authority = Authority::standalone();
+            authority.configure_queues(QueuePolicy {
+                rooms: vec![RoomPolicy {
+                    host: "game.example".into(),
+                    group,
+                    minimum: 1,
+                    shorten_at: 1,
+                    capacity: 1,
+                    countdown_seconds: 0,
+                    short_seconds: 0,
+                    matchmaking: None,
+                }],
+                ..Default::default()
+            })?;
+            let backend = Backend {
+                lobby: false,
+                routing_group: group.to_string(),
+                ..Backend::ready("arena", 1, addr, 1)
+            };
+            let proxy = Proxy::new(
+                ProxyConfig::default(),
+                format!("{:032x}", rand::random::<u128>()),
+                Arc::new(StaticDirectory::new(vec![backend])?),
+                Arc::new(MojangVerifier::new()?),
+            )
+            .await?
+            .with_authority(authority.clone());
+            let (mut reader, writer) = TcpStream::connect(addr).await?.into_split();
+            let mut writer = FrameWriter::new(writer);
+            let drain =
+                tokio::spawn(
+                    async move { tokio::io::copy(&mut reader, &mut tokio::io::sink()).await },
+                );
+            let mut link = Link::new(
+                listener.accept().await?.0,
+                Side::Client,
+                &proxy.metrics.client,
+            )?;
+            link.transition(Phase::Login)?;
+            writer.write(serverbound::login_acknowledged()?).await?;
+            let mut peer = link.acknowledge(None, None).await?;
+            peer.transition(Phase::Play)?;
+            let profile = Profile::offline("Visitor");
+            let registration = proxy.switches.register(&profile)?;
+            let member = registration.member()?;
+            let limbo = proxy.waiting_room(&profile, None, Check::Login).await?;
+            let mut session = Session::start(
+                &proxy,
+                peer,
+                profile,
+                addr.ip(),
+                registration,
+                limbo,
+                String::new(),
+            )
+            .await?;
+            session.play.waiting = Some(Waiting::new(&proxy, true));
+            session
+                .play
+                .enqueue(member, Entrance::Menu { group })
+                .await?;
+            let key = session.play.waiting.as_ref().unwrap().attachment().unwrap();
+            assert!(authority.queue_position(key, true)?.may_try);
+            let mut route =
+                proxy.route_request(session.profile.id, "game.example", Purpose::QuickJoin);
+            route.group = Some(group.to_string());
+            let mut assignment = proxy
+                .assign(
+                    route,
+                    Attempt {
+                        id: RequestId::generate(),
+                        registration: &session.registration,
+                        action: Check::QuickJoin,
+                        source: None,
+                        failed: &[],
+                        grant: None,
+                        evacuates: false,
+                    },
+                )
+                .await?;
+            assignment.seat.redeem().await?;
+            assert_eq!(authority.inspect()?.held, 1);
+            let _server = TcpStream::connect(addr).await?;
+            let mut link = Link::new(
+                listener.accept().await?.0,
+                Side::Backend,
+                &proxy.metrics.backend,
+            )?;
+            link.transition(Phase::Login)?;
+            let target = Target {
+                gate: std::mem::take(&mut assignment.gate),
+                admission: assignment.admission.take(),
+                server: Some(Box::new(Server {
+                    link: link.acknowledge(None, None).await?,
+                    proof: None,
+                    assignment,
+                    first: None,
+                })),
+            };
+            writer.write(serverbound::command("cancel")?).await?;
+            writer.write(switch::configuration_acknowledged()?).await?;
+            writer.write(serverbound::finish_configuration()?).await?;
+            timeout(Duration::from_secs(10), async {
+                if stage == Step::Leaving {
+                    return session.cut_over(target, None, Instant::now()).await;
+                }
+                session.play.target = target;
+                session.play.entered = true;
+                session
+                    .play
+                    .target
+                    .server
+                    .as_mut()
+                    .unwrap()
+                    .assignment
+                    .seat
+                    .entering();
+                let mode = if stage == Step::AwaitingServer {
+                    Relay::Loading
+                } else {
+                    Relay::AwaitingProof
+                };
+                let interrupted = session.play.relay_until(pending::<()>(), mode).await;
+                assert!(matches!(interrupted, Err(ProxyError::Backend)));
+                session.recover(true).await
+            })
+            .await??;
+            assert!(session.play.client.link.playing());
+            assert!(session.play.waiting.as_ref().unwrap().returning());
+            let tickets = authority.inspect_queues()?.tickets;
+            assert_eq!(tickets.len(), 1);
+            assert_eq!(tickets[0].room, None);
+            assert_eq!(authority.inspect()?.held, 0);
+            assert_eq!(authority.inspect()?.occupied, 0);
+            drop(session);
+            drain.await??;
+        }
+        Ok(())
+    }
 
     // Poll the real relay until it blocks on input or proof. A cooperative
     // scheduling yield must not be mistaken for a full queue.

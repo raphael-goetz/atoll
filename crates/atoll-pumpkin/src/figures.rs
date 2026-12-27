@@ -22,7 +22,7 @@ use atoll_content::{Key, SoundPlacement};
 use atoll_model::rig::{
     ActorId, Affine, Aim, Attempt, HitboxShape, Hitboxes, RigError, ViewerId, Volume, WorldId,
 };
-use atoll_types::{PlayerId, ReleaseId, TemplateId};
+use atoll_types::{PlayerId, ReleaseId, TemplateId, players::SessionEpoch};
 use bytes::Bytes;
 use pumpkin_core::{
     entity::player::Player,
@@ -134,10 +134,16 @@ pub enum FigureEvent {
     /// The player no longer sees it, or left. Its dialogue is closed.
     Unpaired(PlayerId, FigureId),
     /// A click that passed the checks for pairing, world, view ray and reach,
-    /// with the release whose action the player clicked.
-    Clicked(PlayerId, FigureId, Option<ReleaseId>),
-    /// The player chose this reply of a dialogue they had open.
-    Answered(PlayerId, FigureId, DialogueToken, usize),
+    /// with the release and the managed visit that produced the click.
+    Clicked(PlayerId, FigureId, Option<ReleaseId>, Option<SessionEpoch>),
+    /// The player chose this reply of a dialogue open on this visit.
+    Answered(
+        PlayerId,
+        FigureId,
+        DialogueToken,
+        usize,
+        Option<SessionEpoch>,
+    ),
 }
 
 /// Why a figure, text or dialogue was refused.
@@ -198,6 +204,7 @@ struct Inner {
 
 #[derive(Default)]
 struct State {
+    visits: Arc<crate::transport::Visits>,
     release: Option<ReleaseId>,
     tick: u64,
     next: u64,
@@ -608,7 +615,8 @@ impl Inner {
                     let key = (click.player, click.target.0);
                     if state.recent.insert(key, tick).is_none() {
                         state.stats.accepted += 1;
-                        events.push(FigureEvent::Clicked(key.0, key.1, state.release));
+                        let arrival = state.visits.arrival(&session.player);
+                        events.push(FigureEvent::Clicked(key.0, key.1, state.release, arrival));
                     }
                 }
                 Some(Err(refusal)) => {
@@ -696,9 +704,9 @@ impl Inner {
     /// Take the answer to a dialogue. It counts once, only for the screen this
     /// player was sent last, and not from the dead or from spectators. The
     /// distance counted when the dialogue opened.
-    fn answer(&self, player: &Player, reply: &str) {
-        let able = able(player);
-        let player = PlayerId(player.gameprofile.id);
+    fn answer(&self, connection: &Player, reply: &str) {
+        let able = able(connection);
+        let player = PlayerId(connection.gameprofile.id);
         let parsed = reply.split_once('/').and_then(|(token, choice)| {
             Some((
                 DialogueToken(Uuid::try_parse(token).ok()?),
@@ -718,9 +726,10 @@ impl Inner {
         };
         state.dialogues.remove(&player);
         state.stats.accepted += 1;
-        let _ = self
-            .events
-            .send(FigureEvent::Answered(player, figure, token, choice));
+        let arrival = state.visits.arrival(connection);
+        let _ = self.events.send(FigureEvent::Answered(
+            player, figure, token, choice, arrival,
+        ));
     }
 }
 
@@ -954,6 +963,7 @@ impl RunningEngine {
                 .map(|template| SoundPlacement::Template { template }),
             events,
             state: Mutex::new(State {
+                visits: Arc::clone(&self.visits),
                 release: content.release,
                 ..State::default()
             }),

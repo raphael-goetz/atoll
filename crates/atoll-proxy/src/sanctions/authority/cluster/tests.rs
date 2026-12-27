@@ -7,8 +7,11 @@ use atoll_types::GroupId;
 use std::net::Ipv4Addr;
 use uuid::Uuid;
 
+mod clicks;
+
 fn login(host: &Host, edge: InstanceId, player: PlayerId) -> Result<(), StatusCode> {
     let request = Request::Login {
+        attempt: host.begin_login(edge, player)?,
         shared: true,
         player,
         name: format!("Fixture{}", player.0.as_u128()),
@@ -50,6 +53,7 @@ fn startup<const N: usize>(
         .map(|edge| (TokenId::generate(), edge))
         .collect();
     cluster_authority(
+        atoll_auth::Authenticator::new(store.clone()),
         store,
         network,
         bindings,
@@ -58,6 +62,162 @@ fn startup<const N: usize>(
     )
     .unwrap()
     .1
+}
+
+#[test]
+fn a_lost_login_can_be_replayed_or_cancelled_only_by_its_listener() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let edges = [InstanceId::generate(), InstanceId::generate()];
+    let [edge, other] = edges;
+    let player = PlayerId(Uuid::from_u128(42));
+    let start = || {
+        startup(
+            store.clone(),
+            network,
+            edges,
+            Authority::standalone(),
+            Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+        )
+    };
+    let open = |attempt| Request::Login {
+        attempt,
+        shared: true,
+        player,
+        name: "Fixture42".into(),
+        addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
+    };
+    let cancel = |attempt| Request::CancelLogin { player, attempt };
+    let submit = |host: &Host, edge, request| {
+        host.respond(Principal::new("fixture", [READ]), edge, request, None)
+    };
+    let handle = start();
+    let host = &handle.0;
+    // A login queued on a blocking worker can arrive after cancellation.
+    let early = host.begin_login(edge, player).unwrap();
+    assert!(matches!(
+        submit(host, other, cancel(early)),
+        Err(StatusCode::CONFLICT)
+    ));
+    submit(host, edge, cancel(early)).unwrap();
+    assert!(matches!(
+        submit(host, edge, open(early)),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(handle.counts().unwrap().total(), 0);
+
+    let id = host.begin_login(edge, player).unwrap();
+    assert!(matches!(
+        submit(host, other, open(id)),
+        Err(StatusCode::CONFLICT)
+    ));
+    submit(host, edge, open(id)).unwrap();
+    let original = member(host, player);
+    assert_eq!(original.epoch, id);
+    drop(handle);
+    // No answer was received and the original authority is gone.
+    let handle = start();
+    let host = &handle.0;
+    assert_eq!(handle.counts().unwrap().fenced, 1);
+    for request in [cancel(id), open(id)] {
+        assert!(matches!(
+            submit(host, other, request),
+            Err(StatusCode::CONFLICT)
+        ));
+    }
+    let mut renamed = open(id);
+    if let Request::Login { name, .. } = &mut renamed {
+        *name = "SomeoneElse".into();
+    }
+    assert!(matches!(
+        submit(host, edge, renamed),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(handle.counts().unwrap().fenced, 1);
+    submit(host, edge, open(id)).unwrap();
+    assert_eq!(member(host, player), original);
+    run(host, other, Operation::Available).unwrap();
+    drop(handle);
+    // If the retry's answer is lost as well, close by attempt alone.
+    let handle = start();
+    let host = &handle.0;
+    submit(host, edge, cancel(id)).unwrap();
+    assert_eq!(handle.counts().unwrap().total(), 0);
+    login(host, edge, player).unwrap();
+    login(host, other, PlayerId(Uuid::from_u128(43))).unwrap();
+    assert!(matches!(
+        submit(host, edge, cancel(id)),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert!(matches!(
+        submit(host, edge, open(id)),
+        Err(StatusCode::CONFLICT)
+    ));
+    assert_eq!(handle.counts().unwrap().total(), 2);
+}
+
+#[test]
+fn erasing_a_player_in_limbo_does_not_leave_a_lease_on_either_listener() {
+    use atoll_auth::players::{Subject, privacy::PrivacyRegistry};
+    use atoll_store::Storage;
+
+    for retire in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let edges = [InstanceId::generate(), InstanceId::generate()];
+        let player = PlayerId(Uuid::from_u128(42));
+        let handle = startup(
+            store.clone(),
+            network,
+            edges,
+            Authority::standalone(),
+            Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2),
+        );
+        let host = &handle.0;
+        login(host, edges[0], player).unwrap();
+        let epoch = member(host, player).epoch;
+        run(
+            host,
+            edges[0],
+            Operation::Renew {
+                records: vec![Inventory {
+                    player,
+                    epoch,
+                    occupied: None,
+                    moving: false,
+                }],
+            },
+        )
+        .unwrap();
+        assert_eq!(handle.counts().unwrap().queued, 1);
+        let privacy = PrivacyRegistry::default();
+        let subject = Subject { network, player };
+        store.write(|tx| Ok(privacy.erase(tx, subject)?)).unwrap();
+        assert!(recover_edge_sessions(&store, network).unwrap().is_empty());
+        if retire {
+            handle.retire_listener(edges[0]).unwrap();
+        } else {
+            host.respond(
+                Principal::new("fixture", [READ]),
+                edges[0],
+                Request::Disconnect { player, epoch },
+                None,
+            )
+            .unwrap();
+        }
+        assert_eq!(handle.counts().unwrap().total(), 0);
+        assert!(host.sessions.lock().unwrap().is_empty());
+        assert!(host.relay.lock().unwrap().identity(player).is_none());
+        assert!(
+            store
+                .read(|tx| Ok(privacy.discover(tx, subject)?))
+                .unwrap()
+                .is_empty()
+        );
+        login(host, edges[1], PlayerId(Uuid::from_u128(43))).unwrap();
+    }
 }
 
 #[test]
@@ -740,6 +900,7 @@ async fn migration_preserves_one_queue_ticket_and_fences_old_or_mismatched_cooki
         submit(
             proxy,
             Request::Migrate {
+                attempt: host.begin_login(proxy, player).unwrap(),
                 player,
                 name: "Fixture42".into(),
                 cookie,
@@ -863,8 +1024,10 @@ fn exercise_migration_grant(replace_grant: bool) {
     let (mut publisher, reader) =
         DirectoryPublisher::new(Snapshot::new(1, vec![backend.clone()]).unwrap());
     let seats = Authority::standalone();
+    let store = Store::open(dir.path()).unwrap();
     let (_, handle) = cluster_authority(
-        Store::open(dir.path()).unwrap(),
+        atoll_auth::Authenticator::new(store.clone()),
+        store,
         network,
         [(TokenId::generate(), source), (TokenId::generate(), target)].into(),
         seats.clone(),
@@ -908,6 +1071,7 @@ fn exercise_migration_grant(replace_grant: bool) {
         Principal::new("fixture", [READ]),
         target,
         Request::Migrate {
+            attempt: host.begin_login(target, player).unwrap(),
             player,
             name: "Fixture42".into(),
             addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),

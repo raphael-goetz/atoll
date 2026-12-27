@@ -38,6 +38,80 @@ impl Room {
 }
 
 #[tokio::test]
+async fn a_score_before_the_start_heartbeat_fences_even_a_reconnect_in_progress() {
+    for loading in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let room = Room::with_kind(&dir, "arena", Some(b"component")).await;
+        let (assignment, record) = room.send_start().await;
+        let first = room.players[0];
+        let (original, _) = room
+            .seats
+            .active_claims()
+            .unwrap()
+            .into_iter()
+            .find(|(claim, _)| claim.member == first)
+            .unwrap();
+        room.seats.edge_lost(&original).unwrap();
+        let member = reconnect::reconnect(&room, first);
+        let instances: Vec<Instance> = serde_json::from_value(
+            room.host
+                .operator()
+                .read("instance.list", room.f.group.clone())
+                .await,
+        )
+        .unwrap();
+        let replica = instances[0].routing_replica(Timestamp::now());
+        let reserve = || {
+            room.seats.reserve_routed(
+                atoll_routing::seats::RequestId::generate(),
+                member,
+                &RouteRequest {
+                    purpose: Purpose::Reconnect,
+                    instance: Some(replica.replica.clone()),
+                    ..Default::default()
+                },
+                admission::Candidate {
+                    replica: &replica,
+                    includes_local: true,
+                    policy: Default::default(),
+                    reclaim: true,
+                },
+            )
+        };
+        let loading = loading.then(|| {
+            let claim = reserve().unwrap();
+            room.seats.redeem(&claim).unwrap();
+            claim
+        });
+
+        let receipt = room.f.node.client(&room.host).change(
+            control::NODE_RESULTS,
+            json!({
+                "network_id":room.f.network, "node_id":room.f.node.id, "instance_id":assignment["id"],
+                "generation":assignment["generation"], "records":[record]
+            }),
+        ).await;
+        assert_eq!(receipt["stored"], 1);
+        if let Some(claim) = loading {
+            assert_eq!(
+                room.seats.confirm(&claim, member.epoch),
+                Err(SeatError::Stale)
+            );
+            room.seats.release(&claim).unwrap();
+        } else {
+            assert_eq!(reserve(), Err(SeatError::Stale));
+        }
+        let view = room.seats.inspect_queues().unwrap();
+        assert_eq!(view.matches[0].phase, MatchPhase::Closing);
+        assert!(view.tickets.is_empty());
+        // A late Start acknowledgement can only allow slot cleanup.
+        room.report(Some(3), Some("running")).await;
+        room.advance();
+        assert_eq!(room.command().await["action"]["close"]["match_id"], 7);
+    }
+}
+
+#[tokio::test]
 async fn the_final_score_closes_just_its_own_slot_while_both_players_are_connected() {
     let dir = tempfile::tempdir().unwrap();
     let room = Room::with_kind(&dir, "arena", Some(b"component")).await;

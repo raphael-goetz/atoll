@@ -36,7 +36,7 @@ use atoll_pumpkin::{
     furniture::FurnitureUse,
     items::{GivenStack, ItemActionKind, ItemError, ItemEvent, ItemGiver, ItemListener},
 };
-use atoll_types::{PlayerId, ReleaseId, Timestamp};
+use atoll_types::{PlayerId, ReleaseId, Timestamp, players::SessionEpoch};
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -110,6 +110,7 @@ enum Signal {
 /// piece of furniture itself with [`atoll_control::DIRECT_CLICK`].
 #[derive(Clone, Copy)]
 struct Source {
+    arrival: Option<SessionEpoch>,
     entry: ContentId,
     page: u8,
     slot: u8,
@@ -616,6 +617,7 @@ impl State {
                     .and_then(|slot| slot.action.clone())
                     .context("action not bound at this revision")?;
                 let source = Source {
+                    arrival: event.arrival,
                     entry: open.menu,
                     page: u8::try_from(open.page)?,
                     slot: u8::try_from(index)?,
@@ -636,6 +638,9 @@ impl State {
         action: Action,
         source: Source,
     ) -> Result<Option<Signal>> {
+        if menus.arrival(player) != source.arrival {
+            return Ok(None);
+        }
         match action {
             Action::OpenMenu { menu } if source.window => {
                 ensure!(
@@ -695,6 +700,7 @@ impl State {
             return Ok(None);
         };
         let source = Source {
+            arrival: used.arrival,
             entry: used.definition,
             page: 0,
             slot: DIRECT_CLICK,
@@ -717,7 +723,9 @@ impl State {
             bail!("player lacks {permission}");
         }
         let place = (source.entry, source.page, source.slot);
-        let asked = self.network.click(player, self.release, place);
+        let asked = self
+            .network
+            .click(player, source.arrival, self.release, place);
         if asked.is_err() {
             menus.tell(player, UNAVAILABLE);
         }
@@ -726,8 +734,8 @@ impl State {
 
     /// Tell players how their clicks ended.
     fn answers(&mut self, menus: &Menus) {
-        for (player, text) in self.network.answers() {
-            menus.tell(player, text);
+        for (player, arrival, text) in self.network.answers() {
+            menus.tell_visit(player, arrival, text);
         }
     }
 
@@ -2215,6 +2223,45 @@ mod tests {
             }
         }
         Ok(clicks)
+    }
+
+    #[test]
+    fn queued_click_files_and_replies_keep_their_own_visit() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let link = (atoll_types::InstanceId::generate(), 1);
+        let mut network = Network::open(data.path(), link)?;
+        answer(data.path(), Timestamp::now(), link, 1, &[])?;
+        network.read();
+        let player = PlayerId(Default::default());
+        let slot = (ContentId::generate(), 0, 0);
+        let visits = [
+            Some(SessionEpoch::generate()),
+            Some(SessionEpoch::generate()),
+        ];
+        for arrival in visits {
+            network.click(player, arrival, None, slot)?;
+        }
+        let mut files = click_files(data.path())?;
+        files.sort_by_key(|click| click.sequence);
+        assert_eq!(
+            files.iter().map(|click| click.arrival).collect::<Vec<_>>(),
+            visits
+        );
+        let answers: Vec<_> = files
+            .iter()
+            .rev()
+            .map(|click| atoll_control::ClickAnswer {
+                sequence: click.sequence,
+                outcome: atoll_control::ClickOutcome::Done,
+            })
+            .collect();
+        answer(data.path(), Timestamp::now(), link, 1, &answers)?;
+        network.read();
+        assert_eq!(
+            network.answers(),
+            vec![(player, visits[1], "Done."), (player, visits[0], "Done.")]
+        );
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

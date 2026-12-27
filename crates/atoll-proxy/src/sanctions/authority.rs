@@ -46,6 +46,7 @@ use tokio::{task::spawn_blocking, time::timeout};
 use super::social::Query;
 pub(crate) mod appeal;
 pub(crate) mod cluster;
+mod logins;
 pub(crate) mod relay;
 pub(crate) mod support;
 
@@ -67,13 +68,22 @@ pub(super) enum Request {
     },
     /// Erased players that no evidence buffer may hold.
     ChatErasures,
+    BeginLogin {
+        player: PlayerId,
+    },
+    CancelLogin {
+        player: PlayerId,
+        attempt: SessionEpoch,
+    },
     Migrate {
+        attempt: SessionEpoch,
         player: PlayerId,
         name: String,
         addresses: BTreeSet<AddressRange>,
         cookie: [u8; 32],
     },
     Login {
+        attempt: SessionEpoch,
         #[serde(default)]
         shared: bool,
         player: PlayerId,
@@ -189,6 +199,7 @@ struct Host {
     // Login on any proxy supersedes the player's previous handle. Keep the
     // proof in-process and serialize its replacement with registry updates.
     sessions: Mutex<BTreeMap<PlayerId, PlayerSession>>,
+    attempts: Mutex<logins::Attempts>,
     relay: Mutex<relay::Relay>,
     relay_wake: tokio::sync::Notify,
 }
@@ -225,8 +236,7 @@ pub fn local_authority_with(
     proxy: InstanceId,
 ) -> (Router, String) {
     let token = hex::encode(rand::random::<[u8; 32]>());
-    let mut host = Host::new(store, network, BTreeMap::new());
-    host.auth = auth;
+    let mut host = Host::with_auth(auth, store, network, BTreeMap::new());
     host.local = Some((proxy, Sha256::digest(token.as_bytes()).into()));
     (router(host), token)
 }
@@ -399,15 +409,25 @@ async fn wait_for_observation(host: &Host) -> Result<(), StatusCode> {
 
 impl Host {
     fn new(store: Store, network: NetworkId, proxies: BTreeMap<TokenId, InstanceId>) -> Self {
+        Self::with_auth(Authenticator::new(store.clone()), store, network, proxies)
+    }
+
+    fn with_auth(
+        auth: Authenticator,
+        store: Store,
+        network: NetworkId,
+        proxies: BTreeMap<TokenId, InstanceId>,
+    ) -> Self {
         Self {
             cluster: None,
-            auth: Authenticator::new(store.clone()),
+            auth,
             feed: Feed::new(store.clone(), network),
             store,
             network,
             proxies,
             local: None,
             sessions: Mutex::default(),
+            attempts: Mutex::default(),
             relay: Mutex::default(),
             relay_wake: tokio::sync::Notify::new(),
         }
@@ -512,7 +532,9 @@ impl Host {
                 self.auth.player_context(&session).map_err(status)?;
                 encode(self.feed.deltas(after).map_err(status)?.head)?
             }
+            Request::BeginLogin { player } => encode(self.begin_login(proxy, player)?)?,
             Request::Login {
+                attempt,
                 shared,
                 player,
                 name,
@@ -521,13 +543,28 @@ impl Host {
                 if shared != self.cluster.is_some() {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                let binding =
-                    self.attach(&principal, proxy, player, addresses, Some(&name), |_| {
+                let binding = self.attach(
+                    &principal,
+                    proxy,
+                    player,
+                    addresses,
+                    Some(&name),
+                    |current| {
+                        // The first reply can be lost even across a restart.
+                        // Only the same listener can ask for that initial epoch.
+                        if let Some(session) = current.filter(|s| s.session().epoch == attempt) {
+                            owner(Some(session), proxy, attempt)?;
+                            self.auth
+                                .check_login_attempt(session, &name)
+                                .map_err(status)?;
+                            return Ok((session.clone(), None));
+                        }
+                        let attempt = self.take_login(proxy, player, attempt)?;
                         if let Some(cluster) = &self.cluster {
                             cluster.login(proxy, player, None)?;
                         }
                         self.auth
-                            .player_login(
+                            .player_login_attempt(
                                 Subject {
                                     network: self.network,
                                     player,
@@ -537,13 +574,16 @@ impl Host {
                                     skin: None,
                                 },
                                 destination(proxy, proxy),
+                                attempt,
                             )
                             .map(|session| (session, None))
                             .map_err(status)
-                    })?;
+                    },
+                )?;
                 return encode(binding);
             }
             Request::Migrate {
+                attempt,
                 player,
                 name,
                 addresses,
@@ -553,10 +593,14 @@ impl Host {
                 let mut host = None;
                 let binding =
                     self.attach(&principal, proxy, player, addresses, Some(&name), |_| {
+                        // A pre-consumption TOO_EARLY leaves the proposal
+                        // intact for the same listener to present again.
+                        self.check_login(proxy, player, attempt)?;
                         let (original, grant) = cluster.consume(proxy, player, cookie)?;
+                        let attempt = self.take_login(proxy, player, attempt)?;
                         host = Some(original);
                         self.auth
-                            .player_login(
+                            .player_login_attempt(
                                 Subject {
                                     network: self.network,
                                     player,
@@ -566,6 +610,7 @@ impl Host {
                                     skin: None,
                                 },
                                 destination(proxy, proxy),
+                                attempt,
                             )
                             .map(|session| (session, grant))
                             .map_err(status)
@@ -777,23 +822,33 @@ impl Host {
                     },
                 )?);
             }
-            Request::Disconnect { player, epoch } => {
+            Request::Disconnect { player, epoch }
+            | Request::CancelLogin {
+                player,
+                attempt: epoch,
+            } => {
                 let mut sessions = self.sessions.lock().map_err(|_| UNAVAILABLE)?;
+                let cancel = matches!(request, Request::CancelLogin { .. });
+                if cancel && self.take_login(proxy, player, epoch).is_ok() {
+                    return encode(());
+                }
                 // A player can leave before the proxy has the answer to their
                 // last transfer. It then knows the epoch before that.
                 let current = sessions.get(&player);
                 let epoch = current
-                    .filter(|s| s.transferred_from() == Some(epoch))
+                    .filter(|s| !cancel && s.transferred_from() == Some(epoch))
                     .map_or(epoch, |s| s.session().epoch);
                 let session = owner(current, proxy, epoch)?;
+                if cancel
+                    && (session.transferred_from().is_some()
+                        || session.session().destination.backend != proxy)
+                {
+                    return Err(StatusCode::CONFLICT);
+                }
                 if !principal.allows(READ) {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                let close = || {
-                    self.auth
-                        .player_disconnect(session.subject(), epoch)
-                        .map_err(status)
-                };
+                let close = || self.auth.retire_player_session(session).map_err(status);
                 if let Some(cluster) = &self.cluster {
                     cluster.disconnect(player, proxy, epoch, close)?;
                 } else {
@@ -967,8 +1022,8 @@ impl Host {
                 sessions.insert(player, session);
                 Ok((reference, epoch, proxy))
             }
-            Err(error) if login_name.is_none() => {
-                // The move is already durable. Preserve it for settlement or
+            Err(error) => {
+                // The new epoch is already durable. Preserve it for settlement or
                 // disconnect. A rejected replay cannot renew or evict its owner.
                 if sessions
                     .get(&player)
@@ -979,15 +1034,6 @@ impl Host {
                     }
                     sessions.insert(player, session);
                 }
-                Err(error)
-            }
-            Err(error) => {
-                if let Err(cleanup) = self.auth.player_disconnect(session.subject(), epoch)
-                    && cleanup.code != ErrorCode::Conflict
-                {
-                    tracing::warn!("Failed to close an incomplete player registration");
-                }
-                self.detach(&mut sessions, player);
                 Err(error)
             }
         }
@@ -1124,6 +1170,7 @@ mod tests {
             |edge, request| host.respond(Principal::new("fixture", [READ]), edge, request, None);
         let current = || host.sessions.lock().unwrap()[&player].session().epoch;
         let login = |name: &str| Request::Login {
+            attempt: host.begin_login(proxy, player).unwrap(),
             shared: false,
             player,
             name: name.into(),

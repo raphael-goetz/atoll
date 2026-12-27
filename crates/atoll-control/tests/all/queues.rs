@@ -28,10 +28,14 @@ fn player(id: u32) -> Member {
 }
 
 fn clock(policy: QueuePolicy) -> (Authority, Arc<AtomicU64>) {
+    clock_with_limits(policy, Limits::default())
+}
+
+fn clock_with_limits(policy: QueuePolicy, limits: Limits) -> (Authority, Arc<AtomicU64>) {
     let now = Arc::new(AtomicU64::default());
     let offset = now.clone();
     let start = Timestamp::now();
-    let authority = Authority::local(Limits::default(), move || {
+    let authority = Authority::local(limits, move || {
         start
             .checked_add(Duration::from_secs(offset.load(SeqCst)))
             .unwrap()
@@ -184,6 +188,44 @@ fn room() -> RoomPolicy {
         countdown_seconds: 10,
         short_seconds: 3,
     }
+}
+
+#[test]
+fn a_late_menu_renewal_restores_only_the_original_ticket_during_grace() {
+    let rule = room();
+    let (a, now) = clock(QueuePolicy {
+        rooms: vec![rule.clone()],
+        grace_seconds: 5,
+        ..Default::default()
+    });
+    let member = player(1);
+    let (ticket, _) = a
+        .enqueue_at(
+            member,
+            &Entrance::Menu { group: rule.group },
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+    let original = a.inspect_queues().unwrap().tickets[0].ticket;
+    now.store(20, SeqCst);
+    let other = a.enqueue(player(2), &rule.host, &[]).unwrap();
+    now.store(31, SeqCst);
+    assert_eq!(a.queue_position(ticket, true), Err(SeatError::Expired));
+    let resume = |who| a.enqueue_at(who, &Entrance::Resume { ticket }, &[], Default::default());
+    assert_eq!(resume(player(1)), Err(SeatError::Expired));
+    assert_eq!(resume(player(2)), Err(SeatError::Expired));
+    for _ in 0..2 {
+        assert_eq!(resume(member).unwrap().0, ticket);
+    }
+    now.store(32, SeqCst);
+    assert_eq!(a.queue_position(ticket, true).unwrap().rank, Some(1));
+    assert_eq!(a.queue_position(other, true).unwrap().rank, Some(2));
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].ticket, original);
+    now.store(70, SeqCst);
+    assert_eq!(resume(member), Err(SeatError::Expired));
+    assert_eq!(a.queue_position(ticket, true), Err(SeatError::Expired));
+    assert!(a.inspect_queues().unwrap().tickets.is_empty());
 }
 
 #[test]
@@ -409,12 +451,86 @@ fn solo_room_target_is_bound_to_the_closed_roster_and_network_gate() {
     let other = a.enqueue(player(2), "", &[]).unwrap();
     let key = a.enqueue(owner, &rule.host, &[]).unwrap();
     now.store(1, SeqCst);
-    assert!(!a.queue_position(key, true).unwrap().may_try);
-    assert_eq!(reserve(&game), Err(SeatError::Full));
-    a.leave_queue(other, false).unwrap();
+    // The lobby player is still loading and cannot take a seat yet.
     assert!(a.queue_position(key, true).unwrap().may_try);
     assert_eq!(reserve(&destination()), Err(SeatError::Full));
     reserve(&game).unwrap();
+    assert!(a.queue_position(other, true).unwrap().may_try);
+}
+
+#[test]
+fn a_solo_room_yields_only_a_shared_network_place() {
+    for (ready, places) in [(false, 1), (true, 2), (true, 1)] {
+        let rule = RoomPolicy {
+            minimum: 1,
+            shorten_at: 1,
+            capacity: 1,
+            short_seconds: 0,
+            ..room()
+        };
+        let lobby = GroupId::generate();
+        let (a, now) = clock_with_limits(
+            QueuePolicy {
+                lobby: Some(lobby),
+                rooms: vec![rule.clone()],
+                ..Default::default()
+            },
+            Limits {
+                participants: places,
+                connections: places,
+                ..Default::default()
+            },
+        );
+        let hub = Replica {
+            ready,
+            group: lobby.to_string(),
+            ..destination()
+        };
+        let game = Replica {
+            replica: "solo".into(),
+            group: rule.group.to_string(),
+            lobby: false,
+            ..destination()
+        };
+        a.publish_directory(vec![hub.clone(), game.clone()], true)
+            .unwrap();
+        let [waiting, playing] = [player(1), player(2)];
+        let head = a.enqueue(waiting, "", &[]).unwrap();
+        let key = a.enqueue(playing, &rule.host, &[]).unwrap();
+        now.store(1, SeqCst);
+        assert!(a.queue_position(head, true).unwrap().may_try);
+        assert!(a.queue_position(key, true).unwrap().may_try);
+        let result = a.reserve(
+            RequestId::generate(),
+            playing,
+            &RouteRequest {
+                purpose: Purpose::QuickJoin,
+                host: rule.host.clone(),
+                group: Some(game.group.clone()),
+                ..Default::default()
+            },
+            &game,
+            true,
+        );
+        if ready && places == 1 {
+            assert_eq!(result, Err(SeatError::GlobalFull));
+        } else {
+            result.unwrap();
+        }
+        if ready {
+            a.reserve(
+                RequestId::generate(),
+                waiting,
+                &RouteRequest {
+                    purpose: Purpose::Fallback,
+                    ..Default::default()
+                },
+                &hub,
+                true,
+            )
+            .unwrap();
+        }
+    }
 }
 
 #[test]

@@ -32,22 +32,19 @@ impl Round<'_> {
         ledger: &Ledger,
         roster: Vec<Participant>,
     ) -> Result<Option<Lease>, ApiError> {
-        if book
-            .entries
-            .values()
-            .any(|t| t.room.is_none() && t.waiting(self.now))
-        {
-            return Ok(None);
-        }
         let mut targets = Vec::new();
         let mut unplayable = None;
         let pressure = ledger.pressure(&[], self.now);
         let snapshot = Snapshot::load(tx, self.network)?;
         let from_menu = book.has_menu_ticket(&roster);
+        // A ready replacement can still fail its gates. Allocate only on
+        // the revision whose room is serving, including during a rollback.
+        let group = snapshot.desired.group(self.room.group)?;
         for instance in self.instances {
             let a = &instance.assignment;
             if instance.retiring
                 || !self.accepting(instance)
+                || (group.kind == GroupKind::Arena && a.revision != group.revision)
                 || book.leases.values().any(|lease| {
                     lease.view.instance == a.id
                         && (!lease.arena() || lease.view.phase != MatchPhase::Running)
@@ -252,15 +249,20 @@ impl Round<'_> {
                         .claims(self.now)
                         .any(|(c, _)| c.target == dest.target())))
             || !self.allowed(tx, &dest, &dest, &lease.roster)
-            || book
-                .entries
-                .values()
-                .any(|t| t.room.is_none() && t.waiting(self.now))
         {
             return Ok(false);
         }
         let members: Vec<_> = lease.roster.iter().map(|p| p.member).collect();
         let mut limits = limits::load(tx, self.network)?.limits;
+        if let Some(head) = book.lobby_head(self.lobby, self.now) {
+            head.protect(
+                &mut limits,
+                ledger,
+                self.policy,
+                self.replicas.iter().map(|r| (r, true)),
+                Some((tx, self.network)),
+            );
+        }
         if dest.release.is_some() {
             limits.hold_seconds = limits
                 .hold_seconds

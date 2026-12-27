@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail, ensure};
 use atoll_content::ContentId;
 use atoll_control::{CLICKS_DIR, ClickOutcome, LIVE_FILE, LiveFile, LiveValues, MenuClick};
 use atoll_pumpkin::{SceneVisit, SceneVisitDecision};
-use atoll_types::{InstanceId, PlayerId, Timestamp};
+use atoll_types::{InstanceId, PlayerId, Timestamp, players::SessionEpoch};
 use tracing::warn;
 
 /// Values older than this are unknown. The node asks every two seconds.
@@ -33,8 +33,14 @@ const PER_SERVER: usize = 512;
 pub(crate) struct Network {
     link: Option<Link>,
     file: Option<LiveFile>,
-    pending: BTreeMap<u64, (PlayerId, Instant)>,
     visits: BTreeMap<u64, tokio::sync::oneshot::Sender<SceneVisitDecision>>,
+    pending: BTreeMap<u64, Pending>,
+}
+
+struct Pending {
+    player: PlayerId,
+    arrival: Option<SessionEpoch>,
+    since: Instant,
 }
 
 struct Link {
@@ -113,6 +119,7 @@ impl Network {
     pub(crate) fn click(
         &mut self,
         player: PlayerId,
+        arrival: Option<SessionEpoch>,
         release: Option<atoll_types::ReleaseId>,
         place: (ContentId, u8, u8),
     ) -> Result<()> {
@@ -120,7 +127,7 @@ impl Network {
             self.current(Timestamp::now()).is_some(),
             "the control plane does not answer"
         );
-        self.enqueue(player, release, place).map(|_| ())
+        self.enqueue(player, arrival, release, place).map(|_| ())
     }
 
     /// A first arrival can precede the node's first live report. Hand it
@@ -128,6 +135,7 @@ impl Network {
     pub(crate) fn visit(&mut self, visit: SceneVisit) -> Result<()> {
         let sequence = self.enqueue(
             visit.player,
+            None,
             Some(visit.release),
             (visit.scene, 0, atoll_control::DIRECT_CLICK),
         )?;
@@ -138,13 +146,14 @@ impl Network {
     fn enqueue(
         &mut self,
         player: PlayerId,
+        arrival: Option<SessionEpoch>,
         release: Option<atoll_types::ReleaseId>,
         (menu, page, slot): (ContentId, u8, u8),
     ) -> Result<u64> {
         let Some(link) = &mut self.link else {
             bail!("no node runs this server");
         };
-        let own = self.pending.values().filter(|(p, _)| *p == player).count();
+        let own = self.pending.values().filter(|p| p.player == player).count();
         ensure!(
             own < PER_PLAYER && self.pending.len() < PER_SERVER,
             "too many clicks under way"
@@ -152,6 +161,7 @@ impl Network {
         let sequence = link.next;
         link.next += 1;
         let click = MenuClick {
+            arrival,
             release,
             instance_id: link.instance,
             generation: link.generation,
@@ -167,7 +177,14 @@ impl Network {
         let mut file = tempfile::NamedTempFile::new_in(&directory)?;
         file.write_all(&serde_json::to_vec(&click)?)?;
         file.persist(directory.join(format!("{sequence:020}.json")))?;
-        self.pending.insert(sequence, (player, Instant::now()));
+        self.pending.insert(
+            sequence,
+            Pending {
+                player,
+                arrival,
+                since: Instant::now(),
+            },
+        );
         Ok(sequence)
     }
 
@@ -177,24 +194,28 @@ impl Network {
     }
 
     /// The clicks that ended since the last call, with the text to show.
-    pub(crate) fn answers(&mut self) -> Vec<(PlayerId, &'static str)> {
+    pub(crate) fn answers(&mut self) -> Vec<(PlayerId, Option<SessionEpoch>, &'static str)> {
         let mut texts = Vec::new();
         let ended = self.file.iter().flat_map(|file| &file.values.answers);
         for answer in ended {
-            if let Some((player, _)) = self.pending.remove(&answer.sequence) {
+            if let Some(pending) = self.pending.remove(&answer.sequence) {
                 if let Some(done) = self.visits.remove(&answer.sequence) {
                     if let Some(decision) = visit_decision(answer.outcome) {
                         let _ = done.send(decision);
                     }
                 } else {
-                    texts.push((player, text(answer.outcome)));
+                    texts.push((pending.player, pending.arrival, text(answer.outcome)));
                 }
             }
         }
-        self.pending.retain(|sequence, (player, since)| {
-            let waits = since.elapsed() < ANSWER;
+        self.pending.retain(|sequence, pending| {
+            let waits = pending.since.elapsed() < ANSWER;
             if !waits && self.visits.remove(sequence).is_none() {
-                texts.push((*player, "That did not work. Please try again later."));
+                texts.push((
+                    pending.player,
+                    pending.arrival,
+                    "That did not work. Please try again later.",
+                ));
             }
             waits
         });
@@ -212,9 +233,19 @@ fn visit_decision(outcome: ClickOutcome) -> Option<SceneVisitDecision> {
 
 #[test]
 fn only_a_recorded_visit_counts_as_seen() {
-    assert_eq!(visit_decision(ClickOutcome::Done), Some(SceneVisitDecision::First));
-    assert_eq!(visit_decision(ClickOutcome::AlreadyThere), Some(SceneVisitDecision::Seen));
-    for outcome in [ClickOutcome::Expired, ClickOutcome::Full, ClickOutcome::Failed] {
+    assert_eq!(
+        visit_decision(ClickOutcome::Done),
+        Some(SceneVisitDecision::First)
+    );
+    assert_eq!(
+        visit_decision(ClickOutcome::AlreadyThere),
+        Some(SceneVisitDecision::Seen)
+    );
+    for outcome in [
+        ClickOutcome::Expired,
+        ClickOutcome::Full,
+        ClickOutcome::Failed,
+    ] {
         assert_eq!(visit_decision(outcome), None);
     }
 }

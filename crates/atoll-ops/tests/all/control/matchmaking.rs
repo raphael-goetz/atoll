@@ -26,6 +26,47 @@ struct Room {
 }
 
 impl Room {
+    fn form_party(host: &Host, network: NetworkId, players: [Member; 2]) {
+        let [leader, member] = players.map(|p| p.reference.unwrap());
+        let now = Timestamp::now();
+        host.store
+            .write(|tx| {
+                for (actor, target, action) in [
+                    (leader, member, FriendAction::Request),
+                    (member, leader, FriendAction::Accept),
+                ] {
+                    commit(
+                        tx,
+                        network,
+                        actor,
+                        &Change::Friend(FriendChange { target, action }),
+                        now,
+                    )?;
+                }
+                for action in [
+                    PartyAction::Create,
+                    PartyAction::Invite {
+                        request: InviteRequest { recipient: member },
+                    },
+                ] {
+                    commit(tx, network, leader, &Change::Party(action), now)?;
+                }
+                let invite = overview(tx, network, leader, now)?.party.unwrap().invites[0];
+                commit(
+                    tx,
+                    network,
+                    member,
+                    &Change::Party(PartyAction::Accept {
+                        party: invite.party,
+                        invite: invite.id,
+                    }),
+                    now,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
     async fn new(dir: &TempDir) -> Self {
         Self::with_kind(dir, "arena", None).await
     }
@@ -77,44 +118,7 @@ impl Room {
         )
         .await;
         let players = ["Leader", "Member"].map(|name| host.login(network, name));
-        let [leader, member] = players.map(|p| p.reference.unwrap());
-        let now = Timestamp::now();
-        host.store
-            .write(|tx| {
-                for (actor, target, action) in [
-                    (leader, member, FriendAction::Request),
-                    (member, leader, FriendAction::Accept),
-                ] {
-                    commit(
-                        tx,
-                        network,
-                        actor,
-                        &Change::Friend(FriendChange { target, action }),
-                        now,
-                    )?;
-                }
-                for action in [
-                    PartyAction::Create,
-                    PartyAction::Invite {
-                        request: InviteRequest { recipient: member },
-                    },
-                ] {
-                    commit(tx, network, leader, &Change::Party(action), now)?;
-                }
-                let invite = overview(tx, network, leader, now)?.party.unwrap().invites[0];
-                commit(
-                    tx,
-                    network,
-                    member,
-                    &Change::Party(PartyAction::Accept {
-                        party: invite.party,
-                        invite: invite.id,
-                    }),
-                    now,
-                )?;
-                Ok(())
-            })
-            .unwrap();
+        Self::form_party(&host, network, players);
         let seats = admission::Authority::managed(host.store.clone(), network);
         let keys = if menu {
             let group = serde_json::from_value(f.group["group_id"].clone()).unwrap();
@@ -287,6 +291,30 @@ impl Room {
         assert_eq!(claims[0].reservation, claims[1].reservation);
         claims
     }
+}
+
+#[tokio::test]
+async fn waiting_for_a_missing_lobby_does_not_stop_a_ready_arena() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::new(&dir).await;
+    let waiting = room.host.login(room.f.network, "Returning");
+    let lobby = room.seats.enqueue(waiting, "", &[]).unwrap();
+    assert!(!room.seats.queue_position(lobby, true).unwrap().room);
+
+    // The third player waits across both arena creation and seat allocation.
+    // This network has only an arena, so no lobby seat can be taken.
+    let claims = room.collect().await;
+    assert_eq!(claims.len(), 2);
+    assert!(
+        room.seats
+            .queue_position(lobby, true)
+            .unwrap()
+            .offer
+            .is_none()
+    );
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!((view.queued, view.connecting), (1, 2));
+    assert_eq!(view.matches[0].phase, MatchPhase::Transferring);
 }
 
 #[tokio::test]

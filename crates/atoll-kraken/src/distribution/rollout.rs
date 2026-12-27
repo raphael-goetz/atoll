@@ -562,7 +562,7 @@ impl ReleaseTrial {
 }
 
 impl<S: Storage> Kraken<S> {
-    /// Check this network's publication in the same transaction as its selection.
+    /// Check the trial of a publication in this network.
     pub fn release_trial(&self, tx: &impl ReadTransaction, id: ReleaseId) -> Result<ReleaseTrial> {
         ReleaseTrial::read(tx, self.network, id)
     }

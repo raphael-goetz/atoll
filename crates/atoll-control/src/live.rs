@@ -11,10 +11,7 @@ use std::{
     sync::Arc,
 };
 
-use atoll_kraken::{
-    distribution::ReleaseTrial,
-    operations::{ServerDelivery, ServerDeployment},
-};
+use atoll_kraken::operations::{ServerDelivery, ServerDeployment};
 use atoll_store::ReadTransaction;
 use atoll_types::{
     ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId,
@@ -56,6 +53,9 @@ pub struct MenuClick {
     pub sequence: u64,
     /// Player who clicked.
     pub player: PlayerId,
+    /// Epoch of the reservation that admitted the player to this visit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub arrival: Option<atoll_types::players::SessionEpoch>,
     /// Menu, NPC, hologram or furniture in the server's release.
     pub menu: ContentId,
     /// Zero-based page of a menu, or node of an NPC's dialogue.
@@ -433,15 +433,12 @@ pub(crate) fn menu_game_open(
     group: GroupId,
     revision: Option<u64>,
 ) -> Result<bool, ApiError> {
-    let group = desired.group(group)?;
-    if group.kind != GroupKind::Arena {
-        return Ok(true);
+    let revision = revision.unwrap_or(desired.group(group)?.revision);
+    match crate::rollout::unavailable_arena(tx, desired, group, revision) {
+        Ok(reason) => Ok(reason.is_none()),
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Conflict) => Ok(false),
+        Err(error) => Err(error),
     }
-    let manifest = desired.manifest(group.template_id, revision.unwrap_or(group.revision))?;
-    let Some(release) = manifest.content_release else {
-        return Ok(true);
-    };
-    Ok(ReleaseTrial::read(tx, desired.network.id, release)? != ReleaseTrial::Withdrawn)
 }
 
 // A published game needs the managed room to check the actual revision of
@@ -477,13 +474,10 @@ pub fn menu_transfer(
         Err(error) => return Err(error),
     };
     let groups = &state.desired.groups;
-    let allowed = match (groups.get(&from), groups.get(&to)) {
-        (Some(from), Some(to)) => {
-            takes_menu_transfers(to.kind) && from.environment == to.environment
-        }
-        _ => false,
+    let (Some(source), Some(target)) = (groups.get(&from), groups.get(&to)) else {
+        return Ok(None);
     };
-    if !allowed {
+    if !takes_menu_transfers(target.kind) || source.environment != target.environment {
         return Ok(None);
     }
     let rooms = crate::queues::settings(tx, network)?.policy.rooms;

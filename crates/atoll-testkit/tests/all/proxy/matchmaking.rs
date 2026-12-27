@@ -7,7 +7,7 @@ use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 use atoll_control::{
     self as control, ArenaAction, Boundary, Change, Query, RuntimePhase, RuntimeReport,
     admission::Authority,
-    queues::{MatchPhase, SetQueueSettings},
+    queues::{MatchInputs, MatchPhase, SetQueueSettings},
 };
 use atoll_proxy::{
     Backend, Proxy, StaticDirectory,
@@ -52,18 +52,28 @@ impl Node {
                 "capacity":{"players":1,"matches":1}}),
         )?;
         let group = node.poll()?.assignments.remove(0).assignment.group_id;
-        apply::<SetQueueSettings>(
-            &node.store,
-            Boundary::Installation,
-            json!({
-                "network_id":node.network,"expected_revision":0,"policy":{"rooms":[{
-                    "host":"127.0.0.1","group":group,"minimum":1,"shorten_at":1,"capacity":1,
-                    "countdown_seconds":0,"short_seconds":0,
-                    "matchmaking":{"revision":3,"teams":1,"team_size":1,"prepare_seconds":20,
-                        "max_latency_ms":90,"round_seconds":120,"capabilities":["java","velocity"]}
-                }]}
-            }),
-        )?;
+        let settings: SetQueueSettings = serde_json::from_value(json!({
+            "network_id":node.network,"expected_revision":0,"policy":{"rooms":[{
+                "host":"127.0.0.1","group":group,"minimum":1,"shorten_at":1,"capacity":1,
+                "countdown_seconds":0,"short_seconds":0,
+                "matchmaking":{"revision":3,"teams":1,"team_size":1,"prepare_seconds":20,
+                    "max_latency_ms":90,"round_seconds":120,"capabilities":["java","velocity"]}
+            }]}
+        }))?;
+        // The proxy below supplies a measured latency via with_match_context.
+        let inputs = MatchInputs {
+            latency: true,
+            ..Default::default()
+        };
+        node.store.write(|tx| {
+            let prepared = settings.preview_with_inputs(
+                tx,
+                Boundary::Installation,
+                Timestamp::now(),
+                inputs,
+            )?;
+            Ok(prepared.commit(tx)?)
+        })?;
         Ok(node)
     }
 
@@ -278,6 +288,7 @@ async fn queued_match(game_ok: bool) -> Result {
                     .ok_or(std::io::ErrorKind::PermissionDenied)?;
                 let slot = placement.slot.ok_or(std::io::ErrorKind::PermissionDenied)?;
                 Ok(ManagedArrival {
+                    epoch: pending.claim().member.epoch,
                     slot: Some((MatchId(slot), placement.resets)),
                     player: pending.claim().member.player,
                     spectator: pending.spectator(),

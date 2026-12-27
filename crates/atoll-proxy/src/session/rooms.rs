@@ -65,7 +65,7 @@ impl Play<'_> {
             match waiting.leave_game(reason).await {
                 Ok(()) => break,
                 Err(SeatError::Unavailable) if Instant::now() < deadline => {
-                    self.relay(sleep(PAUSE)).await?;
+                    self.apart(sleep(PAUSE)).await?;
                 }
                 Err(SeatError::Unavailable) => return Err(ProxyError::Backend),
                 Err(_) => return Err(ProxyError::Denied),

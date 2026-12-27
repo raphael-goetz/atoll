@@ -4,9 +4,12 @@
 use std::sync::OnceLock;
 
 use atoll_control::{
-    BeginRollout, Change as _, CreateGroup, CreateTemplate, Group, GroupKind, ListEnvironments,
-    ListGroups, ListTemplates, MAX_REPLICAS, Policy, Query as _, RolloutStatus,
-    queues::{GetQueueSettings, InspectQueues, QueueSettings, RoomPolicy, SetQueueSettings},
+    ArenaPlacement, BeginRollout, Change as _, CreateGroup, CreateTemplate, Group, GroupKind,
+    GroupRef, ListEnvironments, ListGroups, ListTemplates, MAX_REPLICAS, Policy, Query as _,
+    RolloutStatus,
+    queues::{
+        GetQueueSettings, InspectQueues, MatchInputs, QueueSettings, RoomPolicy, SetQueueSettings,
+    },
 };
 use atoll_kraken::{
     Kraken,
@@ -73,6 +76,9 @@ struct LaunchOutput {
     host: String,
     /// Target template revision. Check game.get for rollout progress.
     revision: u64,
+    /// Placement limits that currently prevent a sleeping arena from starting.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    blocked: Vec<String>,
 }
 
 struct Launch;
@@ -264,7 +270,7 @@ fn waiting_room(
     );
     // The guest assigns game teams. A single matchmaking team lets a
     // partial roster start and keeps parties together. Keep operator
-    // choices such as rating and latency limits on later launches.
+    // choices on later launches, subject to the proxy's available inputs.
     let mut room = RoomPolicy {
         host,
         group,
@@ -292,19 +298,20 @@ fn waiting_room(
         }
         room.matchmaking = Some(rules);
     }
+    // A previous host may have supplied measurements. Check even when the
+    // room is unchanged and no settings operation will run during apply.
+    MatchInputs::default().check(&room)?;
     Ok(room)
 }
 
 /// Saved only on the context of this apply, after the registry rechecks
 /// the plan under the writer. No second read can choose different inputs.
 struct Opening {
-    network: NetworkId,
-    name: String,
-    environment: String,
+    group: CreateGroup,
+    placement: ArenaPlacement,
     release: ReleaseId,
     game: Definition,
     previous: Option<Group>,
-    policy: Policy,
     room: RoomPolicy,
     change: Option<SetQueueSettings>,
 }
@@ -358,7 +365,7 @@ impl Mutation for Launch {
         let on_trial = trial == ReleaseTrial::OnTrial;
         if on_trial {
             warnings.push(format!(
-                "Release {release} is still on trial in Kraken. This arena will keep using it even if Kraken later withdraws it. Launch another release to replace it."
+                "Release {release} is still on trial in Kraken. If Kraken withdraws it, players cannot enter from the lobby. The room address still reaches servers running that release."
             ));
         }
         if (!game.items.is_empty() || !game.resources.is_empty())
@@ -394,7 +401,8 @@ impl Mutation for Launch {
             {
                 if group.rollout.as_ref().is_some_and(|r| {
                     r.running()
-                        || matches!(r.status, RolloutStatus::Halted | RolloutStatus::Restoring)
+                        || (matches!(r.status, RolloutStatus::Halted | RolloutStatus::Restoring)
+                            && !r.needs_game_launch())
                 }) || group
                     .manual
                     .is_some_and(|m| m.expires_at > Timestamp::now())
@@ -410,7 +418,6 @@ impl Mutation for Launch {
                     return Err(conflict("The live group follows a Kraken environment")
                         .with_guidance("Stop following it with group.content.set before pinning this game release."));
                 }
-                warnings.push("The replacement starts beside the serving arena. Keep a port and memory free until current matches finish.".into());
                 template
                     .revisions
                     .get(&group.revision)
@@ -430,6 +437,39 @@ impl Mutation for Launch {
         let old_room = current.policy.rooms.iter().find(|r| r.group == id);
         let room = waiting_room(input, &game, id, old_room)?;
         let change = room_change(ctx, tx, network_id, &current, &room)?;
+        let group = CreateGroup {
+            network_id,
+            name: name.clone(),
+            environment: lobby.environment.clone(),
+            kind: GroupKind::Arena,
+            template_id: template
+                .map_or_else(|| CreateTemplate::id_for(network_id, &name), |t| t.id),
+            revision: template.map_or(1, |t| t.revisions.len() as u64 + 1),
+            policy: Some(policy),
+            dev_idle_seconds: None,
+            placement: None,
+            capacity: None,
+            follow: None,
+        };
+        let manifest = deploy::planned_manifest(
+            &game,
+            "arena",
+            &deploy::encode_guest(&game.guest)?,
+            Some(release),
+            &input.secrets,
+        );
+        let placement = group.arena_placement(tx, scope, Timestamp::now(), manifest)?;
+        let startup = &placement.startup;
+        if startup.before.replicas > 0 {
+            warnings.push("The replacement starts beside the serving arena. Keep a port and memory free until current matches finish.".into());
+        }
+        if let Some(reason) = startup.blocked.first() {
+            warnings.push(if placement.sleeping() {
+                format!("This arena can stay asleep, but no node can start it when players join. {reason}.")
+            } else {
+                format!("The network cannot start all the servers for this launch. {reason}.")
+            });
+        }
         let recovery = match previous_release {
             None => "Remove the room in queue.settings.set and scale the group to zero to close it.".into(),
             Some(id) if kraken::service(ctx)?.release_trial(tx, id)? == ReleaseTrial::Withdrawn =>
@@ -449,6 +489,7 @@ impl Mutation for Launch {
                 "known": hash(&known)?, "candidate": game.digest, "lobby": lobby.id,
                 "previous": previous, "template_revisions": template.map(|t| t.revisions.len()),
                 "queue_revision": current.revision, "release_id": release, "on_trial": on_trial,
+                "placement": hash(startup)?,
             }),
             impact: Impact {
                 resources: vec![
@@ -461,6 +502,12 @@ impl Mutation for Launch {
                     "release_id": release, "on_trial": on_trial, "previous_release": previous_release,
                     "component": game.candidate.component, "world": game.candidate.world,
                     "dynamic_light": game.dynamic_light, "room": room, "previous_room": old_room,
+                    "queue_depth": room.queue_depth(),
+                    "placement": {
+                        "demand": placement.target, "startup_target": startup.target,
+                        "sleeping": placement.sleeping(), "blocked": startup.blocked,
+                        "reasons": startup.placement,
+                    },
                     "policy": policy, "replicas": match policy {
                         Policy::Fixed { replicas } => replicas,
                         Policy::ReadyBuffer { ready, .. } => ready,
@@ -476,13 +523,11 @@ impl Mutation for Launch {
         if let Ok(decision) = ctx.service::<OnceLock<Opening>>() {
             decision
                 .set(Opening {
-                    network: network_id,
-                    name,
-                    environment: lobby.environment.clone(),
+                    group,
+                    placement,
                     release,
                     game,
                     previous: previous.cloned(),
-                    policy,
                     room,
                     change,
                 })
@@ -502,7 +547,14 @@ impl Mutation for Launch {
             .service::<OnceLock<Opening>>()?
             .get()
             .ok_or_else(|| conflict("Plan the launch before applying it"))?;
-        let network_id = opening.network;
+        let placement = &opening.placement;
+        if !placement.sleeping()
+            && let Some(reason) = placement.startup.blocked.first()
+        {
+            return Err(conflict(format!("The network cannot start all the servers for this launch. {reason}."))
+                .with_guidance("Check the placement limits in the plan and make room on a node in the lobby's environment."));
+        }
+        let network_id = opening.group.network_id;
         let scope = boundary(ctx)?;
         let store = &ctx.service::<WriteServices>()?.store;
         let time = Timestamp::now();
@@ -511,7 +563,7 @@ impl Mutation for Launch {
             None => {
                 CreateTemplate {
                     network_id,
-                    name: opening.name.clone(),
+                    name: opening.group.name.clone(),
                 }
                 .preview(tx, store, scope, time)?
                 .commit(tx)?
@@ -532,22 +584,13 @@ impl Mutation for Launch {
             .commit(tx)?
             .template
             .revision;
+        if template_id != opening.group.template_id || revision != opening.group.revision {
+            return Err(conflict(
+                "The arena template changed. Review the launch again.",
+            ));
+        }
         let group = match &opening.previous {
-            None => CreateGroup {
-                network_id,
-                name: opening.name.clone(),
-                environment: opening.environment.clone(),
-                kind: GroupKind::Arena,
-                template_id,
-                revision,
-                policy: Some(opening.policy),
-                dev_idle_seconds: None,
-                placement: None,
-                capacity: None,
-                follow: None,
-            }
-            .preview(tx, store, scope, time)?
-            .commit(tx)?,
+            None => opening.group.preview(tx, store, scope, time)?.commit(tx)?,
             Some(group) => BeginRollout {
                 network_id,
                 group_id: group.id,
@@ -561,12 +604,28 @@ impl Mutation for Launch {
                 store,
                 scope,
                 time,
-                input.replicas.map(|_| opening.policy),
+                input.replicas.and(opening.group.policy),
+                opening.change.as_ref(),
             )?
             .commit(tx)?,
         };
-        if let Some(change) = &opening.change {
+        if opening.previous.is_none()
+            && let Some(change) = &opening.change
+        {
             change.preview(tx, store, scope, time)?.commit(tx)?;
+        }
+        // An empty rollout has no canary. Reserve its requested starts now,
+        // so it cannot complete and then lose the only available placement.
+        if opening.previous.is_some()
+            && placement.startup.before.replicas == 0
+            && placement.target > 0
+        {
+            GroupRef {
+                network_id,
+                group_id: group.id,
+            }
+            .preview(tx, store, scope, time)?
+            .commit(tx)?;
         }
         let mut known = record(tx, network_id, &input.key)?;
         known.live = Some(Servers {
@@ -579,6 +638,7 @@ impl Mutation for Launch {
             release_id: opening.release,
             host: opening.room.host.clone(),
             revision,
+            blocked: placement.startup.blocked.clone(),
         })
     }
 }

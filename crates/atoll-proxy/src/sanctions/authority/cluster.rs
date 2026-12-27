@@ -239,11 +239,14 @@ impl ClusterHandle {
         for id in players {
             let session = sessions.get(&id).ok_or(SeatError::Stale)?;
             let lease = state.owners.get(&id).ok_or(SeatError::Stale)?;
+            if !lease.owns(proxy, session.session().epoch) {
+                return Err(SeatError::Stale);
+            }
             cluster.release(lease)?;
             host.auth
-                .player_disconnect(session.subject(), lease.epoch)
+                .retire_player_session(session)
                 .map_err(|_| SeatError::Unavailable)?;
-            sessions.remove(&id);
+            host.detach(&mut sessions, id);
             state.owners.remove(&id);
         }
         Ok(())
@@ -251,22 +254,27 @@ impl ClusterHandle {
 }
 
 /// Mount one authenticated network authority for independent proxy processes.
-/// Pass the network's durable seat authority and its trusted, ordered replica
+/// Pass a clone of the management API's authenticator so that both services
+/// share pending menu clicks. Use the same store, seat authority and replica
 /// directory. Standalone seats are supported for isolated test deployments.
 /// Run construction on a blocking worker, including startup inventory reads.
 pub fn cluster_authority(
+    auth: atoll_auth::Authenticator,
     store: Store,
     network: NetworkId,
     proxies: BTreeMap<TokenId, InstanceId>,
     seats: Authority,
     directory: Arc<dyn BackendDirectory>,
 ) -> Result<(Router, ClusterHandle), ProxyError> {
+    if !auth.belongs_to(&store) {
+        return Err(ProxyError::Config("cluster authenticator store mismatch"));
+    }
     if seats.is_managed() && !seats.belongs_to(&store, network) {
         return Err(ProxyError::Config(
             "cluster admission store or network mismatch",
         ));
     }
-    let mut host = Host::new(store, network, proxies);
+    let mut host = Host::with_auth(auth, store, network, proxies);
     let mut state = State::default();
     let now = Timestamp::now();
     for session in recover_edge_sessions(&host.store, network).map_err(|_| ProxyError::Cache)? {
@@ -386,8 +394,17 @@ impl Cluster {
         grant: Option<Box<Claim>>,
     ) -> Result<(), StatusCode> {
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
-        state.handoffs.invalidate(session.subject().player);
         let until = Timestamp::now().checked_add(PREPARING).ok_or(UNAVAILABLE)?;
+        // A replay of the current epoch proves the listener is still there.
+        // It must not consume a migration grant or revoke a later handoff.
+        if let Some(lease) = state.owners.get_mut(&session.subject().player)
+            && lease.owns(session.session().destination.proxy, session.session().epoch)
+        {
+            lease.recovering_from = None;
+            lease.until = until;
+            return Ok(());
+        }
+        state.handoffs.invalidate(session.subject().player);
         let lease = state
             .owners
             .entry(session.subject().player)

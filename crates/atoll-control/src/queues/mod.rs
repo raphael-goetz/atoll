@@ -85,6 +85,52 @@ pub struct RoomPolicy {
     pub short_seconds: u32,
 }
 
+impl RoomPolicy {
+    /// Outstanding tickets, including reconnect grace. Managed rooms can
+    /// hold several rounds while the allocator waits for complete parties.
+    /// A larger configured capacity still applies, up to the room limit.
+    pub fn queue_depth(&self) -> u32 {
+        self.matchmaking.as_ref().map_or(self.capacity, |rules| {
+            self.capacity
+                .max(rules.seats().saturating_mul(4))
+                .clamp(32, 4096)
+        })
+    }
+}
+
+/// Measurements supplied by the host's trusted proxy integration. A room
+/// author cannot turn them on through queue settings. The bundled proxy
+/// supplies neither.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct MatchInputs {
+    /// Every participating proxy supplies player ratings.
+    pub rating: bool,
+    /// Every participating proxy supplies measured player latency.
+    pub latency: bool,
+}
+
+impl MatchInputs {
+    /// Refuse a filter that would leave every ticket waiting indefinitely.
+    pub fn check(self, room: &RoomPolicy) -> Result<(), ApiError> {
+        let Some(rules) = &room.matchmaking else {
+            return Ok(());
+        };
+        if rules.rating.is_some() && !self.rating {
+            return Err(invalid(
+                "policy.rooms.matchmaking.rating",
+                "Remove the rating filter. The proxy does not supply player ratings",
+            ));
+        }
+        if rules.max_latency_ms.is_some() && !self.latency {
+            return Err(invalid(
+                "policy.rooms.matchmaking.max_latency_ms",
+                "Remove the latency limit. The proxy does not supply player latency",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl QueuePolicy {
     pub(crate) fn accepts_counter(&self, group: &crate::Group) -> bool {
         let Some(counter) = &group.counter else {
@@ -160,7 +206,7 @@ impl QueuePolicy {
 }
 
 /// Opaque handle bound to a single connection, separate from the durable ticket.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
     pub(crate) player: atoll_types::PlayerId,
@@ -186,6 +232,14 @@ pub enum Entrance {
     Menu {
         /// Exact destination, even if a different game now uses its address.
         group: GroupId,
+    },
+    /// A world ended. Resume a retained pre-start ticket, otherwise wait
+    /// for a lobby regardless of the original Java address.
+    Fallback {},
+    /// Renew the same menu visit in grace. Never open a replacement ticket.
+    Resume {
+        /// Exact attachment that missed its renewal.
+        ticket: Attachment,
     },
 }
 

@@ -346,8 +346,11 @@ impl State {
                     self.cast.talks.remove(&player);
                 }
             }
-            FigureEvent::Clicked(player, figure, release) => {
-                if release != self.release || !menus.admit(player) {
+            FigureEvent::Clicked(player, figure, release, arrival) => {
+                if release != self.release
+                    || menus.arrival(player) != arrival
+                    || !menus.admit(player)
+                {
                     return Ok(None);
                 }
                 let id = *self
@@ -362,6 +365,7 @@ impl State {
                 };
                 if let Some(action) = action {
                     let source = Source {
+                        arrival,
                         entry: id,
                         page: 0,
                         slot: DIRECT_CLICK,
@@ -373,8 +377,8 @@ impl State {
                     self.talk(menus, player, figure, id, 0)?;
                 }
             }
-            FigureEvent::Answered(player, figure, token, choice) => {
-                if !menus.admit(player) {
+            FigureEvent::Answered(player, figure, token, choice, arrival) => {
+                if menus.arrival(player) != arrival || !menus.admit(player) {
                     return Ok(None);
                 }
                 if self
@@ -405,6 +409,7 @@ impl State {
                     .and_then(|choice| choice.action.clone())
                     .context("reply not bound at this revision")?;
                 let source = Source {
+                    arrival,
                     entry: talk.npc,
                     page: u8::try_from(talk.node)?,
                     slot: u8::try_from(choice)?,

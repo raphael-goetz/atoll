@@ -257,7 +257,8 @@ pub(crate) struct PendingResults {
 impl PendingResults {
     pub(crate) fn commit(&self, tx: &mut WriteTx) -> Result<(), ApiError> {
         let erasures = privacy::Fences::load(tx, self.network)?;
-        let mut book = crate::queues::load(tx, self.network)?;
+        let original = crate::queues::load(tx, self.network)?;
+        let mut book = original.clone();
         let mut changed = false;
         for row in &self.rows {
             if retired(tx, self.network, &row.record.key)? || erasures.expired(&row.record) {
@@ -284,7 +285,10 @@ impl PendingResults {
             )?;
         }
         if changed {
-            crate::queues::save(tx, self.network, &book)?;
+            // An early result can close the original wait before the first
+            // running heartbeat. Count it just as a successful start would.
+            let lobby = crate::queues::settings(tx, self.network)?.policy.lobby;
+            book.commit(tx, self.network, &original, lobby, Timestamp::now(), None)?;
         }
         Ok(())
     }

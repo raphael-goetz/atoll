@@ -16542,6 +16542,13 @@
           }
         },
         "properties": {
+          "blocked": {
+            "description": "Placement limits that currently prevent a sleeping arena from starting.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
           "group_id": {
             "$ref": "#/components/schemas/game.launch.Output/$defs/GroupId",
             "description": "Use this group as the destination of a transfer route."
@@ -76630,6 +76637,17 @@
             "additionalProperties": false,
             "description": "One click on a menu slot, an NPC, a hologram or a piece of furniture whose\naction needs the control plane. It names the place only: the control plane\nreads the action from the release.",
             "properties": {
+              "arrival": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/node.live.Input/$defs/SessionEpoch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Epoch of the reservation that admitted the player to this visit."
+              },
               "at": {
                 "$ref": "#/components/schemas/node.live.Input/$defs/Timestamp",
                 "description": "When the player clicked, by the clock of the server's host."
@@ -76711,6 +76729,10 @@
           },
           "ReleaseId": {
             "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
           "Timestamp": {

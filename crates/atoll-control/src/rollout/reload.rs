@@ -347,6 +347,7 @@ pub(super) fn next_cursor(s: &Snapshot) -> Result<u64, ApiError> {
 /// Persist a successful boundary in the same transaction as the authenticated
 /// heartbeat. A later sample gap must not temporarily route on the other pin.
 pub(super) fn observe(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     health: &crate::InstanceHealth,
     cursor: u64,
@@ -404,7 +405,7 @@ pub(super) fn observe(
         // A temporary restore failure belongs to the individual runtime.
         // Keep the original reason for reversing the whole deployment.
         rollout.reason = report.reload_failure.as_ref().map(|f| f.message.clone());
-        return roll_back(s, id, GateFailure::Reload, Some(lifetime), now).map(Some);
+        return roll_back(tx, s, id, GateFailure::Reload, Some(lifetime), now).map(Some);
     }
     if current && revision == Some(target) && report.reload_failure.is_none() && confirmed {
         rollout.slots[index].state = SlotState::Done;
@@ -554,7 +555,7 @@ pub(super) fn advance(
             Some(_) => None,
         };
         if let Some(gate) = gate {
-            let summary = roll_back(s, group.id, gate, Some(lifetime), env.now)?;
+            let summary = roll_back(env.tx, s, group.id, gate, Some(lifetime), env.now)?;
             effects.events.push(json!({"rollback": summary}));
             *rollout = s
                 .desired

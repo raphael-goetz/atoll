@@ -300,6 +300,7 @@ async fn serve(
                 Box::pin(async move {
                     let pending = staff.accept(socket, key, assignment).await?;
                     Ok(ManagedArrival {
+                        epoch: pending.claim().member.epoch,
                         slot: pending
                             .claim()
                             .placement

@@ -96,7 +96,7 @@ async fn a_click_on_a_shown_figure_from_another_world_is_refused()
     };
     assert_eq!(click(Uuid::new_v4()), (vec![], 1));
     // The same click from the figure's world counts.
-    let clicked = FigureEvent::Clicked(id, target.0, None);
+    let clicked = FigureEvent::Clicked(id, target.0, None, None);
     assert_eq!(click(world.uuid), (vec![clicked], 1));
     engine.shutdown().await?;
     Ok(())

@@ -1,5 +1,7 @@
 use super::*;
 
+mod rollout;
+
 const LAUNCH: &str = "game.launch";
 
 impl Fixture {
@@ -137,6 +139,69 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn room_saves_and_relaunches_require_a_source_for_each_match_filter() {
+    use atoll_control::{
+        Boundary,
+        queues::{MatchInputs, SetQueueSettings},
+    };
+    use atoll_types::Timestamp;
+
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", json!({"key":"hill"})).await;
+    let launch = json!({"key":"hill","replicas":0});
+    f.change(LAUNCH, launch.clone()).await;
+    let original = f.queue().await;
+    for (field, value, reason) in [
+        (
+            "rating",
+            json!({"initial":50,"increment":25,"every_seconds":10,"maximum":500}),
+            "rating",
+        ),
+        ("max_latency_ms", json!(90), "latency"),
+    ] {
+        let mut policy = original["policy"].clone();
+        policy["rooms"][0]["matchmaking"][field] = value;
+        let current = f.queue().await;
+        let request = json!({
+            "network_id":f.network(), "expected_revision":current["revision"], "policy":policy
+        });
+        let refused = f
+            .call("queue.settings.set", Mode::Plan, &request)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput);
+        assert!(refused.message.contains(reason));
+        assert_eq!(f.queue().await, current);
+
+        // Simulate reopening a store last used by a host with a trusted
+        // provider. Even an identical relaunch has to check the room.
+        let settings: SetQueueSettings = serde_json::from_value(request).unwrap();
+        let inputs = MatchInputs {
+            rating: field == "rating",
+            latency: field == "max_latency_ms",
+        };
+        f.store
+            .write(|tx| {
+                let prepared = settings.preview_with_inputs(
+                    tx,
+                    Boundary::Installation,
+                    Timestamp::now(),
+                    inputs,
+                )?;
+                Ok(prepared.commit(tx)?)
+            })
+            .unwrap();
+        let refused = f.call(LAUNCH, Mode::Plan, &launch).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput);
+        assert!(refused.message.contains(reason));
+    }
+}
+
+#[tokio::test]
 async fn a_withdrawn_trial_cannot_open_or_be_a_rollback_target() {
     let f = Fixture::new().await;
     f.servers(false).await;
@@ -155,12 +220,24 @@ async fn a_withdrawn_trial_cannot_open_or_be_a_rollback_target() {
     assert!(plan.impact.warnings.iter().any(|w| w.contains("on trial")));
     let opened = f.change(LAUNCH, named.clone()).await;
     assert_eq!(opened["release_id"], trial);
+    let network = serde_json::from_value(f.network()).unwrap();
+    let lobby = atoll_control::CreateGroup::id_for(network, "lobby");
+    let arena = serde_json::from_value(opened["group_id"].clone()).unwrap();
+    let route = || {
+        f.store
+            .read(|tx| Ok(atoll_control::menu_transfer(tx, network, lobby, arena)?))
+            .unwrap()
+    };
+    let room = f.queue().await;
+    assert_eq!(route(), Some(atoll_control::MenuTransfer::WaitingRoom));
     let automatic: Plan =
         serde_json::from_value(f.call(LAUNCH, Mode::Plan, &launch).await.unwrap()).unwrap();
     let explicit: Plan =
         serde_json::from_value(f.call(LAUNCH, Mode::Plan, &named).await.unwrap()).unwrap();
 
     f.end_untried_publication();
+    assert_eq!(route(), None);
+    assert_eq!(f.queue().await, room, "the room address remains in service");
     f.stale_launch(launch.clone(), automatic).await;
     f.stale_launch(named.clone(), explicit).await;
     assert_eq!(f.read("game.get", key).await["live"]["release_id"], trial);
@@ -178,6 +255,7 @@ async fn a_withdrawn_trial_cannot_open_or_be_a_rollback_target() {
     let restored = f.change(LAUNCH, launch).await;
     assert_eq!(restored["group_id"], opened["group_id"]);
     assert_eq!(restored["release_id"], first["release_id"]);
+    assert_eq!(route(), Some(atoll_control::MenuTransfer::WaitingRoom));
     let refused = f.refused(LAUNCH, named).await;
     assert!(refused.message.contains("withdrawn"));
     assert!(refused.guidance().is_some());
@@ -389,6 +467,7 @@ async fn a_launch_pins_the_published_build_map_light_and_results_name_even_with_
     assert_eq!(changes["component"], original["component"]);
     assert_eq!(changes["room"]["minimum"], 2);
     assert_eq!(changes["room"]["capacity"], 8);
+    assert_eq!(changes["queue_depth"], 32);
     assert_eq!(changes["room"]["countdown_seconds"], 2);
     assert_eq!(changes["dynamic_light"], true);
     assert_eq!(f.groups().await.as_array().unwrap().len(), 1);

@@ -46,10 +46,13 @@ position and the countdown in limbo. Each party member must join the same
 room, using either the menu or the address. The group can start a server
 on demand.
 
-Players who clicked can type `/cancel` to return to a lobby. If the lobby
-restarts, they wait for a free lobby seat. If the connection drops, reconnect
-at the lobby address within the queue's grace period to keep the place. After
-the round, players return to a lobby and can click again.
+Players who clicked can type `/cancel` until the game confirms their seat.
+If the connection drops while they wait, reconnect at the lobby address
+within the queue's grace period to keep the place. After cancellation or a
+finished round, players return to a lobby and can click again. If no lobby
+has room, they wait in limbo for a lobby. Games can still start while the
+lobby is full. A player ready to enter a lobby has priority for the last
+shared network place.
 
 For a published arena game, keep the managed room created by `game.launch`.
 Removing it or switching off matchmaking closes the menu route. If Kraken

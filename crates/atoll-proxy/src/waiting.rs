@@ -101,7 +101,7 @@ pub(super) async fn enqueue(
 ) -> Result<(Attachment, Position), SeatError> {
     let host = match entrance {
         Entrance::Address(host) => host.as_str(),
-        Entrance::Menu { .. } => "",
+        Entrance::Menu { .. } | Entrance::Fallback {} | Entrance::Resume { .. } => "",
     };
     let route = proxy.route_request(id, host, Purpose::Join);
     let local = entrance.clone();
@@ -174,8 +174,10 @@ impl QueueEnd {
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum Line {
     Address,
+    Admission,
     Menu,
     Cancelled,
+    CancelledAddress,
     Lobby(QueueEnd),
 }
 
@@ -227,6 +229,10 @@ impl<'a> Waiting<'a> {
         // A reconnect through a lobby address can recover a menu ticket.
         if self.line == Line::Address && position.menu_host.is_some() {
             self.line = Line::Menu;
+        } else if self.line == Line::Address && !position.room {
+            // A late renewal must keep this player in lobby admission,
+            // even when the original handshake named a game.
+            self.line = Line::Admission;
         }
         self.proxy.waiters.lock().insert(
             key,
@@ -335,7 +341,9 @@ impl<'a> Waiting<'a> {
             }
             Some(Ok(value)) => value,
             None => return Ok(Pulse::Wait),
-            Some(Err(_)) if self.menu() => return Ok(Pulse::Return(QueueEnd::Expired)),
+            Some(Err(error)) if self.menu() && error != SeatError::Expired => {
+                return Ok(Pulse::Return(QueueEnd::Expired));
+            }
             Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;
@@ -378,14 +386,39 @@ impl<'a> Waiting<'a> {
         matches!(self.line, Line::Lobby(_))
     }
 
+    pub(super) fn admission(&self) -> bool {
+        self.returning() || self.line == Line::Admission
+    }
+
     pub(super) fn cancelled(&self) -> bool {
-        self.line == Line::Cancelled
+        matches!(self.line, Line::Cancelled | Line::CancelledAddress)
+    }
+
+    /// Once the change of packet tables starts we must finish the exchange,
+    /// even if the player just asked to leave the queue.
+    pub(super) fn cancel_during_move(&mut self) -> bool {
+        if self.returning() {
+            return false;
+        }
+        if !self.request_return() {
+            self.line = Line::CancelledAddress;
+            self.retain = false;
+        }
+        true
+    }
+
+    /// The client acknowledged the end of the old world's play stream.
+    /// A limbo echo from that stream can no longer arrive.
+    pub(super) fn reentered(&mut self) {
+        self.challenge = None;
+        self.answered = false;
+        self.pulse = Instant::now() + HEARTBEAT;
     }
 
     /// Let the socket owner abandon any in-flight offer before it changes
     /// lines. Repeated commands must not cancel the return journey itself.
     pub(super) fn request_return(&mut self) -> bool {
-        if self.line == Line::Address {
+        if matches!(self.line, Line::Address | Line::Admission) {
             return false;
         }
         if self.line == Line::Menu {

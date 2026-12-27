@@ -82,7 +82,7 @@ async fn wait_for_lobby(granted: bool) {
     assert_eq!(room.seats.inspect_queues().unwrap().tickets[0].room, None);
 }
 
-fn reconnect(room: &Room, first: Member) -> Member {
+pub(super) fn reconnect(room: &Room, first: Member) -> Member {
     let proxy = InstanceId::generate();
     let session = Authenticator::new(room.host.store.clone())
         .player_login(
