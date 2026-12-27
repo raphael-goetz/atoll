@@ -237,6 +237,90 @@ async fn a_passing_problem_is_retried_after_a_pause() {
 }
 
 #[tokio::test]
+async fn only_a_new_placement_cause_or_release_invalidates_a_reviewed_plan() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_replicas(&host, json!({"players":20}), "lobby", 0).await;
+    let op = host.operator();
+    op.change(FOLLOW, follow(&f, Some("dev"))).await;
+    let id: GroupId = serde_json::from_value(f.group["group_id"].clone()).unwrap();
+    let mut principal = Principal::new("group-manager", ["network.read"]);
+    principal.scope = format!("group:{id}");
+    let manager = host.client(principal);
+    let network = json!({"network_id": f.network});
+    manager.denied("group.list", network.clone()).await;
+
+    // Deliver individual follower observations without waiting for backoff
+    // or making other changes to the network during the review.
+    let record = |release, message: &str| {
+        let mut error = ApiError::new(ErrorCode::Conflict, message);
+        error.details = json!({"placement_shortage": true});
+        let blocked = atoll_control::Blocked::new(Some(release), error);
+        host.store
+            .write(|tx| {
+                atoll_control::record_follow(
+                    tx,
+                    (f.network, id),
+                    Some(&blocked),
+                    Timestamp::now(),
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    };
+    let cpu = |node: u32, free: &str| {
+        format!(
+            "Placement blocked: node \"{node}\" has {free} thousandths of a CPU left and the server needs 2,000 thousandths to start. Stop a server or raise capacity with node.resources.set."
+        )
+    };
+    let memory = |free: &str, needed: &str| {
+        format!(
+            "Placement blocked: node \"2\" has {free} MiB of memory left and the server needs {needed} MiB to start. Stop a server or raise capacity with node.resources.set."
+        )
+    };
+    let release = next_release(&host.store, f.network);
+    record(release, &cpu(1, "0"));
+    let name = "network.resources.set";
+    // A numeric node name is part of the cause, just like the limiting resource.
+    for (index, (pin, message, invalidates_plan)) in [
+        (release, cpu(1, "1,500"), false),
+        // Returning to the original amount must clear the newer observation.
+        (release, cpu(1, "0"), false),
+        (release, cpu(2, "1,500"), true),
+        (release, memory("1,500", "2,048"), true),
+        (release, memory("256", "1,024"), false),
+        (ReleaseId::generate(), memory("256", "1,024"), true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let input = json!({
+            "network_id": f.network,
+            "budget": {"cpu_millis": 9000 + index, "memory_mib": 8192},
+            "headroom": {"cpu_millis": 100, "memory_mib": 64}
+        });
+        let plan = op.plan(name, &input).await;
+        record(pin, &message);
+        let blocked = &group(&host, &f).await["content"]["blocked"];
+        assert_eq!(blocked["release"], json!(pin));
+        assert_eq!(blocked["message"], message);
+        let listed = op.read("group.list", network.clone()).await;
+        assert_eq!(listed[0]["content"]["blocked"], *blocked);
+        let limited = manager.read("group.get", f.group.clone()).await;
+        assert_eq!(
+            limited["content"]["blocked"]["message"],
+            "Placement blocked. Ask a network operator to check capacity and ports."
+        );
+        let result = op.apply(name, input.clone(), &plan).await;
+        if invalidates_plan {
+            assert_eq!(result.unwrap_err().code, ErrorCode::Conflict, "{message}");
+        } else {
+            assert_eq!(result.unwrap()["budget"], input["budget"]);
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_manual_rollout_to_another_pin_stops_following() {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);

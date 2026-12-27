@@ -4,6 +4,8 @@ use super::*;
 
 #[path = "rollout/disconnect.rs"]
 mod disconnect;
+#[path = "rollout/writer_reservations.rs"]
+mod writer_reservations;
 
 const BEGIN: &str = "group.rollout.begin";
 const ADVANCE: &str = "group.rollout.advance";

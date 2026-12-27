@@ -1108,6 +1108,73 @@ async fn a_surviving_server_blocks_its_replacement_and_is_named() -> Result<()> 
 }
 
 #[tokio::test]
+async fn up_keeps_studio_and_limbo_open_until_the_lobby_fits() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let data = dir.path();
+    let password = bootstrap(data, true).await?;
+    let (network, ready) = Network::start(data, true).await?;
+    let owner = ready.studio(&password).await?;
+    // The running lobby fits, but its next generation cannot start.
+    let budget = |cpu| {
+        json!({
+            "network_id": ready.network_id,
+            "budget": {"cpu_millis": cpu, "memory_mib": 2816},
+            "headroom": {"cpu_millis": 500, "memory_mib": 256}
+        })
+    };
+    replanned(&owner, "network.resources.set", budget(1_000)).await?;
+    network.shutdown().await?;
+
+    let (mut command, _fixture) = up(data, true, true)?;
+    let log = data.join("restart.log");
+    let mut restarted = Network(command.stderr(fs::File::create(&log)?).spawn()?);
+    let warning = "Waiting for room to start the lobby";
+    timeout(WAIT, async {
+        loop {
+            ensure!(
+                restarted.0.try_wait()?.is_none(),
+                "up stopped without a lobby"
+            );
+            let lines = fs::read_to_string(&log)?;
+            if let Some(line) = lines.lines().find(|line| line.contains(warning)) {
+                ensure!(
+                    line.contains("Placement blocked") && line.contains("network.resources.set"),
+                    "{line}"
+                );
+                return Ok::<_, anyhow::Error>(());
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .context("waiting for the lobby budget warning")??;
+    let blocked = status(data).await?;
+    ensure!(!blocked.ready && blocked.limbo);
+    let owner = blocked.studio(&password).await?;
+    let mut bot = Bot::connect(blocked.public, BotOptions::default()).await?;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        WAIT,
+    ).await?;
+
+    // The owner fixes only the budget. The controller places the lobby
+    // without another restart or an explicit reconcile.
+    replanned(&owner, "network.resources.set", budget(1_500)).await?;
+    let mut out = BufReader::new(restarted.0.stdout.take().context("stdout")?).lines();
+    let line = timeout(RECOVERY, out.next_line())
+        .await
+        .context("waiting for lobby recovery")??
+        .context("up exited before lobby recovery")?;
+    let recovered: Ready = serde_json::from_str(&line)?;
+    ensure!(recovered.ready && recovered.group_id == blocked.group_id);
+    lobby_echo(&recovered, &owner, &mut bot, "room again").await?;
+    bot.disconnect().await?;
+    restarted.shutdown().await?;
+    assert_eq!(fs::read_to_string(log)?.matches(warning).count(), 1);
+    Ok(())
+}
+
+#[tokio::test]
 async fn the_controller_expires_a_lobby_override_and_returns_to_policy() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let password = bootstrap(dir.path(), true).await?;

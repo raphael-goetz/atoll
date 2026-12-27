@@ -203,6 +203,14 @@ pub struct Prepared<T> {
 }
 
 impl<T> Prepared<T> {
+    // Only the automatic controller can accept a partial batch of starts.
+    // Keep every other conflict on the normal all-or-nothing commit path.
+    pub(crate) fn defer_placement_shortage(&mut self) -> Option<ApiError> {
+        self.snapshot
+            .blocked
+            .take_if(|error| crate::is_placement_shortage(error))
+    }
+
     /// Before committing a writer drain, check all required names against
     /// the secret store in the same transaction as the placement decision.
     pub fn check_writer_secrets(

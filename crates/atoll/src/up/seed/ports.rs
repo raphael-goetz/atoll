@@ -1,7 +1,10 @@
 //! Pick loopback ports for the bundled server profile. The agent checks
 //! availability again on the machine that will actually run the server.
 
-use std::net::{Ipv4Addr, TcpListener};
+use std::{
+    io,
+    net::{Ipv4Addr, TcpListener},
+};
 
 use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
 use atoll_types::NodeId;
@@ -24,16 +27,40 @@ pub(super) fn local_ports(
     existing: &[PortRange],
     capacity: Resources,
 ) -> Result<Vec<PortRange>, ApiError> {
-    let unavailable = |_| ApiError::new(ErrorCode::Unavailable, "Cannot allocate local game ports");
     let target = count(capacity);
-    let mut ports = existing.to_vec();
     let mut listeners = Vec::with_capacity(target);
     // Keep every probe open, even if the OS picks one of the idle ports
     // already recorded by an earlier installation.
-    while ports.len() < target {
-        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(unavailable)?;
-        let port = listener.local_addr().map_err(unavailable)?.port();
+    allocate(existing, target, || {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
+        let port = listener.local_addr()?.port();
         listeners.push(listener);
+        Ok(port)
+    })
+}
+
+fn allocate(
+    existing: &[PortRange],
+    target: usize,
+    mut probe: impl FnMut() -> io::Result<u16>,
+) -> Result<Vec<PortRange>, ApiError> {
+    let mut ports = existing.to_vec();
+    while ports.len() < target {
+        let port = match probe() {
+            Ok(port) => port,
+            Err(error) if existing.is_empty() && ports.len() >= 2 => {
+                tracing::warn!(allocated = ports.len(), requested = target, %error,
+                    "Could not reserve more local game ports. Continuing with the ports already found.");
+                break;
+            }
+            // A failed migration keeps the original pair and retries later.
+            Err(_) => {
+                return Err(ApiError::new(
+                    ErrorCode::Unavailable,
+                    "Cannot allocate local game ports",
+                ));
+            }
+        };
         if !existing.iter().any(|r| (r.first..=r.last).contains(&port)) {
             ports.push(PortRange {
                 first: port,
@@ -81,6 +108,26 @@ pub(super) async fn upgrade(
 mod tests {
     use super::super::{Authenticator, Principal, json, provision_on, read, widen};
     use super::*;
+
+    #[test]
+    fn a_new_installation_can_keep_a_partial_port_pool_after_two_probes() {
+        for available in [0, 1, 2, 3, 4] {
+            let mut candidates = (24580..24584).take(available);
+            let result = allocate(&[], 4, || {
+                candidates
+                    .next()
+                    .ok_or(io::ErrorKind::AddrNotAvailable.into())
+            });
+            if available < 2 {
+                assert_eq!(result.unwrap_err().code, ErrorCode::Unavailable);
+            } else {
+                let ports = result.unwrap();
+                assert_eq!(ports.len(), available);
+                assert_eq!(ports[0].first, 24580);
+                assert_eq!(ports[1].first, 24581);
+            }
+        }
+    }
 
     #[test]
     fn loopback_ports_follow_steady_memory_within_bounds() -> anyhow::Result<()> {

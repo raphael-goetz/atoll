@@ -45,6 +45,98 @@ async fn cold(host: &Host, f: &Fixture) {
     assert_eq!(f.node.poll(host).await["assignments"], json!([]));
 }
 
+// Two steady replicas fit, as does one steady replica and one startup.
+// Simultaneous cold starts would need 1,024 MiB.
+async fn cold_pair(host: &Host, failed: bool) -> Fixture {
+    let f = Fixture::with_replicas(host, json!({"players": 4}), "lobby", 2).await;
+    let op = host.operator();
+    let snapshot = f.node.poll(host).await;
+    for (index, a) in snapshot["assignments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .enumerate()
+    {
+        if failed && index == 0 {
+            f.node.report(host, a, "failed").await;
+        } else {
+            let mut stop = f.group.clone();
+            stop["instance_id"] = a["id"].clone();
+            stop["generation"] = a["generation"].clone();
+            op.change("instance.stop", stop).await;
+            f.node.report(host, a, "stopped").await;
+        }
+    }
+    op.change(
+        "node.resources.set",
+        json!({
+            "network_id": f.network, "node_id": f.node.id,
+            "capacity": {"cpu_millis": 1000, "memory_mib": 768},
+            "headroom": {"cpu_millis": 0, "memory_mib": 0}
+        }),
+    )
+    .await;
+    f
+}
+
+#[tokio::test]
+async fn only_automatic_recovery_starts_a_cold_group_in_batches() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = cold_pair(&host, false).await;
+    let op = host.operator();
+    for (name, input) in [
+        ("group.scale", f.scale(2)),
+        ("group.reconcile", f.group.clone()),
+    ] {
+        let review = op.plan(name, &input).await;
+        let error = op.apply(name, input, &review).await.unwrap_err();
+        assert!(atoll_control::is_placement_shortage(&error), "{error:?}");
+        assert!(!atoll_ops::is_stale_plan(&error));
+        assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+    }
+
+    // Both the pass that makes progress and the pass waiting for readiness
+    // report the shortage, without requesting the first generation twice.
+    let racing = op.plan("group.reconcile", &f.group).await;
+    let id: atoll_types::GroupId = serde_json::from_value(f.group["group_id"].clone()).unwrap();
+    for _ in 0..2 {
+        let errors = run_once(&host.store, Timestamp::now()).unwrap();
+        assert!(errors[&id].message.contains("256 MiB of memory left"));
+        let snapshot = f.node.poll(&host).await;
+        let batch = snapshot["assignments"].as_array().unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch[0]["generation"], 2);
+    }
+    // The local supervisor can lose this race to the controller. It must
+    // inspect the new assignments instead of treating it as a failed boot.
+    let stale = op
+        .apply("group.reconcile", f.group.clone(), &racing)
+        .await
+        .unwrap_err();
+    assert!(atoll_ops::is_stale_plan(&stale), "{stale:?}");
+    f.ready_replica(&host).await;
+    tick(&host, Timestamp::now());
+    let snapshot = f.node.poll(&host).await;
+    let batch = snapshot["assignments"].as_array().unwrap();
+    assert_eq!(batch.len(), 2);
+    assert!(batch.iter().all(|a| a["generation"] == 2));
+    assert_eq!(batch.iter().filter(|a| a["phase"] == "ready").count(), 1);
+}
+
+#[tokio::test]
+async fn a_partial_batch_cannot_bypass_failure_quarantine() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let f = cold_pair(&host, true).await;
+    let errors = run_once(&host.store, Timestamp::now()).unwrap();
+    let error = errors.values().next().unwrap();
+    assert!(error.message.contains("256 MiB of memory left"));
+    assert!(error.message.contains("Failed generation"));
+    assert!(!atoll_control::is_placement_shortage(error));
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+}
+
 #[tokio::test]
 async fn an_old_development_group_cannot_restart_or_stall_a_production_node() {
     const DESIRED: Table<NetworkId, Value> = Table::new("control.desired", 1);
