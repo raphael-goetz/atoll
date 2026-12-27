@@ -22,8 +22,14 @@ struct Status {
     active: bool,
     off_reason: Option<String>,
     paused_at: Option<String>,
+    provider: Option<Provider>,
     remaining_tokens: u64,
     decisions: Decisions,
+}
+
+#[derive(Deserialize)]
+struct Provider {
+    kind: String,
 }
 
 #[derive(Deserialize)]
@@ -66,15 +72,21 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
     if !can_write && !can_read {
         return rsx! {};
     }
-    let remote = provider.as_deref() == Some("remote");
     let current = status.read();
     let saved = current
         .as_ref()
         .and_then(Option::as_ref)
         .and_then(|r| r.as_ref().ok());
+    // A moderation manager may see the shared provider through the
+    // moderation status without permission to change Tern's provider.
+    let kind = saved.map_or(provider.as_deref(), |state| {
+        state.provider.as_ref().map(|p| p.kind.as_str())
+    });
+    let remote = kind == Some("remote");
+    let configured = matches!(kind, Some("remote" | "local"));
     let disabled = !session.connected() || proposal.read().is_some();
     let change = use_callback(move |enabled: bool| {
-        if !can_write || disabled || (enabled && remote && !consent()) {
+        if !can_write || disabled || (enabled && (!configured || remote && !consent())) {
             return;
         }
         proposal.set(Some(Change {
@@ -110,14 +122,18 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
                 Button { label: "Try again", on_press: move |_| status.restart() }
             } else if can_read { Waiting { what: "Moderation helper" } }
             if can_write {
-                if saved.is_none_or(|s| !s.active) && provider.is_some() {
+                if saved.is_none_or(|s| !s.active) && configured {
                     if remote {
                         Checkbox { id: "tern-helper-evidence", label: "Allow this remote provider to receive redacted report reasons and chat evidence",
                             hint: "This permission ends if the provider address or type changes.".to_owned(),
                             checked: consent(), disabled, on_toggle: move |v| consent.set(v) }
+                        if consent() { p { role:"status", "The permission hasn’t been saved yet." } }
                     }
                     Button { id: "tern-helper-on", label: "Start helper", disabled: disabled || (remote && !consent()),
                         on_press: move |_| change.call(true) }
+                }
+                if !configured && !can_read {
+                    p { "Ask a network administrator to check the saved provider before starting the helper." }
                 }
                 if saved.is_some_and(|s| s.enabled) || !can_read {
                     Button { label: "Turn off helper", disabled, on_press: move |_| change.call(false) }
