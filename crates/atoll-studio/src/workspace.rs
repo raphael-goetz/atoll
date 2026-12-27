@@ -3,6 +3,7 @@
 use std::collections::BTreeSet;
 
 mod navigation;
+mod search;
 mod status;
 
 use atoll_client::Client;
@@ -206,6 +207,9 @@ fn ScopedWorkspace(
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
+    let palette_open = use_signal(|| false);
+    let index = search::use_index(session, palette_open);
+    let mut player = use_signal(|| None::<search::Player>);
     let waiting = status::use_waiting(session);
     let selected = network.or_else(|| networks::sole(&networks.read()));
     let navigation::Navigation {
@@ -215,6 +219,7 @@ fn ScopedWorkspace(
         commands: pages,
     } = navigation::destinations(selected, &catalog.read(), &route, waiting);
     let mut commands = registry.commands();
+    index.append(session, &mut commands);
     commands.extend(pages);
     let items = notifications(live.read().visible(), &read.read());
     let editor = matches!(
@@ -266,13 +271,14 @@ fn ScopedWorkspace(
                 on_forbidden: move |_| refresh.restart() }
         }
         StudioFrame {
-            title, current, location: route.to_string(), links, settings, commands, editor,
+            title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
             home: Route::overview(selected).to_string(), address: address().0,
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled } },
             on_command: move |intent| {
                 match intent {
                     CommandIntent::Navigate(path) => navigate.call(path),
+                    CommandIntent::Inspect(key) => player.set(index.player(&key)),
                     CommandIntent::Action { owner, index, name } => registry.dispatch(owner, index, &name),
                     CommandIntent::Review(_) => {}
                 }
@@ -300,6 +306,12 @@ fn ScopedWorkspace(
                 Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
             }
             Outlet::<Route> {}
+        }
+        if let Some(value) = address().0.filter(|s| !s.trim().is_empty()) {
+            search::CopyAddress { value }
+        }
+        if let Some(person) = player() && crate::staff::directory_available(&catalog.read()) {
+            search::OnlinePlayer { player: person, on_close: move |_| player.set(None) }
         }
         if shortcuts() {
             Modal { id: "studio-keys", title: "Keyboard shortcuts", on_dismiss: move |_| shortcuts.set(false),
