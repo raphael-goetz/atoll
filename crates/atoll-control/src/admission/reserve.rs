@@ -285,6 +285,14 @@ impl Authority {
                 || !matches!(members, [member] if ledger.grant(member.player, now) == Some(replica.target()))) {
                 return Err(SeatError::Stale);
             }
+            // A lobby has nothing to return to that a player would miss. The
+            // address of a waiting room asks for that room and not for the
+            // lobby the player just left.
+            if reclaim && replica.lobby && context.with_queues(|policy, _| {
+                policy.room(&route.host).is_some_and(|room| room.group.to_string() != replica.group)
+            })? {
+                return Err(SeatError::Ineligible);
+            }
             // Check every allocation path under the same writer. Existing
             // occupants can move between ordinary groups without rejoining
             // the admission line. A new login cannot bypass a waiting room.

@@ -120,11 +120,6 @@ async fn run_manor(visit: Visit) -> Result<()> {
         if visit == 1 || published {
             retired(&staff, &ready).await?;
         }
-        if visit == 1 && published {
-            // The visitor left from the lobby, which keeps their seat for a
-            // reconnect. Only after that is the address a new visit.
-            sleep(Duration::from_secs(31)).await;
-        }
     }
     network.shutdown().await
 }

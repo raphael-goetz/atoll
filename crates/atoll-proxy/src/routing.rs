@@ -17,7 +17,7 @@ use uuid::Uuid;
 
 use crate::{Backend, Proxy, ProxyError, control::Registration, sanctions::Gate, seats::Seat};
 
-fn now() -> u64 {
+pub(super) fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(u64::MAX, |age| age.as_secs())
@@ -365,10 +365,15 @@ fn lasting(decision: &Decision, barred: bool) -> bool {
 mod tests {
     use super::*;
     use crate::{
-        Admission, AdmissionPolicy, MojangVerifier, Profile, ProxyConfig, StaticDirectory,
+        Admission, AdmissionPolicy, DirectoryPublisher, MojangVerifier, Profile, ProxyConfig,
+        Snapshot, StaticDirectory,
     };
-    use atoll_control::admission::Authority;
-    use atoll_routing::{CompiledPolicy, Rule, RuleSet};
+    use atoll_control::{
+        admission::Authority,
+        queues::{QueuePolicy, RoomPolicy},
+    };
+    use atoll_routing::{CompiledPolicy, Conditions, Rule, RuleSet};
+    use atoll_types::GroupId;
     use std::net::Ipv4Addr;
     use tokio::sync::Notify;
 
@@ -602,6 +607,165 @@ mod tests {
         assert_eq!(restored.backend, arena);
         assert_eq!(restored.seat.claim.target, claim.target);
         assert!(authority.grant(member.player)?.is_none());
+        Ok(())
+    }
+
+    /// A player who left `place` and is back within the reconnect window.
+    async fn back_from(
+        place: &Backend,
+        others: &[Backend],
+        policy: RuleSet,
+    ) -> anyhow::Result<(DirectoryPublisher, Proxy, Authority, Profile, Registration)> {
+        let authority = Authority::standalone();
+        authority.configure_queues(QueuePolicy {
+            rooms: vec![RoomPolicy {
+                matchmaking: None,
+                host: "game.example".into(),
+                group: GroupId::generate(),
+                minimum: 1,
+                shorten_at: 1,
+                capacity: 1,
+                countdown_seconds: 1,
+                short_seconds: 0,
+            }],
+            ..Default::default()
+        })?;
+        let backends = [std::slice::from_ref(place), others].concat();
+        let view =
+            Snapshot::new(1, backends)?.with_policy(Arc::new(CompiledPolicy::compile(1, &policy)?));
+        let (publisher, directory) = DirectoryPublisher::new(view);
+        let proxy = Proxy::new(
+            ProxyConfig::default(),
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(directory),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?
+        .with_authority(authority.clone());
+        let profile = Profile::offline("Traveler");
+        let old = proxy.switches.register(&profile)?;
+        let member = old.member()?;
+        let claim = authority.reserve(
+            RequestId::generate(),
+            member,
+            &RouteRequest {
+                instance: Some(place.replica.clone()),
+                ..Default::default()
+            },
+            &place.candidate(),
+            false,
+        )?;
+        authority.redeem(&claim)?;
+        authority.confirm(&claim, member.epoch)?;
+        authority.edge_lost(&claim)?;
+        drop(old);
+        let returning = proxy.switches.register(&profile)?;
+        Ok((publisher, proxy, authority, profile, returning))
+    }
+
+    /// The first server that `initial` dials, or none if the player waits.
+    async fn dialed<'a>(
+        proxy: &Proxy,
+        authority: &Authority,
+        profile: &Profile,
+        returning: &Registration,
+        host: &str,
+        servers: [(&'a str, &tokio::net::TcpListener); 2],
+    ) -> anyhow::Result<Option<&'a str>> {
+        let grant = authority.grant(returning.member()?.player)?;
+        assert!(grant.is_some());
+        let route = proxy.route_request(profile.id, host, Purpose::Reconnect);
+        let [(first, a), (second, b)] = servers;
+        Ok(tokio::select! {
+            biased;
+            _ = a.accept() => Some(first),
+            _ = b.accept() => Some(second),
+            entered = proxy.initial(
+                profile,
+                Ipv4Addr::LOCALHOST.into(),
+                returning,
+                route,
+                grant,
+            ) => {
+                assert!(entered?.0.server.is_none());
+                None
+            }
+        })
+    }
+
+    #[tokio::test]
+    async fn a_place_kept_in_a_lobby_gives_way_to_an_address_that_leads_elsewhere()
+    -> anyhow::Result<()> {
+        let lobby_port = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let game_port = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let lobby = Backend::ready("lobby", 1, lobby_port.local_addr()?, 5);
+        let game = Backend {
+            lobby: false,
+            routing_group: "build".into(),
+            ..Backend::ready("build", 1, game_port.local_addr()?, 5)
+        };
+        let servers = || [("lobby", &lobby_port), ("build", &game_port)];
+        let to_build = |purpose| RuleSet {
+            rules: vec![
+                Rule {
+                    name: "build".into(),
+                    when: Conditions {
+                        host: Some("build.example".into()),
+                        purpose,
+                        ..Default::default()
+                    },
+                    group: Some("build".into()),
+                    phase: Some("waiting".into()),
+                    ..Default::default()
+                },
+                Rule {
+                    name: "default".into(),
+                    ..Default::default()
+                },
+            ],
+        };
+        let game = Backend {
+            phase: Some("waiting".into()),
+            ..game
+        };
+        for (host, purpose, expected) in [
+            // The usual address and an unknown one lead back to the lobby.
+            ("play.example", None, Some("lobby")),
+            // A waiting room admits nobody here, so the player waits in limbo.
+            ("game.example", None, None),
+            ("build.example", None, Some("build")),
+            ("build.example", Some(Purpose::Join), Some("build")),
+        ] {
+            let (_feed, proxy, authority, profile, returning) =
+                back_from(&lobby, std::slice::from_ref(&game), to_build(purpose)).await?;
+            let reached = dialed(&proxy, &authority, &profile, &returning, host, servers()).await?;
+            assert_eq!(reached, expected, "{host} {purpose:?}");
+            if expected.is_none() {
+                // The kept seat runs out by itself and blocks no queue ticket.
+                let member = returning.member()?;
+                assert!(authority.grant(member.player)?.is_some());
+                assert!(authority.enqueue_with_position(member, host, &[])?.1.room);
+            }
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_place_kept_in_a_match_wins_over_the_address_of_a_game() -> anyhow::Result<()> {
+        let lobby_port = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let match_port = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let lobby = Backend::ready("lobby", 1, lobby_port.local_addr()?, 5);
+        let arena = Backend {
+            lobby: false,
+            ..Backend::ready("arena", 1, match_port.local_addr()?, 5)
+        };
+        for host in ["game.example", "play.example"] {
+            let (_feed, proxy, authority, profile, returning) =
+                back_from(&arena, std::slice::from_ref(&lobby), RuleSet::default()).await?;
+            let servers = [("lobby", &lobby_port), ("arena", &match_port)];
+            let reached = dialed(&proxy, &authority, &profile, &returning, host, servers).await?;
+            assert_eq!(reached, Some("arena"), "{host}");
+        }
         Ok(())
     }
 
