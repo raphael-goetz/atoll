@@ -186,7 +186,7 @@ fn Directory(network: NetworkId) -> Element {
     let create = allowed(&session, "group.create")
         && allowed(&session, "template.list")
         && allowed(&session, "environment.list");
-    let estimate = ["node.list", "network.list", "template.list"]
+    let estimate = ["node.list", "network.list"]
         .iter()
         .all(|op| allowed(&session, op));
     let state = rows();
@@ -237,12 +237,12 @@ fn Directory(network: NetworkId) -> Element {
                     on_open:move |id| restart.set(Some(id)) }
             }
         }
-        GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
-        if estimate && let Some(data) = data && !data.is_empty() {
+        if estimate && let Some(data) = data {
             machines::Room { network,
                 reservations: data.iter().flat_map(|row| row.replicas.iter().filter_map(|copy| machines::Reservation::new(copy, row.group.template_id))).collect::<Vec<_>>(),
                 upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
         }
+        GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
         if adding() && create && !matches!(state, ReadState::Failed { .. }) {
             AddServers { network, fresh:data.is_some(), names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
                 on_cancel: move |_| adding.set(false), on_created: move |_| { adding.set(false); refresh.restart(); } }
