@@ -1,0 +1,118 @@
+use super::*;
+use catalog::{Edge, Pin};
+
+fn entry(id: &str, key: &str, draft: &str) -> Entry {
+    Entry {
+        pin: Pin {
+            id: id.into(),
+            key: key.into(),
+            revision: 1,
+            schema: "atoll.item".into(),
+            schema_version: 1,
+            dependencies: vec![],
+            tombstone: false,
+            digest: "abc".into(),
+        },
+        author: "author".into(),
+        status: if draft.is_empty() {
+            "Published"
+        } else {
+            "In review"
+        },
+        draft: draft.into(),
+        name: "Buttons".into(),
+        delegated: false,
+    }
+}
+
+fn catalog() -> Catalog {
+    let mut pending = entry("a", "hub:torch", "draft");
+    pending.pin.dependencies.push(Edge { id: "icon".into() });
+    Catalog {
+        versions: [
+            "atoll.item",
+            "atoll.block",
+            "atoll.font",
+            "atoll.message",
+            "game.quest",
+        ]
+        .into_iter()
+        .map(|name| (name.into(), BTreeSet::from([1, 2])))
+        .collect(),
+        entries: vec![
+            pending,
+            entry("a", "hub:torch", ""),
+            entry("b", "hub:axe", ""),
+        ],
+        keys: BTreeMap::from([("icon".into(), "hub:badge".into())]),
+        ..Catalog::default()
+    }
+}
+
+#[test]
+fn counts_are_things_not_revisions_and_closed_kinds_remain_reachable() {
+    let data = catalog();
+    let kinds = data.kinds();
+    let selected = first_kind(&kinds, "", "atoll.block").unwrap();
+    assert_eq!(selected.schema, "atoll.item");
+    assert_eq!(selected.count, 2);
+    assert_eq!(selected.version, 2);
+    assert_eq!(first_kind(&kinds, "atoll.block", "").unwrap().count, 0);
+    let links = sections(&kinds, "atoll.message");
+    let texts = links
+        .iter()
+        .filter(|(_, name, _)| name == "Fonts and texts")
+        .collect::<Vec<_>>();
+    assert_eq!(texts.len(), 1);
+    assert_eq!(texts[0].0.schema, "atoll.message");
+    assert!(texts[0].2);
+    assert_eq!(publish_label(1), "Publish 1 change");
+    assert_eq!(publish_label(12), "Publish 12 changes");
+}
+
+#[test]
+fn search_combines_display_name_dependency_lifecycle_and_authorship_within_kind() {
+    let data = catalog();
+    let mut f = Filters {
+        search: "BADGE".into(),
+        author: "author".into(),
+        status: "In review".into(),
+        ..Default::default()
+    };
+    let faces = Faces::from([(
+        "a:draft".into(),
+        Rc::new(Face {
+            name: "Silver light".into(),
+            picture: None,
+        }),
+    )]);
+    assert_eq!(data.visible("atoll.item", &f, &faces).len(), 1);
+    f.search = "siLVer".into();
+    assert_eq!(data.visible("atoll.item", &f, &faces)[0].1, "Silver light");
+    f.author = "someone else".into();
+    assert!(data.visible("atoll.item", &f, &faces).is_empty());
+    f.author.clear();
+    f.status = "Published".into();
+    assert!(data.visible("atoll.item", &f, &faces).is_empty());
+    f.search = "torch".into();
+    assert!(data.visible("atoll.item", &f, &faces)[0].0.draft.is_empty());
+    f.clear();
+    assert!(data.visible("atoll.block", &f, &faces).is_empty());
+    assert_eq!(data.visible("atoll.item", &f, &faces)[0].1, "Axe");
+    f.changed = true;
+    let changes = data.visible("atoll.item", &f, &faces);
+    assert_eq!(changes.len(), 2);
+    assert_eq!(changes[0].1, "Silver light");
+    assert_eq!(changes[0].0.detail(&data), "Changed, not published");
+}
+
+#[test]
+fn retirements_and_delegated_work_open_for_review_only() {
+    let mut row = entry("a", "hub:torch", "draft");
+    assert!(matches!(row.edit(), View::Entry { .. }));
+    row.delegated = true;
+    assert!(matches!(row.edit(), View::Review { .. }));
+    row.delegated = false;
+    row.pin.tombstone = true;
+    assert!(matches!(row.edit(), View::Review { .. }));
+}
