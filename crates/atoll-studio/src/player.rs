@@ -128,10 +128,25 @@ pub(crate) fn NameText(reference: PlayerRef) -> Element {
 }
 
 #[component]
-pub(crate) fn PlayerName(reference: PlayerRef) -> Element {
-    let roster = use_context::<Roster>();
+pub(crate) fn PlayerName(reference: PlayerRef, name: Option<String>) -> Element {
+    let mut roster = use_context::<Roster>();
+    let nav = use_navigator();
+    let scope = dioxus::core::current_scope_id().0;
+    let label = name.clone();
+    // Keep navigation local. A typed router link normalizes away fragments
+    // that are not declared on all five tabs.
     rsx! {
-        Link { class: "players-name", to: roster.profile(reference), NameText { reference } }
+        button { id: "open-player-{scope}", class: "players-name", r#type: "button",
+            onclick: move |_| {
+                if let Some(name) = &label {
+                    roster.searched.set(Some((reference, name.clone())));
+                }
+                if roster.selected().as_deref() != Some(&reference.to_string()) {
+                    nav.push(roster.profile(reference));
+                }
+            },
+            if let Some(name) = name { "{name}" } else { NameText { reference } }
+        }
     }
 }
 

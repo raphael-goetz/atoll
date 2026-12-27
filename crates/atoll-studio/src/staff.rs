@@ -10,7 +10,7 @@ mod privacy;
 pub(crate) mod sanctions;
 pub(crate) use privacy::Privacy;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use atoll_client::Client;
 use atoll_types::{
@@ -160,13 +160,13 @@ pub(crate) fn Directory() -> Element {
                     tbody {
                         if let Some((reference, name)) = hit {
                             tr { class: "players-selected",
-                                th { scope: "row", Link { to: roster.profile(reference), "{name}" } }
+                                th { scope: "row", crate::player::PlayerName { reference, name } }
                                 td { colspan: "2", "Found by name" }
                             }
                         }
                         for row in rows {
                             tr { key: "{row.reference}", class: if selected.as_deref() == Some(&row.reference.to_string()) { "players-selected" },
-                                th { scope: "row", Link { to: roster.profile(row.reference), "{row.name}" } }
+                                th { scope: "row", crate::player::PlayerName { reference: row.reference, name: row.name.clone() } }
                                 td { "{roster.location(row)}" }
                                 td { class: "players-muted", Ago { at: row.online_since.to_string() } }
                             }

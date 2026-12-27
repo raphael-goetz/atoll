@@ -338,6 +338,14 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
     let search = offers(&workspace.catalog.read(), "player.lookup");
     rsx! {
         div { class: "players-desk",
+            onkeydown: move |event| {
+                if event.key() == Key::Escape && !event.is_composing()
+                    && event.default_action_enabled() && roster.selected().is_some() {
+                    event.prevent_default();
+                    event.stop_propagation();
+                    nav.push(roster.base());
+                }
+            },
             div { class: "players-main",
                 PageHead { title: "Players", actions: search.then(|| rsx! { Search {} }) }
                 PageTabs { label: "Players", current: tab.href(network), tabs }

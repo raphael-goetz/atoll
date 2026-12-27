@@ -1,4 +1,5 @@
 use super::*;
+mod panel;
 /// The real identity service, the real job worker and the panel together.
 #[tokio::test]
 async fn a_case_shows_its_queued_assessment_and_then_the_result() {

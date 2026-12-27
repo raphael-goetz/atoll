@@ -20,10 +20,13 @@ r#"
 .players-table [aria-sort=ascending] button::after { content:' ↑' }
 .players-table tbody tr { position:relative; height:3.25rem }
 .players-table tbody tr:hover,.players-inbox-list :is(button,a):hover { background:var(--raised) }
-.players-table a,.players-name { font-weight:700; color:var(--text); text-decoration:none }
-.players-table a::after { content:""; position:absolute; inset:0 }
-.players-table a:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px }
-.players-name:hover,.players-table a:hover { text-decoration:underline }
+.players-desk .players-name { display:inline; margin:0; border:0; padding:0; background:none; cursor:pointer;
+  font:inherit; font-weight:700; color:var(--text); text-align:start; text-decoration:none; overflow-wrap:anywhere }
+.players-table .players-name::after { content:""; position:absolute; inset:0 }
+.players-table .players-name:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px }
+.players-desk .players-name:hover { text-decoration:underline }
+.players-desk :is(.ui-stack,.players-advice,.players-profile,.players-action) > .ui-btn { justify-self:start }
+.players-desk .studio-support-notes > .ui-btn { justify-self:start }
 .players-muted,.players-advice,.players-snippet { color:var(--muted) }
 .players-selected,.players-inbox-list li > [aria-pressed=true] { background:var(--selected) }
 .players-desk .ui-side-panel { overflow:auto; overflow-wrap:anywhere; max-block-size:none; max-inline-size:100% }
@@ -63,7 +66,10 @@ r#"
 .players-inbox-list :is(a,button) { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-1);
   inline-size:100%; background-color:transparent; color:inherit; text-align:start; font:inherit; text-decoration:none;
   padding:var(--space-3); cursor:pointer; border:0; outline-offset:-3px }
-.players-inbox-list .players-selected { background:var(--selected) }
+.players-inbox-list .players-selected,.players-inbox-list .players-pick[data-selected=true] { background:var(--selected) }
+.players-desk .players-pick > .players-name { width:auto; padding:.75rem .75rem .25rem; line-height:1.4 }
+.players-desk .players-pick > :is(button,a):not(.players-name) { padding-block-start:0; background:transparent }
+.players-inbox-list .players-pick:not([data-selected=true]):hover { background:var(--raised) }
 .players-snippet { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 .players-profile .players-snippet { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3 }
 .studio-support-thread :is(.ui-thread,.ui-message) { border:0; background:transparent }
@@ -101,6 +107,6 @@ r#"
   .players-day { grid-template-columns:minmax(0,1fr) }
 }
 @media (forced-colors:active) {
-  .players-selected,.players-inbox-list [aria-pressed=true] { outline:2px solid Highlight; outline-offset:-2px }
+  .players-selected,.players-pick[data-selected=true],.players-inbox-list [aria-pressed=true] { outline:2px solid Highlight; outline-offset:-2px }
 }
 "#
