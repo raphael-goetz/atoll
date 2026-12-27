@@ -234,6 +234,7 @@ fn following_advances_the_cursor_and_keeps_gaps_visible() {
         })
     );
     assert_eq!(position.received, 1);
+    assert!(position.last_success.is_some());
     absorb(
         &mut position,
         &mut window,
