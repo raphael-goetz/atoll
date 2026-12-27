@@ -23,6 +23,7 @@ pub(super) struct Need {
     pub title: String,
     pub detail: String,
     pub button: &'static str,
+    pub command: String,
     pub href: String,
     pub since: Option<Timestamp>,
 }
@@ -34,6 +35,7 @@ impl Need {
         title: impl Into<String>,
         detail: impl Into<String>,
         button: &'static str,
+        command: Option<String>,
         route: Route,
     ) -> Self {
         Self {
@@ -42,6 +44,7 @@ impl Need {
             title: title.into(),
             detail: detail.into(),
             button,
+            command: command.unwrap_or_else(|| button.into()),
             href: route.to_string(),
             since: None,
         }
@@ -123,10 +126,9 @@ impl Home {
             let Some(since) = ticket.waiting_since else {
                 continue;
             };
-            let name = players
-                .get(ticket.player.as_str())
-                .copied()
-                .unwrap_or("A player");
+            let player = players.get(ticket.player.as_str()).copied();
+            let name = player.unwrap_or("A player");
+            let reply = access.actions.contains("support.reply");
             let mut item = Need::new(
                 Priority::Waiting,
                 Glyph::Bell,
@@ -136,11 +138,13 @@ impl Home {
                     "unanswered message",
                     "unanswered messages",
                 ),
-                if access.actions.contains("support.reply") {
-                    "Answer"
-                } else {
-                    "View support"
-                },
+                if reply { "Answer" } else { "View support" },
+                Some(match (reply, player) {
+                    (true, Some(name)) => format!("Answer {name}"),
+                    (true, None) => "Answer a player".into(),
+                    (false, Some(name)) => format!("Read {name}’s message"),
+                    (false, None) => "Read a player’s message".into(),
+                }),
                 Route::Support {
                     network: Some(network.to_string()),
                     case: Some(ticket.id.to_string()),
@@ -152,9 +156,8 @@ impl Home {
         if let Some(reports) = &data.reports {
             for report in reports {
                 let summary = data.report_details.get(&report.id);
-                let name = summary
-                    .and_then(|s| s.name.as_deref())
-                    .unwrap_or("A player");
+                let player = summary.and_then(|s| s.name.as_deref());
+                let name = player.unwrap_or("A player");
                 let reason = summary
                     .map(|s| s.reason.trim())
                     .filter(|s| !s.is_empty())
@@ -173,6 +176,10 @@ impl Home {
                     } else {
                         "Review"
                     },
+                    Some(player.map_or_else(
+                        || "Look at the report".into(),
+                        |name| format!("Look at the report about {name}"),
+                    )),
                     Route::Support {
                         network: Some(network.to_string()),
                         case: Some(report.id.to_string()),
@@ -365,6 +372,7 @@ impl Home {
                 format!("{name} {title}"),
                 reason,
                 "Check server",
+                Some(format!("Check {name}")),
                 link,
             ));
             return true;
@@ -384,6 +392,7 @@ impl Home {
                 format!("{name} is {state}"),
                 "Players may notice a delay.",
                 "Check server",
+                Some(format!("Check {name}")),
                 link,
             ));
         }
@@ -398,6 +407,7 @@ impl Home {
                 format!("{} is waiting for review", review.name),
                 format!("A change to {} is ready to check.", review.environment),
                 "Review",
+                Some(format!("Review {}", review.name)),
                 Route::Kraken {
                     network: Some(network.to_string()),
                     environment: Some(review.environment.clone()),
@@ -417,6 +427,7 @@ impl Home {
                     format!("{} has a version that passed its tests", game.name),
                     "Players can’t enter this version yet.",
                     "Look at it",
+                    Some(format!("Review the new version of {}", game.name)),
                     game.route(network),
                 ));
             }
@@ -478,6 +489,7 @@ impl Home {
                 } else {
                     "Review backups"
                 },
+                None,
                 route,
             ));
         }
@@ -501,6 +513,7 @@ impl Home {
                 format!("{} expires {time}", token.label),
                 "Replace this token so the program that uses it can keep working.",
                 "Review tokens",
+                Some(format!("Review {}", token.label)),
                 Route::TeamSettings {
                     network: network.map(|id| id.to_string()),
                 },

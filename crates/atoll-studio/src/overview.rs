@@ -98,8 +98,8 @@ fn Now(access: Access) -> Element {
             .iter()
             .map(|need| {
                 Action::link(
-                    format!("{} · {}", need.button, need.title),
-                    "needs you",
+                    &need.command,
+                    format!("needs you {} {}", need.button, need.title),
                     need.icon,
                     &need.href,
                 )
@@ -198,16 +198,16 @@ fn HomeTools() -> Element {
     let mut tools = vec![];
     if servers {
         tools.push(Action::callback(
-            "Check server capacity",
-            "running copies groups",
+            "See how full the machine is",
+            "check server capacity running copies groups",
             Glyph::Servers,
             capacity,
         ));
     }
     if players {
         tools.push(Action::callback(
-            "Look up a player session",
-            "last visit player name",
+            "Find a player",
+            "look up a player session last visit player name",
             Glyph::Players,
             lookup,
         ));
