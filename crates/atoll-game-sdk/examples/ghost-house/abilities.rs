@@ -64,6 +64,10 @@ impl Kind {
     pub(super) fn name(self) -> &'static str {
         KINDS[self as usize]
     }
+
+    pub(super) fn label(self) -> String {
+        format!("{} · {}", self.name(), GIFTS[self as usize].0)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]

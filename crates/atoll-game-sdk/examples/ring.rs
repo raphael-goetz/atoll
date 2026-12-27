@@ -155,7 +155,7 @@ impl Ring {
     fn conclude(&mut self, ctx: &Ctx, winner: Option<usize>) {
         self.phase = Phase::Idle;
         let label = winner.map_or("draw", |index| TEAMS[index]);
-        let mut outcome = winner.map_or_else(Outcome::draw, |index| Outcome::winner(TEAMS[index]));
+        let mut outcome = winner.map_or_else(Outcome::draw, |index| Outcome::team(TEAMS[index]));
         for (index, team) in TEAMS.iter().enumerate() {
             let rank = if winner.is_none_or(|w| w == index) {
                 1

@@ -7,7 +7,7 @@ use atoll_game_sdk::{Ctx, DownInfo, PlayerId, Restrictions, Status, Weather, pro
 const GHOST: u8 = 1;
 const HAUNTED: u8 = 2;
 
-pub(super) fn begin(ctx: &Ctx) {
+pub(super) fn protect(ctx: &Ctx) {
     check(
         ctx,
         ctx.restrict(Restrictions {
@@ -18,6 +18,10 @@ pub(super) fn begin(ctx: &Ctx) {
             no_placing: true,
         }),
     );
+}
+
+pub(super) fn begin(ctx: &Ctx) {
+    protect(ctx);
     check(ctx, ctx.sky(18_000, Weather::Thunder));
     check(ctx, ctx.intercept(true));
     for from in [GHOST, HAUNTED] {

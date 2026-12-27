@@ -176,12 +176,14 @@ struct AwaitingDelivery {
 #[derive(Debug)]
 pub struct ChunkSender {
     pub pending_chunks: FxHashSet<Vector2<i32>>,
+    // Still pending, but behind every other ready chunk in this pass.
+    stale_chunks: FxHashSet<Vector2<i32>>,
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
     encode_failures: FxHashMap<Vector2<i32>, u8>,
-    /// Cancelled or stale chunks, by the tick they become pending again.
+    /// Cancelled chunks, by the tick they become pending again.
     /// Kept out of `pending_chunks` so they take no batch slots meanwhile.
     parked_chunks: FxHashMap<Vector2<i32>, u64>,
     /// `parked_chunks` entries in release order; stale ones are skipped.
@@ -202,6 +204,7 @@ impl ChunkSender {
     pub fn new() -> Self {
         Self {
             pending_chunks: FxHashSet::default(),
+            stale_chunks: FxHashSet::default(),
             sent_chunks: FxHashSet::default(),
             awaiting_delivery: FxHashMap::default(),
             encode_failures: FxHashMap::default(),
@@ -218,6 +221,7 @@ impl ChunkSender {
 
     pub fn reset(&mut self) {
         self.pending_chunks.clear();
+        self.stale_chunks.clear();
         self.sent_chunks.clear();
         self.awaiting_delivery.clear();
         self.encode_failures.clear();
@@ -280,6 +284,7 @@ impl ChunkSender {
     /// Holds a cancelled chunk back from batches until its retry tick.
     fn park(&mut self, pos: Vector2<i32>) {
         self.pending_chunks.remove(&pos);
+        self.stale_chunks.remove(&pos);
         let release_tick = self.batch_tick + CANCELLED_RETRY_TICKS;
         self.parked_chunks.insert(pos, release_tick);
         self.park_queue.push_back((release_tick, pos));
@@ -375,6 +380,7 @@ impl ChunkSender {
     /// Records a chunk sent outside the batch path as held.
     pub fn mark_sent_out_of_band(&mut self, pos: Vector2<i32>) {
         self.pending_chunks.remove(&pos);
+        self.stale_chunks.remove(&pos);
         self.parked_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
@@ -410,6 +416,7 @@ impl ChunkSender {
 
     pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) {
         self.pending_chunks.remove(&pos);
+        self.stale_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
         self.parked_chunks.remove(&pos);
@@ -434,6 +441,7 @@ impl ChunkSender {
             for (dx, dz) in spiral(view_distance) {
                 let position = Vector2::new(center.x + dx, center.y + dz);
                 if self.pending_chunks.contains(&position)
+                    && !self.stale_chunks.contains(&position)
                     && let Some(chunk) = level.loaded_chunks.get(&position)
                 {
                     ready.push(PreparedChunk {
@@ -450,7 +458,11 @@ impl ChunkSender {
 
         // If pending_chunks is small, sorting it directly avoids scanning offsets.
         if self.pending_chunks.len() <= 16 {
-            let mut sorted: Vec<Vector2<i32>> = self.pending_chunks.iter().copied().collect();
+            let mut sorted: Vec<_> = self
+                .pending_chunks
+                .difference(&self.stale_chunks)
+                .copied()
+                .collect();
             sorted.sort_unstable_by_key(|pos| {
                 let dx = (pos.x - center.x).unsigned_abs() as u64;
                 let dz = (pos.y - center.y).unsigned_abs() as u64;
@@ -479,6 +491,7 @@ impl ChunkSender {
 
                 let pos = Vector2::new(center.x + i32::from(dx), center.y + i32::from(dy));
                 if self.pending_chunks.contains(&pos)
+                    && !self.stale_chunks.contains(&pos)
                     && let Some(chunk) = level.loaded_chunks.get(&pos)
                 {
                     ready.push(PreparedChunk {
@@ -490,7 +503,7 @@ impl ChunkSender {
 
             // Fallback for any pending chunks outside the precomputed table
             if ready.is_empty() {
-                for &pos in &self.pending_chunks {
+                for &pos in self.pending_chunks.difference(&self.stale_chunks) {
                     if ready.len() >= quota_limit {
                         break;
                     }
@@ -507,6 +520,10 @@ impl ChunkSender {
         ready
     }
 
+    pub(crate) fn window_full(&self, version: JavaMinecraftVersion) -> bool {
+        version >= JavaMinecraftVersion::V_1_20_2 && self.in_flight_batches >= self.max_in_flight
+    }
+
     pub fn prepare_batch(
         &mut self,
         level: &Level,
@@ -518,8 +535,7 @@ impl ChunkSender {
         self.batch_tick += 1;
         self.release_parked();
 
-        if version >= JavaMinecraftVersion::V_1_20_2 && self.in_flight_batches >= self.max_in_flight
-        {
+        if self.window_full(version) {
             return None;
         }
 
@@ -530,7 +546,13 @@ impl ChunkSender {
             return None;
         }
 
-        let candidates = self.collect_sorted_candidates(level, player_chunk, view_distance);
+        let mut candidates = self.collect_sorted_candidates(level, player_chunk, view_distance);
+        if candidates.is_empty() && !self.stale_chunks.is_empty() {
+            // Every other loaded chunk had a turn. A pending disk read
+            // must not delay retries of the chunks we already have.
+            self.stale_chunks.clear();
+            candidates = self.collect_sorted_candidates(level, player_chunk, view_distance);
+        }
         if candidates.is_empty() {
             return None;
         }
@@ -678,7 +700,8 @@ impl ChunkSender {
         current_epoch: u32,
     ) -> JavaCommit {
         let mut commit = JavaCommit::default();
-        if current_epoch != batch.epoch_snapshot {
+        // A centre send may have used the last slot while this batch encoded.
+        if current_epoch != batch.epoch_snapshot || self.window_full(batch.target_version) {
             return commit;
         }
 
@@ -700,19 +723,15 @@ impl ChunkSender {
                             && chunk.chunk_ref.ptr_eq(&Arc::downgrade(live.value()))
                     })
             {
-                // At quota one a busy centre must yield the next batch to
-                // farther terrain. Keep the longer plugin backoff in order.
-                if self.pending_chunks.len() > 1 && self.pending_chunks.remove(&chunk.position) {
-                    let retry = self.batch_tick + 2;
-                    self.parked_chunks.insert(chunk.position, retry);
-                    let at = self.park_queue.partition_point(|(tick, _)| *tick <= retry);
-                    self.park_queue.insert(at, (retry, chunk.position));
+                if self.pending_chunks.contains(&chunk.position) {
+                    self.stale_chunks.insert(chunk.position);
                 }
                 continue;
             }
             if !self.pending_chunks.remove(&chunk.position) {
                 continue;
             }
+            self.stale_chunks.remove(&chunk.position);
             // An entirely stale batch must not take an acknowledgement
             // slot while the next chunk waits for its turn.
             if batch_start.is_none()
@@ -1004,7 +1023,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_stale_centre_yields_the_next_batch_to_farther_terrain()
+    async fn two_changing_chunks_yield_to_stable_terrain_at_quota_one()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::ai::test_support;
         let folder = tempfile::tempdir()?;
@@ -1012,10 +1031,11 @@ mod tests {
         let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
         let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Retry")?;
         let centre = Vector2::new(0, 0);
-        let far = Vector2::new(1, 0);
+        let near = Vector2::new(1, 0);
+        let far = Vector2::new(2, 0);
         let mut sender = ChunkSender::new();
-        sender.park(Vector2::new(2, 0));
-        for pos in [centre, far] {
+        sender.enqueue_chunk(Vector2::new(100_000, 100_000)); // Still on disk.
+        for pos in [centre, near, far] {
             world
                 .level
                 .loaded_chunks
@@ -1034,21 +1054,25 @@ mod tests {
                 )
                 .unwrap()
         };
-        let batch = prepare(&mut sender);
-        assert_eq!(batch.chunks[0].position, centre);
-        let chunk = &batch.chunks[0].chunk;
-        let encoded = EncodedChunk {
-            position: centre,
-            revision: chunk.section.packet_revision(),
-            payload: Bytes::new(),
-            frame: None,
-            chunk_ref: Arc::downgrade(chunk),
-        };
-        chunk.section.invalidate_packet();
-        let commit = sender.commit_batch(&batch, &[encoded], &player.client, 0);
-        assert!(commit.sent.is_empty());
-        assert_eq!(sender.in_flight_batches, 0);
+        for position in [centre, near] {
+            let batch = prepare(&mut sender);
+            assert_eq!(batch.chunks[0].position, position);
+            let chunk = &batch.chunks[0].chunk;
+            let encoded = EncodedChunk {
+                position,
+                revision: chunk.section.packet_revision(),
+                payload: Bytes::new(),
+                frame: None,
+                chunk_ref: Arc::downgrade(chunk),
+            };
+            chunk.section.invalidate_packet();
+            let commit = sender.commit_batch(&batch, &[encoded], &player.client, 0);
+            assert!(commit.sent.is_empty());
+            assert_eq!(sender.in_flight_batches, 0);
+            sender.enqueue_chunk(position); // Another edit cannot skip the line.
+        }
         assert_eq!(prepare(&mut sender).chunks[0].position, far);
+        sender.mark_sent_out_of_band(far);
         assert_eq!(prepare(&mut sender).chunks[0].position, centre);
         server.shutdown().await;
         Ok(())

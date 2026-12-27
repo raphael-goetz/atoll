@@ -182,7 +182,15 @@ fn sight(ctx: &Ctx, at: Vec3, people: &mut [Person], range: u32) {
     }
 }
 
-fn touch(ctx: &Ctx, r: &mut Round, gear: &Gear, player: PlayerId, from: Vec3, face: bool) {
+fn touch(
+    ctx: &Ctx,
+    r: &mut Round,
+    gear: &Gear,
+    player: PlayerId,
+    from: Vec3,
+    face: bool,
+    living: usize,
+) {
     let Some(i) = r.seat(player) else { return };
     let Some(hunter) = &r.hunter else { return };
     let tuning = hunter.tuning;
@@ -232,7 +240,8 @@ fn touch(ctx: &Ctx, r: &mut Round, gear: &Gear, player: PlayerId, from: Vec3, fa
             player,
             &format!(
                 "It’s gone for {}s · {:.0} health left",
-                tuning.gone_seconds, health
+                tuning.absence(living),
+                health
             ),
         ),
     );
@@ -322,6 +331,6 @@ pub(super) fn tick(
         survey.rays.clear();
     }
     if let (Some(player), Some(from)) = (victim, at) {
-        touch(ctx, r, gear, player, from, face);
+        touch(ctx, r, gear, player, from, face, people.len());
     }
 }

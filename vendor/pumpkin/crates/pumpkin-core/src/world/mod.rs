@@ -5302,6 +5302,8 @@ impl World {
         player: &Arc<Player>,
         server: &Arc<Server>,
     ) {
+        // A game may move the player while login packets or spawn terrain load.
+        let epoch = player.chunk_send_epoch.load(Relaxed);
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -5436,21 +5438,34 @@ impl World {
         };
 
         // Load chunks around the real spawn position before teleporting the client there.
-        let Some(epoch) = player.begin_destination(self) else {
-            return;
+        let checked = if player.position_destination(self, epoch, position, yaw, pitch) {
+            chunker::update_position(player);
+            let centre = self.send_center_chunk(player, epoch).await;
+            if centre == CenterSend::Unavailable {
+                return;
+            }
+            player.finish_destination(self, epoch, position, yaw, pitch);
+            (centre == CenterSend::Current).then_some((self, position))
+        } else {
+            None
         };
-        if !player.position_destination(self, epoch, position, yaw, pitch) {
+        if !player.follow_arrival(checked, None).await {
             return;
         }
-        chunker::update_position(player);
-        if self.send_center_chunk(player, epoch).await != CenterSend::Current {
-            return;
-        }
+        // Only the old terrain and position became obsolete. Registration and
+        // the join event belong to the connection, wherever it ended up.
+        let world = player.world();
+        world.finish_java_login(player, server, client).await;
+    }
 
-        debug!("Sending player teleport to {}", player.gameprofile.name);
-        if !player.finish_destination(self, epoch, position, yaw, pitch) {
-            return;
-        }
+    #[allow(clippy::too_many_lines)]
+    async fn finish_java_login(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        client: &JavaClient,
+    ) {
+        let entity_id = player.entity_id();
 
         // The client answers this position with "loaded", and nothing is read from it
         // before this function returns. From here on packets only join the queue:
@@ -5468,8 +5483,9 @@ impl World {
         self.pair_new_player_with_tracked_entities(player);
 
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
-        self.entity_tracker
-            .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
+        if !self.entity_tracker.entity_map.contains_key(&entity_id) {
+            self.add_arriving_player(player);
+        }
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -6050,31 +6066,35 @@ impl World {
                     let pitch = event.pitch;
 
                     // Skip the transfer if redirected back to the current world.
-                    if destination.uuid != self.uuid {
-                        if !destination.can_enter_chunk(player, position).await {
+                    if destination.uuid == self.uuid {
+                        (Some(destination), position, yaw, pitch)
+                    } else {
+                        if player.owns_destination(self, epoch)
+                            && !destination.can_enter_chunk(player, position).await
+                            && player.fail_destination(self, epoch)
+                        {
                             return;
                         }
-                        debug!(
-                            "Cross-dimension respawn: {} -> {}",
-                            self.dimension.minecraft_name, destination.dimension.minecraft_name
-                        );
-
-                        // Detach from the old world before publishing into the new one, so no
-                        // observer sees the player in a world whose chunk manager doesn't match.
-                        if self.remove_player(player, false).await.is_none() {
+                        if self.detach_for_transfer(player, epoch).await.is_some() {
+                            player.unload_watched_chunks(self).await;
+                            player.change_world_chunks(&self.level, &destination);
+                            epoch = epoch.wrapping_add(1);
+                            destination.players.rcu(|current_list| {
+                                let mut new_list = (**current_list).clone();
+                                new_list.push(player.clone());
+                                new_list
+                            });
+                            destination.update_sleeping_player_list();
+                            (Some(destination), position, yaw, pitch)
+                        } else if player.owns_destination(self, epoch) {
                             return;
+                        } else {
+                            // Another move won during preflight. Death still
+                            // needs its respawn in the player's actual world.
+                            let (yaw, pitch) = player.rotation();
+                            (Some(player.world()), player.position(), yaw, pitch)
                         }
-                        player.unload_watched_chunks(self).await;
-                        epoch = player.change_world_chunks(&self.level, &destination);
-                        destination.players.rcu(|current_list| {
-                            let mut new_list = (**current_list).clone();
-                            new_list.push(player.clone());
-                            new_list
-                        });
-                        destination.update_sleeping_player_list();
                     }
-
-                    (Some(destination), position, yaw, pitch)
                 }
             } else {
                 warn!("Server dropped during cross-dimension respawn");
@@ -6099,18 +6119,21 @@ impl World {
 
         // Keep the checked chunk through the commit. A second lookup after
         // resetting health could fail and leave the client without a teleport.
-        let pinned = if arena {
-            let Some(chunk) = self
+        let pinned = if !player.owns_destination(&target_world, epoch) {
+            None
+        } else if arena {
+            let chunk = self
                 .level
                 .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), Arc::clone)
-                .await
-            else {
+                .await;
+            if chunk.is_none() && player.fail_destination(self, epoch) {
                 return;
-            };
-            Some(chunk)
+            }
+            chunk
         } else {
             if target_world.uuid == self.uuid
                 && !target_world.can_enter_chunk(player, position).await
+                && player.fail_destination(&target_world, epoch)
             {
                 return;
             }
@@ -6139,10 +6162,15 @@ impl World {
         if arena && !self.respawn_member(player) {
             return;
         }
-        // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
-        if !player.owns_destination(&target_world, epoch) {
-            return;
-        }
+        // A hook can move a dead player. Rebuild the client where it now
+        // belongs and always complete the health and tracking reset.
+        let target_world = player.world();
+        let (position, yaw, pitch) = if player.owns_destination(&target_world, epoch) {
+            (position, yaw, pitch)
+        } else {
+            let (yaw, pitch) = player.rotation();
+            (player.position(), yaw, pitch)
+        };
         player
             .send_client_packet(&CRespawn::new(
                 PlayerSpawnData::new(
@@ -6187,7 +6215,7 @@ impl World {
             )
             .await;
 
-        {
+        let (epoch, position, yaw, pitch) = {
             let _commit = arena.then(|| {
                 player
                     .respawn_commit
@@ -6218,9 +6246,8 @@ impl World {
                 }
             }
 
-            if !player.position_destination(&target_world, epoch, position, yaw, pitch) {
-                return;
-            }
+            let destination =
+                player.place_after_respawn(&target_world, epoch, position, yaw, pitch);
             // Restore health last so pickups only resume at the respawn position.
             player.living_entity.reset_state();
 
@@ -6231,7 +6258,12 @@ impl World {
             // TODO: difficulty, exp bar, status effect
 
             // Registered after positioning; a same-dimension respawn keeps its client entities.
-            if target_world.uuid == self.uuid {
+            if target_world.uuid == self.uuid
+                || target_world
+                    .entity_tracker
+                    .entity_map
+                    .contains_key(&player.entity_id())
+            {
                 // Clients never remove a dead entity themselves, so viewers would keep the corpse.
                 target_world
                     .entity_tracker
@@ -6252,24 +6284,33 @@ impl World {
                     pumpkin_data::data_component_impl::EquipmentSlot::MAIN_HAND,
                     player.inventory.held_item(),
                 )]);
-        }
+            destination
+        };
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
         if target_world
-            .send_center_chunk_with(player, epoch, pinned)
+            .send_center_chunk_with(
+                player,
+                epoch,
+                pinned.filter(|chunk| {
+                    Vector2::new(chunk.x, chunk.z) == BlockPos::floored_v(position).chunk_position()
+                }),
+            )
             .await
-            != CenterSend::Current
+            == CenterSend::Unavailable
             || (arena && !self.respawn_member(player))
         {
             return;
         }
 
-        // Send teleport packet after at least the center chunk was delivered
-        if !player.finish_destination(&target_world, epoch, position, yaw, pitch) {
+        player.finish_destination(&target_world, epoch, position, yaw, pitch);
+        if !player
+            .follow_arrival(Some((&target_world, position)), None)
+            .await
+        {
             return;
         }
-
-        target_world.refresh_java_player_for_bedrock(player).await;
+        player.world().refresh_java_player_for_bedrock(player).await;
     }
 
     /// Returns true if enough players are sleeping and we should skip the night.
@@ -7069,11 +7110,7 @@ impl World {
             chunk = self.level.try_get_or_fetch_chunk(center_chunk, Arc::clone) => chunk,
         };
         let Some(chunk) = chunk.or(pinned) else {
-            return if player.kick_if_current(
-                crate::net::DisconnectReason::Kicked,
-                &TextComponent::text("Could not load the destination chunk."),
-                Some((self, epoch)),
-            ) {
+            return if player.fail_destination(self, epoch) {
                 CenterSend::Unavailable
             } else {
                 CenterSend::Superseded
@@ -7091,11 +7128,18 @@ impl World {
                 .sent
                 .contains(&center_chunk);
             let mut sender = player.lock_chunk_sender();
-            if !player.owns_destination(self, epoch) {
+            if !player.owns_destination(self, epoch)
+                || player
+                    .view_center
+                    .load()
+                    .is_some_and(|view| view != center_chunk)
+            {
                 return CenterSend::Superseded;
             }
             if !sent {
-                // A cancelled or deferred send stays pending for the batch path.
+                // A full window or a deferred writer must not lose terrain
+                // even if the previous view included this very same centre.
+                sender.enqueue_chunk(center_chunk);
                 break;
             }
             if self.level.read_chunk_sync(&center_chunk, |live| {
@@ -7125,17 +7169,40 @@ impl World {
         player: &Arc<Player>,
         fire_event: bool,
     ) -> Option<Arc<Player>> {
-        let mut removed_player = {
+        self.remove_player_inner(player, fire_event, None).await
+    }
+
+    pub(crate) async fn detach_for_transfer(
+        &self,
+        player: &Arc<Player>,
+        epoch: u32,
+    ) -> Option<Arc<Player>> {
+        self.remove_player_inner(player, false, Some(epoch)).await
+    }
+
+    async fn remove_player_inner(
+        &self,
+        player: &Arc<Player>,
+        fire_event: bool,
+        epoch: Option<u32>,
+    ) -> Option<Arc<Player>> {
+        let (mut removed_player, left_credits) = {
             let _commit = self.player_policy.get().map(|_| {
                 player
                     .respawn_commit
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
             });
-            Self::take_from_list(&self.players, player)
+            // Validate and detach together. Hooks and network I/O run unlocked.
+            let _sender = epoch.map(|_| player.lock_chunk_sender());
+            if epoch.is_some_and(|epoch| !player.owns_destination(self, epoch)) {
+                return None;
+            }
+            let removed = Self::take_from_list(&self.players, player);
+            let left_credits = removed.is_none() && self.leave_credits(player);
+            (removed, left_credits)
         };
         // Out of the level already, so only the tab list entry goes.
-        let left_credits = removed_player.is_none() && self.leave_credits(player);
         if left_credits {
             removed_player = Some(player.clone());
         } else if let Some(ref player) = removed_player {
@@ -11609,6 +11676,8 @@ mod tests {
             mark();
         }
         world.flush_light_updates(updates());
+        // A placement correction is valid only in the world that refused it.
+        player.sync_block_state(&world, changes[0].0);
         world.flush_light_updates_with(updates(), || {
             player.change_world_chunks(&world.level, &world);
             mark();
@@ -11620,6 +11689,7 @@ mod tests {
         });
         assert!(Arc::ptr_eq(&player.world(), &next));
         assert!(!player.lock_chunk_sender().pending_chunks.contains(&pos));
+        player.sync_block_state(&world, changes[0].0);
 
         let marker = 1234;
         assert!(client.try_send_packet(&CKeepAlive::new(marker)));
@@ -11629,13 +11699,19 @@ mod tests {
             marker,
         )
         .await?;
-        for kind in [BLOCK_UPDATE, SECTION_BLOCKS_UPDATE, LIGHT_UPDATE] {
+        for (kind, expected) in [
+            (BLOCK_UPDATE, 2),
+            (SECTION_BLOCKS_UPDATE, 1),
+            (LIGHT_UPDATE, 1),
+        ] {
             assert_eq!(
                 packets
                     .iter()
                     .filter(|packet| packet.id == kind.to_id(CURRENT_MC_VERSION))
                     .count(),
-                1
+                expected,
+                "unexpected number of terrain updates for packet {}",
+                kind.to_id(CURRENT_MC_VERSION),
             );
         }
         player.change_world_chunks(&next.level, &world);

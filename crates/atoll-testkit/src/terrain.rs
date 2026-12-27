@@ -2,14 +2,23 @@
 //! and VarInts still go through atoll-wire. See the pin's generated packet table
 //! and java/server/play/{player_action,use_item_on}.rs.
 
-use std::io::Read;
+use std::{collections::HashMap, io::Read};
 
-use atoll_wire::{WireError, read_varint, serverbound, write_varint};
+use atoll_wire::{
+    WireError,
+    blocks::{ChunkColumn, Section},
+    player::PlayerPacket,
+    read_varint, serverbound, write_varint,
+};
+use uuid::Uuid;
 
 use crate::{Bot, BotError, BotEvent, PROTOCOL_VERSION, session::Change};
 
 const _: () = assert!(PROTOCOL_VERSION == 779);
 const BLOCK_CHANGED_ACK: i32 = 5;
+const FORGET_LEVEL_CHUNK: i32 = 39;
+const PLAYER_INFO_REMOVE: i32 = 71;
+const PLAYER_INFO_UPDATE: i32 = 72;
 const LEVEL_CHUNK_WITH_LIGHT: i32 = atoll_wire::blocks::LEVEL_CHUNK_WITH_LIGHT;
 const LIGHT_UPDATE: i32 = atoll_wire::blocks::LIGHT_UPDATE;
 const BLOCK_UPDATE: i32 = atoll_wire::blocks::BLOCK_UPDATE;
@@ -23,6 +32,113 @@ const CHANGE_GAME_MODE: u8 = 3;
 const PLAYER_ACTION: u8 = 41;
 const USE_ITEM_ON: u8 = 66;
 
+/// The blocks visible to one client. Enable [`crate::BotOptions::observe_chunks`]
+/// and pass events to [`Self::observe`] in wire order, including login events.
+#[derive(Default)]
+pub struct Terrain {
+    bottom: Option<i32>,
+    columns: HashMap<[i32; 2], Column>,
+}
+
+#[derive(Default)]
+struct Column {
+    // Keep only occupied sections. An empty vector means no chunk yet.
+    sections: Vec<Option<Section>>,
+    changes: HashMap<[i32; 3], u16>,
+}
+
+fn column([x, _, z]: [i32; 3]) -> [i32; 2] {
+    [x.div_euclid(16), z.div_euclid(16)]
+}
+
+impl Terrain {
+    /// Discard potentially stale blocks, for example after lost events.
+    pub fn clear(&mut self) {
+        self.columns.clear();
+    }
+
+    /// Update the visible world. Never use old blocks after a switch, unload
+    /// or undecodable replacement chunk.
+    pub fn observe(&mut self, event: &BotEvent) {
+        match event {
+            BotEvent::Player(
+                PlayerPacket::Login { dimension, .. } | PlayerPacket::Respawn { dimension, .. },
+            ) => {
+                self.clear();
+                self.bottom = match dimension.as_str() {
+                    "minecraft:overworld" => Some(-64),
+                    "minecraft:the_nether" | "minecraft:the_end" => Some(0),
+                    _ => None,
+                };
+            }
+            BotEvent::Chunk { position, packet } => {
+                // Also bound the cache on servers that omit unload packets.
+                self.columns.retain(|[x, z], _| {
+                    x.abs_diff(position[0]) <= 32 && z.abs_diff(position[1]) <= 32
+                });
+                self.columns.remove(position);
+                // The pinned packet ID is one byte.
+                if let Some(chunk) = packet
+                    .get(1..)
+                    .and_then(|body| ChunkColumn::decode(body).ok())
+                {
+                    let sections = chunk
+                        .sections
+                        .into_iter()
+                        .map(|s| (s.non_air != 0 || s.fluids != 0).then_some(s))
+                        .collect();
+                    self.columns.insert(
+                        *position,
+                        Column {
+                            sections,
+                            ..Column::default()
+                        },
+                    );
+                }
+            }
+            BotEvent::ChunkForgotten(at) => {
+                self.columns.remove(at);
+            }
+            BotEvent::BlocksChanged { states, .. } => {
+                for &(at, state) in states {
+                    self.columns
+                        .entry(column(at))
+                        .or_default()
+                        .changes
+                        .insert(at, state);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Protocol block state at absolute coordinates. Unseen terrain is
+    /// unknown, distinct from known air (state zero). Above and below a
+    /// received column the world is empty.
+    pub fn block(&self, at: [i32; 3]) -> Option<u16> {
+        let chunk = self.columns.get(&column(at))?;
+        if let Some(&state) = chunk.changes.get(&at) {
+            return Some(state);
+        }
+        let [x, y, z] = at;
+        if chunk.sections.is_empty() {
+            return None;
+        }
+        let offset = y.saturating_sub(self.bottom?);
+        let Ok(offset) = usize::try_from(offset) else {
+            return Some(0);
+        };
+        let local = |v: i32| v.rem_euclid(16) as usize;
+        Some(
+            chunk
+                .sections
+                .get(offset / 16)
+                .and_then(Option::as_ref)
+                .map_or(0, |s| s.get(local(x), offset % 16, local(z))),
+        )
+    }
+}
+
 pub(super) fn observe(
     bytes: &[u8],
     chunks: bool,
@@ -31,6 +147,25 @@ pub(super) fn observe(
     let mut body = bytes;
     Ok(match read_varint(&mut body)? {
         BLOCK_CHANGED_ACK => Some(BotEvent::BlockAck(read_varint(&mut body)?)),
+        PLAYER_INFO_UPDATE if chunks && body.first().is_some_and(|flags| flags & 1 != 0) => {
+            let names = offline_names(&body[1..])?;
+            (!names.is_empty()).then_some(BotEvent::PlayerNames(names))
+        }
+        PLAYER_INFO_REMOVE if chunks => {
+            let mut names = Vec::new();
+            for _ in 0..read_varint(&mut body)? {
+                let mut id = [0; 16];
+                body.read_exact(&mut id)?;
+                names.push((Uuid::from_bytes(id), None));
+            }
+            Some(BotEvent::PlayerNames(names))
+        }
+        FORGET_LEVEL_CHUNK if chunks => {
+            let mut key = [0; 8];
+            body.read_exact(&mut key)?;
+            let key = i64::from_be_bytes(key);
+            Some(BotEvent::ChunkForgotten([key as i32, (key >> 32) as i32]))
+        }
         LEVEL_CHUNK_WITH_LIGHT if chunks => {
             let mut word = [0; 4];
             body.read_exact(&mut word)?;
@@ -73,6 +208,42 @@ pub(super) fn observe(
         }
         _ => return super::items::observe(bytes),
     })
+}
+
+// Each ADD_PLAYER entry starts with the UUID and the length-prefixed name.
+// The intervening skin properties, tab components and chat data have variable
+// lengths. Recognise only exact offline ID/name pairs, even in a batch, so
+// those unrelated fields need no second component codec in the test client.
+fn offline_names(mut body: &[u8]) -> Result<Vec<(Uuid, Option<String>)>, WireError> {
+    let count = read_varint(&mut body)?;
+    let mut names = Vec::new();
+    for (offset, prefix) in body.windows(17).enumerate() {
+        let len = usize::from(prefix[16]);
+        if !(1..=16).contains(&len) || prefix[6] >> 4 != 3 || prefix[8] >> 6 != 2 {
+            continue;
+        }
+        let Some(bytes) = body.get(offset + 17..offset + 17 + len) else {
+            continue;
+        };
+        if !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        let hash = md5::compute(format!("OfflinePlayer:{name}"));
+        let uuid = uuid::Builder::from_md5_bytes(hash.0).into_uuid();
+        if prefix.starts_with(uuid.as_bytes()) {
+            names.push((uuid, Some(name.to_owned())));
+            if names.len() as i32 == count {
+                break;
+            }
+        }
+    }
+    Ok(names)
 }
 
 fn sound(mut body: &[u8]) -> Result<BotEvent, WireError> {
@@ -205,6 +376,66 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batched_player_list_supplies_offline_names() -> Result<(), WireError> {
+        let mut packet = vec![PLAYER_INFO_UPDATE as u8, 1, 2];
+        let mut expected = Vec::new();
+        for name in ["Visitor", "Builder2"] {
+            let hash = md5::compute(format!("OfflinePlayer:{name}"));
+            let uuid = uuid::Builder::from_md5_bytes(hash.0).into_uuid();
+            packet.extend(uuid.as_bytes());
+            packet.push(name.len() as u8);
+            packet.extend(name.as_bytes());
+            packet.push(0);
+            expected.push((uuid, Some(name.to_owned())));
+        }
+        assert_eq!(
+            observe(&packet, true, true)?,
+            Some(BotEvent::PlayerNames(expected))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_replacement_chunk_supersedes_edits_and_an_unload_forgets_both() -> Result<(), WireError> {
+        let mut world = Terrain::default();
+        world.observe(&BotEvent::Player(PlayerPacket::Login {
+            entity_id: 1,
+            dimension: "minecraft:overworld".into(),
+            game_mode: 2,
+        }));
+        let at = [-1, -64, 32];
+        let mut packet = vec![LEVEL_CHUNK_WITH_LIGHT as u8];
+        packet.extend((-1_i32).to_be_bytes());
+        packet.extend(2_i32.to_be_bytes());
+        // No heightmaps. One section with single-value block and biome palettes.
+        packet.extend([0, 8, 16, 0, 0, 0, 0, 1, 0, 0]);
+        let chunk = observe(&packet, true, true)?.unwrap();
+        world.observe(&chunk);
+        assert_eq!(world.block(at), Some(1));
+        assert_eq!(world.block([-1, -65, 32]), Some(0));
+        assert_eq!(world.block([-1, -48, 32]), Some(0));
+        assert_eq!(world.block([0, -64, 32]), None);
+        let change = BotEvent::BlocksChanged {
+            section: true,
+            states: vec![(at, 0)],
+        };
+        world.observe(&change);
+        assert_eq!(world.block(at), Some(0));
+        world.observe(&chunk);
+        assert_eq!(world.block(at), Some(1));
+        world.observe(&change);
+        let mut forget = vec![FORGET_LEVEL_CHUNK as u8];
+        forget.extend(2_i32.to_be_bytes());
+        forget.extend((-1_i32).to_be_bytes());
+        world.observe(&observe(&forget, true, true)?.unwrap());
+        assert_eq!(world.block(at), None);
+        world.observe(&change);
+        assert_eq!(world.block(at), Some(0));
+        assert_eq!(world.block([-1, -65, 32]), None);
+        Ok(())
+    }
 
     #[test]
     fn light_updates_follow_chunk_observation() -> Result<(), WireError> {

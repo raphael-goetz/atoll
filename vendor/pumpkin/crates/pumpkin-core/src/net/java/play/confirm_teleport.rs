@@ -193,12 +193,14 @@ mod view_tests {
                 .join("world")
                 .to_string_lossy()
                 .into_owned(),
-            allow_nether: false,
-            allow_end: *dimension == Dimension::THE_END,
+            allow_nether: *dimension == Dimension::THE_NETHER,
+            allow_end: *dimension != Dimension::OVERWORLD,
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
         advanced.networking.bedrock.online_mode = false;
+        advanced.networking.java.view_distance = std::num::NonZeroU8::new(2).unwrap();
+        advanced.networking.java.simulation_distance = std::num::NonZeroU8::new(2).unwrap();
         let server = Server::new(
             basic,
             advanced,
@@ -756,6 +758,544 @@ mod view_tests {
             indices,
             (0..SENDERS as i32 * MESSAGES_PER_SENDER).collect::<Vec<_>>()
         );
+        Ok(())
+    }
+
+    // Run the real transition and read concurrently. The writer fires the
+    // hook after encoding the centre and before recording its delivery.
+    async fn check_arrival(
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+        world: &Arc<World>,
+        peer: Peer,
+        move_body: bool,
+        transition: impl std::future::Future<Output = ()>,
+    ) -> TestResult<()> {
+        use pumpkin_data::packet::clientbound::play::{
+            CHUNK_BATCH_FINISHED, LEVEL_CHUNK_WITH_LIGHT,
+        };
+        use pumpkin_protocol::java::server::play::SChunkBatch;
+
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        let spawn = world.get_spawn_location().0.chunk_position();
+        let remote = Vector2::new(256, 256);
+        let far = remote.add_raw(1, 0);
+        for pos in [spawn, remote, far] {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+        }
+        let target = Vector3::new(4096.5, 72.0, 4096.5);
+        let seen = Arc::new(AtomicUsize::new(0));
+        let arm = seen.clone();
+        let chunk_id = LEVEL_CHUNK_WITH_LIGHT.to_id(CURRENT_MC_VERSION);
+        // An observer running on an earlier login packet would defer the
+        // centre send entirely. Arm it inside the first terrain hook.
+        listen::<crate::plugin::api::events::world::chunk_send::ChunkSend>(server, move |event| {
+            if arm.load(Ordering::Relaxed) != 0 {
+                return;
+            }
+            let Some(server) = event.world.server.upgrade() else {
+                return;
+            };
+            let count = arm.clone();
+            listen::<PacketSentEvent>(&server, move |event| {
+                if event.packet_id == chunk_id && count.fetch_add(1, Ordering::Relaxed) == 0 {
+                    if move_body {
+                        event.player.request_teleport(target, 0.0, 0.0);
+                    } else {
+                        event.player.set_view_center(Some(remote));
+                    }
+                }
+            });
+        });
+
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let run = async {
+            transition.await;
+            assert!(java.try_send_packet(&CKeepAlive::new(4321)));
+        };
+        let ((), packets) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                run,
+                packets_through(&mut decoder, CKeepAlive::to_id(CURRENT_MC_VERSION))
+            )
+        })
+        .await?;
+        assert!(seen.load(Ordering::Relaxed) > 0);
+        assert!(Arc::ptr_eq(&player.world(), world));
+        assert!(in_list(&world.players.load(), player));
+        assert!(
+            world
+                .entity_tracker
+                .get_tracked_entity(player.entity_id())
+                .is_some()
+        );
+        assert!(player.living_entity.health.load() > 0.0);
+        assert!(!player.living_entity.dead.load(Ordering::Relaxed));
+        assert!(player.has_played_before.load(Ordering::Relaxed));
+
+        let mut positions = 0;
+        for (id, data) in packets? {
+            if id == CHUNK_BATCH_FINISHED.to_id(CURRENT_MC_VERSION) {
+                java.handle_chunk_batch(
+                    player,
+                    &SChunkBatch {
+                        chunks_per_tick: 16.0,
+                    },
+                );
+            }
+            if id == CPlayerPosition::to_id(CURRENT_MC_VERSION) {
+                positions += 1;
+                let mut bytes = data.as_slice();
+                let teleport = bytes.get_var_int()?.0;
+                let to = Vector3::new(
+                    bytes.get_f64_be()?,
+                    bytes.get_f64_be()?,
+                    bytes.get_f64_be()?,
+                );
+                assert_eq!(to, player.position());
+                assert_eq!(to == target, move_body);
+                confirm(player, teleport, to)?;
+            }
+        }
+        assert_eq!(positions, 1);
+        assert!(player.awaiting_teleport.lock().unwrap().is_none());
+        assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
+        assert_eq!(player.watched_section.load().center, remote);
+        let coords = [far.x.to_be_bytes(), far.y.to_be_bytes()].concat();
+        tokio::time::timeout(Duration::from_secs(30), async {
+            loop {
+                player.tick(server);
+                for (id, data) in received_packets(player, &mut decoder).await? {
+                    if id == chunk_id && data.starts_with(&coords) {
+                        return Ok::<_, Box<dyn std::error::Error>>(());
+                    }
+                    if id == CHUNK_BATCH_FINISHED.to_id(CURRENT_MC_VERSION) {
+                        java.handle_chunk_batch(
+                            player,
+                            &SChunkBatch {
+                                chunks_per_tick: 16.0,
+                            },
+                        );
+                    }
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await??;
+        assert!(!java.is_closed());
+        java.close();
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn login_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
+        use crate::plugin::api::events::player::player_join::PlayerJoinEvent;
+
+        for move_body in [true, false] {
+            let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+            let joins = Arc::new(AtomicUsize::new(0));
+            let count = joins.clone();
+            listen::<PlayerJoinEvent>(&server, move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+            check_arrival(
+                &server,
+                &player,
+                &world,
+                peer,
+                move_body,
+                world.spawn_java_player(&server.basic_config, &player, &server),
+            )
+            .await?;
+            assert_eq!(joins.load(Ordering::Relaxed), 1);
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unavailable_replacement_destination_ends_login_with_a_reason() -> TestResult<()> {
+        use crate::plugin::api::events::world::chunk_send::ChunkSend;
+        use pumpkin_protocol::java::client::play::CPlayDisconnect;
+
+        let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        let spawn = world.get_spawn_location().0.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
+        let moving = Arc::downgrade(&player);
+        listen::<ChunkSend>(&server, move |event| {
+            // The original chunk is valid, but no fetch can supply the new one.
+            event.world.level.stop_fetches.cancel();
+            if let Some(player) = moving.upgrade() {
+                player.request_teleport(Vector3::new(4096.5, 72.0, 0.5), 0.0, 0.0);
+            }
+        });
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let disconnect = CPlayDisconnect::to_id(CURRENT_MC_VERSION);
+        let ((), packets) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                world.spawn_java_player(&server.basic_config, &player, &server),
+                packets_through(&mut decoder, disconnect)
+            )
+        })
+        .await?;
+        let reason = b"Could not load the destination chunk.";
+        assert!(packets?.iter().any(|(id, data)| {
+            *id == disconnect && data.windows(reason.len()).any(|part| part == reason)
+        }));
+        assert!(java.is_closed());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn respawn_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
+        use crate::plugin::api::events::player::player_respawn::PlayerRespawnEvent;
+
+        for move_body in [true, false] {
+            let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+            world.add_arriving_player(&player);
+            player.has_played_before.store(true, Ordering::Relaxed);
+            player.living_entity.health.store(0.0);
+            player.living_entity.dead.store(true, Ordering::Relaxed);
+            player.set_view_center(Some(Vector2::new(-256, -256)));
+            let respawns = Arc::new(AtomicUsize::new(0));
+            let count = respawns.clone();
+            listen::<PlayerRespawnEvent>(&server, move |event| {
+                event.player.set_view_center(None);
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+            check_arrival(
+                &server,
+                &player,
+                &world,
+                peer,
+                move_body,
+                world.respawn_player(&player, false),
+            )
+            .await?;
+            assert_eq!(respawns.load(Ordering::Relaxed), 1);
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn transfer_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
+        use crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent;
+
+        for move_body in [true, false] {
+            let (_dir, server, old, player, peer) = java_player_in(&Dimension::THE_END).await?;
+            old.add_arriving_player(&player);
+            player.has_played_before.store(true, Ordering::Relaxed);
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let spawn = world.get_spawn_location().0.to_centered_f64();
+            let transfers = Arc::new(AtomicUsize::new(0));
+            let count = transfers.clone();
+            listen::<PlayerChangedWorldEvent>(&server, move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+            check_arrival(
+                &server,
+                &player,
+                &world,
+                peer,
+                move_body,
+                player.teleport_world(world.clone(), spawn, None, None),
+            )
+            .await?;
+            assert!(!in_list(&old.players.load(), &player));
+            assert_eq!(transfers.load(Ordering::Relaxed), 1);
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_late_respawn_cannot_register_the_player_back_in_the_middle_world() -> TestResult<()>
+    {
+        use crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent;
+        use tokio::sync::Notify;
+
+        #[derive(Default)]
+        struct PauseRespawn(Notify, Notify);
+        impl EventRwHandler<PacketSentEvent> for PauseRespawn {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == CRespawn::to_id(CURRENT_MC_VERSION)
+                        && event.player.world().dimension == Dimension::OVERWORLD
+                    {
+                        self.0.notify_one();
+                        self.1.notified().await;
+                    }
+                })
+            }
+        }
+
+        let (_dir, server, first, player, peer) = java_player_in(&Dimension::THE_NETHER).await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        first.add_arriving_player(&player);
+        let middle = server
+            .get_loaded_world(&Dimension::OVERWORLD)
+            .ok_or("no middle world")?;
+        let last = server
+            .get_loaded_world(&Dimension::THE_END)
+            .ok_or("no last world")?;
+        let target = Vector3::new(0.5, 72.0, 0.5);
+        for world in [&middle, &last] {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        }
+        let pause = Arc::new(PauseRespawn::default());
+        server
+            .plugin_manager
+            .register_blocking(pause.clone(), EventPriority::Normal, None);
+        let changes = Arc::new(AtomicUsize::new(0));
+        let count = changes.clone();
+        listen::<PlayerChangedWorldEvent>(&server, move |event| {
+            assert_eq!(event.to_world.dimension, Dimension::THE_END);
+            count.fetch_add(1, Ordering::Relaxed);
+        });
+        let second = async {
+            pause.0.notified().await;
+            player
+                .teleport_world(last.clone(), target, None, None)
+                .await;
+            pause.1.notify_one();
+        };
+        tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                player.teleport_world(middle.clone(), target, None, None),
+                second
+            );
+        })
+        .await?;
+        for world in [&first, &middle, &last] {
+            let current = Arc::ptr_eq(world, &last);
+            assert_eq!(in_list(&world.players.load(), &player), current);
+            assert_eq!(
+                world
+                    .entity_tracker
+                    .get_tracked_entity(player.entity_id())
+                    .is_some(),
+                current
+            );
+        }
+        assert_eq!(changes.load(Ordering::Relaxed), 1);
+        let positions = received_teleports(&player, peer).await?;
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].1, target);
+        confirm(&player, positions[0].0, target)?;
+        assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
+        java.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_failed_older_transfer_cannot_kick_while_the_newer_one_loads() -> TestResult<()> {
+        let (_dir, server, first, player, peer) = java_player_in(&Dimension::THE_NETHER).await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        first.add_arriving_player(&player);
+        let middle = server
+            .get_loaded_world(&Dimension::THE_END)
+            .ok_or("no End")?;
+        let last = server
+            .get_loaded_world(&Dimension::OVERWORLD)
+            .ok_or("no overworld")?;
+        let target = Vector3::new(4096.5, 72.0, 0.5);
+        let pos = Vector2::new(256, 0);
+        let mut older = Box::pin(player.teleport_world(middle.clone(), target, None, None));
+        let mut newer = Box::pin(player.teleport_world(last.clone(), target, None, None));
+        // Poll each to its actual fetch ticket, then supply the two storage
+        // replies in order. Neither request has detached the player yet.
+        for (request, world) in [(&mut older, &middle), (&mut newer, &last)] {
+            tokio::select! {
+                biased;
+                () = request => panic!("transfer did not wait for terrain"),
+                () = std::future::ready(()) => {}
+            }
+            assert!(world.level.is_chunk_retained(&pos));
+        }
+        middle
+            .level
+            .chunk_listener
+            .fail_single_chunk_listeners(pos, "read failed");
+        older.await;
+        assert!(!java.is_closed());
+        assert!(Arc::ptr_eq(&player.world(), &first));
+        let chunk = ChunkData::empty_sync(pos.x, pos.y);
+        last.level.loaded_chunks.insert(pos, chunk.clone());
+        last.level.chunk_listener.process_new_chunk(pos, &chunk);
+        newer.await;
+        assert!(Arc::ptr_eq(&player.world(), &last));
+        let positions = received_teleports(&player, peer).await?;
+        assert_eq!(positions.len(), 1);
+        confirm(&player, positions[0].0, target)?;
+        java.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn moving_in_a_transfer_hook_keeps_the_old_world_and_new_coordinates() -> TestResult<()> {
+        let (_dir, server, old, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        player
+            .client
+            .java()
+            .ok_or("not a Java client")?
+            .version
+            .store(CURRENT_MC_VERSION);
+        old.add_arriving_player(&player);
+        let destination = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let target = Vector3::new(32.5, 65.0, 0.5);
+        listen::<PlayerChangeWorldEvent>(&server, move |event| {
+            event.player.request_teleport(target, 0.0, 0.0);
+        });
+        player
+            .teleport_world(
+                destination.clone(),
+                Vector3::new(0.5, 72.0, 0.5),
+                None,
+                None,
+            )
+            .await;
+        assert!(Arc::ptr_eq(&old, &player.world()));
+        assert!(in_list(&old.players.load(), &player));
+        assert!(!in_list(&destination.players.load(), &player));
+        let positions = received_teleports(&player, peer).await?;
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].1, target);
+        confirm(&player, positions[0].0, target)?;
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn centre_waits_in_the_normal_queue_for_an_ack_from_the_old_world() -> TestResult<()> {
+        use pumpkin_protocol::java::{
+            client::play::{CChunkBatchEnd, CChunkData},
+            server::play::SChunkBatch,
+        };
+        let (_dir, server, old, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        old.add_arriving_player(&player);
+        player.has_played_before.store(true, Ordering::Relaxed);
+        let first = player.get_entity().chunk_pos.load();
+        old.level
+            .loaded_chunks
+            .insert(first, ChunkData::empty_sync(first.x, first.y));
+        let next = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let second = first.add_raw(47, 0);
+        let target = Vector3::new(
+            f64::from(second.x * 16) + 0.5,
+            65.0,
+            f64::from(second.y * 16) + 0.5,
+        );
+        next.level
+            .loaded_chunks
+            .insert(second, ChunkData::empty_sync(second.x, second.y));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let data = CChunkData::to_id(CURRENT_MC_VERSION);
+        let end = CChunkBatchEnd::to_id(CURRENT_MC_VERSION);
+        let run = async {
+            old.send_center_chunk(&player, 0).await;
+            player
+                .teleport_world(next.clone(), target, None, None)
+                .await;
+            assert!(java.try_send_packet(&CKeepAlive::new(4321)));
+        };
+        let ((), before) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                run,
+                packets_through(&mut decoder, CKeepAlive::to_id(CURRENT_MC_VERSION))
+            )
+        })
+        .await?;
+        let before = before?;
+        assert_eq!(before.iter().filter(|(id, _)| *id == data).count(), 1);
+        assert_eq!(before.iter().filter(|(id, _)| *id == end).count(), 1);
+        assert!(Arc::ptr_eq(&player.world(), &next));
+        {
+            let sender = player.lock_chunk_sender();
+            assert_eq!(sender.in_flight_batches, 1);
+            assert!(sender.pending_chunks.contains(&second));
+        }
+        java.handle_chunk_batch(
+            &player,
+            &SChunkBatch {
+                chunks_per_tick: 16.0,
+            },
+        );
+        player.tick(&server);
+        let after = received_packets(&player, &mut decoder).await?;
+        assert!(after.iter().any(|(id, bytes)| {
+            *id == data
+                && bytes.starts_with(&[second.x.to_be_bytes(), second.y.to_be_bytes()].concat())
+        }));
+        assert_eq!(after.iter().filter(|(id, _)| *id == end).count(), 1);
+        assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
+        java.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn movement_before_queueing_sends_no_obsolete_centre_or_batch() -> TestResult<()> {
+        use crate::{plugin::api::events::world::chunk_send::ChunkSend, world::CenterSend};
+        use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CChunkData};
+
+        let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        let centre = player.get_entity().chunk_pos.load();
+        world
+            .level
+            .loaded_chunks
+            .insert(centre, ChunkData::empty_sync(centre.x, centre.y));
+        let moving = Arc::downgrade(&player);
+        listen::<ChunkSend>(&server, move |_| {
+            if let Some(player) = moving.upgrade() {
+                player.request_teleport(Vector3::new(2048.5, 75.0, 0.5), 0.0, 0.0);
+            }
+        });
+        assert_eq!(
+            world.send_center_chunk(&player, 0).await,
+            CenterSend::Superseded
+        );
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert!(
+            packets
+                .iter()
+                .any(|(id, _)| *id == CPlayerPosition::to_id(CURRENT_MC_VERSION))
+        );
+        let terrain = [
+            CChunkBatchStart::to_id(CURRENT_MC_VERSION),
+            CChunkData::to_id(CURRENT_MC_VERSION),
+            CChunkBatchEnd::to_id(CURRENT_MC_VERSION),
+        ];
+        assert!(packets.iter().all(|(id, _)| !terrain.contains(id)));
+        assert_eq!(player.lock_chunk_sender().in_flight_batches, 0);
+        java.close();
+        server.shutdown().await;
         Ok(())
     }
 

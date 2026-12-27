@@ -15208,8 +15208,8 @@
                   }
                 },
                 "required": [
-                  "at",
-                  "do"
+                  "do",
+                  "at"
                 ],
                 "type": "object"
               },
@@ -18178,8 +18178,8 @@
                   }
                 },
                 "required": [
-                  "at",
-                  "do"
+                  "do",
+                  "at"
                 ],
                 "type": "object"
               },

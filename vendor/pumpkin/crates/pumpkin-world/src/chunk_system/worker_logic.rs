@@ -155,8 +155,8 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
     }
 }
 
-fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
-    match level.missing_chunks {
+fn missing_chunk(level: &Level, pos: ChunkPos, policy: MissingChunkPolicy) -> RecvChunk {
+    match policy {
         #[cfg(not(feature = "worldgen"))]
         MissingChunkPolicy::Generate => RecvChunk::Refused("Terrain generation is disabled".into()),
         #[cfg(feature = "worldgen")]
@@ -224,16 +224,44 @@ pub async fn io_read_work(
             }
         }
 
+        // A writer records failures before releasing the reservations above.
+        // Refuse the individual slots before either disk reads or generation.
+        {
+            let failed = lock
+                .2
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !failed.is_empty() {
+                batch.retain(|pos| {
+                    if !failed.contains(pos) {
+                        return true;
+                    }
+                    let _ = send.send((
+                        *pos,
+                        RecvChunk::Refused(
+                            "Could not save this chunk. Loading is disabled until restart.".into(),
+                        ),
+                    ));
+                    false
+                });
+                if batch.is_empty() {
+                    continue;
+                }
+            }
+        }
+
         if level.keep_changes {
-            // A changed chunk kept in memory replaces the stored one.
+            // Kept edits take precedence even over a known empty map slot.
             let mut closed = false;
             batch.retain(|pos| {
-                let Some(chunk) = level.kept_chunk(pos) else {
+                let result = if let Some(chunk) = level.kept_chunk(pos) {
+                    RecvChunk::IO(Chunk::Level(chunk))
+                } else if level.match_air.get().is_some_and(|air| air.contains(pos)) {
+                    missing_chunk(&level, *pos, MissingChunkPolicy::Empty)
+                } else {
                     return true;
                 };
-                closed |= send
-                    .send((*pos, RecvChunk::IO(Chunk::Level(chunk))))
-                    .is_err();
+                closed |= send.send((*pos, result)).is_err();
                 false
             });
             if closed {
@@ -301,7 +329,10 @@ pub async fn io_read_work(
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send.send((pos, missing_chunk(&level, pos))).is_err() {
+                    if send
+                        .send((pos, missing_chunk(&level, pos, level.missing_chunks)))
+                        .is_err()
+                    {
                         break;
                     }
                 }
@@ -315,6 +346,14 @@ pub async fn io_read_work(
         }
     }
     debug!("io read thread stop");
+}
+
+pub(super) fn fail_chunk_writes(lock: &IOLock, positions: impl Iterator<Item = ChunkPos> + Clone) {
+    lock.2
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .extend(positions.clone());
+    release_chunk_writes(lock, positions);
 }
 
 pub(super) fn release_chunk_writes(lock: &IOLock, positions: impl IntoIterator<Item = ChunkPos>) {
@@ -353,6 +392,18 @@ pub(super) enum WriteRequest {
     Chunks(Vec<(ChunkPos, Chunk)>),
     #[cfg_attr(not(feature = "world-write"), allow(dead_code))]
     Barrier(tokio::sync::oneshot::Sender<()>),
+}
+
+// Closing first makes the scheduler release reservations for new sends.
+// The writer owns the batches already accepted, including repeated positions.
+#[cfg(feature = "world-write")]
+async fn abandon_writes(recv: &mut tokio::sync::mpsc::Receiver<WriteRequest>, lock: &IOLock) {
+    recv.close();
+    while let Some(request) = recv.recv().await {
+        if let WriteRequest::Chunks(chunks) = request {
+            fail_chunk_writes(lock, chunks.iter().map(|(pos, _)| *pos));
+        }
+    }
 }
 
 #[cfg(feature = "world-write")]
@@ -401,10 +452,16 @@ pub(super) async fn io_write_work(
         })
         .await;
         match upgrade_result {
-            Ok(chunks) => level.write_chunks(chunks).await,
+            Ok(chunks) => {
+                if !level.write_chunks(chunks).await {
+                    fail_chunk_writes(&lock, positions.iter().copied());
+                    continue;
+                }
+            }
             Err(error) => {
                 level.record_write_error(format!("Failed to upgrade chunks for saving: {error}"));
-                release_chunk_writes(&lock, positions);
+                fail_chunk_writes(&lock, positions.iter().copied());
+                abandon_writes(&mut recv, &lock).await;
                 break;
             }
         }
@@ -469,6 +526,118 @@ pub fn run_generation(
 mod tests {
     use super::*;
     use crate::chunk::ChunkData;
+
+    #[cfg(feature = "world-write")]
+    #[tokio::test]
+    async fn an_abandoned_chunk_cannot_reload_older_terrain_until_restart() {
+        use crate::level::LevelOptions;
+        use pumpkin_config::world::LevelConfig;
+        use pumpkin_data::{Block, dimension::Dimension};
+
+        let folder = tempfile::tempdir().unwrap();
+        let open = || {
+            Level::from_root_folder_with_options(
+                &LevelConfig::default(),
+                folder.path().to_path_buf(),
+                0,
+                Dimension::OVERWORLD,
+                &LevelOptions {
+                    missing_chunks: MissingChunkPolicy::Empty,
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+        };
+        let level = open();
+        let pos = ChunkPos::new(1, 2);
+        let old = ChunkData::empty_sync(pos.x, pos.y);
+        let marker = Block::DIAMOND_BLOCK.default_state.id;
+        old.set_block_absolute_y(0, 64, 0, marker);
+        old.mark_dirty(true);
+        assert!(level.write_chunks(vec![(pos, old)]).await);
+        level.flush_all_regions().await.unwrap();
+
+        level.io_lock.0.lock().unwrap().insert(pos, 1);
+        let reason = level.chunk_listener.add_single_chunk_listener(pos);
+        let load = level.try_get_or_fetch_chunk(pos, Arc::clone);
+        tokio::pin!(load);
+        tokio::select! {
+            biased;
+            _ = &mut load => panic!("read overtook the writer"),
+            () = std::future::ready(()) => {}
+        }
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let latest = Chunk::Level(ChunkData::empty_sync(pos.x, pos.y));
+        assert!(
+            tx.try_send(WriteRequest::Chunks(vec![(pos, latest)]))
+                .is_ok()
+        );
+        abandon_writes(&mut rx, &level.io_lock).await;
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), load)
+                .await
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            reason
+                .await
+                .unwrap()
+                .err()
+                .unwrap()
+                .contains("until restart")
+        );
+        assert!(
+            level
+                .try_get_or_fetch_chunk(pos, Arc::clone)
+                .await
+                .is_none()
+        );
+        assert!(!level.is_chunk_loaded(&pos));
+        assert!(
+            level
+                .try_get_or_fetch_chunk(pos.add_raw(1, 0), Arc::clone)
+                .await
+                .is_some()
+        );
+        assert!(level.shutdown_result().await.is_err());
+
+        let reopened = open();
+        let disk = reopened
+            .try_get_or_fetch_chunk(pos, Arc::clone)
+            .await
+            .unwrap();
+        assert_eq!(disk.section.get_block_absolute_y(0, 64, 0), Some(marker));
+        reopened.shutdown().await;
+    }
+
+    #[cfg(feature = "world-write")]
+    #[tokio::test]
+    async fn a_failed_writer_releases_waiting_readers_and_fails_queued_barriers() {
+        let lock = IOLock::default();
+        let pos = ChunkPos::new(1, 2);
+        lock.0.lock().unwrap().insert(pos, 2);
+        let waiting = lock.1.notified();
+        tokio::pin!(waiting);
+        waiting.as_mut().enable();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(3);
+        let (done, checkpoint) = tokio::sync::oneshot::channel();
+        for _ in 0..2 {
+            let chunk = Chunk::Level(ChunkData::empty_sync(pos.x, pos.y));
+            assert!(
+                tx.try_send(WriteRequest::Chunks(vec![(pos, chunk)]))
+                    .is_ok()
+            );
+        }
+        assert!(tx.try_send(WriteRequest::Barrier(done)).is_ok());
+        abandon_writes(&mut rx, &lock).await;
+        assert!(tx.is_closed());
+        assert!(checkpoint.await.is_err());
+        assert!(lock.0.lock().unwrap().is_empty());
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap();
+    }
 
     /// The shape the light pass leaves : open sky as one value per section,
     /// a real array only where the surface crosses.

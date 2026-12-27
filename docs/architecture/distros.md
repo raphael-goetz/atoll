@@ -350,16 +350,19 @@ Pumpkin overworld per match from a published revision, the directory that
 [`MapStore::export`](../../crates/atoll-world/README.md) wrote for it.
 The snapshot is checked like a lobby source and held with a shared lock while
 any match uses it. A match with map lighting pins the entire stored overworld,
-including gaps and one surrounding ring of air. Otherwise it loads terrain
-outside the spawn area on demand.
-Without a snapshot a match starts on initialized air. The
-[arena adapter](../../crates/atoll-pumpkin/src/arena.rs) returns once the
-pinned area is loaded. The match is then `ready`. Every chunk of the pinned
-area must be complete in the snapshot or absent. A chunk saved halfway through
-generation never finishes loading without a generator, and creation fails
-after ten seconds (60 seconds for lit snapshots). Once loaded, a lit map
-also completes its initial light calculation before admission. `start_match` marks it
-`running` for a game host. A full instance refuses another match.
+including gaps and one surrounding ring of air. The loader creates the known
+gaps, margin and empty spawn slots in memory even on a host that rejects
+missing chunks. The storage policy still applies elsewhere. A full-bright
+match loads terrain outside the spawn area on demand.
+
+The [arena adapter](../../crates/atoll-pumpkin/src/arena.rs) reports a refused
+read immediately with the chunk coordinates. For example, a host without a
+generator refuses a stored chunk saved halfway through generation. The read
+deadline is ten seconds, or 60 seconds for lit maps. This limit excludes
+the initial light calculation. The server publishes the world
+for ticking and admission only after preparation finishes, including on Dev.
+The match is then `ready`. The game calls `start_match` to mark it `running`.
+A full instance refuses another match.
 
 Each match keeps its overlay in memory: changed chunks, block entities,
 entities, scheduled ticks, scoreboard, weather and time. Nothing is written.
@@ -385,8 +388,10 @@ about 96 KiB more each for their full-bright light. With full brightness,
 a long match on a large map grows with the area its players change.
 
 `reset_match` opens a fresh world from the same revision, waits for its
-pinned area and swaps it in. It then disconnects the players of the old
-world and stops that world without saving it. All of its overlay is dropped.
+pinned area and swaps it in. If preparation fails or is cancelled before
+the swap, the original round remains playable. After the swap the server
+disconnects players from the old world and stops it without saving.
+All of its overlay is dropped.
 Placed players can rejoin at once. `close_match` discards the world, frees
 the slot and forgets the placements.
 
@@ -487,7 +492,9 @@ the same requirement directly. For a standalone Arena set `dynamic_light = true`
 under `[server.capabilities]`. Restart to change the setting for all match slots.
 
 With the default, Arena sends uniform level 15 in both layers and schedules
-no lighting work. With map lighting, the loader reuses saved sky and block
+no lighting work. A match without a snapshot or without stored overworld
+chunks also stays uniformly bright, even on Dev or when the game requests
+map lighting. With map lighting, the loader reuses saved sky and block
 light. It rebuilds unmarked chunks and checks dark layers for missing light
 from emitters, open sky and adjacent chunks. Even empty chunks beyond the
 map can receive light. A map that marks incorrect nonzero values as complete

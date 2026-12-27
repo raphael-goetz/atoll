@@ -24,6 +24,8 @@ pub(crate) struct Play {
     pub(super) owned: bool,
     displays: bool,
     pub(crate) watching: BTreeSet<Uuid>,
+    pub(crate) confirm_returns: bool,
+    pub(crate) returns: BTreeMap<Uuid, Action>,
     pub(crate) eliminated_watchers: BTreeSet<Uuid>,
     pub(crate) down_deadlines: BTreeMap<Uuid, u64>,
     pub(crate) view: Option<Arc<dyn WorldView>>,
@@ -46,10 +48,14 @@ impl Play {
         self.callback_work.clear();
         if self.tick != tick {
             self.tick = tick;
-            self.tick_work.clear();
-            self.recipients = 0;
-            self.inputs = 0;
+            self.reset_work();
         }
+    }
+
+    pub(crate) fn reset_work(&mut self) {
+        self.tick_work.clear();
+        self.recipients = 0;
+        self.inputs = 0;
     }
 
     // The original interfaces already share the callback's 64-effect cap.
@@ -119,6 +125,40 @@ impl MatchData {
         }
     }
 
+    // Each pending return occupies one roster slot. A newer watch command
+    // supersedes it, including signals between delivery and this sample.
+    pub(crate) fn confirm_returns(&mut self, delivered: &BTreeMap<Uuid, Action>) {
+        for (player, action) in delivered {
+            if self.play.returns.get(player) == Some(action) && !self.has_role_change(*player) {
+                self.play.returns.remove(player);
+                self.play.watching.remove(player);
+                self.play.eliminated_watchers.remove(player);
+            }
+        }
+    }
+
+    fn has_role_change(&self, id: Uuid) -> bool {
+        self.effects.iter().any(|e| {
+            matches!(
+                e,
+                Effect::Player(Action::Watch { player, .. } | Action::Revive { player, .. })
+                    if *player == id
+            )
+        })
+    }
+
+    pub(crate) fn retry_returns(&mut self, closing: usize) {
+        let retries: Vec<_> = self
+            .play
+            .returns
+            .iter()
+            .filter(|(player, _)| !self.has_role_change(**player))
+            .map(|(_, action)| Effect::Player(action.clone()))
+            .collect();
+        // Retry before new discretionary traffic so a busy game can't starve a return.
+        self.effects.splice(closing..closing, retries);
+    }
+
     fn clear_projection(&mut self, player: Option<Uuid>) {
         if let Some(uuid) = player {
             self.play.deferred.retain_mut(|input| {
@@ -140,6 +180,7 @@ impl MatchData {
             self.play.health.remove(&uuid);
             self.play.look.remove(&uuid);
             self.play.watching.remove(&uuid);
+            self.play.returns.remove(&uuid);
             self.play.eliminated_watchers.remove(&uuid);
             self.play.down_deadlines.remove(&uuid);
             self.play.cooldowns.remove(&uuid);
@@ -147,6 +188,7 @@ impl MatchData {
             self.play.props.clear();
             self.play.deferred.clear();
             self.play.watching.clear();
+            self.play.returns.clear();
             self.play.eliminated_watchers.clear();
             self.play.down_deadlines.clear();
             // A round boundary can be followed by a new guest callback
@@ -569,14 +611,21 @@ impl watching::Host for MatchState {
         self.group(Capability::Watching)?;
         let player = self.living_member(player)?;
         self.viewer(None, 8)?;
+        if self.data.play.returns.get(&player) == Some(&Action::Watch { player, enabled }) {
+            return Ok(());
+        }
         self.player_action(Action::Watch { player, enabled })?;
         let play = &mut self.data.play;
         let down = play.down_deadlines.remove(&player).is_some();
         if enabled {
+            play.returns.remove(&player);
             play.watching.insert(player);
             if down {
                 play.eliminated_watchers.insert(player);
             }
+        } else if play.confirm_returns && play.watching.contains(&player) {
+            play.returns
+                .insert(player, Action::Watch { player, enabled });
         } else {
             play.watching.remove(&player);
             if (play.eliminated_watchers.remove(&player) || down)
@@ -593,8 +642,18 @@ impl watching::Host for MatchState {
         let player = self.living_member(player)?;
         let at = point(at)?;
         self.viewer(None, 8)?;
+        if self.data.play.returns.get(&player) == Some(&Action::Revive { player, at }) {
+            return Ok(());
+        }
         self.player_action(Action::Revive { player, at })?;
         self.data.play.down_deadlines.remove(&player);
+        if self.data.play.confirm_returns && self.data.play.watching.contains(&player) {
+            self.data
+                .play
+                .returns
+                .insert(player, Action::Revive { player, at });
+            return Ok(());
+        }
         self.data.play.watching.remove(&player);
         self.data.play.eliminated_watchers.remove(&player);
         if let Some(hp) = self.data.play.health.get_mut(&player) {
@@ -1528,6 +1587,40 @@ mod tests {
         assert_eq!(game.data.effects.len(), 2);
         assert!(game.data.play.down_deadlines.is_empty());
         assert!(game.data.log.is_empty());
+    }
+
+    #[test]
+    fn spectator_returns_retry_until_accepted_and_expire_on_leave() {
+        let mut game = interactive();
+        game.data.play.confirm_returns = true;
+        let player = game.member(1).unwrap();
+        watching::Host::watch(&mut game, 1, true).unwrap();
+        watching::Host::watch(&mut game, 1, false).unwrap();
+        let action = Action::Watch {
+            player,
+            enabled: false,
+        };
+        for _ in 0..2 {
+            game.data.effects.clear();
+            game.data.confirm_returns(&BTreeMap::new());
+            assert!(matches!(
+                scores::Host::set_score(&mut game, "wins".into(), 1, 1),
+                Err(Denied)
+            ));
+            game.data.retry_returns(0);
+            assert_eq!(game.data.effects, [Effect::Player(action.clone())]);
+        }
+        game.data.effects.clear();
+        game.data.confirm_returns(&[(player, action)].into());
+        game.data.retry_returns(0);
+        assert!(game.data.effects.is_empty());
+        assert!(scores::Host::set_score(&mut game, "wins".into(), 1, 1).is_ok());
+
+        watching::Host::watch(&mut game, 1, true).unwrap();
+        watching::Host::revive(&mut game, 1, vector([1., 64., 1.])).unwrap();
+        assert!(game.data.play.watching.contains(&player));
+        game.data.release(Some(player));
+        assert!(game.data.play.returns.is_empty());
     }
 
     #[test]

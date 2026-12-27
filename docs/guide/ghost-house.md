@@ -42,6 +42,28 @@ Type `/pictures off` to replace the picture with words and skip lightning.
 Use `/pictures on` to restore them. The arena remembers your choice across
 reconnects until the process stops. Sound and potion effects still play.
 
+## Haunt or be haunted?
+
+When a second player arrives, you have eight seconds to choose a side.
+Right-click **Haunt** in slot 1 or **Be haunted** in slot 2. The pack shows
+the shroud's face and a yellow key. Without it, look for a ghast tear and
+a gold nugget. Right-click the other item to change your mind. Do nothing
+if either side suits you. The draw starts as soon as everyone chooses or
+the clock runs out. Solo games and groups playing against the house skip
+this question.
+
+The house draws ghosts from volunteers first, then from players who
+didn't choose, then from those who chose **Be haunted**. Within each
+group, waiting longer since your last turn as a ghost in this match
+improves your chances. You see only your own result. If you chose
+**Be haunted** and have to haunt, you'll also see “Nobody wanted to
+haunt. The house chose you.”
+
+Your wish lasts one round. Leaving before the draw clears it. If you
+join or return while the clock is running, choose in the time left.
+If only one player remains, the solo wait starts again. A game that
+requires a human ghost waits for a second player.
+
 ## If you're haunted
 
 Right-click one of the first six items during the first 15 seconds of hiding.
@@ -50,14 +72,14 @@ gift in a group. When alone, scout the floor shown above your hotbar.
 At the door slam, right-click the item in slot 1 to use your gift.
 The line above the hotbar shows the cooldown.
 
-| Slot | Kind | Gift | Cooldown |
+| Slot | Item | Effect | Cooldown |
 | --- | --- | --- | --- |
-| 1 | Runner | Dash where you're looking. | 20 s |
-| 2 | Shade | Hide yourself and your equipment for 5 seconds. | 45 s |
-| 3 | Medium | Sense the nearest ghost's direction and distance for 5 seconds. You also hear hearts farther away. | 40 s |
-| 4 | Locksmith | Follow a trail towards your key or lock for 5 seconds. You always turn keys twice as fast. | 45 s |
-| 5 | Medic | Heal each haunted player within 5 blocks, including yourself, by 4 hearts. | 60 s |
-| 6 | Trapper | Lay one invisible snare. A trapped ghost slows for 3 seconds and your side learns where. | 50 s |
+| 1 | Runner · Dash | Dash where you're looking. | 20 s |
+| 2 | Shade · Vanish | Hide yourself and your equipment for 5 seconds. | 45 s |
+| 3 | Medium · Sense | Sense the nearest ghost's direction and distance for 5 seconds. You also hear hearts farther away. | 40 s |
+| 4 | Locksmith · Trail | Follow a trail towards your key or lock for 5 seconds. You always turn keys twice as fast. | 45 s |
+| 5 | Medic · Mend | Heal each haunted player within 5 blocks, including yourself, by 4 hearts. | 60 s |
+| 6 | Trapper · Snare | Lay one invisible snare. A trapped ghost slows for 3 seconds and your side learns where. | 50 s |
 
 Your key starts in slot 9. In a game with hidden keys, find it first. Look
 for a glint of your colour within six blocks. When **Key nearby** appears,
@@ -71,11 +93,12 @@ Moving over a block, using another item or taking a hit interrupts you.
 Finish before the bell. A turn that ends on the bell is too late.
 
 One haunted player gets three turns. With two or three haunted players,
-each gets two. With four or more, each gets one. A new colour means a new
-plate, preferably far from the last. Check slot 9 again, or find the next
-hidden key. Alone, the line above your hotbar tells you which floor to search.
-While Trail is active, it also tells you which way to turn. It points straight
-towards the target, so look for stairs or a doorway if a wall is in the way.
+each gets two. With four or more, each gets one. When the house hunts a
+group, everyone gets three. A new colour means a new plate, preferably far
+from the last. Check slot 9 again, or find the next hidden key. Alone, the
+line above your hotbar tells you which floor to search. While Trail is
+active, it also tells you which way to turn. It points straight towards the
+target, so look for stairs or a doorway if a wall is in the way.
 
 The boss bar counts turns. Several players can use the same plate. The
 target starts at 80% of all turns, rounded up. Completed turns count even
@@ -87,9 +110,9 @@ If you're already there, step back and cross again. Everyone on your side
 wins if at least one of you gets out by the end. Against human
 ghosts, you can also win if all ghosts fall or their seats expire.
 
-Disconnecting reserves your seat for 30 seconds by default. You can return
-during that time. The hunt or escape deadline ends outstanding reservations
-before the game decides who won.
+After the draw, disconnecting reserves your seat for 30 seconds by default.
+You can return during that time. The hunt or escape deadline ends outstanding
+reservations before the game decides who won.
 
 ## When the house hunts
 
@@ -107,7 +130,8 @@ last place for 8 seconds. After 45 quiet seconds it heads towards someone's
 part of the house.
 
 Close contact for 8 ticks costs 7 of your 20 health points. It pushes you
-away and darkens your view for 2 seconds. It vanishes for 12 seconds.
+away and darkens your view for 2 seconds. It vanishes for 12 seconds when
+you're alone. A group shares that time, down to 3 seconds.
 Use that time to turn a key. The house usually returns at least 24 blocks
 away. If every spot is closer, it waits five more seconds, then takes the
 farthest spot nobody can see, at least 12 blocks away.
@@ -142,8 +166,8 @@ reservation expires.
 
 If you die or escape, you watch. A lost soul on the haunted side can look
 straight down for one second to knock and flicker a candle. Look up before
-trying again. Late arrivals watch too. Results list who escaped, each
-player's completed turns and any hidden keys they picked up. The house
+trying again. New arrivals after the draw watch too. Results list who
+escaped, each player's completed turns and any hidden keys they picked up. The house
 resets its doors and lights before you return to the lobby.
 
 ## Settings
@@ -158,6 +182,7 @@ Studio shows each range. Change the cooldowns in seconds with
 
 | How long | Defaults and meaning |
 | --- | --- |
+| `wish_seconds` | Allow 0–20 seconds to choose a side. Default 8. Set 0 to draw immediately without asking. |
 | `hide_seconds`, `hunt_minutes`, `escape_seconds`, `end_seconds` | Hide for 45 s, hunt for 6 min, escape for 120 s, show results for 10 s. Allow at least 4 s for the last catch and the winner. |
 | `choice_seconds`, `open_seconds`, `reconnect_seconds`, `knock_seconds` | 15 to choose a gift, 3 to turn a key, 30 to reclaim a seat, 20 between knocks. |
 | `shade_seconds`, `medium_seconds`, `locksmith_seconds` | Hiding, sensing and the trail last 5 s each. |
@@ -189,7 +214,7 @@ Studio shows each range. Change the cooldowns in seconds with
 | `run_range`, `walk_range`, `turn_range`, `see_range` | Hearing and sight in blocks, 16, 8, 24 and 12 respectively. |
 | `lose_seconds`, `search_seconds`, `quiet_seconds` | Follow the last clue for 4 s, search for 8 s, drift closer after 45 s of quiet. |
 | `touch_range`, `touch_ticks`, `touch_damage`, `touch_dark` | Reach 10 tenths of a block, 8 ticks of contact, 7 points of damage and 2 s of darkness. |
-| `gone_seconds`, `banish_seconds` | Gone for 12 s after a touch or 15 s after a hit. |
+| `gone_seconds`, `banish_seconds` | Gone for 12 s after a touch, divided by the living players but at least 3 s, or 15 s after a hit. |
 | `spawn_range`, `return_range` | First appearance at least 12 blocks away. Prefer 24 on return, with the hidden fallback above. |
 | `grace_seconds`, `camp_seconds` | Stay absent for the first 10 s. Leave a lock or exit after at most 5 s. |
 
@@ -209,8 +234,10 @@ pairs release keys with vanilla items and sounds. See the
 [look folder](../../crates/atoll-game-sdk/examples/ghost-house/look/README.md)
 for the models, title HUD and sounds. The
 [bot suite](../../crates/atoll-ops/src/games/template/ghost/bots.rs) walks
-the generated map. Both outcomes replay in simulation. The escape also runs
-on a server. If you move walls or markers, update the route in `game.json`.
+the generated map. Set `house` to 0 and allow at least two players to test
+the draw. Both bots wait for the hunt without choosing a side or a gift.
+Both outcomes replay in simulation. The escape also runs on a server.
+If you move walls or markers, update the route in `game.json`.
 The [balance test](../../crates/atoll-game-sdk/examples/ghost-house/tests/balance.rs)
 compares two routes in an open gallery across 32 seeds. Print the table with
 `cargo test -p atoll-game-sdk --example ghost-house escape_rates -- --nocapture`.
@@ -220,9 +247,8 @@ viewer units. Each glide costs 32 every three ticks. Up to four viewers
 with a clear line of sight see two dust samples each. If the host refuses
 the body, a four-sample column replaces the trail. The same rules still run.
 
-Ghost selection favours players who waited longer in this match. The guest
-matches returning players by name, so use trusted admission with unique
-names. It checks the key at the start of a turn and tracks aim and movement.
+The guest matches returning players by name, so use trusted admission with
+unique names. It checks the key at the start of a turn and tracks aim and movement.
 It cannot see a button release or a silent slot change. On reconnect, every
 bow draw counts against your arrows, even a cancelled one. Sight checks sample
 players in turn, and silence predicts an approach. The bot arena tests the

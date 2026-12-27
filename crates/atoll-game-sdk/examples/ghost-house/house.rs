@@ -414,7 +414,7 @@ impl Hunter {
                 _ => 1,
             };
             if count >= self.tuning.touch_ticks {
-                self.withdraw(now, self.tuning.gone_seconds);
+                self.withdraw(now, self.tuning.absence(frame.people.len()));
                 return Some(p.id);
             }
             self.contact = Some((p.id, now, count));

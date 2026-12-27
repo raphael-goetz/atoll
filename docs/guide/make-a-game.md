@@ -166,6 +166,8 @@ For dark rooms and lamps that light up when the game changes a block, choose
 `values` of `game.scaffold`. Test and deploy the game again. The bot arena
 follows this setting too. Ghost House selects it by default. Other templates
 start with **Always bright**. Dev already uses [the map's light](../architecture/distros.md#dynamic-lighting).
+Without a map or any saved overworld chunks, a match stays bright on both
+Arena and Dev, whichever option you choose.
 A lit match loads the whole map before anyone joins. Keep all stored overworld
 chunks within a **24 by 24 chunk** rectangle. Gaps and distant edits count
 toward the limit. The deployment plan checks the selected revision.
@@ -287,6 +289,11 @@ returning player. When several players leave together, the host retires
 all their handles before the first `player-left`. If an unsealed result
 names a departing winner, the host withdraws it. The game can submit a
 new one while the round is still active.
+
+Use `Outcome::team("blue")` for a team win. A player called Blue can
+leave on the winning tick without cancelling that result. Use
+`Outcome::winner(name)` when the winning label should identify a player.
+Both calls use the `results` grant and share the one-result limit.
 
 Item and outline feedback targets Java clients. A kit takes a vanilla name
 like `minecraft:stick` or the item's permanent `cnt_…` ID. Slots 0–35 are

@@ -29,7 +29,7 @@ use atoll_control::{
 };
 use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MAX_PENDING_ROUNDS, MatchError,
-    MatchStatus, ProgressSink, RoundOutcome, RoundRecord, SecretSource, WorldView,
+    MatchStatus, PlayerAction, ProgressSink, RoundOutcome, RoundRecord, SecretSource, WorldView,
 };
 use atoll_kraken::{builtin::Game, client::View};
 use atoll_pumpkin::{
@@ -62,6 +62,7 @@ struct Sample {
     inputs: Vec<atoll_game_host::MatchInput>,
     captured: BTreeMap<Uuid, i32>,
     downs: BTreeMap<Uuid, i32>,
+    returned: BTreeMap<Uuid, PlayerAction>,
     props: BTreeMap<u8, Option<Uuid>>,
     world: Uuid,
     players: Vec<MatchPlayer>,
@@ -573,6 +574,7 @@ impl MatchGames {
         id: MatchId,
         mut game: GameMatch,
     ) {
+        game.require_return_confirmation();
         if let Some(previous) = matches.get(&id) {
             game.continue_from(previous.round());
         }
@@ -888,7 +890,14 @@ impl MatchGames {
                 let effects = std::mem::take(&mut *games.pending());
                 let queued: usize = effects.iter().map(|batch| batch.effects.len()).sum();
                 let mut dropped = Drops::default();
-                let applied = apply(ctx, effects, games.figures.get(), &mut dropped);
+                let mut returned = HashMap::new();
+                let applied = apply(
+                    ctx,
+                    effects,
+                    games.figures.get(),
+                    &mut dropped,
+                    &mut returned,
+                );
                 let rosters = ids
                     .into_iter()
                     .filter_map(|(id, owner, ready, delivery)| {
@@ -909,6 +918,7 @@ impl MatchGames {
                                 inputs,
                                 captured,
                                 downs: actions.pending_downs(),
+                                returned: returned.remove(&id).unwrap_or_default(),
                                 props: actions.props(),
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
@@ -981,7 +991,8 @@ impl MatchGames {
                 })
                 .collect();
             game.players_left(&gone);
-            let departed = gone
+            game.confirm_returns(&sample.returned);
+            let departed: BTreeMap<_, _> = gone
                 .into_iter()
                 .filter_map(|id| {
                     members
@@ -1042,15 +1053,14 @@ impl MatchGames {
                 self.retire(*id);
                 continue;
             }
-            let changes = game.take_effects();
-            if !changes.is_empty() {
+            for (delivery, changes) in game.take_batches() {
                 effects.push(Batch {
-                    delivery: Some(game.delivery()),
+                    delivery: Some(delivery),
                     id: *id,
                     world: Some(sample.world),
                     generation: Some(sample.generation),
-                    sessions,
-                    departed,
+                    sessions: sessions.clone(),
+                    departed: departed.clone(),
                     effects: changes,
                 });
             }
@@ -1225,6 +1235,7 @@ fn apply(
     effects: Vec<Batch>,
     figures: Option<&FigureSwitch>,
     dropped: &mut Drops,
+    returned: &mut HashMap<MatchId, BTreeMap<Uuid, PlayerAction>>,
 ) -> usize {
     let mut applied = 0;
     for Batch {
@@ -1268,6 +1279,18 @@ fn apply(
             let name = delivery_label(&effect);
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
+                Effect::Player(
+                    action @ (PlayerAction::Watch { player, .. }
+                    | PlayerAction::Revive { player, .. }),
+                ) => {
+                    let receipts = returned.entry(id).or_default();
+                    receipts.remove(&player);
+                    let done = actions.player(action.clone());
+                    if done && !matches!(action, PlayerAction::Watch { enabled: true, .. }) {
+                        receipts.insert(player, action);
+                    }
+                    done
+                }
                 Effect::Player(action) => actions.player(action),
                 Effect::RoundEnded => {
                     actions.end_round();
@@ -1425,6 +1448,76 @@ mod tests {
                 attacker: None
             })
         );
+    }
+
+    #[tokio::test]
+    async fn a_refused_revive_blocks_input_until_the_arena_confirms_the_retry() -> anyhow::Result<()>
+    {
+        use atoll_game_host::{Capability, MatchInput, testing};
+
+        let binary = std::env::current_exe()?;
+        let target = binary
+            .ancestors()
+            .find(|dir| dir.join(".rustc_info.json").exists())
+            .context("target directory")?
+            .join("tmp");
+        let guests = tokio::task::spawn_blocking(move || testing::fixtures(&target))
+            .await?
+            .map_err(anyhow::Error::msg)?;
+        let games = MatchGames::new(HostPolicy::default())?;
+        let mut manifest = GameManifest::new("watch", "1");
+        manifest.capabilities.extend(Capability::ALL);
+        games.host().activate(manifest, &fs::read(guests.play)?)?;
+        let id = MatchId(1);
+        let player = Uuid::from_u128(1);
+        games.attach(id, 1, "watch")?;
+        let step = |click: bool, returned| {
+            let sample = Sample {
+                owner: Some((1, 0)),
+                players: vec![MatchPlayer {
+                    uuid: player,
+                    name: "One".into(),
+                    entity: 7,
+                    health: [20.; 2],
+                    look: [0., 0., 1.],
+                    position: [0.; 3],
+                }],
+                captured: [(player, 7)].into(),
+                inputs: if click {
+                    vec![MatchInput::BlockUsed {
+                        player,
+                        pos: [0; 3],
+                    }]
+                } else {
+                    Vec::new()
+                },
+                returned,
+                ..Sample::default()
+            };
+            games.run(&HashMap::from([(id, sample)]));
+            std::mem::take(&mut *games.pending())
+                .into_iter()
+                .flat_map(|batch| batch.effects)
+                .collect::<Vec<_>>()
+        };
+        step(false, BTreeMap::new());
+        assert!(games.start_round(id));
+        games.signal(id, "watch", "One");
+        step(false, BTreeMap::new());
+        games.signal(id, "revive", "One");
+        let request = step(false, BTreeMap::new());
+        let [Effect::Player(revive @ PlayerAction::Revive { .. })] = request.as_slice() else {
+            anyhow::bail!("missing revive request");
+        };
+        // The first delivery was refused. Only the retry should be queued,
+        // even though the same sample also carried a click for this player.
+        assert_eq!(step(true, BTreeMap::new()), request);
+        let accepted = step(true, [(player, revive.clone())].into());
+        assert!(matches!(accepted.as_slice(),
+            [Effect::Message { player: recipient, text }] if *recipient == player && text == "block used"
+        ));
+        assert!(step(false, BTreeMap::new()).is_empty());
+        Ok(())
     }
 
     #[tokio::test]

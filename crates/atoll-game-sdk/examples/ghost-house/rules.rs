@@ -88,6 +88,7 @@ pub(super) struct Settings {
     pub(super) open: u64,
     pub(super) reconnect: u64,
     pub(super) knock: u64,
+    pub(super) wish: u64,
     pub(super) ghosts: usize,
     pub(super) colours: usize,
     pub(super) quota: usize,
@@ -102,8 +103,8 @@ pub(super) struct Settings {
 
 impl Settings {
     pub(super) fn read(ctx: &Ctx) -> Self {
-        // The manifest allows 64 settings. Keep the eight clocks in a
-        // single row, in the same order as the form's timing group.
+        // The manifest allows 64 settings. Append new clocks to the row
+        // so older maps keep their timings and use the new defaults.
         let mut timing = ctx.setting("timing").unwrap_or_default().split_whitespace();
         let mut ticks = |key, default, min, max| {
             let from_row = timing
@@ -122,6 +123,7 @@ impl Settings {
             open: ticks("open_seconds", 3, 1, 10),
             reconnect: ticks("reconnect_seconds", 30, 1, 90),
             knock: ticks("knock_seconds", 20, 1, 120),
+            wish: ticks("wish_seconds", 8, 0, 20),
             ghosts: ctx.setting_or("ghosts", 0_usize).min(3),
             colours: ctx.setting_or("colours", 4_usize).clamp(2, 4),
             turns: ctx.setting_or("turns", 0_usize),
@@ -148,6 +150,7 @@ pub(super) struct Seat {
     pub(super) id: PlayerId,
     pub(super) name: String,
     pub(super) ghost: bool,
+    pub(super) drafted: bool,
     pub(super) life: Life,
     pub(super) gate: Gate,
     pub(super) camp: super::camp::Camp,
@@ -268,21 +271,35 @@ impl Seat {
 // exactly as long as this match instance, including through a reconnect.
 pub(super) type History = BTreeMap<String, u64>;
 
+// In draw order. Only the current gathering holds these preferences.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Wish {
+    Haunt,
+    #[default]
+    Either,
+    BeHaunted,
+}
+
 fn draw_ghosts(
-    roster: &mut [(PlayerId, String)],
+    roster: &mut [(PlayerId, String, Wish)],
     history: &mut History,
     count: usize,
     rng: &mut Rng,
 ) {
-    history.retain(|name, _| roster.iter().any(|(_, n)| n == name));
-    for (_, name) in roster.iter() {
+    history.retain(|name, _| roster.iter().any(|(_, n, _)| n == name));
+    for (_, name, _) in roster.iter() {
         let weight = history.entry(name.clone()).or_default();
         *weight = weight.saturating_add(1).min(1_000_000);
     }
+    // Keep handle order within each group. With no wishes the same seed
+    // still draws exactly the same players in the same order.
+    roster.sort_by_key(|&(_, _, wish)| wish);
     for i in 0..count {
-        let sum = roster[i..].iter().map(|(_, n)| history[n]).sum();
+        let group = roster[i].2;
+        let end = i + roster[i..].partition_point(|&(_, _, wish)| wish == group);
+        let sum = roster[i..end].iter().map(|(_, n, _)| history[n]).sum();
         let mut ticket = rng.below(sum);
-        for j in i..roster.len() {
+        for j in i..end {
             let weight = history[&roster[j].1];
             if ticket < weight {
                 roster.swap(i, j);
@@ -291,7 +308,7 @@ fn draw_ghosts(
             ticket -= weight;
         }
     }
-    for (_, name) in &roster[..count] {
+    for (_, name, _) in &roster[..count] {
         history.insert(name.clone(), 0);
     }
     rng.shuffle(&mut roster[count..]);
@@ -344,10 +361,14 @@ impl Round {
         settings: &Settings,
         manor: &Manor,
         history: &mut History,
+        wishes: &BTreeMap<PlayerId, Wish>,
     ) -> Self {
         let mut roster: Vec<_> = ctx
             .players()
-            .filter_map(|id| Some((id, ctx.name(id)?.to_owned())))
+            .filter_map(|id| {
+                let wish = wishes.get(&id).copied().unwrap_or_default();
+                Some((id, ctx.name(id)?.to_owned(), wish))
+            })
             .collect();
         let n = roster.len();
         let house = settings.house == 2 || (n == 1 && settings.house == 1);
@@ -359,7 +380,7 @@ impl Round {
             settings.ghosts.min(n / 2)
         };
         let haunted = n - ghosts;
-        let turns = super::route::turns(settings.turns, haunted);
+        let turns = super::route::turns(settings.turns, haunted, house);
         let target = (haunted * turns * settings.quota).div_ceil(100);
         let mut rng = ctx.rng();
         let mut keys = manor.keys.clone();
@@ -377,7 +398,7 @@ impl Round {
         let seats = roster
             .into_iter()
             .enumerate()
-            .map(|(index, (id, name))| {
+            .map(|(index, (id, name, wish))| {
                 let ghost = index < ghosts;
                 let number = index.saturating_sub(ghosts);
                 let colour = number % settings.colours;
@@ -395,6 +416,7 @@ impl Round {
                     id,
                     name,
                     ghost,
+                    drafted: ghost && wish == Wish::BeHaunted,
                     life: Life::Alive,
                     gate: Gate::Outside,
                     camp: super::camp::Camp::Away,
@@ -592,5 +614,21 @@ impl Round {
             s.opening = None;
         }
         true
+    }
+}
+
+#[test]
+fn each_wish_group_draws_with_the_existing_ticket_weights() {
+    for group in [Wish::Haunt, Wish::Either, Wish::BeHaunted] {
+        for seed in 0..32 {
+            let mut players = [(1, "First".into(), group), (2, "Second".into(), group)];
+            let mut history = History::from([("Second".into(), 4)]);
+            // After the new round's ticket, First has one and Second five.
+            let expected = if Rng::new(seed).below(6) == 0 { 1 } else { 2 };
+            draw_ghosts(&mut players, &mut history, 1, &mut Rng::new(seed));
+            assert_eq!(players[0].0, expected);
+            assert_eq!(history[&players[0].1], 0);
+            assert_eq!(history[&players[1].1], if expected == 1 { 5 } else { 1 });
+        }
     }
 }

@@ -554,7 +554,22 @@ impl JavaClient {
             |(_, epoch)| epoch,
         );
         let world = player.world();
-        if target.is_some_and(|(expected, _)| !std::ptr::eq(world.as_ref(), expected)) {
+        let version = self.version.load();
+        let may_send = |sender: &crate::net::ChunkSender| {
+            player.owns_destination(&world, epoch)
+                && !sender.window_full(version)
+                && target.is_none_or(|(expected, _)| {
+                    std::ptr::eq(world.as_ref(), expected)
+                        && player.view_center.load().is_none_or(|view| {
+                            chunks
+                                .iter()
+                                .all(|chunk| view == Vector2::new(chunk.x, chunk.z))
+                        })
+                })
+        };
+        // Do not wait for an ACK here. During login the reader has not
+        // started yet. The ordinary queue will send the newest view.
+        if !may_send(&player.lock_chunk_sender()) {
             return outcome;
         }
         let Some(server) = world.server.upgrade() else {
@@ -573,7 +588,6 @@ impl JavaClient {
 
         let has_skylight = world.dimension.has_skylight;
         let level = world.level.clone();
-        let version = self.version.load();
         let compression = self.compression;
         let (tx, rx) = oneshot::channel();
         if level.static_world.is_some()
@@ -646,7 +660,7 @@ impl JavaClient {
         let mut queued = Vec::new();
         let batch_end = {
             let mut sender = player.lock_chunk_sender();
-            if !player.owns_destination(&world, epoch) {
+            if !may_send(&sender) {
                 return outcome;
             }
             let start = if version >= JavaMinecraftVersion::V_1_20_2 {
@@ -1193,6 +1207,20 @@ impl JavaClient {
 
     pub async fn send_packet_now(&self, packet: Bytes) {
         self.send_packet_now_data(packet).await;
+    }
+
+    /// Queue the respawn in world-change order, but wait for the writer
+    /// only after releasing the player's transfer lock.
+    pub(crate) fn queue_world_change(&self, data: Bytes) -> impl Future<Output = ()> + '_ {
+        let reentrant = self.writer_in_transform.load(Ordering::Acquire);
+        let queued = self.try_enqueue_tracked(data, None, None, true);
+        async move {
+            if let Enqueued::Tracked(written) = queued
+                && wait_for_write(reentrant, written).await.is_err()
+            {
+                self.close();
+            }
+        }
     }
 
     /// Enqueues a packet and waits for the writer to write it into the `BufWriter`
@@ -2010,6 +2038,8 @@ mod tests {
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let (player, peer) = java_sound_recipient(&server, &world, "CentreLight")?;
+        // Exercise immediate replay when the connection has room for it.
+        player.lock_chunk_sender().max_in_flight = 2;
         let client = player.client.java().ok_or("Expected Java client")?;
         client.version.store(CURRENT_MC_VERSION);
         let centre = player.get_entity().chunk_pos.load();
@@ -2108,11 +2138,7 @@ mod tests {
         .await?;
         assert_eq!(result, CenterSend::Superseded);
         assert!(!player.finish_destination(&world, epoch, old, 0.0, 0.0));
-        assert!(!player.kick_if_current(
-            crate::net::DisconnectReason::Kicked,
-            &TextComponent::text("Could not load the destination chunk."),
-            Some((&world, epoch)),
-        ));
+        assert!(!player.fail_destination(&world, epoch));
         assert_eq!(player.position(), new);
         assert!(!client.is_closed());
         assert!(!player.lock_chunk_sender().is_chunk_sent(&centre));
@@ -2130,10 +2156,7 @@ mod tests {
         assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
         let epoch = player.begin_destination(&world).unwrap();
         player.set_view_center(Some(centre));
-        assert_eq!(
-            world.send_center_chunk(&player, epoch).await,
-            CenterSend::Superseded
-        );
+        assert!(player.owns_destination(&world, epoch));
         // A closed connection cannot acquire a new terrain ticket, even
         // when there is no replacement teleport to supersede the request.
         let epoch = player.begin_destination(&world).unwrap();

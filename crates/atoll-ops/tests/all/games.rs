@@ -568,7 +568,7 @@ async fn every_template_makes_a_definition_without_problems() {
     assert!(house.dynamic_light);
     assert!(trials[..3].iter().all(|trial| !trial.dynamic_light));
     let settings = &house.manifest.settings;
-    assert_eq!(settings["timing"], "45 6 120 10 15 3 30 20");
+    assert_eq!(settings["timing"], "45 6 120 10 15 3 30 20 8");
     assert_eq!(settings["ranges"], "24 7 12 10 8 30 50");
     assert_eq!(settings["scoreboard"], "keys locks escapes kills deaths");
     assert_eq!(settings["house"], "1");
@@ -613,12 +613,13 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
     let f = Fixture::new().await;
     let input = |values: Value| json!({"template":"ghost-house", "key":"manor", "name":"Manor", "seed":17, "values":values});
     let error = f.call("game.scaffold", Mode::DryRun, &input(json!({
-        "players":1, "numbers":{"house":0,"whisper_min_seconds":70,"whisper_max_seconds":65,"quota":49}
+        "players":1, "numbers":{"house":0,"whisper_min_seconds":70,"whisper_max_seconds":65,"quota":49,"wish_seconds":21}
     }))).await.unwrap_err();
     let paths = error.details["field_paths"].as_array().unwrap();
     for path in [
         "/values/players",
         "/values/numbers/quota",
+        "/values/numbers/wish_seconds",
         "/values/numbers/whisper_max_seconds",
     ] {
         assert!(paths.contains(&json!(path)), "{error:?}");
@@ -627,7 +628,7 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
         .change(
             "game.scaffold",
             input(json!({
-                "players":1,"dynamic_light":false,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3}
+                "players":1,"dynamic_light":false,"numbers":{"arrows":0,"weapon":2,"face":0,"keys":0,"hunt_minutes":3,"wish_seconds":0}
             })),
         )
         .await;
@@ -641,7 +642,7 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
     );
     assert_eq!(settings["weapon"], "scythe");
     assert_eq!(settings["face"], "false");
-    assert_eq!(settings["timing"], "45 3 120 10 15 3 30 20");
+    assert_eq!(settings["timing"], "45 3 120 10 15 3 30 20 0");
     assert!(
         settings["kit.ghost"]
             .as_str()
@@ -666,6 +667,7 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
     assert!(plates.split(';').any(|plate| plate == "-4 65 16 N"));
     let map = f.read("game.get", json!({"key":"manor"})).await;
     assert_eq!(map["problems"], json!([]));
+    assert_eq!(map["values"]["numbers"]["wish_seconds"], 0);
 }
 
 #[tokio::test]
@@ -690,6 +692,11 @@ async fn deployment_pins_the_light_of_the_tested_game_definition() {
     let plan = f.call("game.deploy", Mode::DryRun, &hill).await.unwrap();
     assert_eq!(plan["changes"]["dynamic_light"], true);
     assert!(plan["warnings"].to_string().contains("24 by 24 chunks"));
+    assert!(
+        plan["warnings"]
+            .to_string()
+            .contains("without stored terrain")
+    );
     f.change("game.deploy", hill.clone()).await;
     let game = f.read("game.get", hill.clone()).await;
     f.stop(node, &game["group_id"]).await;

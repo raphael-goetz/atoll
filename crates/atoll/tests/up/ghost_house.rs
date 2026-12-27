@@ -12,13 +12,18 @@ use atoll_wire::{
 
 #[tokio::test]
 async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
-    run_manor(Visit::Development).await
+    run_manor(Visit::Solo).await
+}
+
+#[tokio::test]
+async fn ghost_house_two_bots_wait_for_the_draw() -> Result<()> {
+    run_manor(Visit::Pair).await
 }
 
 #[tokio::test]
 #[ignore = "Runs two published solo matches with the full hiding, hunting and result clocks"]
 async fn ghost_house_published_solo_plays_two_whole_rounds() -> Result<()> {
-    run_manor(Visit::Published).await
+    run_manor(Visit::PublishedSolo).await
 }
 
 #[tokio::test]
@@ -28,8 +33,9 @@ async fn ghost_lobby_opens_the_gate_and_brings_a_solo_player_back_to_the_road() 
 
 #[derive(PartialEq)]
 enum Visit {
-    Development,
-    Published,
+    Solo,
+    PublishedSolo,
+    Pair,
     Forecourt,
 }
 
@@ -64,12 +70,31 @@ async fn run_manor(visit: Visit) -> Result<()> {
         .await?
         .with_scope(Scope::Network(ready.network_id));
     let mut input = json!({"template":"ghost-house", "key":"manor", "name":"Ghost House"});
-    if visit != Visit::Published {
-        input["values"] = json!({"numbers":{
-            "hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2
-        }});
+    match visit {
+        Visit::Solo | Visit::Forecourt => {
+            input["values"] = json!({"numbers":{
+                "hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2
+            }});
+        }
+        Visit::PublishedSolo => {}
+        Visit::Pair => {
+            input["values"] = json!({"players":2,"numbers":{
+                "house":0, "hide_seconds":20, "end_seconds":4, "turns":1
+            }});
+        }
     }
-    change(&staff, "game.scaffold", input).await?;
+    let written = change(&staff, "game.scaffold", input).await?;
+    if matches!(visit, Visit::Pair) {
+        let scenario = &written["manifest"]["scenario"];
+        ensure!(scenario["players"] == 2, "{scenario}");
+        // Both bots wait through the wish and the gift choice on either route.
+        for route in ["steps", "failure"] {
+            ensure!(
+                scenario[route][0] == json!({"act":{"do":"hear","text":"The hunt begins"}}),
+                "{scenario}"
+            );
+        }
+    }
     let report = report_for_game(&staff, "manor").await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     let play = report["report"]["levels"][3]["detail"]
@@ -83,9 +108,22 @@ async fn run_manor(visit: Visit) -> Result<()> {
         visit_forecourt(&ready, &staff).await?;
         return network.shutdown().await;
     }
-    let published = visit == Visit::Published;
+    if matches!(visit, Visit::Pair) {
+        let timeline = report["timeline"].as_array().context("missing timeline")?;
+        for bot in ["Bot1", "Bot2"] {
+            let prompt = format!("title to {bot}: Haunt or be haunted?");
+            ensure!(
+                timeline
+                    .iter()
+                    .any(|entry| entry["part"] == "server" && entry["text"] == prompt),
+                "missing {prompt} in {report}"
+            );
+        }
+        return network.shutdown().await;
+    }
     // Use only the room made by the deploy. A repeat visit must go through
     // matchmaking again, not reclaim the first round's seat.
+    let published = matches!(visit, Visit::PublishedSolo);
     let layers = if published {
         publish_manor(&staff, &ready).await?.1
     } else {
@@ -99,6 +137,11 @@ async fn run_manor(visit: Visit) -> Result<()> {
             .with_context(|| format!("solo visit {visit}"))?;
         if visit == 1 || published {
             retired(&staff, &ready).await?;
+        }
+        if visit == 1 && published {
+            // The visitor left from the lobby, which keeps their seat for a
+            // reconnect. Only after that is the address a new visit.
+            sleep(Duration::from_secs(31)).await;
         }
     }
     network.shutdown().await
@@ -286,11 +329,18 @@ async fn finish_visit(solo: &mut Bot, ready: &Ready, staff: &Client) -> Result<(
     // Stay connected through the result countdown and the transfer home.
     timeout(WAIT * 3, async {
         loop {
+            // The publication replaced the lobby that `ready` names.
             let row = located(staff, "Walker").await?;
-            if ready.lobby.iter().any(|home| home["id"] == row["server"]) {
+            let running = staff
+                .read::<Vec<Value>>("instance.list", &json!({"network_id": ready.network_id}))
+                .await?
+                .output;
+            if running.iter().any(|server| {
+                server["id"] == row["server"] && server["group_id"] == json!(ready.group_id)
+            }) {
                 return anyhow::Ok(());
             }
-            sleep(Duration::from_millis(250)).await;
+            sleep(Duration::from_secs(1)).await;
         }
     })
     .await
@@ -343,10 +393,6 @@ async fn visit_forecourt(ready: &Ready, staff: &Client) -> Result<()> {
     let published = release_submission(staff, draft, &submitted).await?;
     let current = ready.serving_release(staff, &published).await?;
     ensure!(current["runtime"]["map"].is_string(), "{current}");
-    let home = Ready {
-        lobby: vec![current],
-        ..ready.clone()
-    };
     let mut bot = Bot::connect(
         ready.public,
         BotOptions {
@@ -424,7 +470,7 @@ async fn visit_forecourt(ready: &Ready, staff: &Client) -> Result<()> {
     )
     .await
     .context("starting the solo round")?;
-    finish_visit(&mut bot, &home, staff).await?;
+    finish_visit(&mut bot, ready, staff).await?;
     bot.wait_for(
         |event| {
             matches!(event, BotEvent::Figure(FigurePacket::Data {data,..})

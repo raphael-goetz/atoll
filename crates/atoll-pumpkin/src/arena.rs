@@ -231,6 +231,22 @@ struct Entry {
     _lease: Option<File>,
 }
 
+/// A cancelled open leaves the current round playable. A later reset
+/// owns a different generation even if this caller is still retiring a world.
+struct ResetRollback<'a>(&'a Arena, MatchId, u32, MatchState);
+
+impl Drop for ResetRollback<'_> {
+    fn drop(&mut self) {
+        let Self(arena, id, generation, previous) = *self;
+        if let Some(entry) = lock(&arena.matches).get_mut(&id)
+            && entry.generation == generation
+            && entry.state == MatchState::Resetting
+        {
+            entry.state = previous;
+        }
+    }
+}
+
 /// Private recipients must be checked on the actual Arc used for delivery.
 /// Public cues deliberately include newly arrived players.
 pub(crate) struct Audience<'a> {
@@ -298,6 +314,10 @@ pub struct MatchActions<'tick> {
 }
 
 impl MatchActions<'_> {
+    pub(crate) fn begin_tick(&self, tick: u64) {
+        self.presentation.begin_tick(tick);
+    }
+
     /// Identity of this world. A successful reset always changes it.
     pub fn world(&self) -> Uuid {
         self.world.uuid
@@ -394,8 +414,7 @@ impl MatchActions<'_> {
         owner: Option<(u32, u32)>,
     ) -> (Vec<atoll_types::play::MatchInput>, BTreeMap<Uuid, i32>) {
         let captured = self.players.capture(&self.world, owner, true);
-        // Presentation pairs late viewers and closes this boundary's budget
-        // after any pending respawn equipment and teleports were delivered.
+        // Pair late viewers after pending equipment and moves have been charged.
         self.presentation.tick(&self.world);
         captured
     }
@@ -772,27 +791,50 @@ async fn open(
 ) -> Result<Arc<World>, ArenaError> {
     let opener = Arc::clone(server);
     let snapshot = template.snapshot.clone();
-    let (world, terrain) = tokio::task::spawn_blocking(move || {
+    let (preparing, terrain) = tokio::task::spawn_blocking(move || {
         let terrain = match snapshot.as_deref() {
             Some(source) if opener.capabilities().dynamic_light => {
                 Some(crate::lighting::match_terrain(source)?)
             }
             _ => None,
-        };
+        }
+        .filter(|chunks| !chunks.is_empty());
         let world = opener
-            .open_match_world(root, snapshot)
+            .open_match_world(root, snapshot, terrain.is_some())
             .map_err(ArenaError::World)?;
         Ok::<_, ArenaError>((world, terrain))
     })
     .await
     .map_err(EngineError::from)??;
-    // Before the first chunk loads and long before a player can enter.
-    apply_match_rules(&world);
-    let mut area = spawn_area(&world, radius);
+    // Neither the ticker nor a login can observe this world until publish.
+    let world = preparing.world();
+    apply_match_rules(world);
+    let mut area = spawn_area(world, radius);
     if let Some(terrain) = &terrain {
         area.extend(terrain.iter().map(|&(pos, _)| pos));
         area.sort_unstable_by_key(|pos| (pos.x, pos.y));
         area.dedup();
+        world
+            .level
+            .define_match_air(&area, terrain)
+            .map_err(|error| ArenaError::World(error.to_string()))?;
+    }
+    // Subscribe before publishing tickets. A refusal must win even if
+    // another region is still waiting for storage.
+    let mut reads = tokio::task::JoinSet::new();
+    for &pos in &area {
+        let receiver = world.level.chunk_listener.add_single_chunk_listener(pos);
+        reads.spawn(async move {
+            let result = receiver.await.map_err(|_| {
+                ArenaError::World(format!("Loading chunk ({}, {}) stopped", pos.x, pos.y))
+            })?;
+            result.map(|_| ()).map_err(|why| {
+                ArenaError::World(format!(
+                    "Could not load chunk ({}, {}). {why}",
+                    pos.x, pos.y
+                ))
+            })
+        });
     }
     {
         let mut loading = lock(&world.level.chunk_loading);
@@ -806,13 +848,15 @@ async fn open(
     } else {
         READY_TIMEOUT
     };
-    let deadline = Instant::now() + timeout;
-    while !area.iter().all(|pos| world.level.is_chunk_loaded(pos)) {
-        if Instant::now() >= deadline {
-            discard(server, &world).await;
-            return Err(ArenaError::NotReady(timeout));
+    let loaded = async {
+        while let Some(read) = reads.join_next().await {
+            read.map_err(EngineError::from)??;
         }
-        tokio::time::sleep(Duration::from_millis(1)).await;
+        Ok::<_, ArenaError>(())
+    };
+    tokio::select! {
+        () = server.stop_token.cancelled() => return Err(ArenaError::World("Server stopped while loading the match".into())),
+        result = tokio::time::timeout(timeout, loaded) => result.map_err(|_| ArenaError::NotReady(timeout))??,
     }
     // All block inputs are pinned and no game can write here yet. The initial
     // flood runs to completion on the compute pool, outside the tick budget.
@@ -820,10 +864,9 @@ async fn open(
     if let Some(terrain) = terrain
         && let Err(error) = world.level.prepare_match_light(terrain).await
     {
-        discard(server, &world).await;
         return Err(ArenaError::World(error.to_string()));
     }
-    Ok(world)
+    preparing.publish().map_err(ArenaError::World)
 }
 
 /// Keeps one chunk of a match loaded at full level until dropped.
@@ -844,13 +887,13 @@ impl ChunkHold {
             world: Arc::clone(world),
             pos,
         };
-        let deadline = Instant::now() + READY_TIMEOUT;
-        while !world.level.is_chunk_loaded(&pos) {
-            if Instant::now() >= deadline {
-                return Err(ArenaError::NotReady(READY_TIMEOUT));
-            }
-            tokio::time::sleep(Duration::from_millis(1)).await;
-        }
+        tokio::time::timeout(
+            READY_TIMEOUT,
+            world.level.try_get_or_fetch_chunk(pos, |_| ()),
+        )
+        .await
+        .map_err(|_| ArenaError::NotReady(READY_TIMEOUT))?
+        .ok_or_else(|| ArenaError::World(format!("Could not load chunk ({}, {})", pos.x, pos.y)))?;
         Ok(hold)
     }
 }
@@ -1081,7 +1124,7 @@ impl RunningEngine {
     pub async fn reset_match(&self, id: MatchId) -> Result<(MatchInfo, Duration), ArenaError> {
         let started = Instant::now();
         let arena = Arc::clone(self.arena()?);
-        let (template, root, previous_state) = {
+        let (template, root, previous_state, generation) = {
             let mut matches = lock(&arena.matches);
             let entry = matches.get_mut(&id).ok_or(ArenaError::UnknownMatch)?;
             if entry.state == MatchState::Resetting {
@@ -1094,8 +1137,13 @@ impl RunningEngine {
                 entry.template.clone(),
                 arena.root.join(format!("{id}.{}", entry.generation)),
                 previous_state,
+                entry.generation,
             )
         };
+        let _rollback = ResetRollback(&arena, id, generation, previous_state);
+        // Let the cancellation test stop exactly after the slot is reserved.
+        #[cfg(test)]
+        tokio::task::yield_now().await;
         let fresh = open(
             &self.server,
             root.clone(),
@@ -1367,6 +1415,43 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelling_a_replacement_restores_the_running_slot()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let root = tempfile::tempdir()?;
+        let mut config = Distro::Arena.settings();
+        config.data_dir = root.path().join("arena");
+        config.port = 0;
+        config.online_mode = false;
+        let engine = Engine::start(config).await?;
+        let id = engine
+            .create_match(MatchTemplate {
+                map: "duel".to_owned(),
+                map_id: None,
+                revision: 1,
+                snapshot: None,
+            })
+            .await?
+            .id;
+        engine.start_match(id)?;
+        let original = engine.arena()?.world(id)?;
+        let mut reset = Box::pin(engine.reset_match(id));
+        tokio::select! {
+            biased;
+            result = &mut reset => panic!("reset finished before cancellation: {result:?}"),
+            () = std::future::ready(()) => {}
+        }
+        assert_eq!(engine.match_info(id)?.state, MatchState::Resetting);
+        drop(reset);
+        assert_eq!(engine.match_info(id)?.state, MatchState::Running);
+        assert!(Arc::ptr_eq(&original, &engine.arena()?.world(id)?));
+        let (fresh, _) = engine.reset_match(id).await?;
+        assert_eq!(fresh.resets, 1);
+        assert_eq!(fresh.state, MatchState::Ready);
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_start_cannot_publish_across_a_world_swap() -> Result<(), Box<dyn std::error::Error>>
     {
         let root = tempfile::tempdir()?;
@@ -1458,6 +1543,80 @@ mod tests {
         config.capabilities.chunk_saving = false;
         config.player_data = false;
         config
+    }
+
+    #[cfg(feature = "full")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn dev_only_publishes_and_ticks_a_match_after_map_lighting()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_core::plugin::api::events::world::world_init::WorldInitEvent;
+        use std::sync::atomic::AtomicBool;
+
+        struct CheckLight(AtomicBool);
+        impl EventRwHandler<WorldInitEvent> for CheckLight {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut WorldInitEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let light = event.world.get_block_light_level(&BlockPos::new(8, 80, 8));
+                    self.0.store(
+                        light == Some(15) && event.world.level.capabilities.dynamic_light,
+                        Relaxed,
+                    );
+                })
+            }
+        }
+
+        let root = tempfile::tempdir()?;
+        let source = root.path().join("map");
+        crate::lighting::fixture::publish(&source)?;
+        let engine = Engine::start(dev(root.path().join("dev"))).await?;
+        let hook = Arc::new(CheckLight(AtomicBool::new(false)));
+        engine
+            .server
+            .plugin_manager
+            .register_blocking(hook.clone(), EventPriority::Highest, None);
+        let preparing = engine.server.open_match_world(
+            root.path().join("preparing"),
+            Some(source.clone()),
+            true,
+        )?;
+        let private = Arc::clone(preparing.world());
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        assert!(
+            !engine
+                .server
+                .worlds
+                .load()
+                .iter()
+                .any(|world| Arc::ptr_eq(world, &private))
+        );
+        assert_eq!(private.level.work.light_passes.load(Relaxed), 0);
+        assert!(!hook.0.load(Relaxed));
+        drop(preparing);
+
+        let id = engine
+            .create_match(MatchTemplate {
+                map: "dev".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: Some(source),
+            })
+            .await?
+            .id;
+        assert!(hook.0.load(Relaxed));
+        let ready = engine.arena()?.world(id)?;
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        engine.commands().try_enqueue(|_| ())?.wait().await?;
+        assert!(ready.level.work.light_passes.load(Relaxed) > 0);
+        engine.close_match(id).await?;
+        engine.shutdown().await?;
+        assert!(private.level.cancel_token.is_cancelled());
+        assert!(private.level.world_portal.load_full().as_ref().is_none());
+        Ok(())
     }
 
     #[cfg(feature = "full")]

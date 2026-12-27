@@ -34,6 +34,7 @@
 
 mod interactions;
 mod items;
+pub mod navigation;
 mod session;
 mod terrain;
 
@@ -55,6 +56,7 @@ use uuid::Uuid;
 
 pub use atoll_wire::{PROTOCOL_VERSION, blocks::LightSample, serverbound::ChatMode};
 pub use interactions::InteractionChange;
+pub use terrain::Terrain;
 
 /// Packs a player has on disk. A Minecraft client keeps a server's pack under
 /// its ID and hash, so the same file under a new ID is downloaded again.
@@ -274,6 +276,11 @@ pub enum BotEvent {
         /// Packet ID and payload, without framing or compression.
         packet: std::sync::Arc<[u8]>,
     },
+    /// The client must discard this chunk and subsequent local changes to it.
+    ChunkForgotten([i32; 2]),
+    /// Offline profile names from the player list, when observing the world.
+    /// A missing name removes this profile from the list.
+    PlayerNames(Vec<(Uuid, Option<String>)>),
     /// Changed light layers, when chunk observation is enabled.
     LightUpdate {
         /// Chunk coordinates in the dimension.
@@ -611,7 +618,21 @@ impl Bot {
         pitch: f32,
         on_ground: bool,
     ) -> Result<(), BotError> {
-        let from = self.position();
+        self.step_from(self.position(), position, yaw, pitch, on_ground)
+            .await
+    }
+
+    /// Send a planned step only if the socket task still has the position
+    /// the planner used. A teleport during planning returns
+    /// [`BotError::MovementInterrupted`] without sending stale movement.
+    pub async fn step_from(
+        &self,
+        from: [f64; 3],
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    ) -> Result<(), BotError> {
         self.send(
             serverbound::move_look(position, yaw, pitch, on_ground)?,
             Change::Step {

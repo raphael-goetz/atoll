@@ -4,6 +4,7 @@
 mod arrival;
 mod balance;
 mod body;
+mod wishes;
 
 use super::{House, Life, Phase, Round, abilities::Kind, assets, gear::KEY_SLOT, rules::Verdict};
 use atoll_game_sdk::{
@@ -76,7 +77,14 @@ fn state(g: &Game) -> &Round {
 }
 
 fn just_started(count: u32, options: &[(&str, &str)]) -> Game {
-    let mut g = Game::create(info(options))
+    // These tests measure from the start of hiding. Exercise the gathering
+    // separately with the actual defaults in tests/wishes.rs.
+    let mut setup = info(options);
+    setup.settings.push(Setting {
+        key: "wish_seconds".into(),
+        value: "0".into(),
+    });
+    let mut g = Game::create(setup)
         .unwrap_or_else(|error| panic!("Could not start the test manor. {error}"));
     for id in 1..=count {
         g.player_joined(Player {
@@ -569,10 +577,12 @@ fn a_round_started_before_the_roster_includes_the_whole_arrival_batch() {
         });
     }
     g.tick(2);
+    assert!(g.game().round.is_none());
+    g.tick(162);
     let r = state(&g);
     assert_eq!(r.seats.len(), 16);
     assert_eq!(r.seats.iter().filter(|s| s.ghost).count(), 2);
-    assert_eq!(r.started, 2);
+    assert_eq!(r.started, 162);
     assert!(
         !g.mock()
             .take()
@@ -910,6 +920,8 @@ fn each_side_gets_instructions_and_a_catch_finishes_before_the_verdict() {
             .any(|a| matches!(a, Action::Message(Some(id), text)
         if *id == haunted && text.contains("At zero") && text.contains("slot 9")))
     );
+    assert!(start.iter().any(|a| matches!(a, Action::Message(Some(id), text)
+        if *id == haunted && text == "1 Runner · Dash   2 Shade · Vanish   3 Medium · Sense   4 Locksmith · Trail   5 Medic · Mend   6 Trapper · Snare")));
     g.tick(120);
     g.tick(121);
     let hints = g.mock().take();
@@ -1285,7 +1297,7 @@ fn solo_starts_within_five_seconds_with_one_real_seat_and_three_turns() {
         calls
             .iter()
             .any(|a| matches!(a, Action::BossBar(None, _, Some(bar))
-        if bar.text.contains("Turns 0/3")))
+        if bar.text == "Hunt starts in 0:45 · Turns 0/3"))
     );
     g.tick(80);
     assert!(
@@ -1325,7 +1337,7 @@ fn the_host_can_require_a_human_or_let_all_sixteen_work_together() {
 
     let mut g = with_options(16, &[("house", "2"), ("turns", "0")]);
     assert!(state(&g).seats.iter().all(|s| !s.ghost && s.equipped));
-    assert_eq!(state(&g).locks(), (0, 13));
+    assert_eq!(state(&g).locks(), (0, 39));
     begin_hunt(&mut g);
     for now in 901..=1240 {
         g.tick(now);

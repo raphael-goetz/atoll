@@ -15,6 +15,8 @@ pub type ChunkLevel = HashMapType<ChunkPos, i8>;
 pub type IOLock = std::sync::Arc<(
     std::sync::Mutex<HashMapType<ChunkPos, u8>>,
     tokio::sync::Notify,
+    // Abandoned writes. Never read an older on-disk copy in this level.
+    std::sync::Mutex<HashSetType<ChunkPos>>,
 )>;
 
 pub mod channel;

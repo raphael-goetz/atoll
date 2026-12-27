@@ -201,6 +201,34 @@ fn lantern(viewer: Option<Uuid>, item: &str) -> Presentation {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn plain_arena_notices_recover_on_the_next_engine_tick() -> Result {
+    let f = Fixture::new().await?;
+    let id = f.engine.arena()?.match_of(f.world.uuid).ok_or("match")?;
+    let (a, _peer) = viewer_in(&f.engine.server, &f.world)?;
+    let game = Arc::clone(&f.game);
+    let queue = f.engine.commands();
+    let (first, exhausted) = queue
+        .try_enqueue(move |ctx| {
+            let sent = ctx.broadcast_to_match(id, "first");
+            let filled = game.reserve(1023);
+            let (_, pinned) = ctx.pin_match(id)?;
+            Some((sent, filled, pinned.broadcast_to_match(id, "full")))
+        })?
+        .wait()
+        .await?;
+    assert_eq!(exhausted, Some((1, true, 0)));
+    let (next, sent) = queue
+        .try_enqueue(move |ctx| ctx.broadcast_to_match(id, "next"))?
+        .wait()
+        .await?;
+    assert!(next > first);
+    assert_eq!(sent, 1);
+    a.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn actual_viewers_and_late_prop_pairing_share_one_boundary() -> Result {
     let f = Fixture::new().await?;
     let (a, mut first) = viewer_in(&f.engine.server, &f.world)?;
@@ -229,6 +257,7 @@ async fn actual_viewers_and_late_prop_pairing_share_one_boundary() -> Result {
     assert!(collect(&c, &mut late).await?.displays.is_empty());
     assert_eq!(collect(&a, &mut first).await?.metadata.len(), 2);
     assert_eq!(collect(&b, &mut second).await?.metadata.len(), 2);
+    f.game.begin_tick(1);
     f.game.tick(&f.world);
     assert_eq!(collect(&c, &mut late).await?.displays.len(), 1);
     assert!(f.send(glide));

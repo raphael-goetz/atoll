@@ -9,7 +9,6 @@ use atoll_content::{
 };
 use pumpkin_core::{
     entity::{EntityBase, player::Player},
-    net::ClientPlatform,
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         block::{
@@ -32,10 +31,7 @@ use pumpkin_data::{
     sound::SoundCategory,
     tag::{RegistryKey, get_tag_ids},
 };
-use pumpkin_protocol::{
-    IdOr, SoundEvent,
-    java::client::play::{CBlockUpdate, CSoundEffect},
-};
+use pumpkin_protocol::{IdOr, SoundEvent, java::client::play::CSoundEffect};
 use pumpkin_util::{GameMode, Hand, math::position::BlockPos};
 use rand::RngExt;
 
@@ -114,12 +110,11 @@ fn center(position: &BlockPos) -> pumpkin_util::math::vector3::Vector3<f64> {
 
 /// Take back what the acting client predicted. Nobody else saw it.
 pub(crate) fn resync(player: &Player, world: &Arc<World>, positions: [BlockPos; 2], hand: Hand) {
-    let ClientPlatform::Java(client) = player.client.as_ref() else {
+    if player.client.java().is_none() || !Arc::ptr_eq(&player.world(), world) {
         return;
-    };
+    }
     for position in positions {
-        let state = world.get_block_state_id(&position).as_u16();
-        client.try_send_packet(&CBlockUpdate::new(position, i32::from(state).into()));
+        player.sync_block_state(world, position);
     }
     crate::items::show_held(player, hand);
 }

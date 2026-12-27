@@ -14,6 +14,11 @@ pub(super) const WEAPON: [&str; 3] = [SWORD, "minecraft:iron_axe", "minecraft:ir
 pub(super) const BOW: &str = "minecraft:bow";
 pub(super) const ARROW: &str = "minecraft:arrow";
 pub(super) const KNOCK: &str = "minecraft:bone";
+// Distinct from the gifts in these slots, even without the pack.
+pub(super) const WISH_ITEMS: [(&str, &str); 2] = [
+    ("minecraft:ghast_tear", "ghost_house:haunt"),
+    ("minecraft:gold_nugget", "ghost_house:be_haunted"),
+];
 pub(super) const KIND_ITEMS: [&str; 6] = [
     "minecraft:feather",
     "minecraft:gray_dye",

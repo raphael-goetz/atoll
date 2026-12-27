@@ -55,6 +55,8 @@ fn crowded_round(cooperative: bool) {
     }
     if cooperative {
         guest.settings.insert("house".into(), "2".into());
+        // The subject is the budget of sixteen simultaneous turns.
+        guest.settings.insert("turns".into(), "1".into());
         // Every possible spawn is safe, visible and within drawing range.
         guest.settings.insert(
             "ghost".into(),
@@ -76,16 +78,48 @@ fn crowded_round(cooperative: bool) {
         game.set_condition(id, [0.0, 0.0, 1.0], 20.0, 20.0);
     }
     game.start_round();
-    // The opening role titles arrive privately with each kit.
     let opening = frame(&mut game);
     game.set_world(std::sync::Arc::new(Catalog(Default::default())));
     if !cooperative {
-        assert_eq!(opening.len(), 62);
+        assert!(opening.iter().any(|e| matches!(e,
+            Effect::Present(Presentation::Title { viewer: None, card: Some(card) })
+                if card.text == "Haunt or be haunted?")));
+        game.tick();
+        frame(&mut game);
+        // All sixteen ask to be haunted in one input batch. Even three
+        // reluctant ghosts must fit alongside the ordinary role effects.
+        for &player in &roster {
+            let kit = game.loadout(player).unwrap();
+            assert_eq!(kit.kit, "wish");
+            let item = kit.slots[1].item.clone();
+            assert!(game.input(MatchInput::ItemUsed {
+                player,
+                item,
+                slot: 1
+            }));
+        }
+        frame(&mut game);
+        game.tick();
+        let draw = frame(&mut game);
+        assert_eq!(
+            draw.iter()
+                .filter(|e| matches!(e, Effect::Teleport { .. }))
+                .count(),
+            roster.len()
+        );
     }
     let mut busiest = 0;
+    let mut drafted = Vec::new();
     for tick in 1..=400 {
         game.tick();
         let effects = frame(&mut game);
+        for effect in &effects {
+            if let Effect::Message { player, text } = effect
+                && text == "Nobody wanted to haunt. The house chose you."
+            {
+                drafted.push(*player);
+            }
+        }
         if tick == 400 && !cooperative {
             assert_eq!(effects.len(), 62);
         }
@@ -119,6 +153,10 @@ fn crowded_round(cooperative: bool) {
         }
     }
     assert_eq!(haunted.len(), if cooperative { 16 } else { 13 });
+    assert_eq!(drafted.len(), roster.len() - haunted.len());
+    for player in &roster {
+        assert_ne!(drafted.contains(player), haunted.contains(player));
+    }
     let mut witnesses = std::collections::BTreeSet::new();
     for _ in 0..20 {
         game.tick();
@@ -270,12 +308,28 @@ fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
     frame(&mut game);
     game.set_world(catalog.clone());
     game.tick();
-    let equipped = frame(&mut game);
-    let ghost = players
+    frame(&mut game);
+    for (slot, (player, key)) in players
         .into_iter()
-        .find(|&id| game.loadout(id).unwrap().kit == "ghost")
-        .unwrap();
-    let haunted = players.into_iter().find(|&id| id != ghost).unwrap();
+        .zip(["ghost_house:haunt", "ghost_house:be_haunted"])
+        .enumerate()
+    {
+        let kit = game.loadout(player).unwrap();
+        assert_eq!(kit.kit, "wish");
+        assert_eq!(kit.slots[slot].item, catalog.0[key]);
+        assert!(game.input(MatchInput::ItemUsed {
+            player,
+            slot: slot as u8,
+            item: catalog.0[key].clone(),
+        }));
+    }
+    frame(&mut game);
+    game.tick();
+    frame(&mut game);
+    game.tick();
+    let equipped = frame(&mut game);
+    let [ghost, haunted] = players;
+    assert_eq!(game.loadout(ghost).unwrap().kit, "ghost");
     assert!(equipped.contains(&Effect::Player(PlayerAction::Effect {
         player: ghost,
         kind: Status::Invisibility,

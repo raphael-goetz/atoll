@@ -271,6 +271,52 @@ pub struct Server {
     world_info_writer: Arc<dyn WorldInfoWriter>,
 }
 
+/// A match with active storage workers, outside the server's tick and
+/// admission lists until the host has finished preparing terrain.
+pub struct PreparingMatchWorld {
+    server: Arc<Server>,
+    world: Arc<World>,
+    published: bool,
+}
+
+impl PreparingMatchWorld {
+    pub fn world(&self) -> &Arc<World> {
+        &self.world
+    }
+
+    pub fn publish(mut self) -> Result<Arc<World>, String> {
+        {
+            let _creating = self.server.lock_world_creation();
+            let closed = self
+                .server
+                .admission_closed
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if *closed || self.server.stop_token.is_cancelled() {
+                return Err("server stopped while preparing the match".into());
+            }
+            self.server.register_world(&self.world);
+            self.published = true;
+        }
+        self.server.fire_world_init(&self.world);
+        Ok(self.world.clone())
+    }
+}
+
+impl Drop for PreparingMatchWorld {
+    fn drop(&mut self) {
+        if !self.published {
+            // A cancelled or failed open is invisible to the shutdown pass.
+            // Stop its workers without firing unload for an unannounced world.
+            let world = self.world.clone();
+            drop(self.server.spawn_task(async move {
+                world.level.shutdown().await;
+                world.release_references();
+            }));
+        }
+    }
+}
+
 impl Server {
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -1047,6 +1093,17 @@ impl Server {
         dimension: Dimension,
         l_info: Arc<ArcSwap<LevelData>>,
     ) -> Arc<World> {
+        let world = self.prepare_world(level, dimension, l_info);
+        self.register_world(&world);
+        world
+    }
+
+    fn prepare_world(
+        self: &Arc<Self>,
+        level: Arc<Level>,
+        dimension: Dimension,
+        l_info: Arc<ArcSwap<LevelData>>,
+    ) -> Arc<World> {
         let registry = self.block_registry.clone();
         let weak = Arc::downgrade(self);
         let mut world = World::load(level, l_info, dimension, registry, weak);
@@ -1062,12 +1119,15 @@ impl Server {
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         world.level.world_portal.store(Arc::new(Some(portal)));
         world.attach_level_hooks();
+        world
+    }
+
+    fn register_world(&self, world: &Arc<World>) {
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
             new_worlds
         });
-        world
     }
 
     fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) {
@@ -2132,7 +2192,8 @@ impl Server {
             .is_none_or(|select| select(player).is_some())
     }
 
-    /// Opens a disposable overworld for one match beside the loaded worlds.
+    /// Opens a private overworld for one match. Publish it only after
+    /// applying the rules and preparing the pinned terrain and light.
     ///
     /// Terrain, entities and POIs come from the immutable `base` on demand, or
     /// from initialized air without one. Changes stay in this world's memory and
@@ -2144,7 +2205,8 @@ impl Server {
         self: &Arc<Self>,
         root: PathBuf,
         base: Option<PathBuf>,
-    ) -> Result<Arc<World>, String> {
+        map_lighting: bool,
+    ) -> Result<PreparingMatchWorld, String> {
         if self.level_options.capabilities.chunk_saving || self.level_options.static_world.is_some()
         {
             return Err("match worlds need a mutable host without chunk saving".into());
@@ -2152,6 +2214,11 @@ impl Server {
         let mut options = self.level_options.clone();
         options.storage = pumpkin_world::level::StoragePolicy::Managed { base: base.clone() };
         options.keep_changes = true;
+        // Only a bounded, pinned map can keep light across chunk borders.
+        options.capabilities.dynamic_light &= base.is_some() && map_lighting;
+        if base.is_none() {
+            options.missing_chunks = MissingChunkPolicy::Empty;
+        }
         let info = match &base {
             Some(base) => AnvilLevelInfo
                 .read_world_info(base)
@@ -2177,10 +2244,13 @@ impl Server {
         .map_err(|err| format!("failed to open match storage: {err}"))?;
         let world = {
             let _creating = self.lock_world_creation();
-            self.publish_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
+            self.prepare_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
         };
-        self.fire_world_init(&world);
-        Ok(world)
+        Ok(PreparingMatchWorld {
+            server: self.clone(),
+            world,
+            published: false,
+        })
     }
 
     /// Unpublishes a match world and disconnects its players. Returns false for

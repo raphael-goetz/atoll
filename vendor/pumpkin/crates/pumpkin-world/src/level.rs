@@ -241,6 +241,8 @@ pub struct Level {
     /// Changed chunks of a level that keeps changes, once they unloaded. A
     /// reload shares the same data, so a loaded entry costs nothing extra.
     kept_chunks: DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>,
+    /// Pinned holes and margins known to be absent from an immutable map.
+    pub(crate) match_air: OnceLock<FxHashSet<Vector2<i32>>>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
@@ -776,6 +778,7 @@ impl Level {
             finishing_veins: Mutex::default(),
             loaded_entity_chunks: Arc::default(),
             kept_chunks: DashMap::default(),
+            match_air: OnceLock::new(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::new(DashMap::new()),
@@ -1004,6 +1007,17 @@ impl Level {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .take();
         background.map_or(Ok(()), Err).and(terrain).and(entities)?;
+        if !self
+            .io_lock
+            .2
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return Err(
+                "Some chunks could not be saved. Restart before publishing a snapshot.".into(),
+            );
+        }
         Ok(guard)
     }
 
@@ -1657,12 +1671,12 @@ impl Level {
         self.entity_saver.sync_regions(positions).await
     }
 
-    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) {
+    pub async fn write_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncChunk)>) -> bool {
         if !cfg!(feature = "world-write")
             || !self.capabilities.chunk_saving
             || chunks_to_write.is_empty()
         {
-            return;
+            return true;
         }
 
         let _write = self.region_writes.read().await;
@@ -1675,7 +1689,9 @@ impl Level {
             .await
         {
             self.record_write_error(format!("Failed to write terrain: {error}"));
+            return false;
         }
+        true
     }
 
     pub async fn write_entity_chunks(&self, chunks_to_write: Vec<(Vector2<i32>, SyncEntityChunk)>) {
@@ -1701,6 +1717,27 @@ impl Level {
 
     pub fn is_chunk_loaded(&self, coordinates: &Vector2<i32>) -> bool {
         self.loaded_chunks.contains_key(coordinates)
+    }
+
+    /// Before requesting any terrain, distinguish known air from missing
+    /// storage. The host's read policy still applies to every other chunk.
+    pub fn define_match_air(
+        &self,
+        pinned: &[Vector2<i32>],
+        terrain: &[(Vector2<i32>, bool)],
+    ) -> Result<(), ChunkRequestError> {
+        if !self.keep_changes || !self.capabilities.dynamic_light {
+            return Err(ChunkRequestError::Unavailable);
+        }
+        let mut air: FxHashSet<_> = pinned.iter().copied().collect();
+        for &(pos, stored) in terrain {
+            if stored {
+                air.remove(&pos);
+            }
+        }
+        self.match_air
+            .set(air)
+            .map_err(|_| ChunkRequestError::Unavailable)
     }
 
     /// Changed chunks kept in memory after they unloaded, loaded again or not.
