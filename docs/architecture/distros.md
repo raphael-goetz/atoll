@@ -476,14 +476,15 @@ and weather to sky light.
 
 The loader checks up to eight neighbours on the existing compute pool and
 leaves the snapshot alone. If a neighbour changes during the check, the
-scheduler retries once with light propagation paused before publishing the chunk.
+scheduler retries once. It pauses block writes and light propagation in
+that match during the final check, retry and publication.
 
 Each match propagates block changes on its own tick budget. Players watching
 the affected chunks receive changed light sections after the block updates.
 Large changes can take several ticks. Memory grows with the area visited,
 including about 2 KiB per nonuniform section per layer. Keep lit matches on
 bounded maps. Reset opens the original map again.
-See [P210–P214 and P226–P228](../../vendor/PATCHES.md) and the
+See [P210–P214 and P226–P229](../../vendor/PATCHES.md) and the
 [Java bot test](../../crates/atoll-server/tests/all/arena_light.rs).
 
 ## Hosting a build project
