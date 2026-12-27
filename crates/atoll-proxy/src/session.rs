@@ -1339,11 +1339,10 @@ impl Play<'_> {
                 // After PlayerLoaded, hold subsequent actions until the runtime
                 // verifies the role and the seat commits.
                 packet = async {
-                    if mode == Relay::AwaitingProof {
-                        self.client.link.receive().await
-                    } else {
-                        self.held.receive(self.client.link.receive()).await
+                    if mode != Relay::AwaitingProof && let Some(packet) = self.held.next() {
+                        return Ok(packet);
                     }
+                    self.client.link.receive().await
                 }, if mode != Relay::AwaitingProof || self.held.has_room() => {
                     let packet = packet?;
                     let packet = if mode == Relay::AwaitingProof {

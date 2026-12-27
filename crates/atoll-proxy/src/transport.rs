@@ -10,7 +10,7 @@ use tokio::{
         TcpStream,
         tcp::{OwnedReadHalf, OwnedWriteHalf},
     },
-    time::{Instant, timeout},
+    time::{Instant, sleep_until, timeout},
 };
 
 use crate::{ProxyError, metrics::Traffic};
@@ -18,6 +18,11 @@ use crate::{ProxyError, metrics::Traffic};
 const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 const CLIENT_LOGIN_BYTES: usize = 4096;
 const BACKEND_LOGIN_BYTES: usize = 128 * 1024;
+
+// Each backend connection can send 64 packets at once, then 400/s.
+// Leave room below Pumpkin's 500/s for uneven delivery.
+const PACKET_TIME: Duration = Duration::from_micros(2500);
+const BURST: Duration = Duration::from_millis(160);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Side {
@@ -88,15 +93,25 @@ impl Input {
 
 struct Output {
     stream: FrameWriter<OwnedWriteHalf>,
+    // When the full allowance will be available again, across all batches.
+    backend_until: Option<Instant>,
     bytes: Counter,
     frames: Counter,
 }
 
 impl Output {
     async fn write(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
+        if let Some(end) = self.backend_until
+            && end + PACKET_TIME > Instant::now() + BURST
+        {
+            sleep_until(end + PACKET_TIME - BURST).await;
+        }
         timeout(WRITE_TIMEOUT, self.stream.write(packet))
             .await
             .map_err(|_| ProxyError::Timeout)??;
+        if let Some(end) = &mut self.backend_until {
+            *end = (*end).max(Instant::now()) + PACKET_TIME;
+        }
         self.bytes.increment(self.stream.last_size() as u64);
         self.frames.increment(1);
         Ok(())
@@ -131,6 +146,7 @@ impl Link {
             },
             output: Output {
                 stream: FrameWriter::new(writer),
+                backend_until: (side == Side::Backend).then(Instant::now),
                 bytes: metrics.outbound.clone(),
                 frames: metrics.outbound_packets.clone(),
             },
@@ -321,6 +337,12 @@ impl Peer {
         if self.interrupted {
             return Err(ProxyError::Denied);
         }
+        if self.output.backend_until.is_some() {
+            for frame in packets {
+                self.send(frame.into_packet()).await?;
+            }
+            return Ok(());
+        }
         self.interrupted = true;
         let count = packets.len();
         timeout(WRITE_TIMEOUT, self.output.stream.write_batch(packets))
@@ -389,9 +411,66 @@ impl Drop for Peer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::metrics::Metrics;
+    use crate::{held::Held, metrics::Metrics};
     use std::{error::Error, net::Ipv4Addr};
     use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+    #[tokio::test]
+    async fn replay_paces_the_packets_that_waited_in_the_socket_too() -> Result<(), Box<dyn Error>>
+    {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let metrics = Metrics::new()?;
+        let mut writer = FrameWriter::new(TcpStream::connect(listener.local_addr()?).await?);
+        let (socket, _) = listener.accept().await?;
+        let mut link = Link::new(socket, Side::Client, &metrics.client)?;
+        link.phase = Phase::Play;
+        let mut client = Peer::start(link, None);
+        let sink = TcpStream::connect(listener.local_addr()?).await?;
+        let mut reader = FrameReader::new(BufReader::new(sink));
+        let (socket, _) = listener.accept().await?;
+        let mut link = Link::new(socket, Side::Backend, &metrics.backend)?;
+        link.phase = Phase::Play;
+        let mut backend = Peer::start(link, None);
+
+        timeout(Duration::from_secs(15), async {
+            let mut held = Held::default();
+            for id in 0..400 {
+                held.hold(serverbound::attack(id)?);
+            }
+            while let Some(packet) = held.next() {
+                backend.send(packet).await?;
+            }
+
+            // Stall the writer long enough to restore all 64 credits. The
+            // client keeps sending while the reader's batch channel fills.
+            for id in 400..656 {
+                writer.write(serverbound::attack(id)?).await?;
+            }
+            tokio::time::sleep(BURST).await;
+            let tail = Instant::now();
+            let mut sent = 0;
+            let mut batches = 0;
+            while sent < 256 {
+                let batch = client.receive_batch().await?;
+                sent += batch.len();
+                batches += 1;
+                backend
+                    .send_batch(batch.into_iter().collect::<Result<_, _>>()?)
+                    .await?;
+                tokio::task::yield_now().await;
+            }
+            // Only 64 of the 256 can go immediately. Neither the initial
+            // replay nor the stall counts towards the remaining 192 / 400 s.
+            assert!(tail.elapsed() >= Duration::from_millis(470));
+            assert!(batches >= 4);
+            for id in 0..656 {
+                assert_eq!(reader.read().await?, serverbound::attack(id)?);
+            }
+            Ok::<_, ProxyError>(())
+        })
+        .await??;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn relay_drains_ready_frames_and_preserves_a_partial_next_prefix()
