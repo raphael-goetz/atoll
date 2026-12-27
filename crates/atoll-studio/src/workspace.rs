@@ -212,7 +212,8 @@ fn ScopedWorkspace(
     let mut changes_open = use_signal(|| false);
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
-    let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
+    let heartbeat = use_signal(live::Heartbeat::default);
+    let mut refresh = live::use_refresh(client, catalog, live, on_expired, heartbeat);
     let groups = use_signal(control::Groups::default);
     crate::insights::use_filters();
     navigation::use_last_tab(&route);
@@ -304,7 +305,7 @@ fn ScopedWorkspace(
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
-    let waiting = crate::support::use_waiting(session);
+    let waiting = crate::support::use_waiting(session, heartbeat);
     let attention = home_count().map_or(waiting, |count| count.badge(overview, waiting));
     let selected = network.or_else(|| networks::sole(&networks.read()));
     let navigation::Navigation {
@@ -371,7 +372,7 @@ fn ScopedWorkspace(
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
             home: Route::overview(selected).to_string(), address: address().0,
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
-            notice: rsx! { status::ConnectionLine { connection, throttled } },
+            notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),
             on_command: move |intent| {
                 match intent {
