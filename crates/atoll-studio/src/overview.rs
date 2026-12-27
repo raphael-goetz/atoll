@@ -1,15 +1,18 @@
 //! Installation readings, server group capacity and committed changes.
 
-use atoll_types::OperationDescriptor;
+mod about;
+#[allow(unused_imports, reason = "The Settings page mounts this component")]
+pub(crate) use about::AboutInstallation;
+use about::{InstallationMetrics, listing};
+pub(crate) use about::{duration, reading};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Card, Connection, EmptyKind, EmptyState, Glyph, Icon,
-    ReadState, Reading, Skeleton, StatTile, Status, StatusPill, Tag, TagTone, Timeline,
-    TimelineEvent, format_number,
+    ReadState, Skeleton, Status, StatusPill, Tag, TagTone, Timeline, TimelineEvent, format_number,
 };
 use dioxus::prelude::*;
 
 use crate::{
-    Route, console,
+    Route,
     live::{self, Info, Snapshot},
     workspace::Session,
 };
@@ -91,64 +94,6 @@ fn BackupNotice() -> Element {
                 }
             },
             _ => rsx! {},
-        }
-    }
-}
-
-pub(super) fn duration(seconds: u64) -> String {
-    if seconds >= 86_400 {
-        format!(
-            "{}d {}h",
-            format_number(seconds / 86_400),
-            seconds / 3600 % 24
-        )
-    } else if seconds >= 3600 {
-        format!("{}h {}m", seconds / 3600, seconds / 60 % 60)
-    } else if seconds >= 60 {
-        format!("{}m {}s", seconds / 60, seconds % 60)
-    } else {
-        format!("{seconds}s")
-    }
-}
-
-// The console omits operations that have their own controls. Count the same
-// catalog so both views agree, and name what the authorized total adds.
-fn listing(catalog: &[OperationDescriptor]) -> Option<String> {
-    if catalog.is_empty() {
-        return None;
-    }
-    let listed = catalog.iter().filter(|op| console::available(op)).count();
-    let mut separate: Vec<_> = catalog
-        .iter()
-        .filter_map(|op| console::unlisted(&op.name))
-        .collect();
-    separate.sort_unstable();
-    separate.dedup();
-    let listed = format!("{} in the console", format_number(listed));
-    Some(match separate.as_slice() {
-        [] => listed,
-        [one] => format!("{listed}, plus {one}"),
-        [rest @ .., last] => format!("{listed}, plus {} and {last}", rest.join(", ")),
-    })
-}
-
-pub(super) fn reading(value: String, comparison: &str) -> Reading {
-    Reading::Available {
-        value,
-        unit: String::new(),
-        comparison: comparison.into(),
-        samples: vec![],
-    }
-}
-
-#[component]
-fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
-    let operations = operations.as_deref().unwrap_or("Visible in this scope");
-    rsx! {
-        div { class: "studio-metrics",
-            StatTile { label: "Control uptime", reading: reading(duration(info.uptime_seconds), "Since the current process started") }
-            StatTile { label: "Authorized operations", reading: reading(format_number(info.operation_count), operations) }
-            StatTile { label: "Atoll version", reading: reading(info.version, &info.build) }
         }
     }
 }
@@ -353,47 +298,6 @@ mod tests {
                 on_pause: |_| {}, on_retry: |_| {},
             }
         }
-    }
-
-    fn op(name: &str) -> OperationDescriptor {
-        OperationDescriptor {
-            name: name.into(),
-            version: 1,
-            risk: atoll_types::Risk::Read,
-            summary: String::new(),
-            description: String::new(),
-            capability: name.into(),
-            idempotent: true,
-            supports_plan: false,
-            input_schema: serde_json::json!({}),
-            output_schema: serde_json::json!({}),
-        }
-    }
-
-    // The console catalog and this total come from the same authorized list.
-    // Sign-out has its own control, so the two counts differ by its entry.
-    #[test]
-    fn operation_total_names_what_the_console_does_not_list() {
-        let scoped = [op("system.info"), op("group.list"), op("auth.logout")];
-        let note = listing(&scoped);
-        assert_eq!(note.as_deref(), Some("2 in the console, plus sign-out"));
-        let installation = [op("system.info"), op("account.create"), op("auth.logout")];
-        assert_eq!(
-            listing(&installation).as_deref(),
-            Some("1 in the console, plus account creation and sign-out")
-        );
-        assert_eq!(listing(&scoped[..2]).as_deref(), Some("2 in the console"));
-        assert_eq!(listing(&[]), None);
-        let info = Info {
-            version: "1.2.3".into(),
-            build: "test".into(),
-            uptime_seconds: 1,
-            operation_count: 3,
-        };
-        let html =
-            dioxus::ssr::render_element(rsx! { InstallationMetrics { info, operations: note } });
-        let tile = html.split_once(">Authorized operations<").unwrap().1;
-        assert!(tile.contains(">3<") && tile.contains("2 in the console, plus sign-out"));
     }
 
     #[test]
