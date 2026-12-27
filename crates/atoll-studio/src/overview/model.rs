@@ -450,7 +450,7 @@ impl Home {
     fn installation(&mut self, data: &Facts, network: Option<NetworkId>, now: Timestamp) {
         if let Some(backup) = &data.backup
             && (backup.suspended
-                || backup.config.is_none()
+                || backup.config.as_ref().is_none_or(|config| !config.enabled)
                 || !backup.unsatisfied.is_empty()
                 || backup.last_failure.is_some())
         {
@@ -472,6 +472,12 @@ impl Home {
                     "There is no backup of your network yet",
                     "One damaged disk and everything is gone",
                 )
+            } else if backup.config.as_ref().is_some_and(|config| !config.enabled) {
+                (
+                    Priority::Other,
+                    "Backups are off",
+                    "The saved schedule won’t make new copies.",
+                )
             } else {
                 (
                     Priority::Other,
@@ -490,10 +496,12 @@ impl Home {
                 Glyph::Warning,
                 title,
                 detail,
-                if data.can_configure && backup.config.is_none() && !backup.suspended {
-                    "Set up backups"
-                } else {
-                    "Review backups"
+                match &backup.config {
+                    None if data.can_configure && !backup.suspended => "Set up backups",
+                    Some(config) if data.can_configure && !config.enabled && !backup.suspended => {
+                        "Turn backups on"
+                    }
+                    _ => "Review backups",
                 },
                 None,
                 route,

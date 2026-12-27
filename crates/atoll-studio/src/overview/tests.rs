@@ -603,4 +603,11 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(warning.button, "Set up backups");
     assert_eq!(warning.command, "Set up backups");
     assert_eq!(warning.href, destination);
+    facts.backup = Some(parse(
+        json!({"config":{"enabled":false},"suspended":false,"unsatisfied":[]}),
+    ));
+    let disabled = home(&facts, network);
+    assert_eq!(disabled.needs[0].title, "Backups are off");
+    assert_eq!(disabled.needs[0].button, "Turn backups on");
+    assert_eq!(disabled.needs[0].href, destination);
 }
