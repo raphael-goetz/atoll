@@ -29,7 +29,7 @@ pub(crate) struct Play {
     pub(crate) view: Option<Arc<dyn WorldView>>,
     pub(crate) health: BTreeMap<Uuid, [f32; 2]>,
     pub(crate) look: BTreeMap<Uuid, [f64; 3]>,
-    props: BTreeMap<u8, Option<Uuid>>,
+    pub(crate) props: BTreeMap<u8, Option<Uuid>>,
     cooldowns: BTreeMap<Uuid, BTreeMap<String, u64>>,
     tick: u64,
     callback_work: BTreeMap<Capability, u32>,
@@ -255,8 +255,8 @@ impl MatchState {
     }
 
     // Reserve room for the entire change before charging any of its packets.
-    fn prop_work(&mut self, effects: usize, packets: usize) -> Checked {
-        if self.effects.saturating_add(effects) > self.budget.effects_per_callback {
+    fn prop_work(&mut self, packets: usize) -> Checked {
+        if self.effects >= self.budget.effects_per_callback {
             return Err(HostError::LimitExceeded);
         }
         self.spend_viewers(packets, 1)
@@ -657,8 +657,14 @@ impl props::Host for MatchState {
         } else {
             valid(
                 item.len() <= 64
-                    && item.parse::<atoll_types::ContentId>().is_ok()
-                    && !self.contains_secret(&item),
+                    && !self.contains_secret(&item)
+                    && item.parse::<atoll_types::ContentId>().is_ok_and(|id| {
+                        self.data
+                            .play
+                            .view
+                            .as_ref()
+                            .is_none_or(|v| v.release_prop(id))
+                    }),
             )?;
         }
         let body = PropBody {
@@ -676,19 +682,8 @@ impl props::Host for MatchState {
         let old = self.data.play.props.get(&slot).copied();
         let everyone = self.data.roster.len().max(1);
         let count = |viewer: Option<Uuid>| viewer.map_or(everyone, |_| 1);
-        self.prop_work(
-            1 + usize::from(old.is_some()),
-            2 * count(viewer) + old.map_or(0, count),
-        )?;
-        if old.is_some() {
-            // The old display must disappear even if the
-            // new private viewer disconnects before the batch is delivered.
-            self.present(Cue::Prop {
-                slot,
-                viewer: None,
-                change: PropChange::Remove,
-            })?;
-        }
+        // The engine prepares the new stack before removing the old display.
+        self.prop_work(2 * count(viewer) + old.map_or(0, count))?;
         self.present(Cue::Prop {
             slot,
             viewer,
@@ -709,7 +704,7 @@ impl props::Host for MatchState {
             .props
             .get(&slot)
             .ok_or(HostError::InvalidHandle)?;
-        self.prop_work(1, viewer.map_or(self.data.roster.len().max(1), |_| 1))?;
+        self.prop_work(viewer.map_or(self.data.roster.len().max(1), |_| 1))?;
         self.present(Cue::Prop {
             slot,
             viewer,
@@ -728,7 +723,7 @@ impl props::Host for MatchState {
         let Some(&viewer) = self.data.play.props.get(&slot) else {
             return Ok(());
         };
-        self.prop_work(1, viewer.map_or(self.data.roster.len().max(1), |_| 1))?;
+        self.prop_work(viewer.map_or(self.data.roster.len().max(1), |_| 1))?;
         self.present(Cue::Prop {
             slot,
             viewer: None,
@@ -1039,11 +1034,30 @@ mod tests {
     }
 
     #[test]
+    fn a_missing_release_item_keeps_the_old_prop_and_audience() {
+        let g = &mut interactive();
+        props::Host::show(g, 0, Some(1), lantern()).unwrap();
+        g.data.play.view = Some(Arc::new(Hall));
+        let unknown = props::Body {
+            item: atoll_types::ContentId::generate().to_string(),
+            ..lantern()
+        };
+        assert!(matches!(
+            props::Host::show(g, 0, None, unknown),
+            Err(InvalidArgument)
+        ));
+        assert_eq!(g.data.effects.len(), 1);
+        assert_eq!(g.data.play.props[&0], Some(g.member(1).unwrap()));
+        props::Host::glide(g, 0, lantern().at, 0., 0., 1).unwrap();
+        assert_eq!(g.data.play.recipients, 3);
+    }
+
+    #[test]
     fn replacing_a_prop_is_atomic_at_the_packet_limit() {
         let g = &mut interactive();
         props::Host::show(g, 0, None, lantern()).unwrap();
-        g.budget.effects_per_callback = 2;
-        // Only one effect fits. Keep the public display and all the remaining
+        g.budget.effects_per_callback = 1;
+        // No more effects fit. Keep the public display and all the remaining
         // delivery budget for a glide or removal.
         assert!(matches!(
             props::Host::show(g, 0, Some(1), lantern()),

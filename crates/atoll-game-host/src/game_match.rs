@@ -347,6 +347,34 @@ impl GameMatch {
         }
     }
 
+    /// Correct the slot projection after a release change or refused delivery.
+    /// Signals since the last boundary can already have made newer changes.
+    pub fn set_props(&mut self, mut slots: BTreeMap<u8, Option<Uuid>>) {
+        use crate::{Presentation, play::PropChange};
+        for effect in &self.data().effects {
+            match effect {
+                Effect::Present(Presentation::Prop {
+                    slot,
+                    viewer,
+                    change: PropChange::Show(_),
+                }) => {
+                    slots.insert(*slot, *viewer);
+                }
+                Effect::Present(Presentation::Prop {
+                    slot,
+                    change: PropChange::Remove,
+                    ..
+                }) => {
+                    slots.remove(slot);
+                }
+                Effect::Clear(None) | Effect::RoundEnded => slots.clear(),
+                Effect::Clear(Some(id)) => slots.retain(|_, viewer| *viewer != Some(*id)),
+                _ => {}
+            }
+        }
+        self.data_mut().play.props = slots;
+    }
+
     /// Record the player's look direction and health at the tick boundary.
     pub fn set_condition(&mut self, player: Uuid, look: [f64; 3], current: f32, maximum: f32) {
         if self.data().handle(player).is_some() {

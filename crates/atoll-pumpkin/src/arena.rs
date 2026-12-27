@@ -306,6 +306,19 @@ impl MatchActions<'_> {
         })
     }
 
+    pub(crate) fn view(&self) -> Arc<dyn atoll_types::play::WorldView> {
+        crate::tick::view(
+            &self.world,
+            self.lifetime.clone(),
+            self.presentation.services.clone(),
+        )
+    }
+
+    /// The slots and audiences that actually survived the previous delivery.
+    pub fn props(&self) -> BTreeMap<u8, Option<Uuid>> {
+        self.presentation.props()
+    }
+
     fn audience(&self) -> Audience<'_> {
         Audience {
             world: &self.world,
@@ -987,7 +1000,11 @@ impl RunningEngine {
             }
             (
                 entry.resets,
-                crate::tick::view(&entry.world, Arc::downgrade(&entry.lifetime)),
+                crate::tick::view(
+                    &entry.world,
+                    Arc::downgrade(&entry.lifetime),
+                    entry.presentation.services.clone(),
+                ),
             )
         };
         if !start(generation, view) {

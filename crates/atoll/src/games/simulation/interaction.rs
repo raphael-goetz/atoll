@@ -24,6 +24,12 @@ const MAX_BLOCKS: usize = 65_536;
 struct Blocks(RwLock<BTreeMap<[i32; 3], u16>>);
 
 impl WorldView for Blocks {
+    // The local scenario has no release. It can check the ID and audience,
+    // while the network probe checks actual model availability.
+    fn release_prop(&self, _id: atoll_types::ContentId) -> bool {
+        true
+    }
+
     fn kit_item(&self, name: &str) -> bool {
         atoll_pumpkin::game_kit_item(name)
     }
@@ -411,6 +417,16 @@ fn sound_name(name: &str) -> Cow<'_, str> {
 
 /// Keep each bot's view of the cues addressed to that connection.
 fn present(bots: &mut [Bot], cue: &Cue) {
+    if let Cue::Prop {
+        slot,
+        change: PropChange::Show(_),
+        ..
+    } = cue
+    {
+        for bot in bots.iter_mut() {
+            bot.ears.props.remove(slot);
+        }
+    }
     let viewer = match cue {
         Cue::Prop { viewer, .. }
         | Cue::Play { viewer, .. }
@@ -980,6 +996,12 @@ mod tests {
                 transform: PropTransform::Fixed,
             }),
         };
+        let mut public = show.clone();
+        if let Cue::Prop { viewer, .. } = &mut public {
+            *viewer = None;
+        }
+        present(&mut bots, &public);
+        assert!(bots[0].ears.sees_prop(3, Some(item), None));
         present(&mut bots, &show);
         assert!(bots[0].ears.sees_prop(3, None, None));
         assert!(!bots[1].ears.sees_prop(3, Some(item), Some(target)));

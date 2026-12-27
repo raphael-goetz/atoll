@@ -62,6 +62,7 @@ struct Sample {
     inputs: Vec<atoll_game_host::MatchInput>,
     captured: BTreeMap<Uuid, i32>,
     downs: BTreeMap<Uuid, i32>,
+    props: BTreeMap<u8, Option<Uuid>>,
     world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
@@ -881,6 +882,7 @@ impl MatchGames {
                                 inputs,
                                 captured,
                                 downs: actions.pending_downs(),
+                                props: actions.props(),
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
                                 view: ctx.game_world(id),
@@ -934,6 +936,7 @@ impl MatchGames {
             {
                 continue;
             }
+            game.set_props(sample.props.clone());
             if let Some(view) = &sample.view {
                 game.set_world(Arc::clone(view));
             }

@@ -428,6 +428,10 @@ pub trait WorldView: Send + Sync {
     fn current(&self) -> bool {
         true
     }
+    /// Whether a release item can be displayed on this map.
+    fn release_prop(&self, _id: crate::ContentId) -> bool {
+        false
+    }
     /// Whether this kit item has an entry in the vanilla item registry.
     fn kit_item(&self, name: &str) -> bool;
     /// Resolve a vanilla name with optional block properties.

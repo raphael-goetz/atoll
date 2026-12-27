@@ -41,6 +41,13 @@ pub fn game_prop_slot(uuid: Uuid) -> Option<u8> {
 pub(super) struct Props(BTreeMap<u8, Display>);
 
 impl Props {
+    pub(super) fn audiences(&self) -> BTreeMap<u8, Option<Uuid>> {
+        self.0
+            .iter()
+            .map(|(&slot, display)| (slot, display.viewer.map(|(id, _)| id)))
+            .collect()
+    }
+
     pub(super) fn apply(
         &mut self,
         world: &super::super::Audience<'_>,

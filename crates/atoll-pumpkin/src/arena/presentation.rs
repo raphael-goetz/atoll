@@ -47,7 +47,7 @@ impl Services {
         lock(&self.0).items = items;
     }
 
-    fn items(&self) -> Option<Arc<crate::items::Installed>> {
+    pub(crate) fn items(&self) -> Option<Arc<crate::items::Installed>> {
         let runtime = lock(&self.0).items.upgrade()?;
         runtime.current()
     }
@@ -71,7 +71,7 @@ impl Services {
 
 #[derive(Default)]
 pub(super) struct GamePresentation {
-    services: Services,
+    pub(super) services: Services,
     pub(super) rules: MatchRules,
     state: Mutex<State>,
 }
@@ -180,6 +180,10 @@ impl GamePresentation {
             services: services.clone(),
             ..Default::default()
         }
+    }
+
+    pub(super) fn props(&self) -> std::collections::BTreeMap<u8, Option<Uuid>> {
+        lock(&self.state).props.audiences()
     }
 
     pub(super) fn reserve(&self, cost: usize) -> bool {
