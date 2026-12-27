@@ -129,6 +129,44 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     })
     .await;
     assert_eq!(status().await["pending"], true);
+    // Let the real scheduler publish one copy, then come back in a fresh
+    // session. The restore instructions must point at that exact generation.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(atoll_ops::backups::tick(&store, now).unwrap());
+    let latest = status().await;
+    assert_eq!(latest["pending"], false);
+    let generation = latest["last_success"]["id"].as_str().unwrap();
+    drop(dom);
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/settings/networks?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the last completed backup", |html| {
+        html.contains("Last backup") && html.contains("Kept backups")
+    })
+    .await;
+    interact(&mut dom, "backup-list", None);
+    settle(&mut dom, "the saved copy", |html| {
+        html.contains("How to restore")
+    })
+    .await;
+    press(&mut dom, "How to restore");
+    let instructions = dioxus::ssr::render(&dom);
+    assert!(instructions.contains(generation));
+    for argument in [
+        "atoll restore --repository",
+        "--verify-only",
+        "--target",
+        "atoll up --data-dir",
+    ] {
+        assert!(instructions.contains(argument), "missing {argument}");
+    }
     server.abort();
 }
 
