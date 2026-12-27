@@ -33,7 +33,7 @@ impl GameLab for Templates {
     fn cancel(&self, _: OperationId) {}
 }
 
-async fn with_templates(store: &Store) -> (Client, tokio::task::JoinHandle<()>) {
+pub(super) async fn with_templates(store: &Store) -> (Client, tokio::task::JoinHandle<()>) {
     let auth = Authenticator::new(store.clone());
     let password = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &password).unwrap();
