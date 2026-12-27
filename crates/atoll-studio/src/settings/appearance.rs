@@ -42,8 +42,8 @@ impl Preference {
     #[cfg(target_arch = "wasm32")]
     fn key(self) -> &'static str {
         match self {
-            Self::Size => "atoll.studio.text-size",
-            Self::Motion => "atoll.studio.motion",
+            Self::Size => "text-size",
+            Self::Motion => "motion",
         }
     }
 
@@ -60,11 +60,10 @@ impl Preference {
     fn load(self) -> String {
         #[cfg(target_arch = "wasm32")]
         {
-            let value = web_sys::window()
-                .and_then(|w| w.local_storage().ok().flatten())
-                .and_then(|store| store.get_item(self.key()).ok().flatten())
-                .unwrap_or_default();
-            let value = self.checked(&value);
+            let value = atoll_ui::preferences::read("studio", self.key())
+                .and_then(|index| self.options().get(index))
+                .unwrap_or(&self.options()[0])
+                .0;
             self.apply(value);
             value.to_owned()
         }
@@ -75,10 +74,12 @@ impl Preference {
     fn save(self, value: &str) -> bool {
         #[cfg(target_arch = "wasm32")]
         {
+            let Some(index) = self.options().iter().position(|(key, _)| *key == value) else {
+                return false;
+            };
             self.apply(value);
-            web_sys::window()
-                .and_then(|w| w.local_storage().ok().flatten())
-                .is_some_and(|store| store.set_item(self.key(), self.checked(value)).is_ok())
+            atoll_ui::preferences::write("studio", self.key(), index);
+            atoll_ui::preferences::read("studio", self.key()) == Some(index)
         }
         #[cfg(not(target_arch = "wasm32"))]
         {

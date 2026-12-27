@@ -151,12 +151,17 @@ pub(super) fn Gallery() -> Element {
     let session = use_context::<Session>();
     let feedback = try_consume_context::<crate::actions::Feedback>();
     let mut search = use_signal(String::new);
-    let mut archived = use_signal(|| false);
+    let mut archived = use_signal(|| atoll_ui::preferences::read("maps", "archived") == Some(1));
     let mut limit = use_signal(|| BATCH);
-    let mut isometric = use_signal(|| false);
+    let mut isometric = use_signal(|| atoll_ui::preferences::read("maps", "isometric") == Some(1));
     let mut refresh = use_signal(|| 0u64);
     let mut new_map = use_signal(|| false);
     let mut message = use_signal(String::new);
+    let mut show_archived = move |value: bool| {
+        archived.set(value);
+        limit.set(BATCH);
+        atoll_ui::preferences::write("maps", "archived", usize::from(value));
+    };
     let mut library = use_resource(move || async move {
         records(&(session.client)(), archived())
             .await
@@ -218,8 +223,11 @@ pub(super) fn Gallery() -> Element {
                     details { class:"ui-disclosure",
                         summary { "View options" }
                         div { class:"ui-row",
-                            Toggle { label:"Isometric previews", pressed:isometric(), on_toggle:move |value| isometric.set(value) }
-                            Toggle { label:"Include archived", pressed:archived(), on_toggle:move |value| { archived.set(value); limit.set(BATCH); } }
+                            Toggle { label:"Isometric previews", pressed:isometric(), on_toggle:move |value| {
+                                isometric.set(value);
+                                atoll_ui::preferences::write("maps", "isometric", usize::from(value));
+                            } }
+                            Toggle { label:"Include archived", pressed:archived(), on_toggle:show_archived }
                         }
                     }
                     Button { label:"Refresh maps", icon:Glyph::Retry, icon_only:true, on_press:move |_| {
@@ -234,7 +242,7 @@ pub(super) fn Gallery() -> Element {
                 p { if can_create { "Use New map to add a world for players to explore." }
                     else { "Maps you can open will appear here." } }
                 if !archived() {
-                    Button { label:"Include archived", on_press:move |_| archived.set(true) }
+                    Button { label:"Include archived", on_press:move |_| show_archived(true) }
                 }
             } else if count == 0 {
                 p { role:"status", "No matches. Try a different name or category." }
