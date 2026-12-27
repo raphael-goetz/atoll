@@ -75,13 +75,20 @@ impl Summary {
 pub(crate) struct Workload {
     pub changes: Signal<u64>,
     pub tickets_delay: Delay,
-    pub summary_delay: Delay,
     pub tickets: Resource<Result<Vec<inbox::Ticket>, ApiError>>,
     summary: Signal<Kept<Summary>>,
     retry_summary: Callback<()>,
 }
 
 impl Workload {
+    pub(crate) fn summary_notice(self) -> Element {
+        rsx! {
+            if let Some(at) = self.summary.read().stale_since() {
+                RefreshNotice { last_success: at, on_retry: self.retry_summary }
+            }
+        }
+    }
+
     pub(crate) fn counts(self) -> (u32, u32) {
         let support = self
             .tickets
@@ -163,15 +170,7 @@ pub(crate) fn use_workload() -> Workload {
         crate::live::wait_until_visible().await;
         inbox::tickets(&client(), "open").await
     });
-    let mut summary_delay = use_signal(|| None);
-    use_effect(move || {
-        let when = summary.read().stale_since();
-        if *summary_delay.peek() != when {
-            summary_delay.set(when);
-        }
-    });
     use_context_provider(|| Workload {
-        summary_delay,
         changes,
         tickets,
         tickets_delay,
@@ -261,9 +260,6 @@ fn Figures() -> Element {
     let current = workload.summary.read();
     match (&current.value, &current.error) {
         (Some(s), _) => rsx! {
-            if let Some(at) = current.stale_since() {
-                RefreshNotice { last_success: at, on_retry: workload.retry_summary }
-            }
             if offers(&session.catalog.read(), inbox::LIST) { {figures(s, false)} }
             if offers(&session.catalog.read(), timeline::LIST) { {figures(s, true)} }
         },

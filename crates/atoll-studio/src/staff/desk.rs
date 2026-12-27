@@ -401,7 +401,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
                 } else {
                     {super::refresh::warning(roster.entries_delay, "online players")}
                     {super::refresh::warning(roster.servers_delay, "server names")}
-                    {super::refresh::warning(workload.summary_delay, "inbox totals")}
+                    {workload.summary_notice()}
                     {super::refresh::warning(workload.tickets_delay, "conversations")}
                     {children}
                 }

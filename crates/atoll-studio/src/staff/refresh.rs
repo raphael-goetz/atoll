@@ -1,8 +1,10 @@
 //! Keep a refresh failure separate from the data that owns the mounted form.
 //! Nothing is retained across a different query, removal or loss of access.
+use crate::live::Kept;
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use dioxus::prelude::*;
 
+pub(crate) type Read<T> = (Resource<Result<T, ApiError>>, Delay);
 pub(crate) type Delay = Signal<Option<Timestamp>>;
 
 pub(crate) fn warning(delay: Delay, what: &str) -> Element {
@@ -16,7 +18,8 @@ pub(crate) fn warning(delay: Delay, what: &str) -> Element {
 }
 
 struct Last<K, T> {
-    good: Option<(K, T)>,
+    key: Option<K>,
+    snapshot: Kept<T>,
     since: Option<Timestamp>,
 }
 
@@ -27,33 +30,27 @@ impl<K: PartialEq, T: Clone> Last<K, T> {
         result: Result<T, ApiError>,
         now: Timestamp,
     ) -> Result<T, ApiError> {
-        match result {
-            Ok(value) => {
-                self.good = Some((key, value.clone()));
-                self.since = None;
-                Ok(value)
-            }
-            Err(error) => {
-                if !matches!(
-                    error.code,
-                    ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
-                ) && let Some((saved, value)) = &self.good
-                    && *saved == key
-                {
-                    self.since.get_or_insert(now);
-                    return Ok(value.clone());
-                }
-                self.good = None;
-                self.since = None;
-                Err(error)
-            }
+        // A missing individual record can mean it has been erased.
+        if self.key.as_ref() != Some(&key)
+            || matches!(&result, Err(error) if error.code == ErrorCode::NotFound)
+        {
+            self.snapshot = Kept::default();
+            self.since = None;
         }
+        self.key = Some(key);
+        self.snapshot.update(result.clone());
+        if self.snapshot.stale_since().is_some() {
+            self.since.get_or_insert(now);
+            return self.snapshot.value.clone().map_or(result, Ok);
+        }
+        self.since = None;
+        result
     }
 }
 
 pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
     load: impl FnMut() -> F + 'static,
-) -> (Resource<Result<T, ApiError>>, Delay) {
+) -> Read<T> {
     use_kept_by(|| (), load)
 }
 
@@ -64,9 +61,10 @@ pub(crate) fn use_kept_by<
 >(
     key: impl Fn() -> K + 'static,
     mut load: impl FnMut() -> F + 'static,
-) -> (Resource<Result<T, ApiError>>, Delay) {
+) -> Read<T> {
     let mut last = use_signal(|| Last {
-        good: None,
+        key: None,
+        snapshot: Kept::default(),
         since: None,
     });
     let mut delay = use_signal(|| None);
@@ -100,7 +98,8 @@ mod tests {
             ErrorCode::Unauthorized,
         ] {
             let mut last = Last {
-                good: None,
+                key: None,
+                snapshot: Kept::default(),
                 since: None,
             };
             last.update(1, Ok("a report"), now).unwrap();

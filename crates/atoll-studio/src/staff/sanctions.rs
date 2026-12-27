@@ -180,12 +180,7 @@ async fn load(client: &atoll_client::Client, subject: PlayerRef) -> Result<Recor
     }
 }
 
-pub(crate) fn use_record(
-    subject: PlayerRef,
-) -> (
-    Resource<Result<Option<Record>, ApiError>>,
-    super::refresh::Delay,
-) {
+pub(crate) fn use_record(subject: PlayerRef) -> super::refresh::Read<Option<Record>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
     let allowed = super::use_allowed("sanction.list");

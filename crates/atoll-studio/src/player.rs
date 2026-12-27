@@ -261,12 +261,7 @@ fn Head(name: String) -> Element {
     }
 }
 
-fn use_sessions(
-    reference: PlayerRef,
-) -> (
-    Resource<Result<Vec<Session>, ApiError>>,
-    crate::staff::refresh::Delay,
-) {
+fn use_sessions(reference: PlayerRef) -> crate::staff::refresh::Read<Vec<Session>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
     let allowed = crate::staff::use_allowed("player.sessions");
