@@ -121,7 +121,7 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
 }
 
 fn tabs(network: Option<NetworkId>, key: &str, has_rules: bool, has_results: bool) -> Vec<PageTab> {
-    ["Overview", "Rules", "Map", "Rounds", "Versions"]
+    super::TABS
         .into_iter()
         .filter(|&label| (label != "Rules" || has_rules) && (label != "Rounds" || has_results))
         .map(|label| PageTab {
@@ -162,12 +162,12 @@ fn GamePage(
         .iter()
         .find(|t| t.label.eq_ignore_ascii_case(&tab))
         .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
-    #[cfg(target_arch = "wasm32")]
     use_effect(use_reactive((&tab,), move |(tab,)| {
-        if let Some(storage) =
-            web_sys::window().and_then(|window| window.local_storage().ok().flatten())
+        if let Some(index) = super::TABS
+            .iter()
+            .position(|label| label.eq_ignore_ascii_case(&tab))
         {
-            let _ = storage.set_item(super::LAST_TAB, &tab);
+            atoll_ui::preferences::write("tabs", "game", index);
         }
     }));
     let current = game_route(session.network, &game.key, &tab).to_string();
@@ -354,7 +354,7 @@ fn Stations(
             }
             li { "data-done":"{game.releasable}",
                 strong { "Tested by bots" }
-                if actions.job.read().is_some() { TestProgress {} }
+                if actions.job.read().is_some() { TestProgress {game_key:game.key.clone()} }
                 else if let Some(report)=report {
                     p { "{report.result()} · " Ago { at:report.finished_at.clone() } }
                 } else if !game.problems.is_empty() {

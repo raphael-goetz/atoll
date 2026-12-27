@@ -63,22 +63,14 @@ fn game_route(id: Option<NetworkId>, key: &str, tab: &str) -> Route {
     }
 }
 
-// Only the tab name is a preference. Never store a game, network, or route.
-#[cfg(target_arch = "wasm32")]
-const LAST_TAB: &str = "atoll.studio.games.tab";
+// Only the tab index is a preference. Never store a game, network, or route.
+const TABS: [&str; 5] = ["Overview", "Rules", "Map", "Rounds", "Versions"];
 
-fn last_tab() -> &'static str {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(value) = web_sys::window()
-        .and_then(|window| window.local_storage().ok().flatten())
-        .and_then(|storage| storage.get_item(LAST_TAB).ok().flatten())
-        && let Some(tab) = ["rules", "map", "rounds", "versions"]
-            .into_iter()
-            .find(|tab| *tab == value)
-    {
-        return tab;
-    }
-    "overview"
+fn last_tab() -> String {
+    atoll_ui::preferences::read("tabs", "game")
+        .and_then(|index| TABS.get(index))
+        .unwrap_or(&TABS[0])
+        .to_ascii_lowercase()
 }
 
 #[component]
@@ -277,16 +269,12 @@ fn GameCard(
     let test = game
         .and_then(Game::current_report)
         .is_some_and(|r| !r.passed());
-    let href = game_route(
-        session.network,
-        &row.key,
-        if test || failed || removed {
-            "overview"
-        } else {
-            last_tab()
-        },
-    )
-    .to_string();
+    let tab = if test || failed || removed {
+        "overview".to_string()
+    } else {
+        last_tab()
+    };
+    let href = game_route(session.network, &row.key, &tab).to_string();
     let picture = match game {
         Some(game) => rsx! { CardPicture { game:game.clone(),alternate } },
         None => rsx! { Picture { template:row.template.clone(),alternate } },

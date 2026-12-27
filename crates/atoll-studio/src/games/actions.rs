@@ -356,13 +356,12 @@ pub(super) fn use_changes(key: String) -> Actions {
             }
         }
     });
-    let welcome = arrival.is_some();
     let arrival = arrival.unwrap_or_default();
     let mut pending = use_signal(|| None);
     let mut review = use_signal(|| None);
     let mut error = use_signal(|| arrival.error);
     let mut problems = use_signal(Vec::new);
-    let mut notice = use_signal(|| welcome.then(|| "Game made.".to_string()));
+    let mut notice = use_signal(|| None);
     let job = use_signal(|| arrival.job);
     let minimum = use_signal(|| arrival.minimum);
     let changed = use_signal(|| 0u64);
@@ -446,49 +445,54 @@ struct Job {
 }
 
 #[component]
-pub(super) fn TestProgress() -> Element {
+pub(super) fn TestProgress(game_key: String) -> Element {
     let session = use_context::<Session>();
     let mut actions = use_context::<Actions>();
+    let feedback = use_context::<crate::actions::Feedback>();
     let mut text = use_signal(|| "Waiting for the bots".to_owned());
     let mut paused = use_signal(|| false);
-    let mut poll = use_future(move || async move {
-        while let Some(receipt) = (actions.job)() {
-            if !allowed(session, "job.get") {
-                actions.notice.set(Some(
-                    "The test has started. Check the report here in a few minutes.".into(),
-                ));
-                actions.job.set(None);
-                return;
-            }
-            match read::<Job>(&(session.client)(), "job.get", &receipt).await {
-                Ok(job) if job.state == "queued" => text.set("Waiting for a test server".into()),
-                Ok(job) if job.state == "running" => {
-                    text.set(format!("Bots are playing · {}%", job.progress))
-                }
-                Ok(job) => {
+    let mut poll = use_future(move || {
+        let destination = Route::games(session.network, Some(game_key.clone()));
+        async move {
+            while let Some(receipt) = (actions.job)() {
+                if !allowed(session, "job.get") {
+                    actions.notice.set(Some(
+                        "The test has started. Check the report here in a few minutes.".into(),
+                    ));
                     actions.job.set(None);
-                    actions.changed += 1;
-                    if job.state == "committed" {
-                        actions.notice.set(Some(
-                            "The bots finished. Their report is in Overview.".into(),
-                        ));
-                    } else {
-                        actions.failed(
-                            session,
-                            job.diagnostic.unwrap_or_else(|| {
-                                conflict("The test stopped before it could finish. Start it again.")
-                            }),
-                        );
+                    return;
+                }
+                match read::<Job>(&(session.client)(), "job.get", &receipt).await {
+                    Ok(job) if job.state == "queued" => {
+                        text.set("Waiting for a test server".into())
                     }
-                    return;
+                    Ok(job) if job.state == "running" => {
+                        text.set(format!("Bots are playing · {}%", job.progress))
+                    }
+                    Ok(job) => {
+                        actions.job.set(None);
+                        actions.changed += 1;
+                        if job.state == "committed" {
+                            feedback.saved(
+                                "The bots finished. Their report is in Overview.",
+                                destination,
+                            );
+                        } else {
+                            let error = job.diagnostic.unwrap_or_else(|| {
+                                conflict("The test stopped before it could finish. Start it again.")
+                            });
+                            actions.failed(session, error);
+                        }
+                        return;
+                    }
+                    Err(error) => {
+                        paused.set(true);
+                        actions.failed(session, error);
+                        return;
+                    }
                 }
-                Err(error) => {
-                    paused.set(true);
-                    actions.failed(session, error);
-                    return;
-                }
+                live::wait(1_500).await;
             }
-            live::wait(1_500).await;
         }
     });
     rsx! {
@@ -505,6 +509,8 @@ pub(super) fn TestProgress() -> Element {
 pub(super) fn Confirmation() -> Element {
     let mut actions = use_context::<Actions>();
     let session = use_context::<Session>();
+    let feedback = use_context::<crate::actions::Feedback>();
+    let route = use_route::<Route>();
     let nav = use_navigator();
     let Some(review) = (actions.review)() else {
         return rsx! {};
@@ -558,6 +564,7 @@ pub(super) fn Confirmation() -> Element {
             return;
         }
         actions.pending.set(Some("Saving"));
+        let route = route.clone();
         spawn(async move {
             let result = apply(&(session.client)(), operation, &review.input, &review.plan).await;
             match result {
@@ -581,7 +588,9 @@ pub(super) fn Confirmation() -> Element {
                             key: key.into(),
                             arrival,
                         }));
-                        nav.push(Route::games(session.network, Some(key.into())));
+                        let destination = Route::games(session.network, Some(key.into()));
+                        feedback.saved("Game made.", &destination);
+                        nav.push(destination);
                     }
                     Change::Test => {
                         actions.job.set(Some(output));
@@ -594,7 +603,7 @@ pub(super) fn Confirmation() -> Element {
                         if matches!(change, Change::Launch { .. }) {
                             actions.minimum.set(None);
                         }
-                        actions.notice.set(Some(change.message(&output).into()));
+                        feedback.saved(change.message(&output), route);
                         actions.changed += 1;
                     }
                 },
@@ -675,7 +684,7 @@ mod tests {
             "selected published version",
             "grants no service secrets",
             "Needs a free port.",
-            "ops.production",
+            "permission to make live changes",
         ] {
             assert!(visible.contains(word), "{word}");
         }
