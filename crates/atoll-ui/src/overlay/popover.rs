@@ -16,10 +16,12 @@ pub fn Popover(
     compact_label: Option<String>,
     #[props(default)] side: Side,
     #[props(default)] initial_open: bool,
+    expanded: Option<Signal<bool>>,
     #[props(default)] disabled: bool,
     children: Element,
 ) -> Element {
-    let mut expanded = use_signal(|| initial_open);
+    let local = use_signal(|| initial_open);
+    let mut expanded = expanded.unwrap_or(local);
     use_effect(use_reactive((&disabled,), move |(disabled,)| {
         if disabled {
             expanded.set(false);

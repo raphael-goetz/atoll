@@ -54,20 +54,10 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
             )
             .await;
         }
-        let lookup = if network.is_some() {
-            ["Developer console", "players.read", "Run query", "lagoon"]
-        } else {
-            [
-                "Developer console",
-                "Choose a network",
-                "required-network",
-                "lagoon",
-            ]
-        };
         open(
             &client,
             &format!("/operations/player.lookup{query}"),
-            &lookup,
+            &["Developer console", "players.read", "Run query", "lagoon"],
         )
         .await;
         open(

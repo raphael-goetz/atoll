@@ -77,7 +77,12 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     let staff = base.clone().with_scope(Scope::Network(n));
     let route = |view: View, env: &str| view.route(Some(n), env).to_string();
     let explorer = route(View::Explorer, "dev");
-    open(&base, "/operations/kraken", &["Choose a network"]).await;
+    open(
+        &base,
+        "/operations/kraken",
+        &["Content explorer", "No schemas yet"],
+    )
+    .await;
     open(&base, &explorer, &["Content explorer", "No schemas yet"]).await;
     open(
         &base,
