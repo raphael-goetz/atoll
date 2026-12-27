@@ -34,6 +34,8 @@ pub(super) struct Facts {
     pub support: Option<Vec<Ticket>>,
     pub reports: Option<Vec<CaseRow>>,
     pub report_details: reports::Summaries,
+    pub offline_names: BTreeMap<String, String>,
+    pub names_checked: Option<Timestamp>,
     pub reviews: Option<Vec<Proposal>>,
     pub maps: Option<Vec<Map>>,
     pub backup: Option<Backup>,
