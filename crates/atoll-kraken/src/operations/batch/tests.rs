@@ -4,6 +4,27 @@ use atoll_store::Store;
 type TestResult = std::result::Result<(), Box<dyn std::error::Error>>;
 
 #[test]
+fn opening_a_complete_batch_creates_no_edit_or_duplicate_revision() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let cms = Kraken::new(store.clone(), NetworkId::generate());
+    let author = AccountId::generate();
+    let open = |id, actor| {
+        store.write(|tx| {
+            let batch = DraftBatch::load(tx, &cms, id)?;
+            Ok(batch.save_or_open(tx, &cms, Attribution::account(actor), BTreeMap::new())?)
+        })
+    };
+    let draft = open(None, author)?;
+    assert!(draft.changes.is_empty());
+    assert_eq!(draft.edit_version, 0);
+    assert_eq!(open(Some(draft.id), author)?, draft);
+    assert!(open(Some(draft.id), AccountId::generate()).is_err());
+    assert_eq!(cms.mutation_history(10, None)?.items.len(), 1);
+    Ok(())
+}
+
+#[test]
 fn a_first_install_preview_checks_the_key_and_respects_installed_route_permissions() -> TestResult {
     use crate::builtin::{BindingCatalog, DestinationKind, HOLOGRAM, HOLOGRAM_VERSION};
 

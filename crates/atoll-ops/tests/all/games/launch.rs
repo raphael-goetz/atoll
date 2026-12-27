@@ -832,10 +832,7 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
     );
     assert_eq!(proposed["previous_revision"], 1);
     assert_eq!(proposed["destination"], live["group_id"]);
-    assert_eq!(
-        f.refused(SCAFFOLD, input.clone()).await.code,
-        ErrorCode::Conflict
-    );
+    assert_eq!(f.change(SCAFFOLD, input.clone()).await, proposed);
     let draft = &proposed["draft_id"];
     let state = f.read("kraken.draft.get", json!({"draft_id":draft})).await;
     assert_eq!(state["edit_version"], proposed["edit_version"]);
@@ -923,12 +920,20 @@ async fn opened_lobby() -> (Fixture, Value) {
     f.servers(false).await;
     f.lobby("dev").await;
     let lobby = f.groups().await[0].clone();
-    f.change("group.content.set", json!({
-        "network_id": f.network(), "group_id": lobby["id"], "follow":"dev"
-    })).await;
-    f.change("game.scaffold", json!({
-        "template":"ghost-house", "key":"manor", "name":"Manor", "seed":17
-    })).await;
+    f.change(
+        "group.content.set",
+        json!({
+            "network_id": f.network(), "group_id": lobby["id"], "follow":"dev"
+        }),
+    )
+    .await;
+    f.change(
+        "game.scaffold",
+        json!({
+            "template":"ghost-house", "key":"manor", "name":"Manor", "seed":17
+        }),
+    )
+    .await;
     assert_eq!(f.test("manor").await["passed"], true);
     let publication = f.change("game.publish", json!({"key":"manor"})).await;
     let pack = json!({"release":publication["release_id"]});
@@ -939,25 +944,146 @@ async fn opened_lobby() -> (Fixture, Value) {
 }
 
 #[tokio::test]
+async fn ghost_lobby_keeps_edits_and_accepts_extra_routes_but_checks_the_gate() {
+    let (f, lobby) = opened_lobby().await;
+    let input = json!({"template":"ghost-house","key":"manor"});
+    let proposal = f.change("lobby.scaffold", input.clone()).await;
+    let draft = &proposal["draft_id"];
+    let diff = f
+        .read("kraken.draft.diff", json!({"draft_id":draft, "limit":32}))
+        .await;
+    let find = |suffix: &str| {
+        let row = diff["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["after"]["key"].as_str().unwrap().ends_with(suffix))
+            .unwrap();
+        (
+            row["id"].clone(),
+            row["after"]["key"].as_str().unwrap().to_string(),
+        )
+    };
+    let (keeper, npc) = find("/caretaker");
+    let (settings, routes) = find("/settings");
+    f.patch(
+        draft,
+        &keeper,
+        "/name/translations/en",
+        json!("The last keeper"),
+    )
+    .await;
+    f.patch(draft, &settings, "/routes/courtyard", lobby["id"].clone())
+        .await;
+    let version = f.version(draft).await;
+    let plan = f
+        .call("lobby.scaffold", Mode::DryRun, &input)
+        .await
+        .unwrap();
+    assert_eq!(plan["changes"]["entries"], json!([]));
+    let fields = &plan["changes"]["differences"];
+    assert_eq!(fields[&npc], json!(["name"]));
+    assert_eq!(fields[&routes], json!(["routes"]));
+    let repeated = f.change("lobby.scaffold", input.clone()).await;
+    assert_eq!(repeated["draft_id"], *draft);
+    assert_eq!(repeated["edit_version"], version);
+    f.change("kraken.release.publish", f.submit(draft).await)
+        .await;
+    let pending = || {
+        f.store
+            .read(|tx| {
+                Ok(atoll_control::pending_follows(
+                    tx,
+                    &f.store,
+                    atoll_types::Timestamp::now(),
+                )?)
+            })
+            .unwrap()
+    };
+    let follows = pending();
+    assert!(follows.blocked.is_empty());
+    assert_eq!(follows.steps.len(), 1);
+    f.store
+        .read(|tx| Ok(follows.steps[0].check_lobby_map(tx, &f.store)?))
+        .unwrap();
+
+    // A repeat after publication opens an editable draft without copying
+    // any authored entry into a new revision.
+    let fresh = f.change("lobby.scaffold", input.clone()).await;
+    let next = &fresh["draft_id"];
+    assert_ne!(next, draft);
+    assert_eq!(
+        f.read("kraken.draft.diff", json!({"draft_id":next})).await["items"],
+        json!([])
+    );
+    assert_eq!(
+        f.entry(next, &keeper).await["payload"]["name"]["translations"]["en"],
+        "The last keeper"
+    );
+    assert_eq!(
+        f.entry(next, &settings).await["payload"]["routes"]["courtyard"],
+        lobby["id"]
+    );
+    // An owner who retargets the generated gate by hand keeps that edit,
+    // but it does not acquire a map approval as a side effect of a repeat.
+    let route = plan["changes"]["route"].as_str().unwrap();
+    f.patch(
+        next,
+        &settings,
+        &format!("/routes/{route}"),
+        lobby["id"].clone(),
+    )
+    .await;
+    f.change("lobby.scaffold", input).await;
+    assert_eq!(
+        f.entry(next, &settings).await["payload"]["routes"][route],
+        lobby["id"]
+    );
+    f.change("kraken.release.publish", f.submit(next).await)
+        .await;
+    let refused = pending();
+    assert!(refused.steps.is_empty());
+    assert_eq!(refused.blocked.len(), 1);
+    assert!(
+        refused.blocked[0]
+            .1
+            .error
+            .message
+            .contains("gate destination")
+    );
+}
+
+#[tokio::test]
 async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
     let (f, lobby) = opened_lobby().await;
     let input = json!({"template":"ghost-house","key":"manor"});
     let plan = async || {
-        serde_json::from_value::<Plan>(
-            f.call("lobby.scaffold", Mode::Plan, &input).await.unwrap()
-        ).unwrap()
+        serde_json::from_value::<Plan>(f.call("lobby.scaffold", Mode::Plan, &input).await.unwrap())
+            .unwrap()
     };
     let apply = async |plan: Plan| {
-        f.ops.dispatch(&f.ctx.fresh(), "lobby.scaffold", Call {
-            mode: Mode::Apply, input: input.clone(), plan_id: Some(plan.plan_id)
-        }).await
+        f.ops
+            .dispatch(
+                &f.ctx.fresh(),
+                "lobby.scaffold",
+                Call {
+                    mode: Mode::Apply,
+                    input: input.clone(),
+                    plan_id: Some(plan.plan_id),
+                },
+            )
+            .await
     };
     let add = async |name: &str| {
-        f.change("group.create", json!({
-            "network_id": f.network(), "name":name, "kind":"lobby", "environment":"dev",
-            "template_id":lobby["template_id"], "revision":1, "follow":"dev",
-            "policy":{"fixed":{"replicas":0}}
-        })).await
+        f.change(
+            "group.create",
+            json!({
+                "network_id": f.network(), "name":name, "kind":"lobby", "environment":"dev",
+                "template_id":lobby["template_id"], "revision":1, "follow":"dev",
+                "policy":{"fixed":{"replicas":0}}
+            }),
+        )
+        .await
     };
     let stale = plan().await;
     let other = add("annex").await;
@@ -968,17 +1094,36 @@ async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
     for group in [&lobby, &other] {
         let id = group["id"].as_str().unwrap();
         assert_eq!(groups[id]["name"], group["name"]);
-        assert!(current.impact.resources.iter().any(|resource| resource == id));
+        assert!(
+            current
+                .impact
+                .resources
+                .iter()
+                .any(|resource| resource == id)
+        );
     }
     let draft = apply(current).await.unwrap();
     let late = add("late").await;
-    f.change("kraken.release.publish", f.submit(&draft["draft_id"]).await).await;
-    let follows = f.store.read(|tx| Ok(atoll_control::pending_follows(
-        tx, &f.store, atoll_types::Timestamp::now()
-    )?)).unwrap();
+    f.change("kraken.release.publish", f.submit(&draft["draft_id"]).await)
+        .await;
+    let follows = f
+        .store
+        .read(|tx| {
+            Ok(atoll_control::pending_follows(
+                tx,
+                &f.store,
+                atoll_types::Timestamp::now(),
+            )?)
+        })
+        .unwrap();
     assert_eq!(follows.steps.len(), 2);
     for group in [&lobby, &other] {
-        assert!(follows.steps.iter().any(|step| json!(step.group_id) == group["id"]));
+        assert!(
+            follows
+                .steps
+                .iter()
+                .any(|step| json!(step.group_id) == group["id"])
+        );
     }
     assert_eq!(follows.blocked.len(), 1);
     let ((_, id), blocked) = &follows.blocked[0];

@@ -236,6 +236,29 @@ impl DraftBatch {
         who: Attribution,
         changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
     ) -> Result<Draft> {
+        self.save_changes(tx, cms, who, changes, false)
+    }
+
+    /// Like [Self::save], but leave the author an editable draft even if
+    /// every requested entry is already present in the release.
+    pub fn save_or_open(
+        self,
+        tx: &mut WriteTx,
+        cms: &Kraken,
+        who: Attribution,
+        changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
+    ) -> Result<Draft> {
+        self.save_changes(tx, cms, who, changes, true)
+    }
+
+    fn save_changes(
+        self,
+        tx: &mut WriteTx,
+        cms: &Kraken,
+        who: Attribution,
+        changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
+        open_empty: bool,
+    ) -> Result<Draft> {
         let Subject::Account(author) = who.actor else {
             return Err(denied());
         };
@@ -267,7 +290,7 @@ impl DraftBatch {
                 rows.insert(id, row);
             }
         }
-        if blobs.is_empty() {
+        if blobs.is_empty() && (!open_empty || self.draft.is_some()) {
             return self
                 .draft
                 .ok_or_else(|| invalid("provide at least one proposal"));
@@ -294,6 +317,18 @@ impl DraftBatch {
                     ReleaseKind::Changes,
                 )?;
                 draft::insert(tx, n, &item)?;
+                if rows.is_empty() {
+                    crate::history::record(
+                        tx,
+                        n,
+                        who,
+                        "kraken.draft.create",
+                        &item.id,
+                        &(),
+                        &item,
+                    )?;
+                    return Ok(item);
+                }
                 item
             }
         };

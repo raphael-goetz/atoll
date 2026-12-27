@@ -2,6 +2,7 @@
 //! atomic. The normal content follower publishes the binding after review.
 
 mod content;
+mod proposal;
 mod scenes;
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
@@ -29,6 +30,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use self::content::Entry;
+use self::proposal::{History, Links};
 use super::{Template, conflict, consent, hash, launch, operations, record};
 use crate::{
     Context, Impact, Mutation, Operation, Preview, RegistrationError, Registry, Risk,
@@ -36,8 +38,6 @@ use crate::{
     control::boundary,
     kraken::{self, EDIT, READ},
 };
-
-const DRAFTS: Table<(NetworkId, TemplateId), DraftId> = Table::new("ops.lobby_drafts", 1);
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -85,7 +85,7 @@ struct Target {
     template: TemplateId,
     followers: BTreeMap<GroupId, Follower>,
     previous_revision: u64,
-    previous_draft: Option<DraftId>,
+    history: History,
     destination: GroupId,
     release: ReleaseId,
     on_trial: bool,
@@ -196,24 +196,14 @@ fn target(
     // A dev draft publishes library files, not its predecessor's raw registry
     // or pack pins. The follower does keep a pack owned by the template.
     profile.target.dependencies.pack = serving.independent_pack(&cms);
-    let previous_draft = tx
-        .get(DRAFTS, &(network_id, lobby.template_id))?
-        .map(|row| row.value);
-    if let Some(id) = previous_draft
-        && !matches!(
-            cms.draft(id)?.status,
-            DraftStatus::Published(_) | DraftStatus::Discarded
-        )
-    {
-        return Err(conflict("Publish or discard the current lobby draft first"));
-    }
+    let history = History::load(ctx, tx, &cms, network_id, lobby.template_id)?;
     Ok(Target {
         network: network_id,
         lobby: lobby.id,
         template: lobby.template_id,
         followers,
         previous_revision: lobby.revision,
-        previous_draft,
+        history,
         destination: live.group_id,
         release,
         on_trial: trial == ReleaseTrial::OnTrial,
@@ -227,6 +217,7 @@ struct Staged {
     world: PortableWorld,
     time: Option<u32>,
     settings: ContentId,
+    links: Links,
     entries: Vec<Entry>,
 }
 
@@ -251,17 +242,21 @@ fn stage(store: &Store, input: &LobbyInput, target: Target) -> Result<Staged, Ap
     }
     let world = maps.portable(&world)?;
     let time = atoll_world::lobby_time(&platform.metadata.fields)?;
-    let (settings, entries) = content::entries(&target, world.id(), &platform.metadata)?;
+    let (settings, route, entries) = content::entries(&target, world.id(), &platform.metadata)?;
+    let links = Links {
+        route,
+        destination: target.destination,
+        world: world.id(),
+    };
     Ok(Staged {
         target,
         world,
         time,
         settings,
+        links,
         entries,
     })
 }
-
-type Rows = BTreeMap<ContentId, (RevisionMetadata, Value)>;
 
 impl Staged {
     fn install(&self, tx: &impl ReadTransaction, batch: &DraftBatch) -> Result<bool, ApiError> {
@@ -273,34 +268,6 @@ impl Staged {
             }
         }
         Ok(false)
-    }
-
-    fn propose(
-        &self,
-        tx: &impl ReadTransaction,
-        cms: &Kraken,
-        batch: &DraftBatch,
-    ) -> Result<Rows, ApiError> {
-        let mut rows = Rows::new();
-        for entry in &self.entries {
-            let row = batch.preview_builtin(
-                tx,
-                cms,
-                entry.id,
-                entry.key.clone(),
-                (entry.schema, entry.version),
-                &entry.payload,
-            )?;
-            rows.insert(entry.id, (row, entry.payload.clone()));
-        }
-        let overlay = rows
-            .iter()
-            .map(|(&id, (row, _))| (id, row.clone()))
-            .collect();
-        for (row, _) in rows.values() {
-            batch.check(tx, row, &overlay)?;
-        }
-        Ok(rows)
     }
 
     fn approved(
@@ -330,12 +297,6 @@ impl Staged {
             return Err(conflict("The approved map does not match this lobby"));
         }
         Ok(Some(approved))
-    }
-
-    fn settings<'a>(&self, rows: &'a Rows) -> Result<&'a RevisionMetadata, ApiError> {
-        rows.get(&self.settings)
-            .map(|(row, _)| row)
-            .ok_or_else(|| conflict("Missing lobby settings"))
     }
 }
 
@@ -415,7 +376,7 @@ impl Mutation for Scaffold {
             &fresh
         };
         let cms = kraken::service(ctx)?;
-        let batch = DraftBatch::load(tx, &cms, None)?;
+        let batch = DraftBatch::load(tx, &cms, staged.target.history.editing)?;
         let install = staged.install(tx, &batch)?;
         if install {
             ctx.principal.authorize("cms.review", None)?;
@@ -424,22 +385,17 @@ impl Mutation for Scaffold {
             InstallPackSchemas {}.preview(tx, &cms, actor)?;
             InstallGameplaySchemas {}.preview(tx, &cms, actor)?;
         }
-        let rows = staged.propose(tx, &cms, &batch)?;
-        let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+        let store = &ctx.service::<WriteServices>()?.store;
+        let proposal = staged.propose(tx, store, &cms, &batch)?;
+        let maps = MapStore::new(store.clone());
         let reuse = staged
-            .approved(ctx, tx, &maps, staged.settings(&rows)?)?
+            .approved(ctx, tx, &maps, &proposal.gate)?
             .map(|release| release.id);
-        let mut previous = BTreeMap::new();
-        for entry in &staged.entries {
-            if let Some(row) = batch.lookup(tx, &entry.key)? {
-                previous.insert(row.key.to_string(), (row.revision, row.digest));
-            }
-        }
         let t = &staged.target;
-        let entries = staged
-            .entries
-            .iter()
-            .map(|entry| entry.key.as_str())
+        let entries = proposal
+            .changes
+            .values()
+            .map(|(row, _)| row.key.as_str())
             .collect::<Vec<_>>();
         let mut warnings = Vec::new();
         if t.on_trial {
@@ -448,14 +404,20 @@ impl Mutation for Scaffold {
                 t.release
             ));
         }
-        if !previous.is_empty() {
+        if !proposal.differences.is_empty() {
             warnings.push(
-                "The proposal replaces the listed entries, including their translations.".into(),
+                "The draft keeps your edits. Check the fields that differ from the template before publishing.".into(),
             );
+        }
+        if proposal.edited_gate {
+            warnings.push(format!(
+                "The gate points elsewhere. Set route {} to {} in the draft to use this approval.",
+                staged.links.route, t.destination
+            ));
         }
         Ok(Preview {
             observed: json!({"target":hash(t)?, "world":staged.world.id(), "entries":hash(&staged.entries)?,
-                "previous":hash(&previous)?, "draft":batch.observed()?, "install":install, "reuse":reuse}),
+                "previous":hash(&proposal.previous)?, "draft":batch.observed()?, "install":install, "reuse":reuse}),
             impact: Impact {
                 resources: t
                     .followers
@@ -469,7 +431,8 @@ impl Mutation for Scaffold {
                     "game_release":t.release, "on_trial":t.on_trial, "previous_revision":t.previous_revision, "seed":t.profile.seed,
                     "map_release":{"world":staged.world.id(), "approve":reuse.is_none(), "reuse":reuse, "time":staged.time,
                         "lighting":"Bake sky and block light once off the servers. The lobby reads the saved light."},
-                    "entries":entries, "replace":previous, "install_schemas":install, "environment":"dev"
+                    "entries":entries, "differences":proposal.differences, "route":staged.links.route,
+                    "editing": t.history.editing, "install_schemas":install, "environment":"dev"
                 }),
                 approvals: consent(ctx),
                 warnings,
@@ -494,7 +457,7 @@ impl Mutation for Scaffold {
         let t = &staged.target;
         let cms = kraken::service(ctx)?;
         let who = operations::attribution(ctx)?;
-        if staged.install(tx, &DraftBatch::load(tx, &cms, None)?)? {
+        if staged.install(tx, &DraftBatch::load(tx, &cms, t.history.editing)?)? {
             let actor = kraken::actor(ctx)?;
             InstallInteractionSchemas {}
                 .preview(tx, &cms, actor)?
@@ -506,11 +469,11 @@ impl Mutation for Scaffold {
                 .preview(tx, &cms, actor)?
                 .commit_audited(tx, &cms, Self::NAME, who.clone())?;
         }
-        let batch = DraftBatch::load(tx, &cms, None)?;
-        let rows = staged.propose(tx, &cms, &batch)?;
-        let settings = staged.settings(&rows)?;
-        let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
-        let release = if let Some(approved) = staged.approved(ctx, tx, &maps, settings)? {
+        let batch = DraftBatch::load(tx, &cms, t.history.editing)?;
+        let store = &ctx.service::<WriteServices>()?.store;
+        let proposal = staged.propose(tx, store, &cms, &batch)?;
+        let maps = MapStore::new(store.clone());
+        let release = if let Some(approved) = staged.approved(ctx, tx, &maps, &proposal.gate)? {
             approved
         } else {
             let world = maps.keep(tx, &staged.world)?;
@@ -520,12 +483,12 @@ impl Mutation for Scaffold {
             tx,
             t.network,
             t.template,
-            settings,
+            &proposal.gate,
             &release,
             t.followers.keys().copied().collect(),
         )?;
-        let draft = batch.save(tx, &cms, who, rows)?;
-        tx.put(DRAFTS, &(t.network, t.template), &draft.id, None)?;
+        let draft = batch.save_or_open(tx, &cms, who, proposal.changes)?;
+        staged.remember(tx, draft.id)?;
         Ok(LobbyDraft {
             draft_id: draft.id,
             edit_version: draft.edit_version,

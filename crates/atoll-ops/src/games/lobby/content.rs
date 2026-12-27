@@ -109,7 +109,7 @@ pub(super) fn entries(
     target: &Target,
     world: BlobId,
     map: &MapMetadata,
-) -> Result<(ContentId, Vec<Entry>), ApiError> {
+) -> Result<(ContentId, String, Vec<Entry>), ApiError> {
     let words: Words = bundle::data(Template::GhostHouse, "lobby.json")?;
     let marker = |name: &str| {
         map.markers
@@ -239,5 +239,5 @@ pub(super) fn entries(
     for (path, scene) in super::scenes::scenes(world, map)? {
         entries.push(Entry::new(target, path, SCENE, SCENE_VERSION, scene)?);
     }
-    Ok((network, entries))
+    Ok((network, route, entries))
 }

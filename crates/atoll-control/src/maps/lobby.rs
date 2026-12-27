@@ -2,12 +2,12 @@
 
 use std::collections::BTreeSet;
 
-use atoll_kraken::Kraken;
-use atoll_types::ContentId;
 use super::*;
+use atoll_kraken::{Kraken, builtin::NetworkSettings, canonical_json};
+use atoll_types::ContentId;
 
-// A draft may be discarded, superseded or restored. Only the exact settings
-// payload approved with the map can select it, in this network and template.
+// The generated route identifies a reviewed world and profile. Its destination
+// is part of the approval. Other routes, schedules and flags remain editable.
 type Lobby = (NetworkId, TemplateId);
 const SETTINGS: Table<Lobby, ContentId> = Table::new("control.lobby_settings", 1);
 const SELECTIONS: Table<(Lobby, BlobId), Approval> = Table::new("control.lobby_maps", 1);
@@ -24,7 +24,10 @@ struct Approval {
 
 impl Approval {
     fn source(self) -> MapSource {
-        MapSource { map: self.map, selector: self.selector }
+        MapSource {
+            map: self.map,
+            selector: self.selector,
+        }
     }
 }
 
@@ -126,9 +129,38 @@ fn followed_lobby(
     let Some(row) = release.content.get(&settings.value) else {
         return Ok(None);
     };
-    let approval = tx.get(SELECTIONS, &((network, template), row.digest))?
-        .ok_or_else(|| conflict("Review the map for these lobby settings before deployment"))?;
-    Ok(Some(approval.value))
+    let lobby = (network, template);
+    if let Some(approval) = tx.get(SELECTIONS, &(lobby, row.digest))? {
+        return Ok(Some(approval.value));
+    }
+    // Read exactly the released settings, never the current authored head.
+    // Each approval is keyed by a canonical settings entry with one route.
+    let payload = cms
+        .get(row.id, Some(row.revision))?
+        .filter(|entry| entry.digest == row.digest)
+        .ok_or_else(|| missing("Cannot read the released lobby settings"))?
+        .payload;
+    let settings: NetworkSettings = serde_json::from_value(payload)
+        .map_err(|_| invalid("routes", "Check the lobby's network settings"))?;
+    let mut matched = None;
+    for (name, destination) in settings.routes {
+        let route = json!({"routes": {(name): destination}});
+        let digest = BlobId::digest(&canonical_json(&route).map_err(atoll_store::Error::from)?);
+        if let Some(approval) = tx.get(SELECTIONS, &(lobby, digest))?
+            && matched.replace(approval.value).is_some()
+        {
+            return Err(invalid(
+                "routes",
+                "Keep only one approved gate in the lobby settings",
+            ));
+        }
+    }
+    matched.map(Some).ok_or_else(|| {
+        invalid(
+            "routes",
+            "Review the map and gate destination before deploying this lobby",
+        )
+    })
 }
 
 // A content-only change keeps the serving map contract, including named
@@ -148,7 +180,10 @@ pub(crate) fn following_binding(
         return Ok(serving);
     };
     if !approval.groups.contains(&group.id) {
-        return Err(invalid("group_id", "This group has no approval for the lobby map. Run lobby.scaffold and review the groups."));
+        return Err(invalid(
+            "group_id",
+            "This group has no approval for the lobby map. Run lobby.scaffold and review the groups.",
+        ));
     }
     let source = approval.source();
     let scope = format!("network:{network}");
@@ -252,4 +287,3 @@ fn following_a_release_reuses_only_a_revision_with_the_reviewed_map() {
         })
         .unwrap();
 }
-
