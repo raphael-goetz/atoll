@@ -9,8 +9,37 @@ use atoll_ui::Connection;
 use dioxus::prelude::*;
 use serde::Deserialize;
 
+mod kept;
+pub(crate) use kept::{Kept, RefreshNotice, use_kept};
+
 const HISTORY: usize = 50;
 const MAX_STREAMS: usize = 4;
+
+/// This clock is separate from permissions and event data. Only the
+/// connection indicator and the shared badge follow every successful read.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub(crate) struct Heartbeat {
+    pub count: u64,
+    pub at: Option<Timestamp>,
+}
+
+impl Heartbeat {
+    fn advance(&mut self) {
+        self.count += 1;
+        self.at = Some(Timestamp::now());
+    }
+}
+
+fn publish_catalog(
+    mut catalog: Signal<Vec<OperationDescriptor>>,
+    mut live: Signal<Live>,
+    items: Vec<OperationDescriptor>,
+) {
+    if *catalog.peek() != items {
+        live.write().retain(&topics(&items));
+        catalog.set(items);
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(super) struct JoinAddress {
@@ -215,10 +244,10 @@ pub(super) async fn wait(_millis: u32) {
 /// retry drops the old task, including its outstanding reads.
 pub(super) fn use_refresh(
     client: Signal<Client>,
-    mut catalog: Signal<Vec<OperationDescriptor>>,
+    catalog: Signal<Vec<OperationDescriptor>>,
     mut live: Signal<Live>,
     expired: EventHandler<()>,
-    _overview: bool,
+    mut heartbeat: Signal<Heartbeat>,
 ) -> UseFuture {
     let network = use_route::<crate::Route>().network().ok().flatten();
     let mut address = use_context::<Signal<crate::workspace::JoinAddress>>();
@@ -239,9 +268,7 @@ pub(super) fn use_refresh(
             let client = client();
             let result = async {
                 if !std::mem::take(&mut *initial.write()) {
-                    let items = client.discover().await?;
-                    live.write().retain(&topics(&items));
-                    catalog.set(items);
+                    publish_catalog(catalog, live, client.discover().await?);
                 }
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
@@ -250,9 +277,16 @@ pub(super) fn use_refresh(
                         .read::<JoinAddress>("network.join", &serde_json::json!({}))
                         .await;
                     match address {
-                        Ok(response) => live.write().join = Some(response.output),
+                        Ok(response) => {
+                            if live.peek().join.as_ref() != Some(&response.output) {
+                                live.write().join = Some(response.output);
+                            }
+                        }
                         Err(error) => {
-                            live.write().join = None;
+                            if matches!(error.code, ErrorCode::Unauthorized | ErrorCode::Forbidden)
+                            {
+                                live.write().join = None;
+                            }
                             if matches!(
                                 error.code,
                                 ErrorCode::Unauthorized | ErrorCode::RateLimited
@@ -261,19 +295,31 @@ pub(super) fn use_refresh(
                             }
                         }
                     }
-                } else {
+                } else if live.peek().join.is_some() {
                     live.write().join = None;
                 }
                 Ok(())
             }
             .await;
             match result {
-                Ok(()) => live.write().refresh(),
+                Ok(()) => {
+                    heartbeat.write().advance();
+                    if !live.peek().api_ok {
+                        live.write().refresh();
+                    }
+                }
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
                     return;
                 }
-                Err(error) => live.write().unavailable(error.code),
+                Err(error) => {
+                    if error.code == ErrorCode::Forbidden {
+                        publish_catalog(catalog, live, Vec::new());
+                    }
+                    let mut state = live.write();
+                    state.latest.updated = heartbeat.peek().at.map(|at| at.to_string());
+                    state.unavailable(error.code);
+                }
             }
             interval().await;
         }
@@ -346,6 +392,46 @@ pub(super) fn Watch(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn identical_discovery_only_wakes_the_clock_and_a_changed_schema_wakes_readers() {
+        fn probe() -> Element {
+            use dioxus::dioxus_core::ReactiveContext;
+            use futures_util::{FutureExt, StreamExt};
+            let mut item: OperationDescriptor = serde_json::from_value(serde_json::json!({
+                "name":"game.list","version":1,"summary":"","description":"",
+                "capability":"game.read","risk":"read","idempotent":true,
+                "supports_plan":false,"input_schema":{},"output_schema":{}
+            }))
+            .unwrap();
+            let catalog = Signal::new(vec![item.clone()]);
+            let live = Signal::new(Live::default());
+            let mut clock = Signal::new(Heartbeat::default());
+            let (page, mut reads) = ReactiveContext::new();
+            let (badge, mut ticks) = ReactiveContext::new();
+            page.run_in(|| {
+                let _catalog = catalog.read();
+                let _live = live.read();
+            });
+            badge.run_in(|| {
+                let _heartbeat = clock.read();
+            });
+            publish_catalog(catalog, live, vec![item.clone()]);
+            clock.write().advance();
+            assert_eq!(ticks.next().now_or_never(), Some(Some(())));
+            assert_eq!(reads.next().now_or_never(), None);
+            assert_eq!(clock.peek().count, 1);
+            assert!(clock.peek().at.is_some());
+            item.output_schema = serde_json::json!({"type":"array"});
+            publish_catalog(catalog, live, vec![item]);
+            assert_eq!(reads.next().now_or_never(), Some(Some(())));
+            assert_eq!(catalog.peek()[0].output_schema["type"], "array");
+            publish_catalog(catalog, live, Vec::new());
+            assert!(catalog.peek().is_empty());
+            rsx! {}
+        }
+        VirtualDom::new(probe).rebuild_in_place();
+    }
 
     #[test]
     fn replay_ignores_duplicates_caps_history_and_forgets_revoked_topics() {

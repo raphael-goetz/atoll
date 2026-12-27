@@ -1,5 +1,6 @@
 use super::*;
 mod addresses;
+mod styles;
 
 #[test]
 fn the_asset_builder_includes_the_shared_studio_styles() {

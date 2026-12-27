@@ -164,7 +164,7 @@ fn wait_bar(who: &str, seconds: u64, longest: u64) -> Element {
             p { "{sentence}" }
             if longest > 0 {
                 div { class: "trends-track", aria_hidden: "true",
-                    span { style: "inline-size:{width}%" }
+                    span { width: "{width}%" }
                 }
             }
         }
@@ -177,7 +177,7 @@ pub(super) fn bar(label: &str, value: u64, longest: u64, reading: String) -> Ele
         div { class: "trends-bar",
             span { "{label}" }
             div { class: "trends-track", aria_hidden: "true",
-                span { style: "inline-size:{width}%" }
+                span { width: "{width}%" }
             }
             strong { "{reading}" }
         }

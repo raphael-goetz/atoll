@@ -34,7 +34,7 @@ r#"
 .players-desk .studio-support-notes > .ui-btn { justify-self:start; align-self:flex-start; inline-size:auto }
 .players-muted,.players-advice,.players-snippet { color:var(--muted) }
 .players-selected,.players-inbox-list li > [aria-pressed=true] { background:var(--selected) }
-.players-desk .ui-side-panel { overflow:auto; overflow-wrap:anywhere; max-block-size:none; max-inline-size:100% }
+.players-desk .ui-side-panel { position:relative; overflow:auto; overflow-wrap:anywhere; max-block-size:none; max-inline-size:100% }
 .players-desk .ui-side-panel > .ui-panel-title { position:absolute; inset-inline-end:var(--space-3); inset-block-start:var(--space-3) }
 .players-profile,.players-history { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-4) }
 .players-profile { gap:var(--space-6) }
@@ -59,7 +59,7 @@ r#"
 .players-filters > .ui-field { min-inline-size:min(13rem,100%) }
 .players-filters summary { padding-block:.5rem; color:var(--muted) }
 .players-chat-tools { margin-inline-start:auto; justify-content:flex-end }
-.players-chat-log { max-inline-size:55rem; max-block-size:calc(100dvh - 20rem); min-block-size:10rem; overflow:auto }
+.players-chat-log { position:relative; max-inline-size:55rem; max-block-size:calc(100dvh - 20rem); min-block-size:10rem; overflow:auto }
 .players-chat-log li { display:grid; grid-template-columns:8rem minmax(0,1fr); gap:var(--space-4);
   padding-block:.625rem; line-height:1.55; border-block-end:1px solid var(--card-edge) }
 .players-chat-log li > .ui-caption { padding-block-start:.25rem }
@@ -69,7 +69,7 @@ r#"
   align-items:start; gap:var(--space-8) }
 .players-inbox > * { min-inline-size:0 }
 .players-inbox-back { display:none }
-.players-inbox-list { overflow:auto; max-block-size:max(15rem,calc(100dvh - 24rem)); scroll-padding:var(--space-1) }
+.players-inbox-list { position:relative; overflow:auto; max-block-size:max(15rem,calc(100dvh - 24rem)); scroll-padding:var(--space-1) }
 .players-inbox-list li { border-block-end:1px solid var(--card-edge) }
 .players-inbox-list :is(a,button) { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-1);
   inline-size:100%; background-color:transparent; color:inherit; text-align:start; font:inherit; text-decoration:none;
