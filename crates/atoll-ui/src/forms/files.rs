@@ -353,7 +353,7 @@ pub(super) const CSS: &str = r#"
 .ui-file-pick {
     position:relative; display:inline-grid; place-items:center;
     padding:var(--space-1) var(--control-padding); min-block-size:var(--control-height);
-    color:var(--on-action); background:var(--action); text-transform:uppercase;
+    color:var(--on-action); background:var(--action); text-transform:none;
     font:var(--type-label); letter-spacing:var(--tracking-label);
     border:var(--stroke-hairline) solid var(--action-edge);
 }
