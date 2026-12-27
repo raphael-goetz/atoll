@@ -360,7 +360,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "Published by Owner",
             "Send to…",
             "Unsupported binding",
-            "edge-test",
+            "Show delivery steps",
             "Servers using this version",
         ],
     )
