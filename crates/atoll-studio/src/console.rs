@@ -6,7 +6,7 @@ mod schema;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, Impact, OperationDescriptor, Risk};
-use atoll_ui::page::{Ago, BackLink, CopyField, PageHead};
+use atoll_ui::page::{Ago, BackLink, CopyField, Details, PageHead};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, CodeBlock, CodePane, EmptyKind, EmptyState,
     Glyph, Modal, ModalKind, ReadState, Scope, SearchField, Select, Skeleton, Status, StatusPill,
@@ -368,8 +368,7 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
                 for response in [response] {
                     Output { key: "{response.trace_id}", run }
                 }
-                details { class: "ui-disclosure",
-                    summary { "Technical details" }
+                Details { label: "Technical details",
                     CopyField { label: "Trace", value: response.trace_id.to_string(), compact: true }
                     if let Some((id, digest)) = &state.confirmed {
                         CopyField { label: "Plan", value: id.to_string(), compact: true }
