@@ -25,6 +25,8 @@ mod retention;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod route_tests;
 mod staff;
+#[cfg(test)]
+mod style;
 mod support;
 mod theme;
 pub mod words;
@@ -297,6 +299,7 @@ impl Route {
 #[component]
 fn App() -> Element {
     theme::use_preference();
+    use_context_provider(|| Signal::new(auth::SignedIn::default()));
     rsx! { Router::<Route> {} }
 }
 

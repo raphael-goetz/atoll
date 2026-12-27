@@ -19,6 +19,7 @@ macro_rules! glyphs {
 }
 
 glyphs! {
+    Home => "M3 11 12 3 21 11V21H15V14H9V21H3Z",
     Overview => "M3 3h7v10H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 17h7v4H3z",
     Servers => "M3 4H21V10H3zM3 14H21V20H3zM7 7h1m-1 10h1",
     Players => "M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7ZM3 20v-1a6 5 0 0 1 12 0v1M16 5q5 3 0 6m2 4q3 1 3 5",

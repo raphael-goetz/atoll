@@ -173,16 +173,11 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     let target = host.join("Mariner", "00000000-0000-4000-8000-0000000000d4");
     host.join("Lookout", "00000000-0000-4000-8000-0000000000d5");
 
-    // The owner reaches both pages through the shell's navigation entries.
+    // Players opens Online. The frame test also covers Chat in search.
     open(
         &host.owner,
         &format!("/overview?network={network}"),
-        &[
-            &format!("href=\"{players}\""),
-            &format!("href=\"{chat}\""),
-            ">Live players<",
-            ">Chat<",
-        ],
+        &[&format!("href=\"{players}\""), ">Players<"],
     )
     .await;
     let supporter = host.staff("helper", "supporter").await;
