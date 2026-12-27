@@ -77,6 +77,9 @@ r#"
 .servers-events h3 { font:var(--type-caption); color:var(--muted); margin:1rem 0 0 }
 .servers-history { margin-block:.25rem }
 .servers-history li { padding-block:.5rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
+.servers-history li:has(> .servers-name) { position:relative }
+.servers-history li > .servers-name { font-weight:inherit }
+.servers-history li > .servers-name::after { content:""; position:absolute; inset:0 }
 .servers-history li::after { content:""; display:block; clear:both }
 .servers-history time { float:inline-end; margin-inline-start:.75rem; font-variant-numeric:tabular-nums }
 .servers-history summary { cursor:pointer }

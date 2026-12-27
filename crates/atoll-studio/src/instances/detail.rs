@@ -12,7 +12,10 @@ use serde_json::json;
 use super::{
     ChangeDialog, GroupInfo, Proposal, Replica,
     files::FileBrowser,
-    groups::{ChooseNetwork, MissingAccess, ScaleDialog, allowed, refresh_failed, release_warning},
+    groups::{
+        ChooseNetwork, MissingAccess, ScaleDialog, ServerLink, allowed, refresh_failed,
+        release_warning,
+    },
     overview::Overview,
     read,
     settings::Settings,
@@ -537,7 +540,7 @@ fn Workspace(network: NetworkId, row: GroupRow, selection: Selection, connected:
             .or_else(|| candidates.first().copied()),
     };
     let Some(copy) = target else {
-        return rsx! { p { "No copy is running. Open an older copy from Overview to see its saved output." } };
+        return saved_copies(network, &row, view);
     };
     let instance_id = copy.base.id;
     let scope = scope(network, &row, Some(copy));
@@ -564,10 +567,67 @@ fn Workspace(network: NetworkId, row: GroupRow, selection: Selection, connected:
     }
 }
 
+// A stopped server has no live default target. Link to the requested tool
+// on an explicit copy, even when technical details are switched off.
+fn saved_copies(network: NetworkId, row: &GroupRow, view: &str) -> Element {
+    use crate::staff::history::{day, label};
+    let mut copies = row
+        .replicas
+        .iter()
+        .filter(|r| r.base.phase.terminal())
+        .collect::<Vec<_>>();
+    if copies.is_empty() {
+        return rsx! { p { "This server has no copies yet." } };
+    }
+    copies.sort_by_key(|r| std::cmp::Reverse(r.transitions.last().map(|t| t.at)));
+    let today = day(Timestamp::now());
+    rsx! {
+        section { class:"servers-events",
+            h2 { "Older copies" }
+            ul { class:"servers-history",
+                for (index,r) in copies.into_iter().enumerate() {
+                    li { key:"{r.base.id}",
+                        ServerLink { label:format!("{} · {}",row.name(r),r.state().1),
+                            href:Route::instance(Some(network),row.group.id,r.base.id,Some(view),None,None).to_string() }
+                        if let Some(step) = r.transitions.last() {
+                            time { datetime:step.at.to_string(), "{label(&day(step.at),&today)} at {super::history::clock(step.at)}" }
+                        } else { span { class:"servers-note", "Copy {index + 1}" } }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::super::tests::row;
     use super::*;
+
+    #[test]
+    fn a_stopped_server_keeps_both_tools_available_without_enabling_diagnostics() {
+        let mut row = row();
+        let network = NetworkId::generate();
+        for r in &mut row.replicas {
+            r.base.phase = control::Phase::Stopped;
+        }
+        for view in ["files", "console"] {
+            let html = dioxus::ssr::render_element(saved_copies(network, &row, view));
+            for r in &row.replicas {
+                let path = Route::instance(
+                    Some(network),
+                    row.group.id,
+                    r.base.id,
+                    Some(view),
+                    None,
+                    None,
+                )
+                .to_string()
+                .replace('&', "&#38;");
+                assert!(html.contains(&path), "{path}: {html}");
+            }
+        }
+    }
 
     #[test]
     fn old_log_links_and_all_tabs_stay_on_the_requested_copy() {

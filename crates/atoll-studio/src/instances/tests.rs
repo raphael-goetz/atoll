@@ -593,7 +593,12 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     ] {
         assert!(html.contains(cue), "{cue} in {html}");
     }
-    let history = render(rsx! { History {row:data.clone(),copy:Some(copy_id)} });
+    let timeline = render(rsx! { History {network,row:data.clone(),copy:None} });
+    assert!(
+        timeline
+            .contains(&Route::instance(Some(network), id, copy_id, None, None, None).to_string())
+    );
+    let history = render(rsx! { History {network,row:data.clone(),copy:Some(copy_id)} });
     assert!(history.contains("What happened") && !history.contains("Technical details"));
     assert!(history.find("stopped.").unwrap() < history.find("got a place").unwrap());
     let details = render(diagnostics(&data, Some(copy_id)));
