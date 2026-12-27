@@ -149,7 +149,6 @@ fn Facts(selection: Selection, names: Vec<String>) -> Element {
 #[component]
 pub(super) fn Gallery() -> Element {
     let session = use_context::<Session>();
-    let feedback = try_consume_context::<crate::actions::Feedback>();
     let mut search = use_signal(String::new);
     let mut archived = use_signal(|| atoll_ui::preferences::read("maps", "archived") == Some(1));
     let mut limit = use_signal(|| BATCH);
@@ -284,9 +283,6 @@ pub(super) fn Gallery() -> Element {
             if new_map() && can_create {
                 create::NewMap { items:items.clone(), on_close:move |_| new_map.set(false),
                     on_created:move |notice: String| {
-                        if let Some(feedback) = feedback {
-                            feedback.saved(notice.clone(), Route::maps(session.network));
-                        }
                         new_map.set(false);
                         message.set(notice);
                         search.set(String::new());

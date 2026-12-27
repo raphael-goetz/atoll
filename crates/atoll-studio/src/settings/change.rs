@@ -111,6 +111,10 @@ pub(crate) fn Save(
                                     "webhook.replay" => "Requested another delivery.",
                                     "webhook.create" => "Added a destination.",
                                     "discord.configure" => "Updated Discord settings.",
+                                    "moderation.assist.configure" => "Updated the moderation helper.",
+                                    "map.create" => "Created a map.",
+                                    "map.clone" => "Copied the map.",
+                                    "map.candidate.submit" => "Submitted the map for review.",
                                     crate::retention::CHANGE => "Updated data retention.",
                                     _ => "Saved settings.",
                                 }, destination);

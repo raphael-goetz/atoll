@@ -1,6 +1,6 @@
 //! A playtest always refers to the same frozen version the builder sees.
 use super::*;
-use crate::instances::{ChangeDialog, Proposal};
+use crate::integrations::settings::change::{Change, Save};
 use atoll_ui::{ControlSize, page::CopyField};
 
 #[derive(Deserialize)]
@@ -126,7 +126,7 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
                 .map_err(|e| failure(session, e))
         }
     });
-    let mut review = use_signal(|| None::<Proposal>);
+    let mut review = use_signal(|| None::<Change>);
     let data = index.read();
     let versions = match data.as_ref() {
         Some(Ok(index)) => index,
@@ -175,10 +175,9 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
             } else if editable && allowed(session, "map.candidate.submit") {
                 p { "Submit this version for review before a playtest. This replaces any earlier review of this branch." }
                 Button { label:"Submit for review", disabled:!session.connected(), on_press:move |_| {
-                    let mut scope = map_scope(session, &record.name);
-                    scope.target = format!("{} · {}", record.name, target.branch);
-                    review.set(Some(Proposal { title:"Submit for review".into(), operation:"map.candidate.submit",
-                        input:target.input(), scope, destructive:false }));
+                    review.set(Some(Change { action:"Submit for review".into(), op:"map.candidate.submit",
+                        summary:"Freeze this version for playtesting and replace any earlier review of this branch.".into(),
+                        input:target.input(), destructive:false }));
                 } }
             }
             details { class:"ui-disclosure",
@@ -186,9 +185,10 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
                 CopyField { label:"Map", value:selection.map.clone(), compact:false }
                 CopyField { label:"Revision", value:selection.revision.clone(), compact:false }
             }
-            if let Some(proposal) = review() {
-                ChangeDialog { client:session.client, proposal, connected:session.connected(),
-                    on_close:move |_| review.set(None), on_applied:move |_| index.restart() }
+            if review.read().is_some() {
+                Save { client:session.client, request:review,
+                    scope:map_scope(session, &format!("{} · {}", record.name, selection.branch)),
+                    on_saved:move |_| index.restart() }
             }
         }
     }

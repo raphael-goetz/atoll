@@ -111,33 +111,55 @@ async fn invitations_require_review_and_create_no_implicit_role() {
 
 // Shared dialogs deliberately have no action-specific IDs. Click the mounted
 // button carrying this label, the same way a person identifies the action.
-fn press(dom: &mut VirtualDom, label: &str) {
+pub(super) fn press(dom: &mut VirtualDom, label: &str) {
     use dioxus_html::{
         PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
     };
-    fn find(dom: &VirtualDom, node: &VNode, label: &str) -> Option<ElementId> {
+    fn find(
+        dom: &VirtualDom,
+        node: &VNode,
+        label: &str,
+        parent: Option<ElementId>,
+    ) -> Option<ElementId> {
+        let button = node
+            .dynamic_attrs
+            .iter()
+            .enumerate()
+            .find_map(|(i, attrs)| {
+                if attrs.iter().any(|a| a.name == "onclick")
+                    && attrs.iter().any(|a| a.name == "data-variant")
+                {
+                    node.mounted_dynamic_attribute(i, dom)
+                } else {
+                    None
+                }
+            })
+            .or(parent);
         for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
             if attrs.iter().any(|a| {
                 a.name == "title" && matches!(&a.value, AttributeValue::Text(v) if v == label)
             }) {
-                return node.mounted_dynamic_attribute(index, dom);
+                return button.or_else(|| node.mounted_dynamic_attribute(index, dom));
             }
         }
         node.dynamic_nodes
             .iter()
             .enumerate()
             .find_map(|(i, child)| match child {
-                DynamicNode::Component(c) => {
-                    find(dom, c.mounted_scope(i, node, dom)?.try_root_node()?, label)
-                }
-                DynamicNode::Fragment(children) => {
-                    children.iter().find_map(|row| find(dom, row, label))
-                }
+                DynamicNode::Component(c) => find(
+                    dom,
+                    c.mounted_scope(i, node, dom)?.try_root_node()?,
+                    label,
+                    button,
+                ),
+                DynamicNode::Fragment(children) => children
+                    .iter()
+                    .find_map(|row| find(dom, row, label, button)),
                 _ => None,
             })
     }
     set_event_converter(Box::new(SerializedHtmlEventConverter));
-    let target = find(dom, dom.base_scope().root_node(), label)
+    let target = find(dom, dom.base_scope().root_node(), label, None)
         .unwrap_or_else(|| panic!("missing button {label}"));
     let event = Event::new(
         Rc::new(PlatformEventData::new(Box::<SerializedMouseData>::default())) as Rc<dyn Any>,

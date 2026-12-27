@@ -1,7 +1,8 @@
 //! Moderation uses Tern's saved provider but needs an independent decision
 //! about evidence. Never infer consent from an existing provider or key.
 use crate::{
-    instances::{ChangeDialog, Proposal, failure, read},
+    instances::{failure, read},
+    integrations::settings::change::{Change, Save},
     workspace::Session,
 };
 use atoll_ui::{
@@ -54,7 +55,7 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
     let can_write = allowed(CHANGE);
     let mut consent = use_signal(|| false);
     let mut message = use_signal(String::new);
-    let mut proposal = use_signal(|| None::<Proposal>);
+    let mut proposal = use_signal(|| None::<Change>);
     let mut status = use_resource(move || async move {
         if can_read {
             Some(read::<Status>(&(session.client)(), STATUS, &json!({})).await)
@@ -76,18 +77,24 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
         if !can_write || disabled || (enabled && remote && !consent()) {
             return;
         }
-        let mut scope = session.scope();
-        scope.network = crate::networks::label(session.network, &session.networks.read());
-        scope.target = "Moderation helper".into();
-        proposal.set(Some(Proposal {
-            scope,
-            operation: CHANGE,
-            title: if enabled { "Start moderation helper" } else { "Turn off moderation helper" }.into(),
+        proposal.set(Some(Change {
+            op: CHANGE,
+            action: if enabled { "Start moderation helper" } else { "Turn off moderation helper" }.into(),
+            summary: if !enabled {
+                "Stop new suggestions on reports."
+            } else if remote {
+                "Send redacted report reasons and chat evidence to Tern’s remote provider. Staff still decide what to do."
+            } else {
+                "Use the local provider to suggest responses to reports. Staff still decide what to do."
+            }.into(),
             input: json!({"enabled":enabled, "allow_remote_evidence":enabled && remote && consent()}),
             destructive: false,
         }));
         message.set(String::new());
     });
+    let mut scope = session.scope();
+    scope.network = crate::networks::label(session.network, &session.networks.read());
+    scope.target = "Moderation helper".into();
     rsx! {
         section { class: "settings-block ui-stack",
             h3 { "Moderation helper" }
@@ -118,9 +125,8 @@ pub(super) fn Helper(provider: Option<String>) -> Element {
                 }
                 if !message.read().is_empty() { p { role: "status", "{message}" } }
             }
-            if let Some(change) = proposal() {
-                ChangeDialog { client: session.client, proposal: change, connected: session.connected(),
-                    on_close: move |_| proposal.set(None), on_applied: move |_| {
+            if proposal.read().is_some() {
+                Save { client: session.client, request: proposal, scope, on_saved: move |_| {
                         consent.set(false);
                         message.set("Moderation settings saved.".into());
                         status.restart();

@@ -23,12 +23,28 @@ async fn choosing_a_template_does_not_create_a_map_without_confirmation() {
     interact(&mut dom, "new-map-name", Some("Quiet terrain"));
     interact(&mut dom, "new-map-review", None);
     settle(&mut dom, "the template review", |html| {
-        html.contains("Create Quiet terrain") && html.contains("Cancel")
+        html.contains("What will happen")
+            && html.contains("Create Quiet terrain")
+            && html.contains("Cancel")
     })
     .await;
     let maps = crate::control::list::<Value>(&owner, "map.list", json!({"include_archived":true}))
         .await
         .unwrap();
     assert!(maps.is_empty());
+    super::settings::press(&mut dom, "Create Quiet terrain");
+    settle(&mut dom, "the new map card", |html| {
+        html.contains("Quiet terrain")
+            && html.contains("href=\"/maps/")
+            && !html.contains("What will happen")
+    })
+    .await;
+    let maps = crate::control::list::<Value>(&owner, "map.list", json!({"include_archived":true}))
+        .await
+        .unwrap();
+    assert_eq!(maps.len(), 1);
+    assert_eq!(maps[0]["name"], "Quiet terrain");
+    interact(&mut dom, "new-map", None);
+    assert!(dioxus::ssr::render(&dom).contains("Copy a map"));
     server.abort();
 }

@@ -1,7 +1,7 @@
 //! All three origins lead back to the same scoped library. Copying names
 //! a branch, whose head the server pins when preparing the review.
 use super::*;
-use crate::instances::{ChangeDialog, Proposal};
+use crate::integrations::settings::change::{Change, Save};
 use atoll_ui::{ButtonVariant, Choice, Modal, ModalKind, Select};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -88,7 +88,7 @@ pub(super) fn NewMap(
     let mut source = use_signal(String::new);
     let mut branch = use_signal(String::new);
     let mut uploaded = use_signal(|| false);
-    let mut review = use_signal(|| None::<Proposal>);
+    let mut review = use_signal(|| None::<Change>);
     let Some(choice) = method().filter(|v| origins.contains(v)) else {
         return rsx! {
             Modal { id: "new-map-origin", title:"New map", on_dismiss:on_close,
@@ -98,10 +98,11 @@ pub(super) fn NewMap(
             }
         };
     };
-    if let Some(proposal) = review() {
-        return rsx! { ChangeDialog { client:session.client, proposal, connected:session.connected(),
-        on_close:move |_| review.set(None),
-        on_applied:move |_| on_created.call(format!("Created {}.", name().trim())) } };
+    if review.read().is_some() {
+        return rsx! {
+            Save { client:session.client, request:review, scope:map_scope(session, name().trim()),
+                on_saved:move |_| on_created.call(format!("Created {}.", name().trim())) }
+        };
     }
     let copies = items
         .iter()
@@ -115,6 +116,18 @@ pub(super) fn NewMap(
         })
     });
     let request = creation(choice, &name(), &category(), &generator(), from.as_ref());
+    let summary = match choice {
+        Method::Copy => format!(
+            "Copy the saved version of {} on the {} branch. Later edits stay separate.",
+            selected.map_or("the selected map", |m| m.name.as_str()),
+            branch()
+        ),
+        Method::Template if generator() == "flat" => {
+            "Create a flat world ready for building.".into()
+        }
+        Method::Template => "Create an empty world without terrain.".into(),
+        Method::Upload => String::new(),
+    };
     rsx! {
         Modal { id:"new-map-form", title:choice.title(), kind:ModalKind::Form, on_dismiss:on_close,
             actions:rsx! {
@@ -128,9 +141,8 @@ pub(super) fn NewMap(
                     Button { id:"new-map-review", label:"Review map", variant:ButtonVariant::Game,
                         disabled:request.is_none() || !session.connected(),
                         on_press:move |_| if let Some((operation, input)) = request.clone() {
-                            let scope = map_scope(session, name().trim());
-                            let title = format!("Create {}", scope.target);
-                            review.set(Some(Proposal { title, operation, input, scope, destructive:false }));
+                            let action = format!("Create {}", name().trim());
+                            review.set(Some(Change { op:operation, action, summary:summary.clone(), input, destructive:false }));
                         } }
                 }
             },
