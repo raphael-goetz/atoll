@@ -88,6 +88,32 @@ pub(super) fn budget() -> Budget {
 }
 
 #[test]
+fn this_computer_requires_a_single_local_node_and_a_loopback_browser() {
+    let mut m = machine();
+    m.name = "local".into();
+    let mut directory = Directory {
+        network: budget(),
+        machines: vec![m.clone()],
+    };
+    for host in ["remote.invalid", "127.0.0.1.invalid", ""] {
+        directory.identify_local(host);
+        assert_eq!(directory.machines[0].name, "local");
+    }
+    for host in ["127.0.0.1", "localhost", "[::1]"] {
+        let mut local = directory.clone();
+        local.identify_local(host);
+        assert_eq!(local.machines[0].name, "This computer");
+    }
+    assert!(directory.overall_limit().is_none());
+    directory.network.budget.memory_mib = 3_072;
+    assert_eq!(directory.overall_limit(), Some(directory.network.clone()));
+    directory.machines.push(machine());
+    directory.identify_local("localhost");
+    assert_eq!(directory.machines[0].name, "local");
+    assert!(directory.overall_limit().is_none());
+}
+
+#[test]
 fn the_two_bars_measure_the_whole_host_separately_from_server_limits() {
     let usage = Usage {
         logical_cpus: 8,
@@ -196,10 +222,17 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
     let saved = directory(&owner, network).await.unwrap();
     let machine = &saved.machines[0];
     let button = format!("machine-limits-{}", machine.id);
-    settle(&mut dom, "the machine controls", |html| {
-        html.contains(&button) && html.contains("Put no new servers here")
+    let more = format!("machine-more-{}-trigger", machine.id);
+    let shown = settle(&mut dom, "the machine controls", |html| {
+        html.contains(&button) && html.contains(&more)
     })
     .await;
+    assert!(!shown.contains("Network limits") && !shown.contains("Atoll can reserve up to"));
+    assert!(!shown.contains("Change ports") && !shown.contains("Put no new servers here"));
+    interact(&mut dom, &more, None);
+    let menu = dioxus::ssr::render(&dom);
+    assert!(menu.contains("Change ports") && menu.contains("Put no new servers here"));
+    interact(&mut dom, &more, None);
     interact(&mut dom, &button, None);
     interact(&mut dom, "machine-cpu", Some("2.5"));
     interact(&mut dom, "machine-memory", Some("3072"));

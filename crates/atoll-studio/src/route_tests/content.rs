@@ -3,6 +3,22 @@
 use super::*;
 use atoll_types::Scope;
 
+fn select(dom: &mut VirtualDom, id: &str, value: &str) {
+    use dioxus_html::{
+        PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let target = control(dom, dom.base_scope().root_node(), id)
+        .unwrap_or_else(|| panic!("missing choice {id}"));
+    let data = SerializedFormData::new(value.into(), vec![]);
+    let event = Event::new(
+        Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime().handle_event("change", event, target);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
 #[tokio::test]
 async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     let dir = tempfile::tempdir().unwrap();
@@ -36,6 +52,15 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
             && !html.contains("Install built-in types")
     })
     .await;
+    // The global palette arrives on the same form as the library button.
+    let new_item = Route::new_item(network, 1).to_string();
+    assert!(new_item.contains("screen=new"));
+    open(
+        &client,
+        &new_item,
+        &["New item", "Name", "Start with", "Create item"],
+    )
+    .await;
     interact(&mut dom, "kr-new", None);
     settle(&mut dom, "a name and starting point", |html| {
         html.contains("Start with") && html.contains("From the asset library")
@@ -51,7 +76,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     settle(&mut dom, "a saved item with an editor link", |html| {
         html.contains("Moon sword")
             && html.contains("Saved")
-            && html.contains("Publish")
+            && html.contains("Publish 1 change")
             && history.current_route().contains("draft=")
     })
     .await;
@@ -63,6 +88,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         |html| {
             html.contains("uses the look of minecraft:iron_sword")
                 && html.contains("Edit version 2")
+                && html.contains("Publish 1 change")
                 && html.contains("Saved")
         },
     )
@@ -89,9 +115,21 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         .with_root_context(client);
     dom.rebuild_in_place();
     settle(&mut dom, "the saved item in the library", |html| {
-        html.contains("Moon sword") && html.contains("Publish 1 change")
+        html.contains("Moon sword")
+            && html.contains("Publish 1 change")
+            && html.contains("Sorted by name")
+            && html.contains("Last changed first")
+            && html.contains("Filter")
+            && !html.contains("Used in or status")
     })
     .await;
+    interact(&mut dom, "kr-filter", None);
+    let filtered = settle(&mut dom, "status and destination filters", |html| {
+        html.contains("All states") && html.contains("View content in")
+    })
+    .await;
+    assert_eq!(filtered.matches("Technical details").count(), 1);
+    interact(&mut dom, "kr-filter", None);
     interact(&mut dom, "kr-find", Some("missing"));
     settle(&mut dom, "no results in this kind", |html| {
         html.contains("No matches")
@@ -104,12 +142,12 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     .await;
     interact(&mut dom, "kr-new", None);
     settle(&mut dom, "a choice to copy the saved item", |html| {
-        html.contains("Copy of…")
+        html.contains("Copy of Moon sword")
     })
     .await;
-    interact(&mut dom, "kr-new-kind", Some("copy"));
+    select(&mut dom, "kr-new-kind-option-copy", "copy");
     settle(&mut dom, "the named source of the copy", |html| {
-        html.contains("Moon sword · Changed, not published")
+        html.contains("value=\"Copy of Moon sword\"")
     })
     .await;
     interact(&mut dom, "kr-new-name", Some("Sun sword"));

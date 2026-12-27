@@ -135,30 +135,7 @@ fn TypeRow(schema: String, versions: BTreeSet<u32>) -> Element {
 }
 
 #[component]
-pub(super) fn Options(
-    data: Rc<Catalog>,
-    kind: Kind,
-    selected_version: Signal<u32>,
-    target: Signal<String>,
-    on_refresh: EventHandler<()>,
-) -> Element {
-    let mut expanded = use_signal(|| preferences::read("details", "content.options") == Some(1));
-    rsx! {
-        Button { label:"More options", variant:ButtonVariant::Quiet, expanded:expanded(),
-            on_press:move |_| {
-                expanded.toggle();
-                preferences::write("details","content.options",usize::from(expanded()));
-            } }
-        if expanded() {
-            div {class:"k-advanced",
-                Preferences { data, kind, selected_version, target, on_refresh }
-            }
-        }
-    }
-}
-
-#[component]
-fn Preferences(
+pub(super) fn Preferences(
     data: Rc<Catalog>,
     kind: Kind,
     mut selected_version: Signal<u32>,
@@ -175,25 +152,18 @@ fn Preferences(
         version: selected_version(),
     }
     .route(Some(cms.network), cms.env);
-    let mut selected = use_signal(String::new);
-    let choices = data
+    let ids = data
         .entries
         .iter()
         .filter(|row| row.pin.schema == *schema)
-        .collect::<Vec<_>>();
-    let active = choices
-        .iter()
-        .find(|row| row.selection() == selected())
-        .or_else(|| choices.first())
-        .copied();
-    let ids = choices
-        .iter()
         .map(|r| r.author.as_str())
         .filter(|s| !s.is_empty())
         .collect::<BTreeSet<_>>();
     let installation = use_hook(crate::origin_client);
-    let mut people =
-        use_resource(move || super::super::release::staff_names(cms, installation.clone()));
+    let show_author = ids.len() > 1 || !f.author.is_empty();
+    let mut people = use_resource(use_reactive((&show_author,), move |(show,)| {
+        super::super::release::staff_names(cms, installation.clone().filter(|_| show))
+    }));
     let directory = people.read();
     let directory = directory.as_ref().and_then(|r| r.as_ref().ok());
     let states = [
@@ -210,11 +180,23 @@ fn Preferences(
                     options:cms.envs.iter().map(|e|Choice::new(*e,environment_label(e))).collect(),
                     on_select:move |name| cms.go_in(name,View::Explorer) }
             }
-            if !choices.is_empty() {
+            if kind.count > 0 {
                 Select { id:"kr-status",label:"Status",value:if f.status == states[0] { "Draft".to_owned() } else { f.status },
                     options: std::iter::once(Choice::new("","All states"))
                         .chain(states.into_iter().map(|s|Choice::new(if s == states[0] { "Draft" } else { s },s))).collect(),
                     on_select:move |v:String|filters.write().status=if v == "Draft" { states[0].into() } else { v } }
+            }
+            if show_author {
+                Select { id:"kr-author", label:"Author",value:f.author,
+                    options:std::iter::once(Choice::new("","All authors"))
+                        .chain(ids.into_iter().enumerate().map(|(i,id)| {
+                            let name = directory.and_then(|m|m.get(id)).cloned().unwrap_or_else(||format!("Author {}",i+1));
+                            Choice::new(id,name)
+                        })).collect(),
+                    on_select:move |v|filters.write().author=v }
+                if people.read().as_ref().is_some_and(Result::is_err) {
+                    Button {label:"Try loading names again", on_press:move |_|people.restart()}
+                }
             }
             if versions.len() > 1 {
                 Select { id:"kr-version", label:"Type version for new content", value:selected_version().to_string(),
@@ -230,28 +212,43 @@ fn Preferences(
         }
         div {class:"ui-row",
             Link { to:design, "Open type" }
-            Link { to:View::Models.route(Some(cms.network),cms.env), "Model editor" }
+            if !matches!(schema.as_str(),"atoll.rig" | "atoll.mob") {
+                Link { to:View::Models.route(Some(cms.network),cms.env), "Model editor" }
+            }
             Button { label:"Refresh", icon:Glyph::Retry, on_press:on_refresh }
         }
+    }
+}
+
+#[component]
+pub(super) fn Technical(
+    data: Rc<Catalog>,
+    schema: String,
+    version: u32,
+    target: String,
+) -> Element {
+    let mut selected = use_signal(String::new);
+    let choices = data
+        .entries
+        .iter()
+        .filter(|row| row.pin.schema == schema)
+        .collect::<Vec<_>>();
+    let active = choices
+        .iter()
+        .find(|row| row.selection() == selected())
+        .or_else(|| choices.first())
+        .copied();
+    rsx! {
         details { class:"ui-disclosure",
             summary { "Technical details" }
             div {class:"k-stack",
-                p { "Published version {data.generation} · Type version {selected_version}" }
+                p { if data.generation > 0 { "Published version {data.generation} · " } "Type version {version}" }
                 CopyField { label:"Type key", value:schema.clone(), compact:true }
-                if !ids.is_empty() {
-                    Select { id:"kr-author", label:"Author",value:f.author,
-                        options:std::iter::once(Choice::new("","All authors"))
-                            .chain(ids.into_iter().map(|id| Choice::new(id,directory.and_then(|m|m.get(id)).map_or(id,String::as_str)))).collect(),
-                        on_select:move |v|filters.write().author=v }
-                    if people.read().as_ref().is_some_and(Result::is_err) {
-                        Button {label:"Try loading names again", on_press:move |_|people.restart()}
-                    }
-                }
                 if let Some(row) = active {
                     Select { id:"kr-pin",label:"Saved or published content",value:row.selection(),
                         options:choices.iter().map(|entry|Choice::new(entry.selection(), format!("{} · {} {}",entry.pin.key,entry.status,entry.name))).collect(),
                         on_select:move |v| selected.set(v) }
-                    PinDetails { row:row.clone(), target:target(), data:data.clone() }
+                    PinDetails { row:row.clone(), target, data:data.clone() }
                 }
             }
         }

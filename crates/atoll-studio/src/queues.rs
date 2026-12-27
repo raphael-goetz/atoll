@@ -65,11 +65,12 @@ pub(super) fn QueuesScreen() -> Element {
             .any(|op| op.name == name && op.supports_plan == write)
     };
     let names = has("group.list", false);
+    let games = has("game.get", false);
     let settings = has("queue.settings.get", false);
     let edit = has("queue.settings.set", true);
     let directory = has("player.directory", false) && has("player.sessions", false);
     // Drop old data, drafts and pending reviews when scope or access changes.
-    rsx! { Monitor { key: "{network}/{names}/{settings}/{edit}", network, names, settings, edit, directory } }
+    rsx! { Monitor { key: "{network}/{names}/{games}/{settings}/{edit}", network, names, games, settings, edit, directory } }
 }
 
 #[derive(Deserialize)]
@@ -299,6 +300,7 @@ async fn inspect(
     client: &Client,
     network: NetworkId,
     names: bool,
+    games: bool,
     settings: bool,
 ) -> Result<Snapshot, ApiError> {
     let input = json!({"network_id":network});
@@ -317,10 +319,15 @@ async fn inspect(
             || !queues.matches.is_empty()
             || queues.tickets.iter().any(|t| t.room.is_some()))
     {
-        control::list::<Group>(client, "group.list", input)
-            .await?
+        let groups = control::list::<Group>(client, "group.list", input).await?;
+        let titles = words::ServerNames::load(
+            client,
+            groups.iter().filter(|_| games).map(|g| g.name.as_str()),
+        )
+        .await?;
+        groups
             .into_iter()
-            .map(|g| (g.id, g.name))
+            .map(|g| (g.id, titles.server(g.id, &g.name).to_owned()))
             .collect()
     } else {
         BTreeMap::new()
@@ -357,6 +364,7 @@ impl Feed {
 fn Monitor(
     network: NetworkId,
     names: bool,
+    games: bool,
     settings: bool,
     edit: bool,
     directory: bool,
@@ -368,7 +376,7 @@ fn Monitor(
     let mut open = use_signal(|| false);
     let mut polling = use_future(move || async move {
         loop {
-            match inspect(&client(), network, names, settings).await {
+            match inspect(&client(), network, names, games, settings).await {
                 Ok(snapshot) => feed.set(Feed {
                     snapshot: Some(snapshot),
                     failure: None,

@@ -75,7 +75,7 @@ async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights()
         &owner,
         &scoped,
         &[
-            "harbor 1",
+            "harbor",
             "got a place on a machine.",
             "Console",
             "Files",

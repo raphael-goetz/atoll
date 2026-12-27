@@ -132,23 +132,15 @@ async fn load(session: Session, network: NetworkId) -> Index {
             .iter()
             .filter(|row| row["schema"] == "atoll.item")
             .filter_map(|row| row["version"].as_u64())
+            .filter_map(|version| u32::try_from(version).ok())
             .max()
     {
-        let route = Route::Kraken {
-            network: Some(network.to_string()),
-            screen: Some("entry".into()),
-            schema: Some("atoll.item".into()),
-            version: Some(version.to_string()),
-            environment: None,
-            entry: None,
-            draft: None,
-        };
         index.new_item = Some(link(
             "new-item".into(),
             "New item".into(),
             "Content create add",
             Glyph::Plus,
-            route,
+            Route::new_item(network, version),
         ));
     }
     index

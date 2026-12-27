@@ -14,6 +14,7 @@ fn entry(id: &str, key: &str, draft: &str) -> Entry {
             digest: "abc".into(),
         },
         author: "author".into(),
+        origin: draft.into(),
         status: if draft.is_empty() {
             "Published"
         } else {
@@ -47,6 +48,16 @@ fn catalog() -> Catalog {
         keys: BTreeMap::from([("icon".into(), "hub:badge".into())]),
         ..Catalog::default()
     }
+}
+
+#[test]
+fn items_keep_their_place_even_when_they_have_no_artwork() {
+    assert!(uses_cards("atoll.item"));
+    assert!(uses_cards("atoll.mob"));
+    assert!(uses_cards("atoll.font"));
+    assert!(!uses_cards("atoll.sound"));
+    assert!(!uses_cards("game.quest"));
+    assert!(dioxus::ssr::render_element(thumbnail("éclair", None)).contains('É'));
 }
 
 #[test]
@@ -100,10 +111,54 @@ fn search_combines_display_name_dependency_lifecycle_and_authorship_within_kind(
     assert!(data.visible("atoll.block", &f, &faces).is_empty());
     assert_eq!(data.visible("atoll.item", &f, &faces)[0].1, "Axe");
     f.changed = true;
-    let changes = data.visible("atoll.item", &f, &faces);
+    let mut changes = data.visible("atoll.item", &f, &faces);
+    catalog::recent_first(&mut changes, &BTreeMap::new());
     assert_eq!(changes.len(), 2);
     assert_eq!(changes[0].1, "Silver light");
     assert_eq!(changes[0].0.detail(&data), "Changed, not published");
+}
+
+#[test]
+fn a_later_edit_to_an_older_draft_sorts_first() {
+    let older = entry("a", "hub:wand", "first");
+    let newer = entry("b", "hub:axe", "second");
+    let mut rows = vec![(&newer, "Axe".into()), (&older, "Wand".into())];
+    let edits = BTreeMap::from([("first".into(), 9), ("second".into(), 6)]);
+    catalog::recent_first(&mut rows, &edits);
+    assert_eq!(rows[0].1, "Wand");
+    catalog::recent_first(&mut rows, &BTreeMap::new());
+    assert_eq!(rows[0].1, "Axe");
+}
+
+#[test]
+fn identical_items_name_the_game_and_the_kit_that_uses_each_one() {
+    let mut data = Catalog::default();
+    for (id, team) in [("haunt", "ghost"), ("manor", "escape")] {
+        let item = entry(id, &format!("games:{id}/item/arrow"), "");
+        let mut kit = entry(&format!("kit-{id}"), &format!("games:{id}/kit/{team}"), "");
+        kit.pin.schema = "atoll.kit".into();
+        kit.pin.dependencies.push(Edge { id: id.into() });
+        let mut game = entry(&format!("game-{id}"), &format!("games:{id}/game"), "");
+        game.pin.schema = "atoll.game".into();
+        game.pin.dependencies.push(Edge { id: id.into() });
+        data.entries.extend([item, kit, game]);
+    }
+    data.locate(&[
+        json!({"key":"haunt","name":"Ghost House with bots"}),
+        json!({"key":"manor","name":"Ghost House"}),
+    ]);
+    assert_eq!(
+        data.entries[0].detail(&data),
+        "Ghost kit of Ghost House with bots"
+    );
+    assert_eq!(data.entries[3].detail(&data), "Escape kit of Ghost House");
+    let filters = Filters {
+        search: "WITH BOTS".into(),
+        ..Filters::default()
+    };
+    let result = data.visible("atoll.item", &filters, &Faces::new());
+    assert_eq!(result.len(), 1);
+    assert_eq!(result[0].0.pin.id, "haunt");
 }
 
 #[test]

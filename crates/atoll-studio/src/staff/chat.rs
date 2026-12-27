@@ -172,13 +172,21 @@ pub(crate) fn ChatScreen() -> Element {
     rsx! { Desk { tab: Tab::Chat, Chat {} } }
 }
 
+fn hide_system_by_default(saved: Option<usize>) -> bool {
+    saved != Some(0)
+}
+
+fn visible(channel: &str, hide_system: bool) -> bool {
+    !hide_system || !channel.eq_ignore_ascii_case("system")
+}
+
 #[component]
 fn Chat() -> Element {
     let roster = use_context::<Roster>();
     let mut draft = use_signal(Filter::default);
     let mut filter = use_signal(Filter::default);
     let mut hide_system =
-        use_signal(|| atoll_ui::preferences::read("filter", "chat-system") == Some(1));
+        use_signal(|| hide_system_by_default(atoll_ui::preferences::read("filter", "chat-system")));
     let mut choices = vec![Choice::new("", "All players")];
     if let Some(Ok(listing)) = &*roster.entries.read() {
         choices.extend(
@@ -319,7 +327,7 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
     let shown = state
         .lines
         .iter()
-        .filter(|l| !hide_system || !l.channel.eq_ignore_ascii_case("system"))
+        .filter(|line| visible(&line.channel, hide_system))
         .collect::<Vec<_>>();
     rsx! {
         div { class: "ui-row players-chat-tools",
@@ -352,7 +360,7 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
         }
         if shown.is_empty() && state.loaded {
             p { role: "status",
-                if filter != Filter::default() || hide_system { "No public messages match these filters." }
+                if filter != Filter::default() || !state.lines.is_empty() { "No public messages match these filters." }
                 else { "Public messages appear here when players write in the game." }
             }
         } else if !shown.is_empty() {
@@ -376,5 +384,19 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn chat_starts_with_player_lines_and_respects_an_explicit_choice() {
+        let hidden = hide_system_by_default(None);
+        assert!(visible("public", hidden));
+        assert!(!visible("System", hidden));
+        assert!(visible("system", hide_system_by_default(Some(0))));
+        assert!(!visible("system", hide_system_by_default(Some(1))));
     }
 }

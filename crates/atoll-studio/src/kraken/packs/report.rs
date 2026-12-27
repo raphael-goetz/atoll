@@ -195,6 +195,12 @@ pub(super) fn Report(
                 }
             }
         }
+    }
+}
+
+pub(super) fn technical(data: &Check, source: &Source, connections: Element) -> Element {
+    let profile = &data.profile;
+    rsx! {
         Details { label: "Technical details", remember: "content.pack-details",
             div { class: "k-stack",
                 p { "{profile.target} · Format {profile.format} · Limit of {exact(profile.max_bytes)} and {format_number(profile.max_files)} files" }
@@ -226,6 +232,7 @@ pub(super) fn Report(
                         }
                     }
                 }
+                {connections}
             }
         }
     }
@@ -248,7 +255,10 @@ pub(in crate::kraken) fn render_draft(
         .and_then(|issue| issue.destination(&source));
     #[component]
     fn Preview(data: Rc<Check>, source: Source) -> Element {
-        rsx! { Report { data, source, on_open: move |_| {} } }
+        rsx! {
+            Report { data: data.clone(), source: source.clone(), on_open: move |_| {} }
+            {technical(&data, &source, rsx! {})}
+        }
     }
     let html = dioxus::ssr::render_element(rsx! { Preview { data: Rc::new(data), source } });
     Ok((html, destination))

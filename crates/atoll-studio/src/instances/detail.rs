@@ -118,6 +118,7 @@ async fn load(
     network: NetworkId,
     id: GroupId,
     estimate: bool,
+    games: bool,
 ) -> Result<GroupRow, ApiError> {
     let input = json!({"network_id":network, "group_id":id});
     let mut group = read::<GroupInfo>(client, "group.get", &input).await?;
@@ -131,7 +132,9 @@ async fn load(
     {
         group.target = Some(view.plan.target);
     }
-    Ok(GroupRow::new(group, copies, Timestamp::now()))
+    let names =
+        crate::words::ServerNames::load(client, games.then_some(group.name.as_str())).await?;
+    Ok(GroupRow::new(group, copies, Timestamp::now()).named(&names))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -152,7 +155,15 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
         loop {
-            match load(&client(), network, group, estimate).await {
+            match load(
+                &client(),
+                network,
+                group,
+                estimate,
+                allowed(&session, "game.get"),
+            )
+            .await
+            {
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
                     return;

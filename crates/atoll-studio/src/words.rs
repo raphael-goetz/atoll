@@ -1,7 +1,13 @@
 //! Shared operator language. Match wire values here, never by replacing
 //! substrings in a person's name, an address or a server-provided message.
-use atoll_types::ErrorCode;
+use std::collections::{BTreeMap, BTreeSet};
+
+use atoll_client::Client;
+use atoll_types::{ApiError, ErrorCode, GroupId};
 use atoll_ui::page::Mood;
+use futures_util::{StreamExt, stream};
+use serde::Deserialize;
+use serde_json::json;
 
 /// Short labels for the concepts used across pages.
 pub fn term(key: &str) -> &str {
@@ -68,7 +74,89 @@ pub fn environment(value: &str) -> &str {
     }
 }
 
-/// The ordinal is one-based, assigned by the list that owns the copies.
+/// Display names for one network. Keep the actual group ID for every action.
+#[derive(Default)]
+pub(crate) struct ServerNames(BTreeMap<GroupId, String>);
+
+#[derive(Deserialize)]
+struct Game {
+    name: String,
+    live: Option<Deployment>,
+    development: Option<Deployment>,
+}
+
+#[derive(Deserialize)]
+struct Deployment {
+    group_id: GroupId,
+}
+
+impl ServerNames {
+    /// Pass group names from group.list (or group.get) when game.get is available.
+    /// A prefix suggests a game key but only its deployment proves ownership.
+    pub(crate) async fn load<'a>(
+        client: &Client,
+        groups: impl IntoIterator<Item = &'a str>,
+    ) -> Result<Self, ApiError> {
+        let keys = groups
+            .into_iter()
+            .filter_map(|name| {
+                name.strip_prefix("play-")
+                    .or_else(|| name.strip_prefix("game-"))
+            })
+            .collect::<BTreeSet<_>>();
+        let mut reads = stream::iter(keys)
+            .map(|key| async move { client.read::<Game>("game.get", &json!({"key":key})).await })
+            .buffer_unordered(2);
+        let mut names = Self::default();
+        while let Some(result) = reads.next().await {
+            match result {
+                Ok(response) => names.add(response.output),
+                Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+                // Optional names must never prevent access to the console.
+                Err(_) => {}
+            }
+        }
+        Ok(names)
+    }
+
+    fn add(&mut self, game: Game) {
+        for deployment in [game.live, game.development].into_iter().flatten() {
+            self.0.insert(deployment.group_id, game.name.clone());
+        }
+    }
+
+    pub(crate) fn server<'a>(&'a self, id: GroupId, fallback: &'a str) -> &'a str {
+        self.0.get(&id).map_or(fallback, String::as_str)
+    }
+}
+
+/// Pass the running IDs of this group only (ready or allocated, intent run,
+/// excluding retiring and canary copies). Order is independent of pagination,
+/// table sort and the presence of stopped copies in the history.
+pub(crate) fn copy_name<I: Ord>(
+    server: &str,
+    id: I,
+    running: impl IntoIterator<Item = I>,
+) -> String {
+    let mut before = 0;
+    let mut present = false;
+    let mut several = false;
+    for other in running {
+        if other == id {
+            present = true;
+        } else {
+            several = true;
+            before += usize::from(other < id);
+        }
+    }
+    if present && several {
+        copy(server, before + 1)
+    } else {
+        server.to_owned()
+    }
+}
+
+/// Format an already resolved ordinal. Use copy_name for instance lists.
 pub fn copy(server: &str, ordinal: usize) -> String {
     format!("{server} {ordinal}")
 }
@@ -158,6 +246,28 @@ pub fn change(operation: &str) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn running_names_use_stable_order_and_only_verified_game_deployments() {
+        let live = GroupId::generate();
+        let dev = GroupId::generate();
+        let mut names = ServerNames::default();
+        names.add(Game {
+            name: "Ghost House".into(),
+            live: Some(Deployment { group_id: live }),
+            development: Some(Deployment { group_id: dev }),
+        });
+        assert_eq!(names.server(dev, "game-manor"), "Ghost House");
+        assert_eq!(
+            names.server(GroupId::generate(), "play-manor"),
+            "play-manor"
+        );
+        let name = names.server(live, "play-manor");
+        assert_eq!(copy_name(name, 7, [7]), "Ghost House");
+        assert_eq!(copy_name(name, 7, [7, 4]), "Ghost House 2");
+        assert_eq!(copy_name(name, 4, [7, 4]), "Ghost House 1");
+        assert_eq!(copy_name("lobby", 1, [7, 4]), "lobby");
+    }
 
     #[test]
     fn names_refer_to_the_selected_thing_and_keep_custom_spelling() {

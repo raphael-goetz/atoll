@@ -80,6 +80,12 @@ pub(super) fn description(row: &Value) -> String {
 // replacement count cannot predict the next one. Explain known boundaries
 // and warn about the consequences for writable worlds and required packs.
 pub(super) fn player_effect(changes: &[Value]) -> String {
+    if let [change] = changes
+        && change["before"].is_null()
+        && change["after"]["schema"] == "atoll.item"
+    {
+        return "Players can use the new item after their server updates and they load any required pack. Rounds in progress keep the current version.".into();
+    }
     let replacement = changes.iter().any(|change| {
         ["before", "after"].iter().any(|side| {
             matches!(
@@ -107,8 +113,13 @@ pub(super) fn player_effect(changes: &[Value]) -> String {
     } else {
         "Compatible changes take effect while people play."
     };
+    let rejoin = if replacement || base_item {
+        " Players in a world that restarts will need to rejoin."
+    } else {
+        ""
+    };
     format!(
-        "{timing} A round in progress keeps its current version. Players in a world that restarts will need to rejoin. If the resource pack changes, players will be asked to load it."
+        "{timing}{rejoin} Rounds in progress keep the current version. If the resource pack changes, players will be asked to load it."
     )
 }
 
@@ -194,27 +205,30 @@ fn message(entry: &Value) -> Option<String> {
     simple(Some(value))
 }
 
-fn side(label: &str, entry: Option<&Value>, row: &Value) -> Element {
+fn side(label: &str, entry: &Value, row: &Value) -> Element {
+    let single = row["before"].is_null() || row["after"].is_null();
+    let fields = row["fields"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    let show_base = entry["schema"] == "atoll.item"
+        && (single || fields.clone().any(|path| path == "/payload/material"));
     rsx! {
         div {
             span { class: "kr-subtle", "{label}" }
-            if let Some(entry) = entry {
-                Picture { schema: text(entry,"schema").to_owned(), payload: entry["payload"].clone() }
-                strong { {title(text(entry, "key"), &entry["payload"])} }
-                if (row["before"].is_null() || row["after"].is_null()) && let Some(message) = message(entry) {
-                    p { "{message}" }
+            Picture { schema: text(entry,"schema").to_owned(), payload: entry["payload"].clone() }
+            strong { {title(text(entry, "key"), &entry["payload"])} }
+            if single && let Some(message) = message(entry) {
+                p { "{message}" }
+            }
+            if show_base && let Some(key) = entry["payload"]["material"].as_str() {
+                p { span { class: "kr-subtle", "Base item · " } {crate::kraken::names::words(key)} }
+            }
+            for path in fields.filter(|path| !show_base || *path != "/payload/material") {
+                if let Some(value) = simple(entry.pointer(path)) {
+                    p { key: "{path}", span { class: "kr-subtle", {field(path)} " · " } "{value}" }
                 }
-                for path in row["fields"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    if path == "/payload/material" && let Some(key) = entry.pointer(path).and_then(Value::as_str) {
-                        p { key: "{path}", span { class: "kr-subtle", "Base item · " } {crate::kraken::names::words(key)} }
-                    } else if let Some(value) = simple(entry.pointer(path)) {
-                        p { key: "{path}", span { class: "kr-subtle", {field(path)} " · " } "{value}" }
-                    }
-                }
-            } else if label == "After" {
-                p { "Removed from this version" }
-            } else {
-                p { "Not published here yet" }
             }
         }
     }
@@ -224,6 +238,7 @@ fn side(label: &str, entry: Option<&Value>, row: &Value) -> Element {
 pub(super) fn BeforeAfter(draft: String, row: Value) -> Element {
     let cms = use_context::<Cms>();
     let guard = use_context::<ReviewPin>();
+    let summary = description(&row);
     let target = row.clone();
     let mut pair = use_resource(move || {
         let draft = draft.clone();
@@ -232,10 +247,14 @@ pub(super) fn BeforeAfter(draft: String, row: Value) -> Element {
     });
     match pair.read().as_ref() {
         Some(Ok([before, after])) => rsx! {
-            p { class: "kr-subtle", {description(&row)} }
+            if before.is_some() && after.is_some() { p { class: "kr-subtle", "{summary}" } }
             div { class: "kr-comparison",
-                {side("Before", before.as_ref(), &row)}
-                {side("After", after.as_ref(), &row)}
+                if let Some(entry) = before {
+                    {side(if after.is_some() { "Before" } else { "Removed" }, entry, &row)}
+                }
+                if let Some(entry) = after {
+                    {side(if before.is_some() { "After" } else { &summary }, entry, &row)}
+                }
             }
         },
         Some(Err(error)) => rsx! {
@@ -277,6 +296,15 @@ mod tests {
         entry["payload"]["locales"]["network_default"] = json!("fr");
         assert_eq!(message(&entry).as_deref(), Some("Hello"));
         assert_eq!(message(&Value::Null), None);
+    }
+
+    #[test]
+    fn a_new_item_explains_when_it_can_be_used_without_guessing_a_restart() {
+        let copy = json!({"before":null, "after":{"schema":"atoll.item"}});
+        let effect = player_effect(&[copy]);
+        assert!(effect.contains("new item") && effect.contains("required pack"));
+        assert!(effect.contains("Rounds in progress"));
+        assert!(!effect.contains("restart"));
     }
 
     #[test]

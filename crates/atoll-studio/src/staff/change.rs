@@ -5,7 +5,12 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use super::Workspace;
-use crate::{actions::Feedback, confirm::Confirm, instances::Proposal};
+use crate::{
+    actions::Feedback,
+    confirm::Confirm,
+    instances::Proposal,
+    support::{Workload, timeline::Decision},
+};
 
 fn receipt_text(operation: &str) -> &'static str {
     match operation {
@@ -47,12 +52,14 @@ pub(crate) fn problem(error: &ApiError) -> String {
 pub(crate) fn Change(
     proposal: Proposal,
     explanation: String,
+    report: Option<Decision>,
     on_applied: EventHandler<Value>,
     on_close: EventHandler<()>,
 ) -> Element {
     let workspace = use_context::<Workspace>();
     let client = workspace.client;
     let feedback = use_context::<Feedback>();
+    let workload = try_consume_context::<Workload>();
     let router = router();
     let planned = proposal.clone();
     let mut review = use_resource(move || {
@@ -70,19 +77,37 @@ pub(crate) fn Change(
         let address = router.full_route_string();
         busy.set(true);
         spawn(async move {
-            match client()
-                .confirm(&plan.digest)
-                .apply::<Value>(proposal.operation, &proposal.input, plan.plan_id, None)
-                .await
-            {
+            let result = if let Some(decision) = report {
+                decision
+                    .apply(&client(), proposal.operation, &proposal.input, &plan)
+                    .await
+            } else {
+                client()
+                    .confirm(&plan.digest)
+                    .apply::<Value>(proposal.operation, &proposal.input, plan.plan_id, None)
+                    .await
+                    .map(|r| r.output)
+                    .map_err(|e| problem(&e))
+            };
+            match result {
                 Ok(receipt) => {
-                    feedback.saved(receipt_text(proposal.operation), address);
-                    on_applied.call(receipt.output);
+                    let message = if report.is_some() && proposal.operation == "sanction.issue" {
+                        "Sanction recorded and report resolved."
+                    } else {
+                        receipt_text(proposal.operation)
+                    };
+                    feedback.saved(message, address);
+                    on_applied.call(receipt);
                     on_close.call(());
                 }
                 Err(failure) => {
                     busy.set(false);
-                    error.set(Some(problem(&failure)));
+                    error.set(Some(failure));
+                    if report.is_some()
+                        && let Some(mut queue) = workload
+                    {
+                        queue.changes += 1;
+                    }
                 }
             }
         });

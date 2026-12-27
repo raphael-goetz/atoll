@@ -1,5 +1,8 @@
 //! A case list never includes evidence. Fetch the selected case with the
 //! reader's own grants, and render only snapshots that passed verification.
+mod decision;
+pub(crate) use decision::Decision;
+
 use atoll_types::{
     ApiError, AppealId, CaseId, NetworkId, Timestamp, chat::CaseSnapshot, players::PlayerRef,
 };
@@ -18,7 +21,7 @@ use super::{
 };
 use crate::{
     instances::{Proposal, read},
-    player::{NameText, PlayerName},
+    player::PlayerName,
     staff::{
         Change, Roster, Tab, offers, problem,
         sanctions::{self, Record, SanctionForm},
@@ -230,10 +233,10 @@ pub(super) fn Reports(selected: Option<String>) -> Element {
                     Some(Ok(list)) => rsx! {
                         ul { class: "players-inbox-list",
                             for view in list {
-                                li { key: "{view.case.id}",
+                                li { key: "{view.case.id}", class: "players-pick",
+                                    "data-selected": "{current == Some(view.case.id)}",
+                                    PlayerName { reference: view.case.subject }
                                     Link { to: link(roster.network, view.case.id),
-                                        class: if current == Some(view.case.id) { "players-selected" },
-                                        strong { NameText { reference: view.case.subject } }
                                         span { class: "players-snippet", "{view.case.reason()}" }
                                         span { class: "ui-caption",
                                             if view.case.pending().is_some() { "Appeal · " }
@@ -287,7 +290,7 @@ fn event_line(event: &Event, staff: &[Account]) -> Element {
         },
         Kind::EvidenceReferenced { reference } => rsx! {
             if !reference.is_empty() {
-                Details { label: "Technical details", CopyField { label: "Evidence reference", value: reference.clone() } }
+                "Evidence linked"
             } else { "Evidence reference removed" }
         },
         Kind::EvidenceAttached {} => rsx! { "Evidence attached" },
@@ -333,6 +336,7 @@ fn evidence(view: &View) -> Element {
 #[component]
 fn Report(id: CaseId) -> Element {
     let workspace = use_context::<Session>();
+    let roster = use_context::<Roster>();
     let changes = use_context::<Workload>().changes;
     let accounts = accounts::use_accounts();
     let client = workspace.client;
@@ -364,7 +368,18 @@ fn Report(id: CaseId) -> Element {
             CaseAssist { case: id.to_string() }
             Decisions { subject: case.subject, id, revision: case.revision, status: case.status.clone(), appeal: case.pending() }
             NoteEditor { id, revision: case.revision, prefix: "report" }
-            Details { label: "Technical details", CopyField { label: "Case", value: id.to_string() } }
+            if roster.selected().is_none() {
+                Details { label: "Technical details",
+                    CopyField { label: "Case", value: id.to_string() }
+                    for event in &case.timeline {
+                        if let Kind::EvidenceReferenced { reference } = &event.kind {
+                            if !reference.is_empty() {
+                                CopyField { label: "Evidence reference", value: reference.clone() }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -420,10 +435,11 @@ fn ReviewButton(
     explanation: String,
     #[props(default)] disabled: bool,
     on_saved: Option<EventHandler<()>>,
+    report: Option<Decision>,
 ) -> Element {
     let workspace = use_context::<Session>();
     let mut changes = use_context::<Workload>().changes;
-    let mut review = use_signal(|| None::<(Proposal, String)>);
+    let mut review = use_signal(|| None::<(Proposal, String, Option<Decision>)>);
     let mut done = use_signal(|| false);
     let mut scope = workspace.scope();
     scope.target = "Moderation report".into();
@@ -435,14 +451,15 @@ fn ReviewButton(
         destructive: operation == DECIDE,
     };
     rsx! {
-        Button { label: title, disabled: disabled || !workspace.connected() || review.read().is_some(),
-            variant: ButtonVariant::Secondary,
+        Button { id: report.map(|_| "report-dismiss".to_owned()), label: title,
+            disabled: disabled || !workspace.connected() || review.read().is_some(),
+            variant: if operation == CLAIM { ButtonVariant::Ghost } else { ButtonVariant::Secondary },
             on_press: move |_| {
                 done.set(false);
-                review.set(Some((proposal.clone(), explanation.clone())));
+                review.set(Some((proposal.clone(), explanation.clone(), report)));
             } }
-        if let Some((proposal, explanation)) = review() {
-            Change { proposal, explanation, on_close: move |_| review.set(None),
+        if let Some((proposal, explanation, report)) = review() {
+            Change { proposal, explanation, report, on_close: move |_| review.set(None),
                 on_applied: move |_| {
                     done.set(true);
                     changes += 1;
@@ -484,34 +501,68 @@ fn Decisions(
     let can = |op| offers(&workspace.catalog.read(), op);
     let roster = use_context::<Roster>();
     let mut record = sanctions::use_record(subject);
+    let mut choosing = use_signal(|| false);
     let name = roster.name(subject).unwrap_or_else(|| "this player".into());
     let current = record.read();
     let data = current
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .and_then(Option::as_ref);
+    let open = status == "open";
+    let decision = Decision {
+        id,
+        subject,
+        revision,
+        open,
+    };
+    let can_decide = appeal.is_none() && can(CLAIM) && can(RESOLVE);
+    let can_issue = can_decide && can("sanction.issue") && can("sanction.list");
+    let take = if open {
+        "Claim this report"
+    } else {
+        "Check that you own this report"
+    };
     rsx! {
         if status != "resolved" {
-            if status == "open" && can(CLAIM) {
-                ReviewButton { title: "Claim", operation: CLAIM,
-                    explanation: "Take responsibility for reviewing this report about {name}.",
-                    input: json!({"id":id,"expected_revision":revision,"change":"claim"}) }
+            div { class: "ui-row",
+                if can_issue {
+                    Button { id: "report-sanction", label: "Kick, mute or ban", expanded: choosing(),
+                        variant: ButtonVariant::Secondary, on_press: move |_| choosing.toggle() }
+                }
+                if can_decide {
+                    ReviewButton { title: "Nothing wrong", operation: RESOLVE, report: decision,
+                        explanation: "{take} about {name} and close it without a sanction. Record “Nothing wrong” as the reason.",
+                        input: decision.dismiss() }
+                }
+                if open && can(CLAIM) {
+                    ReviewButton { title: "Claim", operation: CLAIM,
+                        explanation: "Take responsibility for reviewing this report about {name}.",
+                        input: json!({"id":id,"expected_revision":revision,"change":"claim"}) }
+                }
             }
             if let Some(appeal) = appeal {
                 if status == "claimed" && can(DECIDE) { AppealDecision { appeal, revision } }
                 else { p { "An independent staff member must claim this appeal before deciding it." } }
-            } else if status == "claimed" {
-                if can("sanction.issue") {
+            } else {
+                if choosing() && can_issue {
                     if let Some(history) = data {
-                        Details { label: "Kick, mute or ban",
-                            SanctionForm { subject, name, case: id, record: history.clone(), prefix: "report" }
-                        }
+                        SanctionForm { subject, name, case: id, report: decision, record: history.clone(), prefix: "report" }
                     } else if matches!(&*current, Some(Err(_))) {
                         Button { label: "Try loading sanctions again", on_press: move |_| record.restart() }
+                    } else {
+                        Waiting { what: "earlier sanctions" }
                     }
                 }
-                if can(RESOLVE) {
-                    Resolve { id, revision, record: data.cloned() }
+                if status == "claimed" && can(RESOLVE) {
+                    if data.is_some_and(|record| record.past.iter().any(|past| past.case == id)) {
+                        Details { label: "Close with an existing sanction",
+                            Resolve { id, revision, record: data.cloned() }
+                        }
+                    } else {
+                        Details { label: "Close with a different reason",
+                            Resolve { id, revision, record: data.cloned() }
+                        }
+                    }
                 }
             }
         }

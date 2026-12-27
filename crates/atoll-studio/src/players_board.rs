@@ -1,6 +1,8 @@
-//! Everyone keeps the aggregate activity chart under the name lookup.
+//! The retained directory and a disclosure for network-wide figures.
+use atoll_types::{Cursor, Page, Timestamp, players::PlayerRef};
 use atoll_ui::{
-    Button, ButtonVariant, Chart, ChartKind, ChartSeries, SeriesSlot, format_number, page::Details,
+    Button, ButtonVariant, Chart, ChartKind, ChartSeries, SeriesSlot, format_number,
+    page::{Details, Mood, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -8,7 +10,12 @@ use serde_json::json;
 
 use crate::{
     instances::read,
-    staff::{Desk, Directory, Tab, offers},
+    player::PlayerName,
+    staff::{
+        Desk, Roster, Tab,
+        history::{day, label},
+        offers,
+    },
     workspace::Session,
 };
 
@@ -28,8 +35,155 @@ pub(crate) struct Summary {
 pub(crate) fn PlayerStats(network: Option<String>) -> Element {
     rsx! {
         Desk { tab: Tab::Everyone,
-            Directory {}
+            Everyone {}
             Activity {}
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct KnownPlayer {
+    reference: PlayerRef,
+    name: String,
+    online: bool,
+    last_seen: Option<Timestamp>,
+    first_seen: Option<Timestamp>,
+    visits: u64,
+    seconds: u64,
+}
+
+fn visit_date(at: Option<Timestamp>, today: &str) -> Element {
+    let Some(at) = at else {
+        return rsx! { span { class: "players-muted", "Not retained" } };
+    };
+    let text = label(&day(at), today);
+    #[cfg(target_arch = "wasm32")]
+    let full =
+        String::from(js_sys::Date::new(&js_sys::JsString::from(at.to_string()).into()).to_string());
+    #[cfg(not(target_arch = "wasm32"))]
+    let full = at.to_string();
+    rsx! { time { datetime: at.to_string(), title: full.clone(), aria_label: "{text}, {full}", "{text}" } }
+}
+
+fn duration(seconds: u64) -> String {
+    if seconds < 3600 {
+        return crate::support::age(seconds);
+    }
+    let hours = seconds / 3600;
+    let unit = if hours == 1 { "hour" } else { "hours" };
+    format!("{} {unit}", format_number(hours))
+}
+
+#[component]
+fn Everyone() -> Element {
+    let roster = use_context::<Roster>();
+    let prefix = roster.query.read().trim().to_ascii_lowercase();
+    // A changed prefix owns a fresh cursor stack and cancels outstanding
+    // reads for the previous one. Never render results for another query.
+    rsx! {
+        for query in [prefix] {
+            KnownPlayers { key: "{query}", prefix: query }
+        }
+    }
+}
+
+#[component]
+fn KnownPlayers(prefix: String) -> Element {
+    let session = use_context::<Session>();
+    let mut roster = use_context::<Roster>();
+    let mut cursors = use_signal(Vec::<Cursor>::new);
+    let search = prefix.clone();
+    let mut page = use_resource(move || {
+        let prefix = search.clone();
+        async move {
+            (roster.presence_changes)();
+            let cursor = cursors.read().last().cloned();
+            #[cfg(target_arch = "wasm32")]
+            if cursor.is_none() && !prefix.is_empty() {
+                crate::live::wait(225).await;
+            }
+            read::<Page<KnownPlayer>>(
+                &(session.client)(),
+                "player.list",
+                &json!({"prefix":prefix,"limit":25,"cursor":cursor}),
+            )
+            .await
+        }
+    });
+    let selected = roster.selected();
+    let today = day(Timestamp::now());
+    let pages = cursors.read().len();
+    let result = page.read();
+    let data = match &*result {
+        None => return rsx! { Waiting { what: "players" } },
+        Some(Err(error)) => {
+            return rsx! {
+                Trouble { title: "Couldn’t load players", body: crate::instances::failure(error),
+                    on_retry: move |_| page.restart() }
+                if pages > 0 {
+                    Button { label: "First page", on_press: move |_| cursors.write().clear() }
+                }
+            };
+        }
+        Some(Ok(data)) => data,
+    };
+    let next = data.next_cursor.clone();
+    let busy = page.pending();
+    rsx! {
+        section { class: "players-directory", aria_label: "Everyone", aria_busy: "{busy}",
+            if !data.items.is_empty() {
+                table { id: "known-players", class: "players-table players-known",
+                    thead { tr {
+                        for heading in ["Name","Last here","First here","Visits"] {
+                            th { scope: "col", "{heading}" }
+                        }
+                    } }
+                    tbody {
+                        for row in &data.items {
+                            tr { key: "{row.reference}", class: if selected.as_deref() == Some(&row.reference.to_string()) { "players-selected" },
+                                th { scope: "row", PlayerName { reference: row.reference, name: row.name.clone() } }
+                                if row.first_seen.is_none() && row.last_seen.is_none() && !row.online {
+                                    td { class: "players-muted", colspan: "2", "No visits retained" }
+                                } else {
+                                    td {
+                                        if row.online { StateText { mood: Mood::Good, text: "Online" } }
+                                        else { {visit_date(row.last_seen, &today)} }
+                                    }
+                                    td { class: "players-muted", {visit_date(row.first_seen, &today)} }
+                                }
+                                td {
+                                    "{format_number(row.visits)}"
+                                    if row.seconds > 0 {
+                                        span { class: "ui-caption", " · {duration(row.seconds)}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if pages > 0 {
+                p { role: "status", "No more players here. Return to the previous page." }
+            } else if prefix.is_empty() {
+                p { role: "status", "Players appear here after their first visit." }
+            } else {
+                p { role: "status", "No player names start with “{prefix}”." }
+                Button { label: "Clear search", variant: ButtonVariant::Ghost, on_press: move |_| roster.query.set(String::new()) }
+            }
+            if pages > 0 || next.is_some() {
+                nav { class: "ui-row players-pages", aria_label: "Player pages",
+                    Button { id: "players-previous", label: "Previous", disabled: busy || pages == 0,
+                        on_press: move |_| {
+                            if !page.pending() { cursors.write().pop(); }
+                        } }
+                    span { class: "ui-caption", "Page {pages + 1}" }
+                    Button { id: "players-next", label: "Next", disabled: busy || next.is_none(),
+                        on_press: move |_| {
+                            if !page.pending() && let Some(cursor) = &next && !cursors.peek().contains(cursor) {
+                                cursors.write().push(cursor.clone());
+                            }
+                        } }
+                }
+            }
         }
     }
 }

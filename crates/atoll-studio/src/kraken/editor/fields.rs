@@ -221,7 +221,7 @@ fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Valu
     }
 }
 
-pub(in crate::kraken) fn seed(root: &Value, node: &Value) -> Value {
+pub(super) fn seed(root: &Value, node: &Value) -> Value {
     initial(root, node, 0, &mut 1024)
 }
 
