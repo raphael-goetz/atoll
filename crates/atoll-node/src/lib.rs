@@ -527,7 +527,8 @@ impl Agent {
                 )
         });
         // A spare must be free both in control (including siblings that
-        // haven't bound yet) and on this host. Offer each at most once.
+        // haven't bound yet) and on this host. A move invalidates this
+        // poll's view of free ports, even if the iterator has more entries.
         let held: HashSet<_> = if starting {
             snapshot
                 .assignments
@@ -537,12 +538,14 @@ impl Agent {
         } else {
             HashSet::new()
         };
-        let mut spares = snapshot
-            .node
-            .ports
-            .iter()
-            .flat_map(|r| r.first..=r.last)
-            .filter(|port| !held.contains(port));
+        let mut spares = Some(
+            snapshot
+                .node
+                .ports
+                .iter()
+                .flat_map(|r| r.first..=r.last)
+                .filter(|port| !held.contains(port)),
+        );
         for work in snapshot
             .assignments
             .iter_mut()
@@ -862,7 +865,7 @@ impl Agent {
         &mut self,
         work: &mut Work,
         starting: &mut bool,
-        spares: &mut impl Iterator<Item = u16>,
+        spares: &mut Option<impl Iterator<Item = u16>>,
     ) -> Result<bool, Error> {
         let a = &work.assignment;
         if work.phase == Phase::Assigned {
@@ -878,12 +881,23 @@ impl Agent {
             if probe(a.port).is_err_and(|error| error.kind() == io::ErrorKind::AddrInUse)
                 && self.processes.status(work)?.is_none()
                 && !self.processes.handing_off(work)?
-                && let Some(spare) = spares.find(|&port| probe(port).is_ok())
             {
-                let reason = Report::busy_port(spare);
-                return self
-                    .report(work, Phase::Preparing, &reason, false, None)
-                    .await;
+                let Some(available) = spares.as_mut() else {
+                    return Ok(false);
+                };
+                if let Some(spare) = available.find(|&port| probe(port).is_ok()) {
+                    *spares = None;
+                    let reason = Report::busy_port(spare);
+                    return match self
+                        .report(work, Phase::Preparing, &reason, false, None)
+                        .await
+                    {
+                        // Another assignment may have claimed it since the
+                        // poll. Keep serving siblings and their heartbeat.
+                        Err(Error::Control(e)) if e.code == ErrorCode::Conflict => Ok(false),
+                        result => result,
+                    };
+                }
             }
             return self
                 .report(work, Phase::Preparing, "verifying_artifacts", false, None)
@@ -944,6 +958,11 @@ impl Agent {
                     *starting = true;
                 }
                 let outcome = status.runtime.and_then(|r| r.outcome);
+                // A failed final bind can have control pick a spare for
+                // the retry without telling us which one until we repoll.
+                if retry && reason == "port_busy" {
+                    *spares = None;
+                }
                 return self
                     .report(work, Phase::Failed, &reason, retry, outcome)
                     .await;
@@ -1190,6 +1209,8 @@ async fn commit<T: DeserializeOwned>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod ports;
 
     #[test]
     fn dev_delivery_retries_without_blocking_a_sibling() -> std::io::Result<()> {
