@@ -90,7 +90,7 @@ impl Field {
 
     fn error(&self, siblings: &[Field]) -> Option<String> {
         if self.list && self.kind == "object" && self.contains_reference() {
-            return Some("Place references in a named field or a list of references. Kraken needs an exact path to each reference field.".into());
+            return Some("Place references in a named field or a list of references. A reference needs a fixed location.".into());
         }
         if self.name.trim().is_empty() {
             return Some("Name this field.".into());
@@ -99,7 +99,7 @@ impl Field {
             return Some("Use a unique field name in this object.".into());
         }
         if self.kind == "reference" && !valid_id(&self.target) {
-            return Some("Choose a target schema.".into());
+            return Some("Choose a target type.".into());
         }
         if self.kind == "enum" {
             let choices = self.variants.split(',').map(str::trim).collect::<Vec<_>>();
@@ -254,23 +254,23 @@ impl Design {
 
     fn version_error(&self, latest: Option<u32>) -> Option<String> {
         if !valid_id(&self.id) {
-            return Some("Use a schema ID without spaces.".into());
+            return Some("Use a type key without spaces, such as game.quest.".into());
         }
         if self.previous == u32::MAX {
             return Some(
-                "This family has reached its last possible version. Choose a new schema ID.".into(),
+                "This type has reached its last possible version. Choose a new type key.".into(),
             );
         }
         match latest {
             Some(version) if self.previous == 0 => Some(format!(
-                "This ID already has version {version}. Open it to evolve this schema."
+                "This type already has version {version}. Open it to make a new version."
             )),
             Some(version) if self.previous != version => Some(format!(
                 "Version {} is out of date. Start from version {version}.",
                 self.previous
             )),
             None if self.previous != 0 => {
-                Some("This version is no longer listed. Refresh the explorer.".into())
+                Some("This version is no longer listed. Refresh Content.".into())
             }
             _ => None,
         }
@@ -373,16 +373,25 @@ impl Issue {
         rsx! {
             div { class:"kr-stack",
                 if let Some(key) = &self.key { strong { "{key}" } }
-                if let Some(id) = &self.id { code { "{id}" } }
-                if !path.is_empty() { code { "{path}" } }
                 span { class:"ui-field-error", "{self.message}" }
-                if !keyword.is_empty() { span { "Rule · {keyword}" } }
-                if !schema_path.is_empty() && schema_path != path { code { "Schema · {schema_path}" } }
-                if let Some(version) = details["version"].as_u64() { span { "Version {version}" } }
-                if let Some(expected) = details["expected"].as_u64() { span { "Expected version {expected}" } }
-                if let Some(actual) = details["actual"].as_u64() { span { "Current version {actual}" } }
                 p { "{guidance}" }
                 if let Some(control) = control { a { href:"#{control}", "Go to field" } }
+                if self.id.is_some() || !path.is_empty() || !schema_path.is_empty() || !keyword.is_empty()
+                    || ["version","expected","actual"].into_iter().any(|key| details[key].is_u64())
+                {
+                    details { class:"ui-disclosure",
+                        summary { "Technical details" }
+                        div { class:"kr-stack",
+                            if let Some(id) = &self.id { CopyField { label:"Content ID", value:id.clone(), compact:true } }
+                            if !path.is_empty() { code { "{path}" } }
+                            if !keyword.is_empty() { span { "Rule · {keyword}" } }
+                            if !schema_path.is_empty() && schema_path != path { code { "Type · {schema_path}" } }
+                            if let Some(version) = details["version"].as_u64() { span { "Version {version}" } }
+                            if let Some(expected) = details["expected"].as_u64() { span { "Expected version {expected}" } }
+                            if let Some(actual) = details["actual"].as_u64() { span { "Current version {actual}" } }
+                        }
+                    }
+                }
             }
         }
     }
@@ -399,7 +408,7 @@ impl Compatibility {
         serde_json::from_value(value).map_err(|_| {
             ApiError::new(
                 ErrorCode::Internal,
-                "Kraken returned an incomplete compatibility report. Run the check again.",
+                "The compatibility report is incomplete. Run the check again.",
             )
         })
     }
@@ -423,7 +432,7 @@ fn receipt(definition: &Value, response: &Value) -> Result<(String, u32), ApiErr
     }
     Err(ApiError::new(
         ErrorCode::Internal,
-        "Could not verify the registered version. Refresh the explorer before trying again.",
+        "Could not verify the registered version. Refresh Content before trying again.",
     ))
 }
 
@@ -437,15 +446,15 @@ fn Registration(
 ) -> Element {
     rsx! {
         if reserved(&family) {
-            p { "This type is reserved for its built-in installer. You can check compatibility and inspect the definition here." }
+            p { "Only the built-in installer can change this type. You can check compatibility and inspect its fields." }
         } else if allowed {
             div { class: "ui-row",
                 Button { id: "kr-schema-register", label: "Register version {version}",
-                    variant: if ready { ButtonVariant::Primary } else { ButtonVariant::Neutral },
+                    variant: if ready { ButtonVariant::Game } else { ButtonVariant::Neutral },
                     disabled: !ready, on_press: on_register }
             }
         } else {
-            p { "Schema registration is unavailable for this session. Copy the definition for a schema administrator." }
+            p { "Type registration is unavailable for this session. Copy the definition for an administrator." }
         }
     }
 }
@@ -469,7 +478,7 @@ fn FieldRow(
         kinds.push(Choice::new("preserve", "Keep original definition"));
     }
     let id = format!("kr-field-{index}");
-    let target_choices = std::iter::once(Choice::new("", "Choose a schema"))
+    let target_choices = std::iter::once(Choice::new("", "Choose a type"))
         .chain(targets.iter().cloned())
         .collect::<Vec<_>>();
     rsx! {
@@ -586,7 +595,7 @@ pub(in crate::kraken) fn Designer(schema: String, version: u32) -> Element {
                 else {
                     return Err(ApiError::new(
                         ErrorCode::Internal,
-                        "Could not read the schema versions. Refresh the catalog.",
+                        "Could not read the type versions. Refresh Content.",
                     ));
                 };
                 let latest = families.entry(text(&row["schema"])).or_default();
@@ -596,7 +605,7 @@ pub(in crate::kraken) fn Designer(schema: String, version: u32) -> Element {
         }
     });
     let Some(result) = load() else {
-        return rsx! { p { aria_busy: "true", "Loading schema…" } };
+        return rsx! { p { aria_busy: "true", "Loading type…" } };
     };
     let (definition, families) = match result {
         Ok(data) => data,
@@ -605,7 +614,7 @@ pub(in crate::kraken) fn Designer(schema: String, version: u32) -> Element {
         }
     };
     if version != 0 && definition["json_schema"]["type"] != "object" {
-        return rsx! { p { "This version has a non-object root. Only object schemas can be evolved in the visual designer." } };
+        return rsx! { p { "You can only edit types with named fields in the visual designer." } };
     }
     rsx! { DesignForm { initial: Design::new(definition,version), families } }
 }
@@ -696,21 +705,29 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
         });
     };
     rsx! {
-        div { class: "k-split",
-            Card { title: "Schema designer · Version {version}",
-                tag: rsx! { Tag { label: if current.previous == 0 { "New schema" } else { "New version" }, tone: TagTone::Blue } },
-                fieldset { class: "k-stack k-form-root", disabled: pending(), aria_label: "Schema fields",
+        PageHead {
+            title:if current.previous == 0 { "New type".to_owned() } else { format!("{} · Version {version}",super::super::kind_name(&initial.id)) },
+            back:atoll_ui::page::BackLink { label:"Own types".into(),href:View::Types.route(Some(cms.network),cms.env).to_string() },
+            summary:rsx! { span { "Choose the fields people fill in when they create something of this type." } }
+        }
+        div { class: "ce-designer k-split",
+            section { class:"k-stack",
+                h3 { "Fields" }
+                fieldset { class: "k-stack k-form-root", disabled: pending(), aria_label: "Type fields",
                     div { class: "k-grid",
-                        TextField { id: "kr-schema", label: "Schema ID", placeholder: "game.quest", required: true, error: id_error,
+                        TextField { id: "kr-schema", label: "Type key", placeholder: "game.quest", required: true, error: id_error,
                             value: current.id.clone(), autofocus: current.previous == 0, read_only: current.previous > 0,
                             on_edit: move |s| design.write().id = s }
                         TextField { id: "kr-label", label: "Display name", value: current.label.clone(),
                             on_edit: move |s| design.write().label = s }
                         if current.previous > 0 {
-                            TextField { id: "kr-migration", label: "Migration from version {current.previous}", value: current.migration.clone(),
-                                hint: "Optional migration ID. Existing payloads stay pinned until explicitly migrated.",
-                                error: (!current.migration.is_empty() && !valid_id(&current.migration)).then(|| "Use an ID without spaces.".to_owned()),
-                                on_edit: move |s| design.write().migration = s }
+                            details { class:"ui-disclosure",
+                                summary { "More options" }
+                                TextField { id: "kr-migration", label: "Migration from version {current.previous}", value: current.migration.clone(),
+                                    hint: "Optional migration key. Existing content keeps its original version until you migrate it.",
+                                    error: (!current.migration.is_empty() && !valid_id(&current.migration)).then(|| "Use a key without spaces.".to_owned()),
+                                    on_edit: move |s| design.write().migration = s }
+                            }
                         }
                     }
                     if let Some(version) = latest.filter(|v| *v != current.previous) {
@@ -725,13 +742,14 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
                         on_edit: move |fields| design.write().fields = fields }
                 }
             }
-            Card { title: "Compatibility", compact: true,
+            aside { class:"k-stack",
+                h3 { "Compatibility" }
                 div { class: "k-stack",
-                    p { class: "ui-field-help", "Check existing entries before registering this immutable version across the network." }
+                    p { class: "ui-field-help", "Check that existing content still works. Once registered, this version cannot change." }
                     if can_check {
                         div { class: "ui-row",
                             Button { id: "kr-schema-check", label: "Check compatibility", disabled: !valid || pending() || !cms.connected(),
-                                variant: if ready { ButtonVariant::Neutral } else { ButtonVariant::Primary },
+                                variant: if ready { ButtonVariant::Neutral } else { ButtonVariant::Game },
                                 on_press: { let mut check = check; move |_| check(false) } }
                         }
                     }
@@ -747,7 +765,7 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
                         }
                     }
                     if let Some(problem) = issue { div { role:"alert", {problem.render(&current)} } }
-                    if pending() { p { role: "status", "Contacting Kraken…" } }
+                    if pending() { p { role: "status", "Checking this type…" } }
                     Registration { family:current.id.clone(), version, allowed:can_register,
                         ready:ready && !pending() && cms.connected(),
                         on_register:{ let mut check = check; move |_| check(true) }
@@ -766,12 +784,12 @@ fn SchemaDefinition(schema: Value) -> Element {
     let mut tab = use_signal(|| "source".to_owned());
     rsx! {
         details { class: "ui-disclosure",
-            summary { "Schema definition" }
-            Tabs { id: "kr-definition", label: "Schema definition views", selected: tab(),
+            summary { "Technical details" }
+            Tabs { id: "kr-definition", label: "Type definition views", selected: tab(),
                 tabs: vec![Choice::new("source", "Source"), Choice::new("inspect", "Inspect")],
                 on_select: move |name| tab.set(name),
                 if tab() == "inspect" {
-                    StructuredView { id: "kr-schema-tree", label: "Schema definition", value: schema }
+                    StructuredView { id: "kr-schema-tree", label: "Type definition", value: schema }
                 } else {
                     atoll_ui::CodePane {
                         id: "kr-schema-definition", name: "Definition", language: "JSON",
