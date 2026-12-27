@@ -46,8 +46,8 @@ pub(super) fn Overview(network: NetworkId, row: GroupRow, copy: Option<InstanceI
                     Here { key: "{network}-{group.id}-{copy:?}", copies:directory }
                 }
             }
-            aside { class:"servers-aside", aria_label:"About this server",
-                if can("map.template.resolve") && can("tiles.thumbnail") {
+            div { class:"servers-aside",
+                if can("map.template.resolve") && can("tiles.thumbnail") && can("map.list") {
                     for version in [revision] {
                         Picture { key: "{group.template_id}-{version}", network, template:group.template_id, revision:version }
                     }
@@ -55,18 +55,18 @@ pub(super) fn Overview(network: NetworkId, row: GroupRow, copy: Option<InstanceI
                 for id in [group.id] {
                     Address { key:"{id}-{queues}-{routes}", network, group:id, queues, routes, lobby }
                 }
-                Details { label:"Technical details", open:false, remember:"server-details",
-                    div { class:"ui-stack",
-                        {facts(&row, selected)}
-                        if can("template.list") {
-                            TemplateName { network, template: group.template_id }
-                        }
-                        if let Some(replica) = selected && can("node.health") {
-                            for lifetime in [replica] {
-                                Health { key:"{lifetime.base.id}-{lifetime.generation}", network,
-                                    node:lifetime.node_id, instance:lifetime.base.id, generation:lifetime.generation }
-                            }
-                        }
+            }
+        }
+        Details { label:"Technical details", open:false, remember:"server-details",
+            div { class:"ui-stack",
+                {facts(&row, selected)}
+                if can("template.list") {
+                    TemplateName { network, template: group.template_id }
+                }
+                if let Some(replica) = selected && can("node.health") {
+                    for lifetime in [replica] {
+                        Health { key:"{lifetime.base.id}-{lifetime.generation}", network,
+                            node:lifetime.node_id, instance:lifetime.base.id, generation:lifetime.generation }
                     }
                 }
             }
@@ -303,12 +303,46 @@ struct Thumbnail {
     data_base64: String,
 }
 
+#[derive(Deserialize)]
+struct MapName {
+    id: String,
+    name: String,
+}
+
+struct Preview {
+    name: String,
+    src: String,
+}
+
+fn preview(
+    map: &Resolved,
+    image: Thumbnail,
+    names: Vec<MapName>,
+) -> Result<Option<Preview>, ApiError> {
+    let Some(name) = names.into_iter().find(|row| row.id == map.map) else {
+        return Ok(None);
+    };
+    if !STANDARD
+        .decode(&image.data_base64)
+        .is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == image.digest)
+    {
+        return Err(ApiError::new(
+            ErrorCode::Unavailable,
+            "Couldn’t verify the map picture.",
+        ));
+    }
+    Ok(Some(Preview {
+        name: name.name,
+        src: format!("data:image/png;base64,{}", image.data_base64),
+    }))
+}
+
 async fn picture(
     client: &Client,
     network: NetworkId,
     template: TemplateId,
     revision: u64,
-) -> Result<String, ApiError> {
+) -> Result<Option<Preview>, ApiError> {
     let map: Resolved = read(
         client,
         "map.template.resolve",
@@ -321,16 +355,8 @@ async fn picture(
         &json!({"map":map.map,"revision":map.revision,"preset":"overhead"}),
     )
     .await?;
-    if !STANDARD
-        .decode(&image.data_base64)
-        .is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == image.digest)
-    {
-        return Err(ApiError::new(
-            ErrorCode::Unavailable,
-            "Couldn’t verify the map picture.",
-        ));
-    }
-    Ok(format!("data:image/png;base64,{}", image.data_base64))
+    let names = control::list(client, "map.list", json!({"include_archived":true})).await?;
+    preview(&map, image, names)
 }
 
 #[component]
@@ -341,8 +367,13 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
     });
     let result = image.read();
     match result.as_ref() {
-        Some(Ok(src)) => {
-            rsx! { img { src:src.clone(), alt:"Overhead view of the map selected for new starts" } }
+        Some(Ok(Some(preview))) => {
+            rsx! {
+                figure { class:"servers-picture",
+                    img { src:preview.src.clone(), alt:"Overhead view of {preview.name}" }
+                    figcaption { strong { "{preview.name}" } span { class:"servers-note", "Map for new starts" } }
+                }
+            }
         }
         Some(Err(e)) if !matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => rsx! {
             Trouble { title:"Couldn’t load the map", body:failure(e), on_retry:move |_| image.restart() }
@@ -435,6 +466,40 @@ fn Address(network: NetworkId, group: GroupId, queues: bool, routes: bool, lobby
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preview_uses_the_selected_map_name_and_rejects_an_unverified_picture() {
+        let map = Resolved {
+            map: "court".into(),
+            revision: "revision".into(),
+        };
+        let names = || {
+            vec![
+                MapName {
+                    id: "other".into(),
+                    name: "Island".into(),
+                },
+                MapName {
+                    id: "court".into(),
+                    name: "Courtyard".into(),
+                },
+            ]
+        };
+        let thumbnail = |bytes: &[u8]| Thumbnail {
+            digest: blake3::hash(b"image").to_hex().to_string(),
+            data_base64: STANDARD.encode(bytes),
+        };
+        let shown = preview(&map, thumbnail(b"image"), names())
+            .unwrap()
+            .unwrap();
+        assert_eq!(shown.name, "Courtyard");
+        assert!(
+            preview(&map, thumbnail(b"image"), Vec::new())
+                .unwrap()
+                .is_none()
+        );
+        assert!(preview(&map, thumbnail(b"changed"), names()).is_err());
+    }
 
     #[test]
     fn only_a_dedicated_unrestricted_address_is_advertised_for_this_server() {

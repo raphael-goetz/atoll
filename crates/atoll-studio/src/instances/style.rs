@@ -32,14 +32,21 @@ r#"
 .servers-table tbody tr:is(:hover,:focus-within) { background:var(--canvas-band) }
 .servers-name { font-weight:700; color:var(--text); text-decoration:none; padding-block:.25rem }
 .servers-note { display:block; font-size:.8125rem; color:var(--muted); line-height:1.45; margin:0 }
-.servers-columns { display:grid; grid-template-columns:minmax(0,2fr) minmax(15rem,1fr); gap:2.5rem; align-items:start }
+.servers-columns { display:grid; grid-template-columns:minmax(0,1fr); gap:1.25rem; align-items:start }
+@media (min-width:70rem) {
+  .servers-columns:has(.servers-picture) { grid-template-columns:minmax(0,2fr) minmax(15rem,1fr); gap:2.5rem }
+}
 .servers-columns>* { min-width:0 }
-.servers-aside { display:grid; gap:1.25rem }
+.servers-aside { display:grid; gap:1.25rem; max-width:30rem }
+.servers-aside:not(:has(> *)) { display:none }
+.servers-picture { margin:0 }
+.servers-picture figcaption { margin-top:.5rem }
 .servers-aside img { width:100%; aspect-ratio:12/7; display:block; object-fit:cover; image-rendering:pixelated }
 .servers-summary { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; color:var(--muted) }
 .servers-players { margin-top:2rem }
 .servers-players ul,.servers-history { list-style:none; padding:0; margin:.75rem 0 }
-.servers-players li { padding-block:.375rem }
+.servers-players ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); column-gap:1.5rem }
+.servers-players li { padding-block:.375rem; overflow-wrap:anywhere }
 .servers-players time,.servers-history time { color:var(--muted) }
 .servers-history li { padding-block:1rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
 .servers-history summary { color:var(--muted); cursor:pointer; font-size:.8125rem }
@@ -49,7 +56,6 @@ r#"
 .servers-kinds button { align-self:stretch }
 .servers-form p { margin:0 }
 .servers-preview { font-size:1rem; max-width:60ch }
-@media (max-width:70rem) { .servers-columns { grid-template-columns:minmax(0,1fr) } .servers-aside { max-width:30rem } }
 @media (max-width:50rem) {
   .servers-table,.servers-table tbody { display:block }
   .servers-table thead { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden }
