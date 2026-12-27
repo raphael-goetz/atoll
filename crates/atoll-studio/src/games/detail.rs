@@ -220,7 +220,9 @@ fn GamePage(
         }
     };
     let report = game.current_report().or_else(|| game.reports.first());
-    let previous = game.current_report().is_none() && game.candidate.is_some();
+    let previous = game.current_report().is_none()
+        && game.pass_before_update().is_none()
+        && game.candidate.is_some();
     let picture = pin
         .read()
         .as_ref()
@@ -270,10 +272,6 @@ fn GamePage(
                         if let Some(report)=report.filter(|r|r.passed()) {
                             Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),report:report.clone(),previous }
                         }
-                        if report.is_some() && allowed(session,"game.test") && game.releasable {
-                            div { Button { id:"game-retest",label:"Test again",variant:ButtonVariant::Quiet,
-                                disabled:actions.busy(),on_press:move |_| actions.start.call(Change::Test) } }
-                        }
                     }
                     aside { class:"games-entry",
                         Picture { template:game.template.clone(),pin:picture }
@@ -303,7 +301,9 @@ enum Next {
 }
 
 fn next(game: &Game) -> Next {
-    if !game.releasable {
+    if game.host().is_some() && game.draft_id.is_none() && !game.needs_opening() {
+        Next::Done
+    } else if !game.releasable && game.pass_before_update().is_none() {
         Next::Test
     } else if game.draft_id.is_some() {
         Next::Publish
@@ -322,6 +322,7 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
     let disabled = actions.busy();
     let variant = ButtonVariant::Game;
     let report = game.current_report();
+    let earlier = game.pass_before_update();
     let publish = history
         .next
         .map_or_else(|| "Publish".into(), |n| format!("Publish version {n}"));
@@ -346,11 +347,13 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
                 strong { "Made" }
                 p { "From “{name}”" if let Some(at)=&history.made { " · " Ago { at:at.clone() } } }
             }
-            li { "data-done":"{game.releasable}",
+            li { "data-done":"{game.releasable || earlier.is_some()}",
                 strong { "Tested by bots" }
                 if actions.job.read().is_some() { TestProgress {game_key:game.key.clone()} }
                 else if let Some(report)=report {
                     p { "{report.result()} · " Ago { at:report.finished_at.clone() } }
+                } else if let Some(pass)=earlier {
+                    p { "Passed " Ago { at:pass.finished_at.clone() } ", before the last Atoll update" }
                 } else if !game.problems.is_empty() {
                     p { "Repair the game files first." }
                 } else if let Some(reason)=&game.blocked_by {
@@ -360,6 +363,9 @@ fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Ele
                     if can_test {
                         Button { id:"game-test",label:"Test with bots",variant,disabled,on_press:move |_| actions.start.call(Change::Test) }
                     } else if editable { p { "Ask someone with permission to run the test." } }
+                } else if can_test && actions.job.read().is_none() && !game.reports.is_empty() {
+                    Button { id:"game-retest",label:"Test again",variant:ButtonVariant::Quiet,size:ControlSize::Small,
+                        disabled,on_press:move |_| actions.start.call(Change::Test) }
                 }
             }
             li { "data-done":"{game.release_id.is_some() && game.draft_id.is_none()}",
@@ -524,6 +530,51 @@ fn GameMap(game: Game, mut pin: Resource<Result<Option<Pin>, ApiError>>) -> Elem
 mod tests {
     use super::*;
     use crate::games::model::tests::game;
+
+    #[test]
+    fn a_runtime_update_preserves_the_story_of_an_unchanged_open_game_only() {
+        let mut game = game();
+        game.draft_id = None;
+        game.release_id = Some("published".into());
+        game.live = Some(
+            serde_json::from_value(json!({
+                "group_id":atoll_types::GroupId::generate(), "environment":"prod",
+                "revision":1,"state":"playing","release_id":"published","host":"hill.localhost"
+            }))
+            .unwrap(),
+        );
+        let candidate = game.candidate.as_mut().unwrap();
+        candidate["runtime"] = json!("before");
+        candidate["runtime_version"] = json!("one");
+        let pass = json!({"level":"build","passed":true,"detail":"ok"});
+        game.reports.push(
+            serde_json::from_value(json!({
+                "id":"result","candidate":candidate,"suite":"template","finished_at":"yesterday",
+                "levels":vec![pass; 5],"problems":[]
+            }))
+            .unwrap(),
+        );
+        candidate["runtime"] = json!("after");
+        candidate["runtime_version"] = json!("two");
+        assert!(game.current_report().is_none());
+        assert!(game.pass_before_update().is_some());
+        assert_eq!(next(&game), Next::Done);
+        assert!(!game.releasable);
+
+        game.live.as_mut().unwrap().host = None;
+        assert_eq!(next(&game), Next::Open);
+        game.reports[0].levels[0].passed = false;
+        assert!(game.pass_before_update().is_none());
+        assert_eq!(next(&game), Next::Test);
+        game.reports[0].levels[0].passed = true;
+        game.draft_id = Some("edit".into());
+        assert!(game.pass_before_update().is_none());
+        assert_eq!(next(&game), Next::Test);
+        game.draft_id = None;
+        game.candidate.as_mut().unwrap()["seed"] = json!(2);
+        assert!(game.pass_before_update().is_none());
+        assert_eq!(next(&game), Next::Test);
+    }
 
     #[test]
     fn a_new_draft_and_the_open_release_have_independent_next_steps() {
