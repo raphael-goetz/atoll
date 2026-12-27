@@ -33,6 +33,7 @@ const GHOST_SOURCES: &[(&str, &str)] = ghost_sources![
     "abilities/tests.rs",
     "assets.rs",
     "body.rs",
+    "camp.rs",
     "combat.rs",
     "gear.rs",
     "haunting.rs",

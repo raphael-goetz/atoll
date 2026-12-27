@@ -150,6 +150,7 @@ pub(super) struct Seat {
     pub(super) ghost: bool,
     pub(super) life: Life,
     pub(super) gate: Gate,
+    pub(super) camp: super::camp::Camp,
     pub(super) until: Option<u64>,
     // A real death waits for the Respawn click. A crowded boundary can
     // also defer the transition into spectator mode until another sample.
@@ -394,6 +395,7 @@ impl Round {
                     ghost,
                     life: Life::Alive,
                     gate: Gate::Outside,
+                    camp: super::camp::Camp::Away,
                     pending_body: false,
                     until: None,
                     kind: None,

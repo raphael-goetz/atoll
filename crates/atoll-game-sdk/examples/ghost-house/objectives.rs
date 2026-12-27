@@ -88,7 +88,12 @@ pub(super) fn use_item(
         return;
     };
     let s = &mut round.seats[i];
-    if !s.active() || !s.equipped || round.phase == Phase::End || ctx.tick() < s.resume_at {
+    if !s.active()
+        || s.camp.fading()
+        || !s.equipped
+        || round.phase == Phase::End
+        || ctx.tick() < s.resume_at
+    {
         return;
     }
     if round.phase == Phase::Hiding {

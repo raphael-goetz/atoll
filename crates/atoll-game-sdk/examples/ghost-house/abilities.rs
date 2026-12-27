@@ -445,7 +445,7 @@ fn snares(ctx: &Ctx, seats: &mut [Seat]) -> usize {
     let until = ctx.tick().saturating_add(u64::from(ticks));
     let mut hits = 0;
     for i in 0..seats.len() {
-        if !seats[i].ghost || !seats[i].active() {
+        if !seats[i].ghost || !seats[i].active() || seats[i].camp.fading() {
             continue;
         }
         let pos = seats[i].pos;
@@ -528,7 +528,7 @@ pub(super) fn tick(ctx: &Ctx, seats: &mut [Seat], house: Option<Vec3>) {
             if seat.kind == Some(Kind::Medium) {
                 let nearest = seats
                     .iter()
-                    .filter(|s| s.ghost && s.active())
+                    .filter(|s| s.ghost && s.active() && !s.camp.fading())
                     .map(|s| s.pos)
                     .min_by(|a, b| distance2(seat.pos, *a).total_cmp(&distance2(seat.pos, *b)));
                 seats[i].power.sensed = nearest.or(house);

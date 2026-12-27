@@ -4,6 +4,7 @@
 mod abilities;
 mod assets;
 mod body;
+mod camp;
 mod combat;
 mod gear;
 mod haunting;
@@ -127,7 +128,7 @@ fn observe(ctx: &Ctx, r: &mut Round, gear: &Gear) {
         if !s.active() {
             continue;
         }
-        if ctx.tick() > s.resume_at {
+        if ctx.tick() > s.resume_at && !s.camp.fading() {
             s.sample_position(ctx);
         }
         if let Ok(hp) = ctx.health(s.id) {
@@ -300,6 +301,7 @@ impl Game for House {
             combat::conceal(ctx, r, i);
         }
         abilities::restore(ctx, &r.seats, id, &self.gear);
+        camp::restore(ctx, &mut r.seats[i]);
     }
 
     fn player_left(&mut self, ctx: &Ctx, id: PlayerId) {
@@ -336,6 +338,7 @@ impl Game for House {
             haunting.released = self.gear.released();
         }
         if r.phase == Phase::End {
+            camp::tick(ctx, r, &self.manor);
             self.body.clear(ctx);
             combat::resume(ctx, r, &self.gear);
             if !r.committed {
@@ -361,6 +364,9 @@ impl Game for House {
             return;
         }
         observe(ctx, r, &self.gear);
+        if r.hunter.is_none() && r.phase != Phase::Hiding {
+            camp::tick(ctx, r, &self.manor);
+        }
         if r.hunter.is_some() && matches!(r.phase, Phase::Hunt | Phase::Escape) {
             pursuit::tick(
                 ctx,
@@ -461,7 +467,7 @@ impl Game for House {
         // samples precede the haunting's 16 effects and 45 breath samples.
         self.present.clear();
         for s in &mut r.seats {
-            if s.active() {
+            if s.active() && !s.camp.fading() {
                 self.present.push(Presence {
                     id: s.id,
                     at: s.pos,

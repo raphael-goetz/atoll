@@ -1966,3 +1966,78 @@ fn the_house_can_return_behind_a_wall_after_every_normal_site_is_covered() {
         })
     );
 }
+
+#[test]
+fn guarding_one_unfinished_lock_or_exit_warns_then_removes_the_ghost_for_two_seconds() {
+    for gate in [false, true] {
+        let mut g = if gate { escape(2) } else { hunt(2) };
+        let id = state(&g).seats[0].id;
+        let goal = if gate {
+            g.game().manor.exits[0]
+        } else {
+            state(&g).seats[1].lock_at
+        };
+        move_to(&mut g, 0, goal);
+        g.tick(1000);
+        g.tick(1119);
+        let warning = |a: &Action| {
+            matches!(a, Action::Message(Some(p), line)
+            if *p == id && line.contains("Move away"))
+        };
+        assert!(!g.mock().take().iter().any(warning));
+        g.tick(1120);
+        g.tick(1199);
+        let calls = g.mock().take();
+        assert_eq!(calls.iter().filter(|a| warning(a)).count(), 1);
+        assert!(!calls.contains(&Action::Watch(id, true)));
+        g.tick(1200);
+        assert!(g.mock().take().contains(&Action::Watch(id, true)));
+        use_item(&mut g, 0, assets::GHOST_ITEMS[2], 3);
+        g.tick(1239);
+        let calls = g.mock().take();
+        assert!(!calls.contains(&Action::Watch(id, false)));
+        assert!(!calls.iter().any(|a| matches!(a, Action::ItemCooldown(..))));
+        g.tick(1240);
+        let calls = g.mock().take();
+        assert!(calls.contains(&Action::Watch(id, false)));
+        let destination = state(&g).seats[0].pos;
+        assert!(g.game().manor.ghosts.contains(&destination));
+        assert!(super::manor::distance2(goal, destination) > 9.);
+        assert!(calls.contains(&Action::Teleport(id, destination)));
+        assert!(
+            !calls
+                .iter()
+                .any(|a| matches!(a, Action::Revive(..) | Action::SetHealth(..)))
+        );
+    }
+}
+
+#[test]
+fn leaving_the_plate_resets_the_warning_and_a_refused_return_is_retried() {
+    let mut g = hunt(2);
+    let id = state(&g).seats[0].id;
+    let plate = state(&g).seats[1].lock_at;
+    move_to(&mut g, 0, plate);
+    g.tick(901);
+    move_to(
+        &mut g,
+        0,
+        Vec3 {
+            x: plate.x + 5.,
+            ..plate
+        },
+    );
+    g.tick(1099);
+    move_to(&mut g, 0, plate);
+    g.tick(1100);
+    g.tick(1299);
+    assert!(!g.mock().take().contains(&Action::Watch(id, true)));
+    g.tick(1300);
+    assert!(g.mock().take().contains(&Action::Watch(id, true)));
+    g.mock().refuse_next.set(Some(HostError::LimitExceeded));
+    g.tick(1340);
+    assert!(state(&g).seats[0].camp.fading());
+    g.tick(1341);
+    assert!(g.mock().take().contains(&Action::Watch(id, false)));
+    assert!(!state(&g).seats[0].camp.fading());
+}
