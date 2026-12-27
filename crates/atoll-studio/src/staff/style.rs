@@ -68,6 +68,7 @@ r#"
 .players-inbox { margin-block:var(--space-5); display:grid; grid-template-columns:minmax(14rem,30%) minmax(0,1fr);
   align-items:start; gap:var(--space-8) }
 .players-inbox > * { min-inline-size:0 }
+.players-inbox-back { display:none }
 .players-inbox-list { overflow:auto; max-block-size:max(15rem,calc(100dvh - 24rem)); scroll-padding:var(--space-1) }
 .players-inbox-list li { border-block-end:1px solid var(--card-edge) }
 .players-inbox-list :is(a,button) { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-1);
@@ -109,7 +110,12 @@ r#"
 }
 @container players (width < 47rem) {
   .players-inbox { grid-template-columns:minmax(0,1fr); gap:var(--space-5) }
-  .players-inbox-list { max-block-size:14rem }
+  .players-inbox-list { max-block-size:none; overflow:visible }
+  .players-inbox[data-detail=list] .players-inbox-detail,
+  .players-inbox[data-detail=open] .players-queue { display:none }
+  .players-inbox-back { display:block; margin-block-end:var(--space-3) }
+  .studio-support-thread .ui-thread-log { max-block-size:clamp(12rem,40dvh,28rem) }
+  .studio-support-thread .ui-composer { position:static }
   .players-main .ui-page-tabs { column-gap:var(--space-3) }
 }
 @container players (width < 30rem) {

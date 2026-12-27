@@ -422,8 +422,8 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     };
     let visible = rows.into_iter().skip(current * SIZE).take(SIZE);
     rsx! {
-        div { class: "players-inbox",
-            section { class: "ui-stack", aria_label: "Inbox",
+        div { class: "players-inbox", "data-detail": if initial.is_some() { "open" } else { "list" },
+            section { class: "ui-stack players-queue", aria_label: "Inbox",
                 Select { id: "inbox-show", label: "Show", value: show(), options: filters,
                     on_select: move |value| {
                         if show() == value { return; }
@@ -469,11 +469,20 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     }
                 }
             }
-            match selected {
+            div { class: "players-inbox-detail",
+                if initial.is_some() {
+                    div { class: "players-inbox-back",
+                        Button { id: "inbox-back", label: "Back to inbox", icon: atoll_ui::Glyph::ArrowLeft,
+                            variant: ButtonVariant::Ghost, size: ControlSize::Small,
+                            on_press: move |_| { nav.push(Tab::Inbox.href(roster.network)); } }
+                    }
+                }
+                match selected {
                 Some(Target::Conversation(id)) => rsx! { Conversation { key: "{id}", id: id.to_string(), changes } },
                 Some(Target::Report(id)) => rsx! { timeline::Report { key: "{id}", id } },
                 None if initial.is_some() => rsx! { p { role: "alert", "This item is unavailable." } },
                 None => rsx! { super::InboxFigures {} },
+                }
             }
         }
     }
