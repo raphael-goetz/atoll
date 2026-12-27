@@ -867,6 +867,7 @@ impl ChunkSections {
             .get_mut(section_index)
         {
             section.set(relative_x, relative_y, relative_z, biome_id);
+            self.invalidate_packet();
         }
     }
 
@@ -1337,6 +1338,16 @@ mod tests {
             assert!(cache[0].random_ticking_fluid_count > 0);
             assert!(cache[0].is_randomly_ticking());
         }
+    }
+
+    #[test]
+    fn a_biome_edit_invalidates_the_chunk_packet() {
+        let chunk = super::ChunkData::empty(0, 0);
+        let revision = chunk.section.packet_revision();
+        let desert = pumpkin_data::chunk::Biome::DESERT.id;
+        chunk.section.set_relative_biome(3, 0, 2, desert);
+        assert_eq!(chunk.section.get_noise_biome(0, 3, 0, 2), Some(desert));
+        assert_ne!(chunk.section.packet_revision(), revision);
     }
 
     #[test]

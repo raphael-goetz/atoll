@@ -8,13 +8,12 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::net::java::chunk_data::{CChunkData, section_biomes};
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 const DESCRIPTION: &str = "Changes biomes of an area.";
 const PERMISSION: &str = "minecraft:command.fillbiome";
@@ -94,10 +93,10 @@ impl CommandExecutor for FillBiomeExecutor {
         let world = context.world().clone();
 
         let mut changed_count = 0;
+        let mut refresh = FxHashSet::default();
         for (chunk_pos, mods) in chunk_modifications {
             let result = world.level.read_chunk_sync(&chunk_pos, |chunk| {
                 let mut local_count = 0;
-                let mut modified = false;
                 for &(rel_x, rel_y, rel_z) in &mods {
                     let section_index = rel_y / 4;
                     let scale_y = rel_y % 4;
@@ -113,17 +112,37 @@ impl CommandExecutor for FillBiomeExecutor {
                             .section
                             .set_relative_biome(rel_x, rel_y, rel_z, target_biome_id);
                         local_count += 1;
-                        modified = true;
                     }
                 }
-                (local_count, modified.then(|| chunk.clone()))
+                local_count
             });
 
-            if let Some((count, Some(chunk))) = result {
+            if let Some(count) = result && count > 0 {
                 changed_count += count;
-                let biomes = section_biomes(&chunk, &world.level);
-                let packet = CChunkData::new(&chunk, &biomes, world.dimension.has_skylight);
-                world.broadcast_to_chunk_except(chunk_pos, &[], &packet);
+                // The upscaled biome palette also samples adjacent quart columns.
+                for x in chunk_pos.x - 1..=chunk_pos.x + 1 {
+                    for z in chunk_pos.y - 1..=chunk_pos.y + 1 {
+                        refresh.insert(Vector2::new(x, z));
+                    }
+                }
+            }
+        }
+
+        // Let the normal batch path encode the current, revision-checked copy.
+        // Never hold a chunk map guard while taking a player's sender lock.
+        for pos in refresh {
+            if world.level.read_chunk_sync(&pos, |chunk| chunk.section.invalidate_packet()).is_none() {
+                continue;
+            }
+            for player in world.players.load().iter() {
+                let mut sender = player.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if player.client.java().is_some()
+                    && std::ptr::eq(player.world().as_ref(), world.as_ref())
+                    && player.watched_section.load().is_within_distance(pos.x, pos.y)
+                    && sender.is_chunk_sent(&pos)
+                {
+                    sender.enqueue_chunk(pos);
+                }
             }
         }
 
