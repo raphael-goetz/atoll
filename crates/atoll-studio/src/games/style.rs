@@ -42,6 +42,7 @@ r#"
 .games-timeline { max-block-size:20rem; padding-inline-start:2rem; font-size:.8125rem }
 .games-fields { grid-template-columns:repeat(auto-fill,minmax(min(100%,15rem),1fr)); align-items:start; gap:var(--space-4) var(--space-6) }
 .games-rule { display:grid; gap:var(--space-1); min-inline-size:0 }
+.games-rule[data-custom=false]:not(:focus-within) .ui-field-help { display:none }
 .games-changed { color:var(--accent); font-size:.8125rem }
 .games-save { position:sticky; inset-block-end:0; background:var(--canvas-band); padding:var(--space-4); border-block-start:1px solid var(--border) }
 .games-save > p { margin-inline-end:auto }
