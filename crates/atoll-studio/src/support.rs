@@ -144,6 +144,12 @@ pub(crate) fn use_waiting(session: Session, heartbeat: Signal<crate::live::Heart
     }
 }
 
+/// Changes after each reply, decision or new message Studio knows about.
+pub(crate) fn use_inbox_version() -> Memo<(u64, Option<Summary>)> {
+    let shared = use_context::<SharedSummary>();
+    use_memo(move || ((shared.changes)(), shared.summary.read().value.clone()))
+}
+
 pub(crate) fn use_workload() -> Workload {
     let session = use_context::<Session>();
     let client = session.client;

@@ -185,12 +185,9 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
         html.contains("players online") && html.contains("added a server template")
     })
     .await;
-    assert!(
-        html.contains("There is no backup of your network yet")
-            && html.contains("Set up backups")
-            && html.contains("games open"),
-        "{html}"
-    );
+    assert!(html.contains("games open"), "{html}");
+    // A network made today without an open game has nothing to back up yet.
+    assert!(!html.contains("There is no backup"), "{html}");
     assert!(
         !html.contains("First steps")
             && !html.contains("Control uptime")
@@ -203,6 +200,91 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
     })
     .await;
     assert!(history.contains("home-history"));
+    server.abort();
+}
+
+fn badge(html: &str) -> Option<&str> {
+    let nav = html.split_once("aria-label=\"Primary\"")?.1;
+    let home = nav.split_once(">Home<")?.1.split_once("</a>")?.0;
+    home.split('>')
+        .filter_map(|part| part.split('<').next())
+        .find(|text| text.parse::<u32>().is_ok())
+}
+
+#[tokio::test]
+async fn the_number_at_home_is_the_same_on_home_and_on_every_other_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let count = |path: &'static str| {
+        let owner = owner.clone();
+        async move {
+            let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+                "{path}?network={network}"
+            )));
+            let mut dom = VirtualDom::new(App)
+                .with_root_context(history)
+                .with_root_context(owner);
+            dom.rebuild_in_place();
+            let html = settle(&mut dom, "the number at Home", |html| badge(html).is_some()).await;
+            badge(&html).unwrap().to_owned()
+        }
+    };
+    for _ in 0..2 {
+        store
+            .write(|tx| {
+                atoll_moderation::cases::open(
+                    tx,
+                    network,
+                    atoll_types::AccountId::generate(),
+                    atoll_types::players::PlayerRef::generate(),
+                    "Advertising".into(),
+                    &[],
+                    atoll_types::Timestamp::now(),
+                )
+                .unwrap();
+                Ok(())
+            })
+            .unwrap();
+    }
+    // An expiring token is known to Home alone, like a missing backup.
+    change(
+        &owner,
+        "token.create",
+        json!({"kind":"server","label":"build robot","scope":Scope::Network(network),
+            "capabilities":["audit.read"],
+            "expires_at":atoll_types::Timestamp::now().checked_add(Duration::from_secs(3600))}),
+    )
+    .await;
+    assert_eq!(count("/overview").await, "3");
+    assert_eq!(count("/settings").await, "3");
+    assert_eq!(count("/groups").await, "3");
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_first_step_opens_the_new_game_dialog() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = super::games::with_templates(&store).await;
+    let network = sample_network(&owner, &store).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/overview?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the first steps", |html| {
+        html.contains("home-step-game")
+    })
+    .await;
+    interact(&mut dom, "home-step-game", None);
+    settle(&mut dom, "the New game dialog", |html| {
+        html.contains("What should it be like?")
+    })
+    .await;
     server.abort();
 }
 

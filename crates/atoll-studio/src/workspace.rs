@@ -26,35 +26,6 @@ use crate::{
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct JoinAddress(pub Option<String>, pub bool);
 
-#[derive(Clone, Copy, PartialEq)]
-struct HomeCount {
-    total: u64,
-    outside_inbox: u64,
-}
-
-impl HomeCount {
-    fn badge(self, home: bool, inbox: u64) -> u64 {
-        if home {
-            self.total
-        } else {
-            self.outside_inbox.saturating_add(inbox)
-        }
-    }
-}
-
-/// Keep only counts when leaving Home. Elsewhere the Inbox can change
-/// without running all of Home's health and backup reads in the background.
-pub(crate) fn use_home_count(total: usize, outside_inbox: usize) {
-    let mut count = use_context::<Signal<Option<HomeCount>>>();
-    let current = HomeCount {
-        total: total as u64,
-        outside_inbox: outside_inbox as u64,
-    };
-    use_effect(use_reactive((&current,), move |(current,)| {
-        count.set(Some(current));
-    }));
-}
-
 #[derive(Clone, Copy)]
 pub(super) struct Session {
     pub client: Signal<Client>,
@@ -201,7 +172,8 @@ fn ScopedWorkspace(
     on_expired: EventHandler<()>,
 ) -> Element {
     let address = use_context_provider(|| Signal::new(JoinAddress::default()));
-    let home_count = use_context_provider(|| Signal::new(None::<HomeCount>));
+    let readings = crate::overview::Readings::provide();
+    crate::games::provide_start();
     let mut switcher = use_signal(|| false);
     let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
@@ -306,7 +278,7 @@ fn ScopedWorkspace(
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
     let waiting = crate::support::use_waiting(session, heartbeat);
-    let attention = home_count().map_or(waiting, |count| count.badge(overview, waiting));
+    let attention = readings.needs();
     let selected = network.or_else(|| networks::sole(&networks.read()));
     let navigation::Navigation {
         links,
@@ -405,6 +377,7 @@ fn ScopedWorkspace(
             }
             Outlet::<Route> {}
         }
+        crate::overview::HomeReadings { on_home: overview }
         crate::actions::Receipts {}
         if changes_open() {
             RecentChanges { read, on_dismiss: move |_| changes_open.set(false) }
@@ -477,17 +450,6 @@ mod tests {
         assert!(assistant_available(network, &[op("assistant.status")]));
         assert!(!assistant_available(None, &[op("assistant.status")]));
         assert!(!assistant_available(network, &[op("group.list")]));
-    }
-
-    #[test]
-    fn the_home_number_counts_inbox_work_once_and_follows_replies_elsewhere() {
-        let count = HomeCount {
-            total: 4,
-            outside_inbox: 1,
-        };
-        assert_eq!(count.badge(true, 3), 4);
-        assert_eq!(count.badge(false, 2), 3);
-        assert_eq!(count.badge(false, 0), 1);
     }
 
     #[test]
