@@ -242,7 +242,7 @@ fn Status(has_repository: bool) -> Element {
                             }
                             li { "Existing Java plugins won’t run." }
                             li { "Survival lacks vanilla features such as Nether and End travel." }
-                            li { "Banned players can’t appeal in-game." }
+                            li { "Banned players can’t appeal yet." }
                         }
                     }
                 }
