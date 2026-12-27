@@ -2144,6 +2144,7 @@ impl Server {
         self: &Arc<Self>,
         root: PathBuf,
         base: Option<PathBuf>,
+        map_lighting: bool,
     ) -> Result<Arc<World>, String> {
         if self.level_options.capabilities.chunk_saving || self.level_options.static_world.is_some()
         {
@@ -2152,6 +2153,11 @@ impl Server {
         let mut options = self.level_options.clone();
         options.storage = pumpkin_world::level::StoragePolicy::Managed { base: base.clone() };
         options.keep_changes = true;
+        // Only a bounded, pinned map can keep light across chunk borders.
+        options.capabilities.dynamic_light &= base.is_some() && map_lighting;
+        if base.is_none() {
+            options.missing_chunks = pumpkin_world::level::MissingChunkPolicy::Empty;
+        }
         let info = match &base {
             Some(base) => AnvilLevelInfo
                 .read_world_info(base)

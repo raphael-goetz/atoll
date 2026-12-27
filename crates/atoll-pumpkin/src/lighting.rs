@@ -559,11 +559,62 @@ pub(crate) mod fixture {
 
     #[cfg(feature = "dynamic-light")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_match_without_stored_terrain_stays_bright_on_a_lit_host()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("empty");
+        world::prepare(&source, &Default::default(), WorldKind::Void)?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        assert!(server.capabilities().dynamic_light);
+        for snapshot in [None, Some(source)] {
+            let id = server
+                .create_match(crate::MatchTemplate {
+                    map: "void".into(),
+                    map_id: None,
+                    revision: 1,
+                    snapshot,
+                })
+                .await?
+                .id;
+            server.start_match(id)?;
+            let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+            let at = BlockPos::new(8, 64, 8);
+            assert!(!world.level.capabilities.dynamic_light);
+            assert_eq!(world.get_block_light_level(&at), Some(15));
+            assert_eq!(world.get_sky_light_level(&at), 15);
+            let (_, old) = server
+                .commands()
+                .try_enqueue(move |ctx| {
+                    ctx.set_block_in_match(id, [8, 64, 8], Block::STONE.default_state.id.as_u16())
+                })?
+                .wait()
+                .await?;
+            assert!(old.is_some());
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+            assert_eq!(world.get_block_light_level(&at), Some(15));
+            assert_eq!(world.level.work.light_passes.load(Ordering::Relaxed), 0);
+            server.close_match(id).await?;
+        }
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_lamp_switched_on_and_off_in_one_tick_leaves_no_block_light()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_util::math::position::BlockPos;
 
         let directory = tempfile::tempdir()?;
+        let source = directory.path().join("map");
+        write_snapshot(&source, &ChunkData::empty(0, 0))?;
         let mut settings = crate::Distro::Arena.settings();
         settings.data_dir = directory.path().join("arena");
         settings.online_mode = false;
@@ -572,10 +623,10 @@ pub(crate) mod fixture {
         let server = crate::Engine::start(settings).await?;
         let id = server
             .create_match(crate::MatchTemplate {
-                map: "void".into(),
+                map: "lamps".into(),
                 map_id: None,
                 revision: 1,
-                snapshot: None,
+                snapshot: Some(source),
             })
             .await?
             .id;

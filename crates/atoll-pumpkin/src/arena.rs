@@ -778,9 +778,10 @@ async fn open(
                 Some(crate::lighting::match_terrain(source)?)
             }
             _ => None,
-        };
+        }
+        .filter(|chunks| !chunks.is_empty());
         let world = opener
-            .open_match_world(root, snapshot)
+            .open_match_world(root, snapshot, terrain.is_some())
             .map_err(ArenaError::World)?;
         Ok::<_, ArenaError>((world, terrain))
     })
