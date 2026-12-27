@@ -1,26 +1,33 @@
 //! What a client says between the load of its world and the server's proof.
-//! The server gets it at once when the seat is confirmed, so the queue has to
-//! stay below what its packet limiter takes in one go.
+//! Once the seat is confirmed, replay the queue and the backlog in the socket
+//! at a rate the server accepts.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, time::Duration};
 
 use atoll_wire::{
     WireError,
     packs::Status,
     switch::{ClientPacket, ClientState, Hold},
 };
+use tokio::time::{Instant, sleep_until};
 use uuid::Uuid;
 
-/// Pumpkin kicks a client after a burst of 500 packets. The rest is for what
-/// arrives while the queue is being emptied.
+use crate::ProxyError;
+
 const PACKETS: usize = 400;
 const BYTES: usize = 1 << 20;
+
+// Allow 64 packets at once, then 400/s. Pumpkin allows 500 at once and
+// refills at 500/s. Leave room for load replies and uneven delivery.
+const PACKET_TIME: Duration = Duration::from_micros(2500);
+const BURST: Duration = Duration::from_millis(160);
 
 /// A full queue leaves the rest in the socket.
 #[derive(Default)]
 pub(super) struct Held {
     packets: VecDeque<(Hold, Vec<u8>)>,
     bytes: usize,
+    replay_until: Option<Instant>,
 }
 
 /// What a queue leaves behind when its server never takes the player.
@@ -75,7 +82,31 @@ impl Held {
         None
     }
 
-    pub(super) fn next(&mut self) -> Option<Vec<u8>> {
+    /// Pace both sources until the client goes quiet. Wait before taking
+    /// anything so another branch of the relay can win without losing a step.
+    pub(super) async fn receive(
+        &mut self,
+        socket: impl Future<Output = Result<Vec<u8>, ProxyError>>,
+    ) -> Result<Vec<u8>, ProxyError> {
+        if let Some(end) = self.replay_until
+            && end + PACKET_TIME > Instant::now() + BURST
+        {
+            sleep_until(end + PACKET_TIME - BURST).await;
+        }
+        let (packet, queued) = match self.next() {
+            Some(packet) => (packet, true),
+            None => (socket.await?, false),
+        };
+        let now = Instant::now();
+        self.replay_until = match self.replay_until {
+            Some(end) if end > now => Some(end + PACKET_TIME),
+            _ if queued => Some(now + PACKET_TIME),
+            _ => None,
+        };
+        Ok(packet)
+    }
+
+    fn next(&mut self) -> Option<Vec<u8>> {
         let (_, packet) = self.packets.pop_front()?;
         self.bytes -= packet.len();
         Some(packet)
@@ -84,6 +115,7 @@ impl Held {
     /// Empty the queue without a server. Settings, plugin channels and the
     /// chat session belong to the client, and the next server needs them.
     pub(super) fn abandon(&mut self, state: &mut ClientState) -> Result<Unsent, WireError> {
+        self.replay_until = None;
         let mut unsent = Unsent::default();
         while let Some(packet) = self.next() {
             match state.observe(&packet, true)? {
@@ -211,6 +243,32 @@ mod tests {
         assert_eq!(held.packets.len(), PACKETS);
         let loaded = serverbound::player_loaded()?;
         assert_eq!(held.hold(loaded.clone()), Some(loaded));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn replay_paces_the_packets_that_waited_in_the_socket_too() -> Result<(), ProxyError> {
+        let mut held = Held::default();
+        let mut socket = VecDeque::new();
+        for id in 0..600 {
+            let packet = serverbound::attack(id)?;
+            if held.has_room() {
+                held.hold(packet);
+            } else {
+                socket.push_back(packet);
+            }
+        }
+        let start = Instant::now();
+        for id in 0..600 {
+            let packet = held
+                .receive(async { socket.pop_front().ok_or(ProxyError::Backend) })
+                .await?;
+            assert_eq!(packet, serverbound::attack(id)?);
+        }
+        assert!(socket.is_empty());
+        // Even a full queue fits into one second. Its tail in the socket
+        // must keep spending the same allowance.
+        assert!(start.elapsed() >= Duration::from_secs(1));
         Ok(())
     }
 
