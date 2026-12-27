@@ -624,7 +624,7 @@ pub(super) async fn refresh(
     setup: bool,
 ) -> Result<(), ApiError> {
     let client = (session.client)();
-    let network = async {
+    let network = async move {
         let Some(network) = session.network else {
             return Ok(());
         };
