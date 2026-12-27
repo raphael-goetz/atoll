@@ -296,6 +296,16 @@ impl Home {
                     "pending" | "assigned" | "preparing" | "starting"
                 )
         });
+        // Automatic retries replace a failed generation. Its current phase may
+        // already be starting again by the time the next reading arrives.
+        let retrying = copies.iter().any(|i| {
+            i.restarts >= 2
+                && i.assigned()
+                && matches!(
+                    i.phase.as_str(),
+                    "pending" | "assigned" | "preparing" | "starting"
+                )
+        });
         let issue = if data
             .queues
             .as_ref()
@@ -309,6 +319,11 @@ impl Home {
             Some((
                 "can’t start",
                 "Check the space on your machines and the server’s requirements.",
+            ))
+        } else if missing && retrying {
+            Some((
+                "keeps restarting",
+                "Atoll has already tried to restart this server more than once.",
             ))
         } else if missing && failed && !starting {
             Some((

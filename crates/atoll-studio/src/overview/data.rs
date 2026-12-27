@@ -60,6 +60,8 @@ pub(super) struct Instance {
     pub intent: String,
     pub phase: String,
     #[serde(default)]
+    pub restarts: u32,
+    #[serde(default)]
     pub canary: bool,
     #[serde(default)]
     pub retiring: bool,

@@ -291,3 +291,18 @@ fn only_a_routable_waiting_room_is_open_without_a_running_copy() {
     join.hosts[0].selection = "deny".into();
     assert!(open(&join).is_empty());
 }
+
+#[test]
+fn repeated_automatic_restarts_stop_needing_attention_after_recovery() {
+    let group = GroupId::generate();
+    let network = NetworkId::generate();
+    let mut facts = network_with_lobby(group);
+    let mut copy = server(group, 20_000);
+    copy["restarts"] = json!(2);
+    facts.instances = Some(parse(json!([copy])));
+    assert!(home(&facts, network).needs.is_empty());
+    copy["phase"] = json!("starting");
+    copy["runtime"] = Value::Null;
+    facts.instances = Some(parse(json!([copy])));
+    assert_eq!(home(&facts, network).title(), "Night road keeps restarting");
+}
