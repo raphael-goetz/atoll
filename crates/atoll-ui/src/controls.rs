@@ -349,8 +349,10 @@ pub(crate) const CSS: &str = r#"
 :is(.ui-btn,.ui-field,.ui-tabs)[data-size=lg] { --control-height:var(--size-lg); --control-padding:var(--space-4) }
 .ui-btn, .ui-tab, .ui-field > label, .ui-field-label, .ui-field-inline > label {
     font:var(--type-label);
-    letter-spacing:var(--tracking-label); text-transform:uppercase;
+    letter-spacing:var(--tracking-label); text-transform:none;
 }
+.ui-btn {font:600 .875rem/1.43 var(--font-body)}
+.ui-tab {font:500 .9375rem/1.4667 var(--font-body)}
 .ui-btn, .ui-game-face {
     display:inline-flex; align-items:center; justify-content:center; gap:var(--space-2);
     position:relative; padding:var(--space-1) var(--control-padding);
@@ -407,6 +409,7 @@ pub(crate) const CSS: &str = r#"
     transition:padding var(--motion-base) var(--ease-standard), border-color var(--motion-base) var(--ease-standard);
 }
 .ui-game-face {
+    font:400 1.5rem/1 var(--font-display);
     flex:auto; color:light-dark(var(--on-action),var(--text)); background:var(--game-accent);
     border:var(--stroke-strong) solid var(--game-face-edge);
     text-shadow:var(--shadow-pixel-text);

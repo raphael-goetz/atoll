@@ -525,7 +525,7 @@ pub(super) const CSS: &str = r#"
    extra width scrolls inside this grid, including in an inline dialog. */
 .ui-cal-month [role=row] { display:grid;
     grid-template-columns:repeat(7,minmax(max(var(--ui-target),2ch + 2 * var(--stroke-strong)),1fr)) }
-.ui-cal-month [role=columnheader] { text-align:center; text-transform:uppercase; color:var(--muted);
+.ui-cal-month [role=columnheader] { text-align:center; text-transform:none; color:var(--muted);
     padding-block:var(--space-1); font:var(--type-label); letter-spacing:var(--tracking-label) }
 .ui .ui-cal-day { display:block; inline-size:100%; min-block-size:var(--control-height);
     font:var(--type-body); letter-spacing:var(--tracking-body); font-variant-numeric:tabular-nums;

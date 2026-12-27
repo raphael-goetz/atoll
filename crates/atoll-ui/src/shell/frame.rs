@@ -4,6 +4,31 @@
 use super::*;
 use crate::page::CopyField;
 
+fn remember(recent: &mut Vec<CommandIntent>, intent: CommandIntent) {
+    recent.retain(|entry| entry != &intent);
+    recent.insert(0, intent);
+    recent.truncate(5);
+}
+
+// Keep only the intent. Names, links and availability are taken from the
+// current authorized list each time. No session data survives a scope change.
+fn with_recent(mut commands: Vec<Command>, recent: &[CommandIntent]) -> Vec<Command> {
+    for intent in recent {
+        if let Some(item) = commands.iter().find(|c| {
+            &c.intent == intent && !matches!(c.group.as_str(), "Operations" | "Developer console")
+        }) {
+            let mut item = item.clone();
+            item.id = format!("recent-{}", item.id);
+            if item.group == "Do" {
+                item.context.clear();
+            }
+            item.group = "You did this lately".into();
+            commands.push(item);
+        }
+    }
+    commands
+}
+
 #[component]
 fn Places(
     links: Vec<Destination>,
@@ -82,15 +107,20 @@ pub fn StudioFrame(
     settings: Destination,
     address: Option<String>,
     commands: Vec<Command>,
+    palette_open: Option<Signal<bool>>,
+    #[props(default)] on_shortcuts: EventHandler<()>,
     on_command: EventHandler<CommandIntent>,
     #[props(default)] editor: bool,
     children: Element,
 ) -> Element {
     let mut menu = use_signal(|| false);
-    let mut palette = use_signal(|| false);
+    let local = use_signal(|| false);
+    let mut palette = palette_open.unwrap_or(local);
+    let mut recent = use_signal(Vec::new);
     #[cfg(target_arch = "wasm32")]
     {
         use_shortcut(palette);
+        shortcuts::use_keys(palette, links.clone(), on_shortcuts);
         let mut previous = use_signal(|| location.clone());
         use_effect(use_reactive((&location,), move |(location,)| {
             if *previous.peek() != location {
@@ -138,19 +168,23 @@ pub fn StudioFrame(
                 }
             }
             if palette() {
-                CommandPalette { id: "ui-commands", commands, on_dismiss: move |_| palette.set(false),
-                    on_select: move |intent| { palette.set(false); on_command.call(intent); } }
+                CommandPalette { id: "ui-commands", studio: true, commands: with_recent(commands, &recent.read()),
+                    on_dismiss: move |_| palette.set(false),
+                    on_select: move |intent: CommandIntent| {
+                        remember(&mut recent.write(), intent.clone());
+                        palette.set(false);
+                        on_command.call(intent);
+                    } }
             }
         }
     }
 }
 
 pub(crate) const CSS: &str = r#"
-.ui-studio { --layout-bar:56px; --layout-sidebar:216px; --layout-main:1200px }
 .ui-studio-header { grid-column:1/-1; background:var(--canvas); border-block-end:1px solid var(--border);
   z-index:var(--layer-sticky); position:relative }
 .ui-studio-row { display:grid; grid-template-columns:minmax(0,1fr) min(32vw,28.75rem) minmax(0,1fr);
-  min-block-size:55px; align-items:center; padding-inline:var(--space-5); gap:var(--space-4) }
+  min-block-size:calc(var(--layout-bar) - 1px); align-items:center; padding-inline:var(--space-5); gap:var(--space-4) }
 .ui-studio-brand,.ui-studio-tools,.ui-find { display:flex; align-items:center }
 .ui-studio-brand { gap:var(--space-4) }
 .ui-studio-brand > a { color:var(--text); flex:none }
@@ -212,6 +246,28 @@ pub(crate) const CSS: &str = r#"
 mod tests {
     use super::*;
     use crate::page::PageHead;
+
+    #[test]
+    fn recently_used_commands_must_still_be_available() {
+        let intent = CommandIntent::Navigate("/games".into());
+        let mut recent = vec![intent.clone(), CommandIntent::Navigate("/reports".into())];
+        remember(&mut recent, intent.clone());
+        assert_eq!(recent.len(), 2);
+        let game = Command {
+            id: "games".into(),
+            group: "Go to".into(),
+            label: "Games".into(),
+            context: String::new(),
+            icon: Glyph::Play,
+            shortcut: None,
+            intent,
+        };
+        let offered = with_recent(vec![game.clone()], &recent);
+        assert_eq!(offered.len(), 2);
+        assert_eq!(offered[1].label, game.label);
+        assert_eq!(offered[1].group, "You did this lately");
+        assert!(with_recent(vec![], &recent).is_empty());
+    }
 
     #[test]
     fn only_the_page_names_its_work_and_the_address_appears_above_settings() {

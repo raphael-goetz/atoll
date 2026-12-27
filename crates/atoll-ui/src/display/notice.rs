@@ -103,9 +103,9 @@ pub(super) const CSS: &str = r#"
 .ui-notice-copy { display:grid; gap:var(--space-1) }
 .ui-notice-kind {
     display:inline-flex; gap:var(--space-1); align-items:center;
-    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
 }
-.ui-notice-title { font:400 1.5rem/1.1 var(--font-display); letter-spacing:normal }
+.ui-notice-title { font:var(--type-body); font-weight:600; letter-spacing:var(--tracking-body) }
 .ui-notice-actions > a:not(.ui-btn) { color:inherit }
 /* A busy transparent action has no hover fill. Keep the notice ink even
    with the pointer still over it after activation. */

@@ -7,6 +7,8 @@ use std::ops::Range;
 pub enum CommandIntent {
     /// Open a route and focus its heading.
     Navigate(String),
+    /// Show a local result without putting its key in the browser address.
+    Inspect(String),
     /// Present this proposal for scoped confirmation.
     Review(Review),
     /// Open a registered workflow, provided its owner and name still match.
@@ -40,9 +42,12 @@ pub struct Command {
     pub intent: CommandIntent,
 }
 
-fn matches<'a>(commands: &'a [Command], needle: &str) -> Vec<&'a Command> {
+fn matches<'a>(commands: &'a [Command], needle: &str, studio: bool) -> Vec<&'a Command> {
     let mut groups: Vec<(&str, Vec<&Command>)> = Vec::new();
     for cmd in commands {
+        if studio && cmd.group == "Operations" && !needle.contains('.') {
+            continue;
+        }
         if !needle.is_empty()
             && ![&cmd.group, &cmd.label, &cmd.context]
                 .iter()
@@ -120,6 +125,7 @@ pub fn CommandPalette(
     #[props(default)] initial_query: String,
     #[props(default)] pending: bool,
     error: Option<String>,
+    #[props(default)] studio: bool,
 ) -> Element {
     let mut query = use_signal(|| initial_query);
     let mut highlighted = use_signal(|| None::<String>);
@@ -129,7 +135,7 @@ pub fn CommandPalette(
     let items = if unavailable {
         Vec::new()
     } else {
-        matches(&commands, &needle)
+        matches(&commands, &needle, studio)
     };
     let count = items.len();
     let index = items
@@ -154,18 +160,24 @@ pub fn CommandPalette(
             el.scroll_into_view_with_scroll_into_view_options(&options);
         }
     }));
+    let prompt = if studio {
+        "Find a page, a player or an action"
+    } else {
+        "Search commands and groups"
+    };
     rsx! {
         Panel { id: id.clone(), class: "ui-palette", initial: "input", on_dismiss,
             header { class: "ui-panel-title",
                 h2 { id: "{id}-title", "Find a command" }
+                if studio { Icon { glyph: Glyph::Search, size: 20 } }
                 Button { label: "Close", variant: ButtonVariant::Quiet, icon: Glyph::Close, icon_only: true, on_press: on_dismiss }
             }
             input {
-                id: field_id, role: "combobox", aria_label: "Search commands and groups", aria_controls: "{id}-results",
+                id: field_id, role: "combobox", aria_label: prompt, aria_controls: "{id}-results",
                 aria_expanded: "true", aria_autocomplete: "list", aria_activedescendant: active,
                 aria_describedby: unavailable.then(|| format!("{id}-notice")),
                 readonly: error.is_some(),
-                autocomplete: "off", placeholder: "Search commands and groups", value: "{query}",
+                autocomplete: "off", placeholder: prompt, value: "{query}",
                 oninput: move |e| { query.set(e.value()); highlighted.set(None); },
                 onkeydown: move |event| {
                     if event.is_composing() || !event.default_action_enabled()
@@ -191,14 +203,15 @@ pub fn CommandPalette(
                     }
                     {
                         let intent = cmd.intent.clone();
+                        let context = if studio && cmd.group == "Do" { "" } else { &cmd.context };
                         rsx! {
                             div { key: "{cmd.id}", id: "{id}-option-{cmd.id}", role: "option", aria_selected: "{i == index}",
-                                aria_label: "{cmd.group}, {cmd.label}, {cmd.context}",
+                                aria_label: "{cmd.group}, {cmd.label}, {context}",
                                 onmousedown: move |event| event.prevent_default(),
                                 onclick: move |_| on_select.call(intent.clone()),
                                 Icon { glyph: cmd.icon }
                                 strong { {marked_text(&cmd.label, &needle)} }
-                                span { class: "ui-caption", {marked_text(&cmd.context, &needle)} }
+                                span { class: "ui-caption", {marked_text(context, &needle)} }
                                 if let Some(hint) = &cmd.shortcut { kbd { "{hint}" } }
                                 if i == index { Icon { glyph: Glyph::ArrowRight } }
                             }
@@ -273,13 +286,40 @@ pub(crate) const CSS: &str = r#"
 .ui-palette footer > span { display: inline-flex; gap: var(--space-1h); align-items: center }
 .ui .ui-palette kbd,.ui-palette footer:not(:has(span)) { background: var(--canvas); color: var(--text); border-radius: var(--radius-sm);
   border: var(--stroke-hairline) solid var(--edge); border-block-end-width: var(--stroke-strong); padding: var(--space-half) var(--space-1h);
-  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase }
+  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: none }
 .ui-palette footer:not(:has(span)) { align-self: flex-start }
+.ui-studio dialog.ui-palette { gap:0; inline-size:min(42.5rem,calc(100vw - 2rem)); margin-block:clamp(1rem,12vh,7rem) auto;
+  padding:0; max-block-size:min(74dvh,38rem); background:var(--card); border:1px solid var(--border) }
+.ui-studio .ui-palette .ui-panel-title { position:absolute; inset:0 0 auto; padding:0 var(--space-4);
+  min-block-size:3.75rem; border:0; pointer-events:none; justify-content:space-between }
+.ui-studio .ui-palette .ui-panel-title button { pointer-events:auto }
+.ui-studio .ui-palette h2,.ui-studio .ui-palette footer,.ui-studio .ui-palette:has([role=option]) > .ui-row {
+  position:absolute; inline-size:1px; block-size:1px; padding:0; overflow:hidden; clip-path:inset(50%) }
+.ui-studio .ui-palette input { min-block-size:3.75rem; padding-inline:3.375rem; border:0;
+  border-block-end:1px solid var(--border); background:transparent; font:400 1.25rem/1.4 var(--font-body) }
+.ui-studio .ui-palette input:focus-visible { outline-offset:-3px }
+.ui-studio .ui-palette [role=option],.ui-studio .ui-palette > .ui-row { min-block-size:2.875rem;
+  gap:.875rem; padding:.375rem 1.25rem; border:0 }
+.ui-studio .ui-palette [role=option] strong { font-weight:500 }
+.ui-studio .ui-palette .ui-eyebrow { border:0; margin:0; padding:1rem 1.25rem .25rem; color:var(--muted) }
+.ui-studio .ui-palette mark { background:transparent; color:inherit; font-weight:700; text-decoration:none }
 "#;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn studio_keeps_technical_names_behind_a_dot_or_the_console() {
+        let mut items = commands();
+        items[0].group = "Operations".into();
+        items[0].label = "group.scale".into();
+        assert_eq!(matches(&items, "", true).len(), 2);
+        assert!(matches(&items, "scale", true).is_empty());
+        assert_eq!(matches(&items, "group.", true), [&items[0]]);
+        items[0].group = "Developer console".into();
+        assert_eq!(matches(&items, "scale", true), [&items[0]]);
+    }
 
     fn commands() -> Vec<Command> {
         [

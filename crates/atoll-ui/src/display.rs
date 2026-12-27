@@ -111,7 +111,7 @@ pub(crate) fn stylesheet() -> String {
 const CSS: &str = r#"
 .ui-tag {
     display:inline-block; max-inline-size:100%; vertical-align:middle; overflow-wrap:anywhere;
-    padding:var(--space-half) var(--space-2); text-transform:uppercase;
+    padding:var(--space-half) var(--space-2); text-transform:none;
     font:var(--type-label); letter-spacing:var(--tracking-label)
 }
 .ui-tag-sm {font:var(--type-eyebrow); letter-spacing:var(--tracking-eyebrow); padding-inline:var(--space-1h)}
