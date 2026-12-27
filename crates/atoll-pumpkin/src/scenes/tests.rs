@@ -238,15 +238,21 @@ async fn automatic_regions_sample_each_name_once_per_block_even_while_busy() -> 
     });
     let mut starts = BTreeMap::new();
     for _ in 0..MAX_AUTOMATIC_SCENES {
-        starts.insert(ContentId::generate(), SceneStarts {
-            enter: Some("gate".into()),
-            ..Default::default()
-        });
+        starts.insert(
+            ContentId::generate(),
+            SceneStarts {
+                enter: Some("gate".into()),
+                ..Default::default()
+            },
+        );
     }
     let winner = *starts.keys().next().unwrap();
     starts.values_mut().next_back().unwrap().enter = Some("window".into());
     let sample = |s: &mut starts::Scheduler, x, available| {
-        f.player.living_entity.entity.set_pos(Vector3::new(x, 65., 1.));
+        f.player
+            .living_entity
+            .entity
+            .set_pos(Vector3::new(x, 65., 1.));
         s.sample(&f.player, &starts, &Default::default(), available, None)
     };
     assert_eq!(sample(&mut scheduler, 0.1, true), None);
@@ -403,8 +409,12 @@ async fn seen_managed_arrivals_yield_to_the_next_scene_but_failures_do_not() -> 
     let starts = [
         (first, serde_json::from_value(json!({"arrival":"once"}))?),
         (second, serde_json::from_value(json!({"arrival":"once"}))?),
-        (fallback, serde_json::from_value(json!({"arrival":"always"}))?),
-    ].into();
+        (
+            fallback,
+            serde_json::from_value(json!({"arrival":"always"}))?,
+        ),
+    ]
+    .into();
     let release = ReleaseId::generate();
     for (answer, expected) in [
         (Some(SceneVisitDecision::Seen), Some(fallback)),
@@ -413,9 +423,8 @@ async fn seen_managed_arrivals_yield_to_the_next_scene_but_failures_do_not() -> 
     ] {
         let mut scheduler = starts::Scheduler::default();
         let mut visits = scheduler.visit_requests();
-        let mut sample = || scheduler.sample(
-            &f.player, &starts, &Default::default(), true, Some(release)
-        );
+        let mut sample =
+            || scheduler.sample(&f.player, &starts, &Default::default(), true, Some(release));
         assert_eq!(sample(), None);
         let request = visits.try_recv()?;
         assert_eq!(request.scene, first);
@@ -467,7 +476,13 @@ async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Re
     assert_eq!(sample(&mut scheduler, &second), None);
     let (third, _peer) = viewer(&f.server)?;
     assert_eq!(sample(&mut scheduler, &third), None);
-    assert!(visits.try_recv()?.answer.send(SceneVisitDecision::First).is_ok());
+    assert!(
+        visits
+            .try_recv()?
+            .answer
+            .send(SceneVisitDecision::First)
+            .is_ok()
+    );
     assert_eq!(sample(&mut scheduler, &third), Some(f.scene));
     assert_eq!(sample(&mut scheduler, &third), None);
     assert!(visits.try_recv().is_err());

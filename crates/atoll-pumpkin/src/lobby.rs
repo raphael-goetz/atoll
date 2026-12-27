@@ -104,11 +104,9 @@ pub(super) fn install_rescue(server: &Server, lobby: LobbyConfig) -> Arc<Rescue>
         spawn: lobby.for_level().spawn_position(),
         map_floor: OnceLock::new(),
     });
-    server.plugin_manager.register_blocking(
-        Arc::clone(&rescue),
-        EventPriority::Normal,
-        None,
-    );
+    server
+        .plugin_manager
+        .register_blocking(Arc::clone(&rescue), EventPriority::Normal, None);
     rescue
 }
 
@@ -117,9 +115,7 @@ impl Rescue {
         // A lobby without authored starts retains its original fall limit.
         let floor = self.map_floor.get().copied().unwrap_or(self.spawn.y - 32.0);
         // A joining player has no place in the world yet.
-        if !player.has_played_before.load(Ordering::Relaxed)
-            || player.position().y >= floor
-        {
+        if !player.has_played_before.load(Ordering::Relaxed) || player.position().y >= floor {
             return;
         }
         let entity = player.get_entity();
@@ -227,7 +223,9 @@ impl RunningEngine {
             EngineError::InvalidConfig("lobby spawn or border outside overworld bounds"),
         )?;
         let Some(lowest) = starts.iter().map(|(xyz, ..)| xyz[1]).reduce(f64::min) else {
-            return Err(EngineError::InvalidConfig("choose at least one lobby start"));
+            return Err(EngineError::InvalidConfig(
+                "choose at least one lobby start",
+            ));
         };
         if starts.iter().any(|(xyz, yaw, pitch)| {
             !border.admits(*xyz) || !yaw.is_finite() || !(-90.0..=90.0).contains(pitch)
@@ -236,9 +234,10 @@ impl RunningEngine {
                 "choose lobby starts inside the border",
             ));
         }
-        rescue.map_floor.set(lowest - 40.0).map_err(|_| {
-            EngineError::InvalidConfig("lobby starts are already installed")
-        })?;
+        rescue
+            .map_floor
+            .set(lowest - 40.0)
+            .map_err(|_| EngineError::InvalidConfig("lobby starts are already installed"))?;
         self.server.plugin_manager.register_blocking(
             Arc::new(Arrivals {
                 starts,
@@ -367,11 +366,15 @@ mod tests {
             for drop in [-1., 40., 40.1] {
                 let at = Vector3::new(3.5, lowest - drop, 0.5);
                 let jumper = Arc::clone(player);
-                engine.commands().try_enqueue(move |_| {
-                    let entity = jumper.get_entity();
-                    entity.on_ground.store(false, Ordering::Relaxed);
-                    entity.set_pos(at);
-                })?.wait().await?;
+                engine
+                    .commands()
+                    .try_enqueue(move |_| {
+                        let entity = jumper.get_entity();
+                        entity.on_ground.store(false, Ordering::Relaxed);
+                        entity.set_pos(at);
+                    })?
+                    .wait()
+                    .await?;
                 // The next command runs after the tick-end rescue handler.
                 engine.commands().try_enqueue(|_| ())?.wait().await?;
                 assert_eq!(player.position(), if drop > 40. { spawn } else { at });

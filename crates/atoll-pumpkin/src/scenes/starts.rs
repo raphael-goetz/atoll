@@ -261,12 +261,19 @@ impl Scheduler {
             None => (None, None),
         };
         let entering = self.site.as_ref().and_then(|site| {
-            let regions = self.regions.get_or_insert_with(|| Self::regions(&self.site, starts));
+            let regions = self
+                .regions
+                .get_or_insert_with(|| Self::regions(&self.site, starts));
             if regions.is_empty() {
                 return None;
             }
             let pos = player.position();
-            connection.crossing(site, regions, world.dimension.minecraft_name, [pos.x, pos.y, pos.z])
+            connection.crossing(
+                site,
+                regions,
+                world.dimension.minecraft_name,
+                [pos.x, pos.y, pos.z],
+            )
         });
         // Only a confirmed previous visit reopens this arrival. A dropped
         // request or a stale connection must not trigger a different scene.

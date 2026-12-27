@@ -262,7 +262,13 @@ struct Paired {
 
 /// A character looks at each nearby visitor independently. Limit the turn
 /// relative to the body, then ease towards that angle by at most 8° per tick.
-fn look_at(origin: [f64; 3], facing: f32, viewer: [f64; 3], current: u8, follow_viewer: bool) -> u8 {
+fn look_at(
+    origin: [f64; 3],
+    facing: f32,
+    viewer: [f64; 3],
+    current: u8,
+    follow_viewer: bool,
+) -> u8 {
     if !follow_viewer {
         return pack_degrees(facing);
     }

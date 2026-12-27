@@ -21,7 +21,7 @@ impl LobbyBorder {
         (diameter >= 2
             && (-64..=318).contains(&y)
             && center.iter().all(|v| v.abs() + radius <= 29_999_984.))
-            .then_some(Self { center, radius })
+        .then_some(Self { center, radius })
     }
 
     /// Leave room for the player's full width, including at a fractional start.

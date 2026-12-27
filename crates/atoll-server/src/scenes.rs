@@ -30,7 +30,9 @@ pub(crate) fn bind_map(
                 .to_string()
                 .parse()?,
             move |id, dimension, xyz| {
-                regions.get(id).is_some_and(|region| region.contains_at(dimension, xyz))
+                regions
+                    .get(id)
+                    .is_some_and(|region| region.contains_at(dimension, xyz))
             },
         );
     }
