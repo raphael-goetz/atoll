@@ -242,18 +242,25 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
     }
     assert!(!nav.contains("Players join at"));
     interact(&mut dom, "ui-find", None);
-    let results = settle(&mut dom, "Chat and a server in search", |html| {
-        html.contains(">Chat<") && html.contains("Open harbor")
+    let results = settle(&mut dom, "the seven places", |html| {
+        html.contains("ui-commands-option-place-settings")
     })
     .await;
+    assert_eq!(results.matches("id=\"ui-commands-option-place-").count(), 7);
+    assert!(!results.contains("ui-commands-option-page-chat"));
     assert!(!results.contains("ui-commands-option-group.scale"));
+    interact(&mut dom, "ui-commands-search", Some("harbor"));
+    settle(&mut dom, "a server by name", |html| {
+        html.contains("Do, Open harbor")
+    })
+    .await;
     interact(&mut dom, "ui-commands-search", Some("group."));
     let results = settle(&mut dom, "technical search", |html| {
         html.contains("ui-commands-option-group.scale")
     })
     .await;
     assert!(!results.contains("ui-commands-option-page-chat"));
-    interact(&mut dom, "ui-commands-search", Some(""));
+    interact(&mut dom, "ui-commands-search", Some("chat"));
     interact(&mut dom, "ui-commands-option-page-chat", None);
     settle(&mut dom, "Chat", |html| html.contains("Chat filters")).await;
     interact(&mut dom, "studio-account-trigger", None);

@@ -241,6 +241,7 @@ pub(super) fn destinations(
     pages.extend(settings_pages(network, catalog));
 
     let mut links = Vec::new();
+    let mut places = Vec::new();
     let mut current = String::new();
     let active = Place::of(route);
     for place in [
@@ -252,7 +253,9 @@ pub(super) fn destinations(
         Place::Maps,
         Place::Settings,
     ] {
-        let saved = if place == active {
+        let saved = if place == Place::Home {
+            None
+        } else if place == active {
             Some(tab(route))
         } else {
             atoll_ui::preferences::read("tab", place.label())
@@ -267,6 +270,7 @@ pub(super) fn destinations(
         if place == Place::Players && waiting > 0 {
             link.count = Some(waiting.to_string());
         }
+        places.push(link.clone());
         if place == Place::Settings {
             settings = link;
         } else {
@@ -274,11 +278,15 @@ pub(super) fn destinations(
         }
     }
 
+    // Keep the compact menu and the full directory in the same permission
+    // order, with exactly one result per name. Subpages appear on typing.
+    pages.retain(|page| !places.iter().any(|place| place.name == page.name));
+    places.extend(pages);
     Navigation {
         links,
         settings,
         current,
-        pages,
+        pages: places,
     }
 }
 
@@ -292,7 +300,15 @@ pub(super) fn commands(
     let mut commands: Vec<_> = pages
         .into_iter()
         .map(|p| Command {
-            id: format!("page-{}", p.name.to_lowercase().replace(' ', "-")),
+            id: {
+                let prefix = match p.name.as_str() {
+                    "Home" | "Games" | "Servers" | "Players" | "Content" | "Maps" | "Settings" => {
+                        "place"
+                    }
+                    _ => "page",
+                };
+                format!("{prefix}-{}", p.name.to_lowercase().replace(' ', "-"))
+            },
             group: "Go to".into(),
             label: p.name,
             context: String::new(),

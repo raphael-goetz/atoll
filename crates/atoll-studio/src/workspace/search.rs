@@ -171,6 +171,14 @@ impl Index {
         mut commands: Vec<Command>,
         pages: Vec<Command>,
     ) -> Vec<Command> {
+        for item in &mut commands {
+            if matches!(
+                item.label.as_str(),
+                "Show technical details" | "Hide technical details"
+            ) {
+                item.group = "Account".into();
+            }
+        }
         if session.network.is_some()
             && allowed(session, "sanction.issue")
             && !commands.iter().any(|item| item.label == "Ban a player")
