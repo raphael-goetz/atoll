@@ -1,4 +1,4 @@
-//! Network insights. Keep the two aggregate reads independent. The case list
+//! Network trends. Keep the two aggregate reads independent. The case list
 //! has a separate grant and is fetched only on explicit request.
 
 mod board;
@@ -9,17 +9,18 @@ use std::collections::BTreeMap;
 
 use atoll_types::{
     ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Timestamp,
-    insights::{Activity, CaseRow, Coverage, OversightReport, Range},
+    insights::{Activity, CaseRow, OversightReport, Range},
 };
 use atoll_ui::{
-    Alert, AlertTone, Button, Choice, DataTable, EmptyKind, EmptyState, Glyph, ReadState,
-    SegmentedControl, Select, Spinner, TableCell, TableColumn, TableIntent, TableRow,
+    Button, Choice, DataTable, EmptyKind, EmptyState, Glyph, ReadState, SegmentedControl, Select,
+    TableCell, TableColumn, TableIntent, TableRow,
+    page::{PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::{Route, control, instances::read, workspace::Session};
+use crate::{Route, control, instances::read, overview::HomeTabs, workspace::Session};
 
 pub(super) const ACTIVITY: &str = "insights.activity";
 pub(super) const OVERSIGHT: &str = "insights.oversight";
@@ -50,7 +51,8 @@ pub(super) struct Period {
     pub label: &'static str,
 }
 
-// Keep the selection for this network only, shared with the header drawer.
+// The time range is a browser preference. Keep server identifiers in memory
+// only, shared with Tern for the lifetime of this network's workspace.
 #[derive(Clone, Copy)]
 pub(super) struct Filters {
     pub period: Signal<Period>,
@@ -59,7 +61,7 @@ pub(super) struct Filters {
 
 pub(super) fn use_filters() {
     use_context_provider(|| Filters {
-        period: Signal::new(PERIODS[0]),
+        period: Signal::new(preferred_period()),
         group: Signal::new(None),
     });
 }
@@ -87,13 +89,21 @@ const PERIODS: [Period; 4] = [
     },
 ];
 
+fn preferred_period() -> Period {
+    // Match the shared segmented control before issuing the first request.
+    atoll_ui::preferences::read("filter", "insights-range")
+        .and_then(|index| PERIODS.get(index))
+        .copied()
+        .unwrap_or(PERIODS[0])
+}
+
 #[component]
 pub(super) fn Insights(network: Option<String>) -> Element {
     let session = use_context::<Session>();
     let Some(network) = session.network else {
         return rsx! {
             EmptyState { title: "Choose a network", kind: EmptyKind::FirstUse,
-                guidance: "Select a network to see its insights.",
+                guidance: "Choose a network to see when people play.",
                 action: rsx! { Button { label: "Choose network", on_press: session.switch_network } } }
         };
     };
@@ -101,7 +111,7 @@ pub(super) fn Insights(network: Option<String>) -> Element {
     if !available(&catalog) {
         return rsx! {
             EmptyState { title: "Insights unavailable", kind: EmptyKind::MissingAccess,
-                guidance: "Ask an administrator for access to insights on this network." }
+                guidance: "Ask a network owner for access to Trends." }
         };
     }
     let activity = offers(&catalog, ACTIVITY);
@@ -110,8 +120,11 @@ pub(super) fn Insights(network: Option<String>) -> Element {
     let names = offers(&catalog, "group.list");
     // Drop previously authorized results when a grant goes away.
     rsx! {
-        Dashboard { key: "{network}/{activity}/{oversight}/{cases}/{names}",
-            network, activity, oversight, cases, names }
+        PageHead { title: "Trends" }
+        HomeTabs { trends: true }
+        for key in [format!("{network}/{activity}/{oversight}/{cases}/{names}")] {
+            Dashboard { key: "{key}", network, activity, oversight, cases, names }
+        }
     }
 }
 
@@ -132,7 +145,7 @@ pub(super) async fn query<T: DeserializeOwned>(
 pub(super) fn failure(error: &ApiError) -> &'static str {
     match error.code {
         ErrorCode::Forbidden | ErrorCode::Unauthorized => "You no longer have access to this view.",
-        ErrorCode::NotFound => "Check that the network and group still exist.",
+        ErrorCode::NotFound => "Check that the network and server still exist.",
         ErrorCode::RateLimited => "Too many requests. Wait a moment and try again.",
         _ => "Check your connection and try again.",
     }
@@ -145,22 +158,22 @@ struct Group {
 }
 
 fn group_choices(names: &[Group], history: &[GroupId], selected: Option<GroupId>) -> Vec<Choice> {
-    // A group can have history even after it leaves the live directory.
+    // A server can have history after it leaves the live directory. The
+    // viewer may also lack the separate permission to look up its name.
     let mut groups: BTreeMap<_, _> = history
         .iter()
         .copied()
         .chain(selected)
-        .map(|id| (id, id.to_string()))
+        .map(|id| (id, None))
         .collect();
     for group in names {
-        groups.insert(group.id, group.name.clone());
+        groups.insert(group.id, Some(group.name.clone()));
     }
     let mut options = vec![Choice::new("network", "Entire network")];
-    options.extend(
-        groups
-            .into_iter()
-            .map(|(id, name)| Choice::new(id.to_string(), name)),
-    );
+    options.extend(groups.into_iter().enumerate().map(|(index, (id, name))| {
+        let label = name.unwrap_or_else(|| format!("Server {}", index + 1));
+        Choice::new(id.to_string(), label)
+    }));
     options
 }
 
@@ -179,12 +192,18 @@ fn Dashboard(
     } = use_context::<Filters>();
     let mut directory = use_resource(move || async move {
         if activity && names {
-            return control::list::<Group>(
+            let result = control::list::<Group>(
                 &(session.client)(),
                 "group.list",
                 json!({"network_id":network}),
             )
             .await;
+            if let Err(error) = &result
+                && error.code == ErrorCode::Unauthorized
+            {
+                session.expired.call(());
+            }
+            return result;
         }
         Ok(Vec::new())
     });
@@ -205,7 +224,8 @@ fn Dashboard(
         let result = query::<OversightReport>(session, OVERSIGHT, json!({"range":range})).await;
         Some((range, result))
     });
-    let loading = counts.state().cloned() == UseResourceState::Pending
+    let loading = directory.state().cloned() == UseResourceState::Pending
+        || counts.state().cloned() == UseResourceState::Pending
         || review.state().cloned() == UseResourceState::Pending;
     // A refresh may keep the last confirmed reading, but a different range
     // or group must never relabel the old numbers.
@@ -221,9 +241,9 @@ fn Dashboard(
         .as_ref()
         .and_then(Option::as_ref)
         .filter(|(r, _)| *r == current.range);
+    let names = directory.read();
     let options = group_choices(
-        directory
-            .read()
+        names
             .as_ref()
             .and_then(|d| d.as_deref().ok())
             .unwrap_or_default(),
@@ -243,7 +263,7 @@ fn Dashboard(
                     }
                 }
                 if activity && options.len() > 1 {
-                    Select { id: "insights-group", label: "Players and queues",
+                    Select { id: "insights-group", label: "Players and wait times",
                         value: group().map_or_else(|| "network".into(), |id| id.to_string()), options,
                         on_select: move |id: String| {
                             if id == "network" {
@@ -262,47 +282,50 @@ fn Dashboard(
                     }
                 }
             }
-            p { class: "ui-caption", role: "status",
-                if current.range == Range::Hours24 {
-                    "Includes the current hour in UTC."
-                } else {
-                    "Includes today so far in UTC."
-                }
+            if let Some(Err(error)) = &*names {
+                Trouble { title: "Server names unavailable", body: failure(error),
+                    on_retry: move |_| directory.restart() }
             }
             if activity {
                 match view {
                     Some((_, _, Ok(data))) => board::activity(data, current, cases),
                     Some((_, _, Err(error))) => rsx! {
-                        Alert { title: "Activity unavailable", tone: AlertTone::Warning, body: failure(error) }
+                        Trouble { title: "Activity unavailable", body: failure(error),
+                            on_retry: move |_| counts.restart() }
                     },
-                    None => rsx! { Spinner { label: "Loading activity…" } },
+                    None => rsx! { Waiting { what: "player activity" } },
                 }
             }
             if oversight {
                 match audit {
                     Some((_, Ok(data))) => board::oversight(data, current),
                     Some((_, Err(error))) => rsx! {
-                        Alert { title: "Oversight unavailable", tone: AlertTone::Warning, body: failure(error) }
+                        Trouble { title: "Staff decisions unavailable", body: failure(error),
+                            on_retry: move |_| review.restart() }
                     },
-                    None => rsx! { Spinner { label: "Loading oversight…" } },
+                    None => rsx! { Waiting { what: "staff decisions" } },
                 }
             }
         }
     }
 }
 
-impl Period {
-    fn label_for(self, coverage: Coverage) -> String {
-        if coverage.from > coverage.requested_from {
-            format!("Since {} UTC", stamp(coverage.from))
+// Use the browser offset at the sample, including past changes to daylight
+// saving time. Native renders have no browser and use UTC.
+fn local_stamp(time: Timestamp, pattern: &str) -> String {
+    #[cfg(target_arch = "wasm32")]
+    let time = {
+        let date = js_sys::Date::new(&(time.into_jiff().as_millisecond() as f64).into());
+        let offset = date.get_timezone_offset() as i64;
+        let span = std::time::Duration::from_secs(offset.unsigned_abs() * 60);
+        if offset < 0 {
+            time.checked_add(span)
         } else {
-            self.label.to_owned()
+            time.checked_sub(span)
         }
-    }
-}
-
-fn stamp(time: Timestamp) -> String {
-    time.into_jiff().strftime("%Y-%m-%d %H:%M:%S").to_string()
+        .unwrap_or(time)
+    };
+    time.into_jiff().strftime(pattern).to_string()
 }
 
 #[component]
@@ -343,16 +366,20 @@ fn Cases() -> Element {
         Some(Ok(items)) => ReadState::Ready(
             items
                 .iter()
-                .map(|case| TableRow {
+                .enumerate()
+                .map(|(index, case)| TableRow {
                     id: case.id.to_string(),
-                    label: case.id.to_string(),
+                    label: format!("Case {}", index + 1),
                     href: Route::Support {
                         network: session.network.map(|id| id.to_string()),
                         case: Some(case.id.to_string()),
                     }
                     .to_string(),
                     cells: vec![
-                        TableCell::Text(stamp(case.opened)),
+                        TableCell::Number(
+                            case.opened.into_jiff().as_millisecond() as f64,
+                            local_stamp(case.opened, "%d %b %Y, %H:%M"),
+                        ),
                         TableCell::Text(if case.claimed { "Claimed" } else { "Open" }.into()),
                     ],
                     actions: vec![],
@@ -365,7 +392,7 @@ fn Cases() -> Element {
         DataTable { id: "insights-open", title: "Unresolved cases · oldest first",
             primary: "Case", shell_links: true, rows,
             columns: vec![
-                TableColumn {label: "Opened (UTC)".into(), numeric:false, secondary:true},
+                TableColumn {label: "Opened".into(), numeric:false, secondary:true},
                 TableColumn {label: "Status".into(), numeric:false, secondary:false},
             ],
             on_intent: move |intent| if intent == TableIntent::Retry { data.restart() },

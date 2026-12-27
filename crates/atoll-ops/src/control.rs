@@ -1,6 +1,10 @@
 //! Management operations and scoped node contracts. Hosts install
 //! these alongside the identity catalog, using the existing [WriteServices].
 
+mod join;
+
+pub use join::JavaListener;
+
 use std::{collections::BTreeMap, marker::PhantomData, sync::OnceLock};
 
 use atoll_control::{self as domain, Boundary, Change, Prepared, Query};
@@ -412,6 +416,7 @@ macro_rules! contracts {
 
         /// Install the control plane on a host with a transactional audit sink.
         pub fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+            registry.register_read(join::Join)?;
             registry.register_read(Artifact)?;
             registry.register_read_hidden(crate::secrets::Bootstrap, None)?;
             registry.register_read(ArenaMap)?;

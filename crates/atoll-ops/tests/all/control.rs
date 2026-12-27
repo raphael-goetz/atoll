@@ -821,6 +821,99 @@ async fn party_seats_require_the_committed_roster_and_pinned_role_limits() {
 }
 
 #[tokio::test]
+async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::with_distro(&host, json!({"players":20,"matches":8}), "arena").await;
+    let op = host.operator();
+    let join = "network.join";
+    let scoped = |grant| {
+        let mut reader = Principal::new("reader", [grant]);
+        reader.scope = format!("network:{}", f.network);
+        host.client(reader)
+    };
+    let with_proxy = |network, address: &str| {
+        let mut client = scoped("network.read");
+        client.ctx = client.ctx.with_service(control::JavaListener {
+            network,
+            address: address.parse().unwrap(),
+        });
+        client
+    };
+    op.denied(join, json!({})).await;
+    scoped("system.read").denied(join, json!({})).await;
+    let local = with_proxy(f.network, "127.0.0.1:23456");
+    let result = local.read(join, json!({})).await;
+    assert_eq!(result["address"], "127.0.0.1:23456");
+    assert_eq!(result["port"], 23456);
+    assert_eq!(result["local_only"], true);
+    assert_eq!(result["hosts"], json!([]));
+    for (bind, expected) in [
+        ("0.0.0.0:25565", "127.0.0.1"),
+        ("[::]:24444", "[::1]:24444"),
+    ] {
+        let result = with_proxy(f.network, bind).read(join, json!({})).await;
+        assert_eq!(result["address"], expected);
+        assert_eq!(result["local_only"], true);
+    }
+    for other in [
+        scoped("network.read"),
+        with_proxy(NetworkId::generate(), "127.0.0.1:23456"),
+    ] {
+        let result = other.read(join, json!({})).await;
+        assert!(result["address"].is_null() && result["port"].is_null());
+    }
+
+    op.change(
+        "queue.settings.set",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy":{"rooms":[{
+                "host":"game.localhost", "group":f.group["group_id"], "minimum":1,
+                "shorten_at":2, "capacity":2, "countdown_seconds":2, "short_seconds":0
+            }]}
+        }),
+    )
+    .await;
+    let result = local.read(join, json!({})).await;
+    let game = &result["hosts"][0];
+    assert_eq!(game["group_id"], f.group["group_id"]);
+    assert_eq!(game["address"], "game.localhost:23456");
+    assert_eq!(game["room"], true);
+
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy": {"rules":[
+                {"name":"protected","when":{"host":"*.private.invalid"},"selection":"deny"},
+                {"name":"shadowed","when":{"host":"hub.private.invalid"},"selection":"lobby"},
+                {"name":"public","when":{"host":"Play.Example.Invalid."},"selection":"lobby"},
+                {"name":"default"}
+            ]}
+        }),
+    )
+    .await;
+    let published = with_proxy(f.network, "0.0.0.0:25565")
+        .read(join, json!({}))
+        .await;
+    assert_eq!(published["address"], "play.example.invalid");
+    assert_eq!(published["port"], 25565);
+    assert_eq!(published["local_only"], false);
+    let hosts = published["hosts"].as_array().unwrap();
+    assert_eq!(hosts.len(), 3);
+    assert_eq!(hosts[0]["address"], "game.localhost");
+    assert_eq!(hosts[0]["local_only"], true);
+    assert_eq!(hosts[1]["host"], "hub.private.invalid");
+    assert!(hosts[1]["address"].is_null());
+    assert_eq!(hosts[2]["selection"], "lobby");
+    assert_eq!(
+        local.read(join, json!({})).await["address"],
+        "127.0.0.1:23456"
+    );
+}
+
+#[tokio::test]
 async fn routing_publication_is_scoped_validated_and_audited_once() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

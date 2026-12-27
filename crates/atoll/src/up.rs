@@ -208,6 +208,10 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let builds = build::host(&bootstrap::directory(args)?, &store, &seed, players.clone())?;
     let games = crate::games::lab(&store)?;
     let router = service
+        .with_java_listener(atoll_ops::control::JavaListener {
+            network: seed.network_id,
+            address: public,
+        })
         .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_games(games.clone())
         .with_chat_history(chat.history())

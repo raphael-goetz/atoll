@@ -5,7 +5,7 @@ use atoll_auth::{Authenticator, players::Subject};
 use atoll_store::{Storage, Store};
 use atoll_types::{
     AccountId, InstanceId,
-    insights::{DailyPlayers, PlayerPoint, Timing},
+    insights::{Coverage, DailyPlayers, PlayerPoint, Timing},
     players::{Destination, PlayerRef, Profile},
 };
 use dioxus_history::{History, MemoryHistory};
@@ -64,28 +64,37 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
     };
     let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[1], false));
     for label in [
-        "Players over time · 7 days · Daily · players",
-        "aria-label=\"Players over time by time in UTC\"",
+        "When do people play? · 7 days · Daily · players",
+        "When do people play? by time in UTC",
         "02 Feb UTC · Peak online 47 players · Unique players (estimate) 88 players",
-        "View data",
-        "<table",
         "Time (UTC)",
         "01 Feb",
         ">93</td>",
         ">153</td>",
         ">47</td>",
         ">88</td>",
-        "Admitted tickets",
-        "Abandoned tickets",
+        "42 online now",
+        "Peak of 93",
+        "How long do they wait?",
+        "19 got in, 7 left while waiting.",
+        "How quickly does support help?",
+        "First reply",
+        "Conversation closed",
+        "Show the numbers",
+        "Median",
         "90th percentile",
-        ">0s<",
+        ">0s</td>",
         "2m 10s",
+        ">130s</td>",
         "2h 0m",
         "1m 1s",
         "No sample",
     ] {
         assert!(html.contains(label), "missing {label}");
     }
+    assert_eq!(html.matches("<table").count(), 3);
+    assert_eq!(html.matches(">0s</td>").count(), 1);
+    assert!(html.contains(">19</td>") && html.contains(">6</td>"));
     assert!(!html.contains("View unresolved cases"));
     data.players[0].start = "2026-02-01T23:00:00Z".parse().unwrap();
     let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], true));
@@ -93,7 +102,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         "01 Feb 23:00",
         "02 Feb 00:00",
         "24 hours · Hourly · players",
-        "Estimate since midnight UTC",
+        "About 88 players since midnight UTC",
         "View unresolved cases",
     ] {
         assert!(html.contains(label), "missing {label}");
@@ -108,14 +117,27 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         counts: Default::default(),
     };
     let html = dioxus::ssr::render_element(board::oversight(&review, PERIODS[3]));
-    assert!(html.contains("Entire network · Since 2026-02-01 00:00:00 UTC"));
-    assert!(html.contains("selected range (90 days) starts before available data"));
-    assert!(html.contains("Counting since 2026-02-01"));
+    assert!(html.contains("Entire network · 90 days"));
+    assert!(html.contains("Only part of the last 90 days is available"));
+    assert!(html.contains("No appeals decided") && html.contains("Show the numbers"));
     data.players.clear();
     data.unique.clear();
+    data.queue = Timing::default();
+    data.first_reply = Timing::default();
     let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], false));
-    assert!(html.contains("No player activity in 24 hours"));
-    assert!(!html.contains("role=\"slider\""));
+    assert!(html.contains("No player activity in this period"));
+    assert!(html.contains("7 left while waiting"));
+    assert!(!html.contains("role=\"slider\"") && !html.contains("<table"));
+    assert!(!html.contains("How quickly does support help?"));
+    assert!(!html.contains("midnight UTC") && !html.contains("No sample"));
+    data.queue = Timing {
+        samples: 1,
+        median_seconds: Some(0),
+        p90_seconds: Some(0),
+    };
+    let html = dioxus::ssr::render_element(board::activity(&data, PERIODS[0], false));
+    assert!(!html.contains("NaN") && !html.contains("No sample"));
+    assert_eq!(html.matches(">0s</td>").count(), 2);
 }
 
 #[test]
@@ -132,7 +154,9 @@ fn a_retired_group_remains_selectable_without_its_name() {
     assert_eq!(choices.len(), 3);
     assert_eq!(choices[0].label, "Entire network");
     assert!(choices.contains(&Choice::new(active.to_string(), "Harbor")));
-    assert!(choices.contains(&Choice::new(retired.to_string(), retired.to_string())));
+    assert!(choices.iter().any(|choice| choice.id == retired.to_string()
+        && choice.label.starts_with("Server ")
+        && !choice.label.contains(&retired.to_string())));
 }
 
 #[tokio::test]
@@ -140,7 +164,14 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
+    open(
+        &owner,
+        "/insights",
+        &["Choose a network to see when people play."],
+    )
+    .await;
     let network = sample_network(&owner, &store).await;
+    open(&owner, "/insights", &["When do people play?", "lagoon"]).await;
     let supporter = member(&owner, &store, &base, network, "supporter").await;
     let groups = control::list::<Group>(
         &owner
@@ -187,7 +218,6 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
         .unwrap()
         .to_string();
 
-    open(&owner, "/insights", &["Players over time", "lagoon"]).await;
     let path = format!("/insights?network={network}");
     let other = NetworkId::generate();
     assert_eq!(
@@ -204,7 +234,8 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     };
     let mut staff = mount(supporter);
     let html = settle(&mut staff, "staff activity", |html| {
-        html.contains("Queue waits · Since") && html.contains("Players over time")
+        html.contains("Only part of the last 24 hours is available")
+            && html.contains("When do people play?")
     })
     .await;
     assert!(html.contains("Unresolved cases now"));
@@ -226,13 +257,10 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     for p in &PERIODS[1..] {
         interact(&mut dom, &format!("insights-range-option-{}", p.id), None);
         settle(&mut dom, p.label, |html| {
-            html.contains("Queue waits · Since")
-                && html.contains("Entire network · Since")
+            html.contains("When do people play?")
+                && html.contains(&format!("Entire network · {}", p.label))
                 && html
-                    .matches(&format!(
-                        "selected range ({}) starts before available data",
-                        p.label
-                    ))
+                    .matches(&format!("Only part of the last {} is available", p.label))
                     .count()
                     == 2
         })
@@ -251,7 +279,7 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     assert!(!dioxus::ssr::render(&dom).contains(&id));
     interact(&mut dom, "insights-group", Some(&groups[0].id.to_string()));
     let html = settle(&mut dom, "the empty server group", |html| {
-        html.contains("No player activity since")
+        html.contains("No player activity in this period")
     })
     .await;
     assert!(html.contains("View unresolved cases") && html.contains("Appeal outcomes"));

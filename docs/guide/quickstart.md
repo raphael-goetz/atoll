@@ -58,8 +58,10 @@ Replace the archive name with the one for your platform from
    machine-readable output.
 
 5. Open [Studio](http://127.0.0.1:8080/) and sign in as `owner`. Connect a
-   Minecraft Java 26.4.1 client to `localhost:25565`. **Overview** shows the
-   lobby and its player count.
+   Minecraft Java 26.4.1 client to `localhost:25565`. **Home** shows the
+   lobby and its player count. With `network.read`, the `network.join`
+   operation in your network shows the Java address, port and game hosts.
+   A loopback address works only on the computer running Atoll.
 
    A fresh lobby is an empty world with a stone platform of 9 by 9 blocks at
    the spawn. Players who step off it are put back on it. A lobby that Atoll

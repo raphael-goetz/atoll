@@ -1,42 +1,59 @@
 //! A single scoped workspace owns the refresh task and its bounded event
-//! subscriptions. Navigating inside it keeps both replay positions and pause.
+//! subscriptions. Navigating inside it keeps both replay positions and the current join address.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_client::Client;
-use atoll_types::{ApiError, ErrorCode, OperationDescriptor};
-use atoll_ui::{Connection, ReadState};
+use atoll_types::{ErrorCode, GroupId, OperationDescriptor, Timestamp};
+use atoll_ui::Connection;
 use dioxus::prelude::*;
 use serde::Deserialize;
 
 const HISTORY: usize = 50;
-// One authorized mutation per socket. Leave HTTP capacity for interactive work.
 const MAX_STREAMS: usize = 4;
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
-pub(super) struct Info {
-    pub version: String,
-    pub build: String,
-    pub uptime_seconds: u64,
-    pub operation_count: usize,
+pub(super) struct JoinAddress {
+    pub address: Option<String>,
+    pub local_only: bool,
+    pub hosts: Vec<Host>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+pub(super) struct Host {
+    pub group_id: Option<GroupId>,
+    pub address: Option<String>,
+    pub local_only: bool,
+    pub room: bool,
+    pub selection: String,
+}
+
+impl JoinAddress {
+    pub(super) fn for_group(&self, group: GroupId) -> Option<&Host> {
+        self.hosts
+            .iter()
+            .filter(|host| host.group_id == Some(group) && host.selection != "deny")
+            .min_by_key(|host| (host.address.is_none(), !host.room, host.local_only))
+    }
 }
 
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Snapshot {
-    pub system: ReadState<Info>,
     pub updated: Option<String>,
     pub events: BTreeMap<u64, String>,
+    pub occurred: BTreeMap<u64, Timestamp>,
 }
 
 #[derive(Default, Clone, PartialEq)]
 pub(super) struct Live {
     pub latest: Snapshot,
     pub paused: Option<Snapshot>,
-    pending: BTreeMap<String, usize>,
+    pub join: Option<JoinAddress>,
     positions: BTreeMap<String, u64>,
     open: BTreeSet<String>,
     failed: BTreeSet<String>,
     api_ok: bool,
+    unavailable: bool,
     pub throttled: bool,
 }
 
@@ -51,80 +68,45 @@ impl Live {
         self.api_ok = false;
     }
 
-    pub(super) fn toggle(&mut self) {
-        self.paused = self.paused.is_none().then(|| self.latest.clone());
-        self.pending.clear();
-    }
-
-    pub(super) fn pending(&self) -> usize {
-        self.pending
-            .values()
-            .copied()
-            .fold(0, usize::saturating_add)
-    }
-
-    fn record(&mut self, operation: &str, cursor: u64, now: String) {
+    fn record(&mut self, operation: &str, cursor: u64, at: Timestamp) {
         let last = self.positions.entry(operation.into()).or_default();
         if cursor <= *last {
             return;
         }
         *last = cursor;
         self.latest.events.insert(cursor, operation.into());
+        self.latest.occurred.insert(cursor, at);
         if self.latest.events.len() > HISTORY {
             self.latest.events.pop_first();
+            self.latest.occurred.pop_first();
         }
-        if self.paused.is_some() {
-            let count = self.pending.entry(operation.into()).or_default();
-            *count = count.saturating_add(1);
-        }
-        self.latest.updated = Some(now);
     }
 
-    fn refresh(&mut self, info: Option<Info>, now: String) {
-        self.latest.system = info.map_or(ReadState::Empty, ReadState::Ready);
-        self.latest.updated = Some(now);
+    fn refresh(&mut self) {
+        self.latest.updated = Some(Timestamp::now().to_string());
         self.api_ok = true;
+        self.unavailable = false;
         self.throttled = false;
     }
 
     fn unavailable(&mut self, code: ErrorCode) {
         self.api_ok = false;
+        self.unavailable = true;
         if code == ErrorCode::RateLimited {
             // Socket permits count against the same principal's HTTP limit.
-            // Let the polling request recover before resuming from the cursors.
             self.throttled = true;
             self.open.clear();
             self.failed.clear();
         }
         if code == ErrorCode::Forbidden {
-            if let Some(frame) = &mut self.paused {
-                frame.system = ReadState::Empty;
-            }
-            self.latest.system = ReadState::Empty;
-            return;
+            self.join = None;
+            self.retain(&[]);
         }
-        self.latest.system = match &self.latest.system {
-            ReadState::Ready(data) => ReadState::Stale {
-                data: data.clone(),
-                last_updated: self.timestamp(),
-            },
-            stale @ ReadState::Stale { .. } => stale.clone(),
-            _ => ReadState::Failed {
-                message: "Could not refresh the installation. Check your connection and retry."
-                    .into(),
-            },
-        };
-    }
-
-    fn timestamp(&self) -> String {
-        self.latest.updated.clone().unwrap_or_else(|| "—".into())
     }
 
     pub(super) fn connection(&self, topics: &[String]) -> Connection {
-        let last_updated = self.timestamp();
-        if topics.iter().any(|name| self.failed.contains(name))
-            || (!self.api_ok && !matches!(self.latest.system, ReadState::Loading))
-        {
+        let last_updated = self.latest.updated.clone().unwrap_or_default();
+        if self.unavailable || topics.iter().any(|name| self.failed.contains(name)) {
             Connection::Offline { last_updated }
         } else if !self.api_ok || topics.iter().any(|name| !self.open.contains(name)) {
             Connection::Reconnecting { last_updated }
@@ -136,29 +118,23 @@ impl Live {
     fn disconnected(&mut self, operation: &str, forbidden: bool) {
         self.open.remove(operation);
         self.failed.insert(operation.into());
-        // A follow-up discovery can fail independently of an explicit denial.
-        // Do not wait for that response to hide data no longer authorized.
         if forbidden {
             self.positions.remove(operation);
-            self.pending.remove(operation);
-            for frame in std::iter::once(&mut self.latest).chain(self.paused.as_mut()) {
-                frame.events.retain(|_, name| name != operation);
-            }
+            self.latest.events.retain(|_, name| name != operation);
+            self.latest
+                .occurred
+                .retain(|cursor, _| self.latest.events.contains_key(cursor));
         }
     }
 
-    // A grant can disappear while a view is paused. Discard its history too.
-    fn retain(&mut self, topics: &[String], system_allowed: bool) {
+    fn retain(&mut self, topics: &[String]) {
         self.open.retain(|name| topics.contains(name));
         self.failed.retain(|name| topics.contains(name));
         self.positions.retain(|name, _| topics.contains(name));
-        self.pending.retain(|name, _| topics.contains(name));
-        for frame in std::iter::once(&mut self.latest).chain(self.paused.as_mut()) {
-            frame.events.retain(|_, name| topics.contains(name));
-            if !system_allowed {
-                frame.system = ReadState::Empty;
-            }
-        }
+        self.latest.events.retain(|_, name| topics.contains(name));
+        self.latest
+            .occurred
+            .retain(|cursor, _| self.latest.events.contains_key(cursor));
     }
 }
 
@@ -213,60 +189,63 @@ pub(super) async fn wait(_millis: u32) {
     std::future::pending::<()>().await;
 }
 
-async fn system(client: &Client, allowed: bool) -> Result<Option<Info>, ApiError> {
-    if allowed {
-        Ok(Some(
-            client
-                .read("system.info", &serde_json::json!({}))
-                .await?
-                .output,
-        ))
-    } else {
-        Ok(None)
-    }
-}
-
-/// A restart cancels the previous refresh, including any outstanding read.
+/// Refresh the catalog and join address once for the entire workspace. A
+/// retry drops the old task, including its outstanding reads.
 pub(super) fn use_refresh(
     client: Signal<Client>,
     mut catalog: Signal<Vec<OperationDescriptor>>,
     mut live: Signal<Live>,
     expired: EventHandler<()>,
-    overview: bool,
+    _overview: bool,
 ) -> UseFuture {
+    let network = use_route::<crate::Route>().network().ok().flatten();
+    let mut address = use_context::<Signal<crate::workspace::JoinAddress>>();
+    use_effect(move || {
+        let value = live
+            .read()
+            .join
+            .as_ref()
+            .and_then(|join| join.address.clone());
+        if address.peek().0 != value {
+            address.set(crate::workspace::JoinAddress(value));
+        }
+    });
     let mut initial = use_signal(|| true);
-    let mut previous = use_signal(|| overview);
-    let mut refresh = use_future(move || async move {
+    use_future(move || async move {
         loop {
             let client = client();
             let result = async {
-                // The gate has already discovered the initial catalog.
                 if !std::mem::take(&mut *initial.write()) {
                     let items = client.discover().await?;
-                    let allowed = items
-                        .iter()
-                        .any(|op| op.name == "system.info" && !op.supports_plan);
-                    live.write().retain(&topics(&items), allowed);
+                    live.write().retain(&topics(&items));
                     catalog.set(items);
                 }
-                if overview {
-                    let allowed = catalog
-                        .peek()
-                        .iter()
-                        .any(|op| op.name == "system.info" && !op.supports_plan);
-                    system(&client, allowed).await
+                let allowed =
+                    network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
+                if allowed {
+                    let address = client
+                        .read::<JoinAddress>("network.join", &serde_json::json!({}))
+                        .await;
+                    match address {
+                        Ok(response) => live.write().join = Some(response.output),
+                        Err(error) => {
+                            live.write().join = None;
+                            if matches!(
+                                error.code,
+                                ErrorCode::Unauthorized | ErrorCode::RateLimited
+                            ) {
+                                return Err(error);
+                            }
+                        }
+                    }
                 } else {
-                    Ok(None)
+                    live.write().join = None;
                 }
+                Ok(())
             }
             .await;
             match result {
-                Ok(info) if overview => live.write().refresh(info, now()),
-                Ok(_) => {
-                    let mut state = live.write();
-                    state.api_ok = true;
-                    state.throttled = false;
-                }
+                Ok(()) => live.write().refresh(),
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
                     return;
@@ -275,14 +254,7 @@ pub(super) fn use_refresh(
             }
             interval().await;
         }
-    });
-    use_effect(use_reactive((&overview,), move |(visible,)| {
-        if *previous.peek() != visible {
-            previous.set(visible);
-            refresh.restart();
-        }
-    }));
-    refresh
+    })
 }
 
 #[component]
@@ -311,7 +283,19 @@ pub(super) fn Watch(
                         live.write().open.insert(operation.clone());
                         loop {
                             match stream.recv().await {
-                                Ok(event) => live.write().record(&operation, event.cursor, now()),
+                                Ok(event) => {
+                                    // Applied events get a fresh server ULID in the
+                                    // commit transaction. Replay time is not event time.
+                                    let epoch = "1970-01-01T00:00:00Z".parse::<Timestamp>();
+                                    let elapsed = std::time::Duration::from_millis(
+                                        event.id.into_ulid().timestamp_ms(),
+                                    );
+                                    if let Some(at) =
+                                        epoch.ok().and_then(|t| t.checked_add(elapsed))
+                                    {
+                                        live.write().record(&operation, event.cursor, at);
+                                    }
+                                }
                                 Err(error) => break error,
                             }
                         }
@@ -340,75 +324,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pause_pins_the_visible_window_while_acknowledged_replay_continues() {
+    fn replay_ignores_duplicates_caps_history_and_forgets_revoked_topics() {
         let mut live = Live::default();
-        live.record("role.assign", 3, "first".into());
-        live.toggle();
-        for cursor in 4..100 {
-            live.record("role.create", cursor, "later".into());
+        for cursor in 1..100 {
+            live.record("role.create", cursor, Timestamp::now());
         }
-        live.record("role.assign", 3, "duplicate".into());
-        assert_eq!(live.pending(), 96);
-        assert_eq!(live.visible().events.len(), 1);
-        assert_eq!(live.visible().updated.as_deref(), Some("first"));
+        live.record("role.create", 2, Timestamp::now());
         assert_eq!(live.latest.events.len(), HISTORY);
-        live.retain(&["role.create".into()], false);
-        assert!(live.visible().events.is_empty());
-        live.toggle();
-        assert_eq!(live.visible().events.last_key_value().unwrap().0, &99);
-        assert_eq!(live.pending(), 0);
+        assert_eq!(live.latest.events.first_key_value().unwrap().0, &50);
+        live.record("group.scale", 100, Timestamp::now());
+        live.retain(&["group.scale".to_string()]);
+        assert_eq!(live.latest.events.len(), 1);
+        assert_eq!(live.latest.occurred.len(), 1);
+        live.disconnected("group.scale", true);
+        assert!(live.latest.events.is_empty() && live.latest.occurred.is_empty());
     }
 
     #[test]
-    fn failure_after_a_sample_keeps_its_time_and_values_until_recovery() {
+    fn failure_after_a_sample_keeps_its_time_until_recovery() {
         let mut live = Live::default();
-        live.unavailable(ErrorCode::Unavailable);
-        assert!(matches!(live.latest.system, ReadState::Failed { .. }));
-        let info = Info {
-            version: "test".into(),
-            build: "test".into(),
-            uptime_seconds: 18,
-            operation_count: 7,
-        };
-        live.refresh(Some(info.clone()), "first".into());
-        live.toggle();
+        live.refresh();
+        let sample = live.latest.updated.clone();
         live.unavailable(ErrorCode::RateLimited);
         assert!(live.throttled);
-        live.unavailable(ErrorCode::Unavailable);
-        assert_eq!(
-            live.latest.system,
-            ReadState::Stale {
-                data: info,
-                last_updated: "first".into()
-            }
-        );
         assert!(!live.connection(&[]).is_connected());
-        live.unavailable(ErrorCode::Forbidden);
-        assert_eq!(live.visible().system, ReadState::Empty);
-        assert_eq!(live.latest.system, ReadState::Empty);
-        live.refresh(None, "later".into());
-        assert!(!live.throttled);
-        assert_eq!(live.latest.system, ReadState::Empty);
-        assert!(live.connection(&[]).is_connected());
-    }
-
-    #[test]
-    fn retry_rechecks_every_socket_and_denial_clears_the_paused_view() {
-        let mut live = Live::default();
-        let topics = ["role.create".to_string()];
-        live.refresh(None, "first".into());
-        live.open.insert(topics[0].clone());
-        assert!(live.connection(&topics).is_connected());
-        live.record(&topics[0], 1, "first".into());
-        live.toggle();
-        live.record(&topics[0], 2, "later".into());
-        live.disconnected(&topics[0], true);
-        assert!(!live.connection(&topics).is_connected());
-        assert!(live.visible().events.is_empty());
-        assert!(live.latest.events.is_empty());
-        assert_eq!(live.pending(), 0);
+        assert_eq!(live.latest.updated, sample);
         live.reconnect();
-        live.refresh(None, "latest".into());
-        assert!(!live.connection(&topics).is_connected());
+        live.refresh();
+        assert!(!live.throttled);
+        assert!(live.connection(&[]).is_connected());
     }
 }

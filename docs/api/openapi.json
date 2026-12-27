@@ -34694,7 +34694,7 @@
             ]
           },
           "Reconciliation": {
-            "description": "Complete simulation for one group. Blocked requests are never partially committed.",
+            "description": "Complete simulation for one group. Reviewed changes commit all or nothing.",
             "properties": {
               "actions": {
                 "description": "Ordered, generation-specific instructions.",
@@ -72003,6 +72003,137 @@
         "title": "Network",
         "type": "object"
       },
+      "network.join.Input": {
+        "additionalProperties": false,
+        "title": "JoinInput",
+        "type": "object"
+      },
+      "network.join.Output": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "JoinHost": {
+            "properties": {
+              "address": {
+                "description": "Copyable address, absent without a listener or a matching open route.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "group_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/network.join.Output/$defs/GroupId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "A fixed server destination, if specified."
+              },
+              "host": {
+                "description": "Name sent by the Java client in its handshake.",
+                "type": "string"
+              },
+              "instance": {
+                "description": "A fixed instance, if specified by the route.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "local_only": {
+                "description": "The displayed address works only on the machine running Atoll.",
+                "type": "boolean"
+              },
+              "room": {
+                "description": "Whether the name enters a game's waiting room.",
+                "type": "boolean"
+              },
+              "selection": {
+                "$ref": "#/components/schemas/network.join.Output/$defs/Selection",
+                "description": "Selection for a new player without special permissions."
+              }
+            },
+            "required": [
+              "host",
+              "address",
+              "local_only",
+              "group_id",
+              "instance",
+              "selection",
+              "room"
+            ],
+            "type": "object"
+          },
+          "Selection": {
+            "description": "Destination class for the first matching rule.",
+            "oneOf": [
+              {
+                "const": "auto",
+                "description": "Prefer lobbies, then other eligible replicas.",
+                "type": "string"
+              },
+              {
+                "const": "lobby",
+                "description": "Spread over eligible lobbies by weighted utilization.",
+                "type": "string"
+              },
+              {
+                "const": "game",
+                "description": "Fill compatible waiting games first.",
+                "type": "string"
+              },
+              {
+                "const": "deny",
+                "description": "Close this route, including direct requests.",
+                "type": "string"
+              }
+            ]
+          }
+        },
+        "properties": {
+          "address": {
+            "description": "Address to type in Java Multiplayer, absent without a known proxy.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "hosts": {
+            "description": "Exact virtual hosts, including the games' waiting rooms.",
+            "items": {
+              "$ref": "#/components/schemas/network.join.Output/$defs/JoinHost"
+            },
+            "type": "array"
+          },
+          "local_only": {
+            "description": "The displayed address works only on the machine running Atoll.",
+            "type": "boolean"
+          },
+          "port": {
+            "description": "Bound Java port, including the default port when omitted from addresses.",
+            "format": "uint16",
+            "maximum": 65535,
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "address",
+          "port",
+          "local_only",
+          "hosts"
+        ],
+        "title": "JoinAddresses",
+        "type": "object"
+      },
       "network.list.Input": {
         "additionalProperties": false,
         "description": "List the networks visible in this boundary.",
@@ -72072,6 +72203,118 @@
         },
         "title": "Array_of_Network",
         "type": "array"
+      },
+      "network.resources.set.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Change the aggregate process budget without moving any servers.",
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/network.resources.set.Input/$defs/Resources",
+            "description": "Network-wide ceiling, including headroom."
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/network.resources.set.Input/$defs/Resources",
+            "description": "Reserved control and other service capacity."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/network.resources.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          }
+        },
+        "required": [
+          "network_id",
+          "budget",
+          "headroom"
+        ],
+        "title": "SetNetworkResources",
+        "type": "object"
+      },
+      "network.resources.set.Output": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          }
+        },
+        "description": "Independent scheduling and identity boundary.",
+        "properties": {
+          "budget": {
+            "$ref": "#/components/schemas/network.resources.set.Output/$defs/Resources",
+            "description": "Aggregate process ceiling, including concurrent startup reservations."
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/network.resources.set.Output/$defs/Resources",
+            "description": "Part of the ceiling reserved for non-game work."
+          },
+          "id": {
+            "$ref": "#/components/schemas/network.resources.set.Output/$defs/NetworkId",
+            "description": "Installation-unique identity."
+          },
+          "name": {
+            "description": "Operator-selected name.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "budget",
+          "headroom"
+        ],
+        "title": "Network",
+        "type": "object"
       },
       "node.access.Input": {
         "$defs": {
@@ -74002,7 +74245,7 @@
           },
           "node": {
             "$ref": "#/components/schemas/node.assignments.Output/$defs/Node",
-            "description": "Exact host limits, port ranges and deployment boundary."
+            "description": "Host limits, deployment boundary and ports available to this agent.\nStopped writers waiting for an in-place replacement retain their ports."
           },
           "unchanged": {
             "description": "If true, retain the previous snapshot unchanged.",
@@ -77981,6 +78224,206 @@
           "reason"
         ],
         "title": "Transition",
+        "type": "object"
+      },
+      "node.resources.set.Input": {
+        "$defs": {
+          "NetworkId": {
+            "pattern": "^net_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Change a host's scheduling limits without moving any servers.",
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/Resources",
+            "description": "Total host capacity, including headroom."
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/Resources",
+            "description": "Reserved host resources."
+          },
+          "network_id": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/NetworkId",
+            "description": "Owning network."
+          },
+          "node_id": {
+            "$ref": "#/components/schemas/node.resources.set.Input/$defs/NodeId",
+            "description": "Target host."
+          }
+        },
+        "required": [
+          "network_id",
+          "node_id",
+          "capacity",
+          "headroom"
+        ],
+        "title": "SetNodeResources",
+        "type": "object"
+      },
+      "node.resources.set.Output": {
+        "$defs": {
+          "NodeId": {
+            "pattern": "^nod_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "PortRange": {
+            "additionalProperties": false,
+            "description": "Inclusive process port interval.",
+            "properties": {
+              "first": {
+                "description": "First usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              },
+              "last": {
+                "description": "Last usable port.",
+                "format": "uint16",
+                "maximum": 65535,
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "first",
+              "last"
+            ],
+            "type": "object"
+          },
+          "Resources": {
+            "additionalProperties": false,
+            "description": "Process budget in thousandths of a CPU and binary mebibytes.",
+            "properties": {
+              "cpu_millis": {
+                "description": "One core is 1000.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "memory_mib": {
+                "description": "Memory in MiB.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              }
+            },
+            "required": [
+              "cpu_millis",
+              "memory_mib"
+            ],
+            "type": "object"
+          },
+          "TokenId": {
+            "pattern": "^tok_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "description": "A registered host. No machine addresses or credential material are stored.",
+        "properties": {
+          "capacity": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/Resources",
+            "description": "Total resources."
+          },
+          "cordoned": {
+            "description": "Prevent new placements while retaining existing assignments.",
+            "type": "boolean"
+          },
+          "credential_id": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/TokenId",
+            "description": "Non-secret reference to this agent's delegated credential."
+          },
+          "enrollment_id": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/node.resources.set.Output/$defs/TokenId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Bootstrap credential. Until redeemed, no placements or polls are allowed."
+          },
+          "environment": {
+            "default": null,
+            "description": "Restrict this agent to a single deployment environment.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "headroom": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/Resources",
+            "description": "Reserved host resources."
+          },
+          "id": {
+            "$ref": "#/components/schemas/node.resources.set.Output/$defs/NodeId",
+            "description": "Stable host identity."
+          },
+          "monthly_cost_cents": {
+            "description": "Fixed cost of the existing host, in monthly euro cents. Absent if unknown.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "name": {
+            "description": "Network-local name.",
+            "type": "string"
+          },
+          "ports": {
+            "description": "Assignable process ports, ordered and disjoint.",
+            "items": {
+              "$ref": "#/components/schemas/node.resources.set.Output/$defs/PortRange"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "credential_id",
+          "enrollment_id",
+          "environment",
+          "capacity",
+          "headroom",
+          "ports",
+          "monthly_cost_cents",
+          "cordoned"
+        ],
+        "title": "Node",
         "type": "object"
       },
       "node.results.Input": {
@@ -123033,6 +123476,89 @@
         "x-version": 1
       }
     },
+    "/v1/operations/network.join": {
+      "post": {
+        "description": "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. DNS and free places are not checked.",
+        "operationId": "network.join",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.join.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.join.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show the address players use to join this network",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
     "/v1/operations/network.list": {
       "post": {
         "description": "List visible network budgets",
@@ -123113,6 +123639,139 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.resources.set": {
+      "post": {
+        "description": "Set the network's CPU and memory budget and headroom while keeping all server reservations",
+        "operationId": "network.resources.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.resources.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.resources.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set the network's CPU and memory budget and headroom while keeping all server reservations",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
@@ -124630,6 +125289,139 @@
         "summary": "Acknowledge one lifecycle transition for this node's assignment",
         "x-capability": "node.report",
         "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/node.resources.set": {
+      "post": {
+        "description": "Set a node's CPU and memory capacity and headroom while keeping all server reservations",
+        "operationId": "node.resources.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/node.resources.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/node.resources.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Set a node's CPU and memory capacity and headroom while keeping all server reservations",
+        "x-capability": "network.write",
+        "x-idempotent": true,
         "x-risk": "write",
         "x-supports-plan": true,
         "x-version": 1

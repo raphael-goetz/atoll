@@ -18,7 +18,12 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
         &["Developer console", "No networks yet", "Create a network"],
     )
     .await;
-    open(&client, "/overview", &["Server groups", "No networks yet"]).await;
+    open(
+        &client,
+        "/overview",
+        &["Create a network", "No networks yet"],
+    )
+    .await;
     let id = sample_network(&client, &store).await;
     let lookup = "/operations/player.lookup".parse::<Route>().unwrap();
     assert_eq!(
@@ -30,30 +35,41 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
             .map(|id| format!("?network={id}"))
             .unwrap_or_default();
         for path in ["/", "/index.html", "/overview"] {
+            let path = format!("{path}{query}");
             open(
                 &client,
-                &format!("{path}{query}"),
+                &path,
                 &[
-                    "Network overview",
-                    "harbor",
-                    "1 Assigned",
                     "lagoon",
+                    "Now",
+                    "Trends",
                     "aria-label=\"Find a page, a player or an action\"",
-                    "id=\"studio-notifications-trigger\"",
-                    "id=\"server-topology\"",
-                    "class=\"ui-instance-card\"",
                 ],
             )
             .await;
         }
-        for path in ["/operations", "/operations/system.info"] {
-            open(
-                &client,
-                &format!("{path}{query}"),
-                &["Developer console", "No input required.", "Run query"],
-            )
-            .await;
-        }
+        // The catalog can open without a preselected operation. A direct
+        // operation link must still open its input and action in this scope.
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+            "/operations{query}"
+        )));
+        let mut catalog = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        catalog.rebuild_in_place();
+        settle(&mut catalog, "the scoped operation search", |html| {
+            html.contains("Developer console")
+                && html.contains("lagoon")
+                && (html.contains("Find an operation") || html.contains("Filter operations"))
+        })
+        .await;
+        drop(catalog);
+        open(
+            &client,
+            &format!("/operations/system.info{query}"),
+            &["Developer console", "No input required.", "Run query"],
+        )
+        .await;
         open(
             &client,
             &format!("/operations/player.lookup{query}"),
@@ -105,5 +121,54 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
         &["lagoon", "players.read", "Run query"],
     )
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn closing_first_steps_shows_the_scoped_readings_without_installation_tiles() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    change(
+        &client.clone().with_scope(Scope::Network(network)),
+        "template.create",
+        json!({"network_id":network,"name":"standby"}),
+    )
+    .await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+        "/overview?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "first steps or refresh error", |html| {
+        html.contains("First steps") || html.contains("Some information is missing")
+    })
+    .await;
+    assert!(!html.contains("Some information is missing"), "{html}");
+    assert!(html.contains("Give someone else access") && !html.contains("players online"));
+    interact(&mut dom, "home-dismiss-steps", None);
+    let html = settle(&mut dom, "Home readings", |html| {
+        html.contains("players online")
+    })
+    .await;
+    assert!(
+        html.contains("Backups are not configured") && html.contains("games open"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("First steps")
+            && !html.contains("Control uptime")
+            && !html.contains("Authorized operations")
+    );
+    assert!(html.contains("added a server template") && html.contains("All changes"));
+    interact(&mut dom, "home-all-changes", None);
+    let history = settle(&mut dom, "the network’s change history", |html| {
+        html.matches("added a server template").count() == 2
+    })
+    .await;
+    assert!(history.contains("home-history"));
     server.abort();
 }
