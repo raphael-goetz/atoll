@@ -469,6 +469,7 @@ pub(super) fn TestProgress(game_key: String) -> Element {
         let destination = Route::games(session.network, Some(game_key.clone()));
         async move {
             while let Some(receipt) = (actions.job)() {
+                live::wait_until_visible().await;
                 if !allowed(session, "job.get") {
                     actions.notice.set(Some(
                         "The test has started. Check the report here in a few minutes.".into(),

@@ -261,12 +261,13 @@ fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -
             }
         }
     };
-    match current.or_else(|| game.reports.first()) {
-        Some(report) => rsx! {
+    // A report owns its story request and the open state of a failure.
+    // Replace both when a later test finishes while Overview is visible.
+    rsx! {
+        if let Some(report) = current.or_else(|| game.reports.first()) {
             Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),
                 report:report.clone(),previous,before_update, {body} }
-        },
-        None => body,
+        } else { {body} }
     }
 }
 
