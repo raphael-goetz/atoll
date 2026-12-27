@@ -335,7 +335,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     // The key is gone from the page before the answer arrives.
     assert!(!dioxus::ssr::render(&dom).contains(MARKER));
     let html = settle(&mut dom, "the effects before anything is saved", |html| {
-        html.contains("tern-settings-apply")
+        html.contains("What will happen")
     })
     .await;
     assert!(!html.contains(MARKER));
@@ -353,7 +353,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
         .unwrap()
         .output;
     assert_eq!(status["provider"], Value::Null, "nothing is applied yet");
-    interact(&mut dom, "tern-settings-apply", None);
+    press(&mut dom, "Save Tern settings");
     let html = settle(&mut dom, "the saved provider", |html| {
         html.contains("A key is saved") && html.contains("tern-settings-off")
     })
@@ -383,18 +383,18 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
 
     interact(&mut dom, "tern-settings-off", None);
     settle(&mut dom, "the effects of turning it off", |html| {
-        html.contains("tern-settings-apply") && html.contains("it stops as well")
+        html.contains("What will happen") && html.contains("it stops as well")
     })
     .await;
     // Cancel keeps the provider.
-    interact(&mut dom, "tern-settings-cancel", None);
-    assert!(!dioxus::ssr::render(&dom).contains("tern-settings-apply"));
+    press(&mut dom, "Cancel");
+    assert!(!dioxus::ssr::render(&dom).contains("What will happen"));
     interact(&mut dom, "tern-settings-off", None);
     settle(&mut dom, "the effects again", |html| {
-        html.contains("tern-settings-apply")
+        html.contains("What will happen")
     })
     .await;
-    interact(&mut dom, "tern-settings-apply", None);
+    press(&mut dom, "Turn off Tern");
     let html = settle(&mut dom, "the off state", |html| {
         html.contains("Turned off.") && html.contains("Save first, then test the connection")
     })

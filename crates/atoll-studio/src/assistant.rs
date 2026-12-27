@@ -13,6 +13,7 @@ use dioxus::prelude::*;
 use serde_json::{Value, json};
 
 mod insights;
+mod moderation;
 pub(crate) mod settings;
 mod starters;
 
