@@ -535,7 +535,10 @@ impl MapStore {
                     chunk::validate_nbt(&nbt).map_err(error)?;
                 }
                 if path == GENERATOR_SETTINGS {
-                    void = chunk::void_dimensions(&nbt).unwrap_or_default();
+                    void = chunk::void_dimensions(&nbt)
+                        .ok()
+                        .flatten()
+                        .unwrap_or_default();
                 }
                 let bytes = own_items(foreign, path, bytes, &nbt, &mut skipped)?;
                 files.insert(path.clone(), blobs.put(&bytes)?);
@@ -653,6 +656,68 @@ impl MapStore {
             dependencies,
         })?;
         Ok(prepared.with_skipped(skipped))
+    }
+
+    /// Check only the spawn column and the generator that would fill it.
+    /// A finished chunk stays as it is even in a world with normal terrain.
+    pub(crate) fn empty_spawn(&self, revision: BlobId) -> Result<Option<[i32; 3]>> {
+        let manifest = self.manifest(revision)?;
+        let read = |path: &str, id| {
+            let bytes = self.store.blobs().get(id)?;
+            if bytes.starts_with(&[0x1f, 0x8b]) {
+                region::expand(path, 1, &bytes)
+            } else {
+                Ok(bytes)
+            }
+        };
+        let Some(&level) = manifest.files.get("level.dat") else {
+            return Ok(None);
+        };
+        let (dimension, pos @ [x, _, z]) =
+            chunk::level_spawn(&read("level.dat", level)?).map_err(|source| WorldError::Nbt {
+                path: "level.dat".into(),
+                source,
+            })?;
+        let dimension = if manifest.dimensions.contains_key(&dimension) {
+            dimension.as_str()
+        } else {
+            OVERWORLD
+        };
+        let [cx, cz] = [x, z].map(|v| v.div_euclid(16));
+        let terrain = self.lookup(&manifest, dimension, ChunkKind::Terrain, cx, cz)?;
+        if !matches!(terrain, chunk::Chunk::Absent) {
+            let data = terrain.into_data().map_err(|source| WorldError::Nbt {
+                path: format!("region[{cx},{cz}]"),
+                source,
+            })?;
+            if data.column_has_block(x, z) {
+                return Ok(None);
+            }
+            if matches!(
+                data.status.as_deref(),
+                Some(
+                    "minecraft:features"
+                        | "minecraft:initialize_light"
+                        | "minecraft:light"
+                        | "minecraft:spawn"
+                        | "minecraft:full"
+                )
+            ) {
+                return Ok(Some(pos));
+            }
+        }
+        for path in [GENERATOR_SETTINGS, OVERWORLD_SETTINGS] {
+            if let Some(&id) = manifest.files.get(path)
+                && let Some(void) =
+                    chunk::void_dimensions(&read(path, id)?).map_err(|source| WorldError::Nbt {
+                        path: path.into(),
+                        source,
+                    })?
+            {
+                return Ok(void.contains(dimension).then_some(pos));
+            }
+        }
+        Ok(None)
     }
 
     /// Materialize a complete snapshot in a new private directory. Anvil imports
@@ -834,6 +899,43 @@ mod tests {
             region.resize(8192 + 4096 * (at + 1), 0);
         }
         region
+    }
+
+    #[test]
+    fn the_spawn_check_looks_in_the_exact_column_and_allows_new_terrain() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(temp.path().join("store"))?);
+        let mut platform = crate::Platform {
+            blocks: vec![crate::Cuboid {
+                min: [-17, 12, 34],
+                max: [-17, 12, 34],
+                block: "minecraft:stone",
+            }],
+            metadata: MapMetadata::default(),
+            spawn: [-17, 83, 34],
+        };
+        assert_eq!(
+            maps.empty_spawn(maps.stage_platform(&platform)?.id())?,
+            None
+        );
+        platform.spawn[0] -= 1;
+        assert_eq!(
+            maps.empty_spawn(maps.stage_platform(&platform)?.id())?,
+            Some(platform.spawn)
+        );
+
+        let source = temp.path().join("source");
+        fs::create_dir_all(source.join("data/minecraft"))?;
+        fs::write(
+            source.join("level.dat"),
+            b"\x0a\0\0\x03\0\x0bDataVersion\0\0\x14\x15\0",
+        )?;
+        let mut noise = b"\x0a\0\0\x04\0\x04seed\0\0\0\0\0\0\0\x07".to_vec();
+        noise.extend(b"\x0a\0\x0adimensions\x0a\0\x13minecraft:overworld");
+        noise.extend(b"\x0a\0\x09generator\x08\0\x04type\0\x0fminecraft:noise\0\0\0\0");
+        fs::write(source.join(GENERATOR_SETTINGS), gzip(&noise)?)?;
+        assert_eq!(maps.empty_spawn(maps.stage_directory(&source)?.id())?, None);
+        Ok(())
     }
 
     #[test]

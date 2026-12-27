@@ -152,6 +152,31 @@ pub fn level_version(nbt: &[u8]) -> Result<(i32, Option<String>)> {
     Ok((id, name.map(str::to_owned)))
 }
 
+/// Match LevelData's defaults and the order in which the engine reads the
+/// modern spawn compound and the older per-axis overrides.
+pub(crate) fn level_spawn(nbt: &[u8]) -> Result<(String, [i32; 3])> {
+    let root = nbt::root(nbt)?;
+    let data = root.child("Data")?.unwrap_or(&root);
+    let mut dimension = "minecraft:overworld";
+    let mut pos = [0, 200, 0];
+    if let Some(Tag::Compound(spawn)) = data.get("spawn") {
+        if let Ok(Some(name)) = spawn.text("dimension") {
+            dimension = name;
+        }
+        if let Some(Tag::Ints(bytes)) = spawn.get("pos")
+            && let [x, y, z, ..] = bytes.as_chunks::<4>().0
+        {
+            pos = [*x, *y, *z].map(i32::from_be_bytes);
+        }
+    }
+    for (axis, key) in pos.iter_mut().zip(["SpawnX", "SpawnY", "SpawnZ"]) {
+        if let Some(Tag::Int(value)) = data.get(key) {
+            *axis = *value;
+        }
+    }
+    Ok((dimension.to_owned(), pos))
+}
+
 /// Before Minecraft 26, `level.dat` held the generator of each dimension. The
 /// engine reads it from a file of its own and takes a normal world without one.
 /// Returns the document of that file, or `None` if the level has no seed.
@@ -224,7 +249,7 @@ const VOID: &str = "minecraft:the_void";
 
 /// Dimensions that the generator settings of a world leave without any block.
 /// Settings in another form name none, so nothing is taken for void by mistake.
-pub(crate) fn void_dimensions(settings: &[u8]) -> Result<BTreeSet<String>> {
+pub(crate) fn void_dimensions(settings: &[u8]) -> Result<Option<BTreeSet<String>>> {
     fn is_void(dimension: &Tag<'_>) -> bool {
         let Ok(Some(generator)) = dimension
             .compound("dimensions")
@@ -252,17 +277,19 @@ pub(crate) fn void_dimensions(settings: &[u8]) -> Result<BTreeSet<String>> {
     }
     let root = nbt::root(settings)?;
     let Some(data) = settings_payload(&root) else {
-        return Ok(BTreeSet::new());
+        return Ok(None);
     };
     let Some(dimensions) = data.child("dimensions")? else {
-        return Ok(BTreeSet::new());
+        return Ok(Some(BTreeSet::new()));
     };
-    Ok(dimensions
-        .fields
-        .iter()
-        .filter(|(_, field)| is_void(&field.value))
-        .filter_map(|(name, _)| str::from_utf8(name).ok().map(str::to_owned))
-        .collect())
+    Ok(Some(
+        dimensions
+            .fields
+            .iter()
+            .filter(|(_, field)| is_void(&field.value))
+            .filter_map(|(name, _)| str::from_utf8(name).ok().map(str::to_owned))
+            .collect(),
+    ))
 }
 
 /// Independent Anvil indexes at the same chunk coordinates.
@@ -313,6 +340,15 @@ pub struct ChunkData {
 }
 
 impl ChunkData {
+    /// The engine looks for the top non-air block anywhere in this column.
+    pub(crate) fn column_has_block(&self, x: i32, z: i32) -> bool {
+        let [x, z] = [x, z].map(|v| v.rem_euclid(16) as u8);
+        self.sections
+            .values()
+            .filter_map(|s| s.blocks.as_ref())
+            .any(|blocks| (0..16).any(|y| blocks.get(x, y, z).is_some_and(BlockState::non_air)))
+    }
+
     /// Return the bytes to store for an import. Pumpkin treats a missing
     /// status or a name without its namespace as terrain to generate again.
     /// Consume the view because changing a tag invalidates record offsets.
@@ -460,21 +496,24 @@ impl<T> Palette<T> {
     }
 }
 
+impl BlockState {
+    fn non_air(&self) -> bool {
+        !matches!(
+            self.name.as_str(),
+            "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" | "air"
+        )
+    }
+}
+
 impl Palette<BlockState> {
     fn occupied(&self) -> bool {
-        let is_non_air = |state: &BlockState| {
-            !matches!(
-                state.name.as_str(),
-                "minecraft:air" | "minecraft:cave_air" | "minecraft:void_air" | "air"
-            )
-        };
         // A writer may have left unused states in the palette after editing.
         if self.indices.is_empty() {
-            self.entries.first().is_some_and(is_non_air)
+            self.entries.first().is_some_and(BlockState::non_air)
         } else {
             self.indices
                 .iter()
-                .any(|&i| is_non_air(&self.entries[usize::from(i)]))
+                .any(|&i| self.entries[usize::from(i)].non_air())
         }
     }
 }
