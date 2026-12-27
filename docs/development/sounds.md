@@ -1,8 +1,8 @@
 # Sounds
 
-A network can publish its own recordings and place them in its worlds. The
-server decides for each viewer what starts and stops. The client mixes and
-fades.
+A network can place its own recordings or the Java client's built-in sounds
+in its worlds. The server decides for each viewer what starts and stops.
+The client mixes and fades.
 
 ## Author
 
@@ -13,10 +13,11 @@ its rules equal the built-in ones. Labels and other editor metadata may differ.
 
 - `atoll.sound` is one sound event with weighted variants. A variant plays an
   OGG Vorbis file with one or two channels, or another event.
-- `atoll.sound_emitter` places a sound. It names the sound by permanent ID, a
-  place, an area, a volume slider and a schedule.
+- `atoll.sound_emitter` version 2 places a released sound by permanent ID or
+  a vanilla event by name. Existing version 1 entries keep their schedules
+  and can upgrade with the same payload.
 
-This emitter plays waves along a pier and starts again when the recording ends:
+This emitter plays waves along a pier and starts again when the recording ends.
 
 ```json
 {
@@ -28,6 +29,27 @@ This emitter plays waves along a pier and starts again when the recording ends:
 }
 ```
 
+For distant thunder, use a built-in event. Here each viewer waits 70 to
+140 seconds for the first rumble and another 70 to 140 seconds for each
+one after that.
+
+```json
+{
+  "sound": {"event": "minecraft:entity.lightning_bolt.thunder", "duration_ticks": 160},
+  "place": {"kind": "template", "template": "tpl_00000000000000000000000001"},
+  "channel": "weather",
+  "area": {"kind": "everywhere"},
+  "interval_ticks": 1400,
+  "max_interval_ticks": 2800,
+  "delay_first": true
+}
+```
+
+Choose a `minecraft:` event known to the supported Java version. Its recording
+stays on the client. Set `duration_ticks` to an estimate of the longest variant
+at your chosen pitch, from 1 to 12,000 ticks. The server uses this estimate
+to tell when a sound has ended and whether to stop it on exit.
+
 | Area | Heard by | Sound comes from |
 |---|---|---|
 | `point` | Viewers within `radius`, 1 to 256 blocks | The position |
@@ -38,10 +60,13 @@ This emitter plays waves along a pier and starts again when the recording ends:
 Use mono recordings for points. The client does not fade a stereo recording
 with distance, and the pack build warns about it.
 
-`interval_ticks` sets the time between two starts and defaults to the length of
-the recording. `chance` applies to each start. With `repeat` set to `false`, the
-sound starts once each time a viewer enters. On the `music` slider a viewer
-hears one emitter at a time, the one with the highest `priority`.
+`interval_ticks` sets the time between starts and defaults to the sound's
+length, with a minimum of 10 ticks. To vary the delay, set both
+`interval_ticks` and `max_interval_ticks`. Each interval is drawn separately
+for each viewer, including both endpoints. Set `delay_first` to `true` to
+wait one interval on entry. `chance` applies to each start. With `repeat`
+set to `false`, the sound gets one chance to play per visit. On the `music`
+slider a viewer hears one emitter at a time, the one with the highest `priority`.
 
 ## Place
 
@@ -78,13 +103,11 @@ place and the chunk.
 | Scheduled starts for one viewer in one tick | 16, the rest follow in the next ticks |
 | Time between two starts of one emitter | 10 ticks to one day |
 
-A content editor can therefore make the server send at most 16 scheduled starts
-per viewer and tick. A viewer who stays in one place gets at most 32 in ten
-ticks. Leaving areas adds at most one stop per event and slider. The packets go only to
-viewers in the area who have the release's pack. An editor cannot choose viewers,
-send a sound to another place, name an event outside the release or keep a server
-busy with emitters that nobody is near. Sounds that game code starts for chosen
-viewers do not count towards the starts per tick.
+A viewer who stays in one place gets at most 32 scheduled starts in ten
+ticks. Leaving areas adds at most one stop per event and slider. An editor
+chooses the area and an event from the release or the vanilla registry.
+The server checks only emitters near the viewer. Sounds that game code
+starts for chosen viewers do not count towards the starts per tick.
 
 A recording may last ten minutes and take 32 MiB. The build measures each
 recording once and refuses files with damaged pages or a length that is too short
@@ -93,8 +116,8 @@ for the audio they contain.
 ## Playback
 
 A viewer gets sound packets only once the proxy reports the base pack of the
-server's own release as applied. Without that report the client does not know
-the events, and the server stays silent.
+server's own release as applied. This rule also covers vanilla emitters,
+so the whole schedule changes with the release.
 
 A respawn or a change of worlds stops all sounds of that viewer. Emitters start
 again a few ticks later.

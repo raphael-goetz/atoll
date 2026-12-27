@@ -99,9 +99,10 @@ fonts and HUDs, and games to your mobs. An entry that refers to a definition
 of your own schemas keeps the whole release off your servers. `group.get`
 then names the entry under `content.blocked`.
 
-A sound works the same way. Publish an `atoll.sound` with its recording and an
-`atoll.sound_emitter` that places it, in one draft. The lobby plays it by
-itself. See [Sounds](../development/sounds.md).
+For your own audio, publish an `atoll.sound` with its recording and an
+`atoll.sound_emitter` that places it in the same draft. For a built-in
+Minecraft sound, publish the emitter alone with the event name and estimated
+length. The lobby plays it on schedule. See [Sounds](../development/sounds.md).
 
 Furniture needs an item that places it: publish both in one draft and name the
 item in the `atoll.furniture` entry. Players place it on a server with a
