@@ -972,12 +972,12 @@ impl Change for Report {
                 || phase.terminal()
                 || !matches!(
                     s.desired.group(a.group_id)?.kind,
-                    GroupKind::Arena | GroupKind::Dev
+                    GroupKind::Lobby | GroupKind::Arena | GroupKind::Dev
                 )
                 || crate::maps::assigned_manifest(tx, &s.desired, a)?.map != Some(revision)
             {
                 return Err(conflict(
-                    "Map acknowledgement differs from the active arena pin",
+                    "Map acknowledgement differs from the active assignment",
                 ));
             }
             s.maps.confirm_arena(tx, a, revision)?;

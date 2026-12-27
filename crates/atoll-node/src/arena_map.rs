@@ -44,6 +44,10 @@ pub struct ArenaMap {
     pub revision: BlobId,
     /// Published entry points, in block coordinates.
     pub spawns: Vec<[i32; 3]>,
+    /// Neutral starts with their precise position and facing, in map key order.
+    pub arrivals: Vec<atoll_world::Spawn>,
+    /// Map settings for the assigned server profile.
+    pub fields: atoll_world::GameFields,
     /// Named points from the same revision, including private game markers.
     pub markers: BTreeMap<String, atoll_world::Marker>,
     /// Models placed in the map, by their permanent name.
@@ -95,6 +99,14 @@ impl ArenaMap {
             id,
             revision,
             spawns,
+            arrivals: metadata
+                .spawns
+                .into_values()
+                .filter(|spawn| {
+                    spawn.team.is_none() && matches!(spawn.purpose.as_str(), "start" | "player")
+                })
+                .collect(),
+            fields: metadata.fields,
             markers: metadata.markers,
             placements: metadata.placements,
             regions: metadata.regions,
@@ -180,6 +192,7 @@ mod tests {
         stage(root.path(), encoded)?;
         let arena = ArenaMap::load(root.path(), id, None)?;
         assert_eq!(arena.markers, platform.metadata.markers);
+        assert_eq!(arena.arrivals, [platform.metadata.spawns["start"].clone()]);
         Ok(())
     }
 

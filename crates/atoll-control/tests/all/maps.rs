@@ -279,6 +279,19 @@ fn map_template_plans_explain_which_distro_accepts_a_map() {
     let s = Scenario::new();
     let mut template = s.template(MapSelector::Release(s.original));
     template.template.manifest.distro = "lobby".into();
+    let impact = s.plan(&template).unwrap();
+    assert!(
+        impact.changes["lighting"]
+            .as_str()
+            .unwrap()
+            .contains("baked")
+    );
+    assert_eq!(
+        apply(&s.store, LOCAL, template).unwrap().template.revision,
+        1
+    );
+    let mut template = s.template(MapSelector::Release(s.original));
+    template.template.manifest.distro = "limbo".into();
     let error = s.plan(&template).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
     assert_eq!(error.field_paths(), ["template.manifest.distro"]);

@@ -64,12 +64,12 @@ fn check_selection(store: &Store, manifest: &Manifest, map: &ResolvedMap) -> Res
 }
 
 fn map_distro(distro: GroupKind) -> Result<(), ApiError> {
-    if matches!(distro, GroupKind::Arena | GroupKind::Dev) {
+    if matches!(distro, GroupKind::Lobby | GroupKind::Arena | GroupKind::Dev) {
         return Ok(());
     }
     Err(invalid(
         "template.manifest.distro",
-        "Choose arena or dev for a published map",
+        "Choose lobby, arena or dev for a published map",
     ))
 }
 
@@ -207,11 +207,16 @@ impl Change for PublishMapTemplate {
             sources: self.sources.clone(),
             roster: self.roster.clone(),
         };
-        let impact = Impact {
+        let mut impact = Impact {
             resources: vec![key.1.to_string(), selected.map.to_string()],
             changes: json!({"revision": output, "current_selection": selected}),
             ..Impact::default()
         };
+        if distro == GroupKind::Lobby {
+            impact.changes["lighting"] = json!(
+                "The lobby reads baked light. Every complete chunk must pass the startup check."
+            );
+        }
         Ok(state.prepare(output, impact))
     }
 }

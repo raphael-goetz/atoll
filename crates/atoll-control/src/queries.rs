@@ -516,8 +516,10 @@ impl FetchArtifact {
                 })
                 .ok_or_else(forbidden)?;
             let manifest = crate::maps::assigned_manifest(tx, &state.desired, assignment)?;
-            if !matches!(manifest.check_profile()?, GroupKind::Arena | GroupKind::Dev)
-                || manifest.map != Some(self.digest)
+            if !matches!(
+                manifest.check_profile()?,
+                GroupKind::Lobby | GroupKind::Arena | GroupKind::Dev
+            ) || manifest.map != Some(self.digest)
             {
                 return Err(forbidden().into());
             }
