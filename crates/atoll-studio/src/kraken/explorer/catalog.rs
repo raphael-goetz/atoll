@@ -38,6 +38,8 @@ struct Proposal {
 pub(super) struct Entry {
     pub pin: Pin,
     pub author: String,
+    /// Originating change set, even when viewing a promoted revision.
+    pub origin: String,
     pub status: &'static str,
     pub draft: String,
     pub name: String,
@@ -212,7 +214,10 @@ impl Catalog {
                 Some("approved") => "Approved",
                 _ if proposal.status.get("published").is_some() => {
                     for change in proposal.changes {
-                        authors.insert((change.id, change.revision), proposal.author.clone());
+                        authors.insert(
+                            (change.id, change.revision),
+                            (proposal.author.clone(), proposal.draft_id.clone()),
+                        );
                     }
                     continue;
                 }
@@ -239,6 +244,7 @@ impl Catalog {
                 catalog.entries.push(Entry {
                     pin,
                     author: proposal.author.clone(),
+                    origin: proposal.draft_id.clone(),
                     status,
                     draft: proposal.draft_id.clone(),
                     name: proposal.name.clone(),
@@ -263,18 +269,22 @@ impl Catalog {
                     let proposal: Proposal = decode(row)?;
                     for pin in proposal.changes {
                         if live.get(&pin.id) == Some(&pin) {
-                            authors.insert((pin.id, pin.revision), proposal.author.clone());
+                            authors.insert(
+                                (pin.id, pin.revision),
+                                (proposal.author.clone(), proposal.draft_id.clone()),
+                            );
                         }
                     }
                 }
             }
         }
         for (id, pin) in live {
-            let author = authors.remove(&(id, pin.revision)).unwrap_or_default();
+            let (author, origin) = authors.remove(&(id, pin.revision)).unwrap_or_default();
             if !pin.tombstone {
                 catalog.entries.push(Entry {
                     pin,
                     author,
+                    origin,
                     status: "Published",
                     draft: String::new(),
                     name: String::new(),
@@ -380,6 +390,54 @@ impl Catalog {
         kinds
     }
 
+    /// The audit records edits at draft granularity. Read newest first and
+    /// stop as soon as every change set for the selected kind is accounted
+    /// for. A vote, a later publish or a promotion is not another edit.
+    pub(super) async fn edits(
+        &self,
+        cms: Cms,
+        schema: &str,
+    ) -> Result<BTreeMap<String, u64>, ApiError> {
+        let mut order = BTreeMap::new();
+        if !cms.can("history.audit") {
+            return Ok(order);
+        }
+        let mut wanted: BTreeMap<_, _> = self
+            .entries
+            .iter()
+            .filter(|row| row.pin.schema == schema && !row.origin.is_empty())
+            .map(|row| {
+                (
+                    crate::kraken::api::evidence_key(&mut json!(row.origin)),
+                    &row.origin,
+                )
+            })
+            .collect();
+        let mut cursor = None;
+        while wanted.len() > 1 {
+            let page = cms.audit(cursor.clone()).await?;
+            for record in page.items {
+                if matches!(
+                    record.action.as_str(),
+                    "kraken.draft.add"
+                        | "kraken.draft.save"
+                        | "kraken.draft.patch"
+                        | "kraken.draft.rename"
+                        | "kraken.draft.tombstone"
+                        | "kraken.entry.restore"
+                ) && let Some(origin) = wanted.remove(&record.target)
+                {
+                    order.insert(origin.clone(), record.sequence);
+                }
+            }
+            if page.next_cursor.is_none() || page.next_cursor == cursor {
+                break;
+            }
+            cursor = page.next_cursor;
+        }
+        Ok(order)
+    }
+
     pub(super) fn visible<'a>(
         &'a self,
         schema: &str,
@@ -399,14 +457,20 @@ impl Catalog {
                 rows.push((row, label));
             }
         }
-        rows.sort_by_cached_key(|(row, label)| {
-            (
-                filters.changed && row.draft.is_empty(),
-                label.to_lowercase(),
-            )
-        });
+        rows.sort_by_cached_key(|(_, label)| label.to_lowercase());
         rows
     }
+}
+
+pub(super) fn recent_first(rows: &mut [(&Entry, String)], edits: &BTreeMap<String, u64>) {
+    // The change list itself is ordered by its time-sortable draft IDs.
+    // Keep that order when the role cannot read audit evidence.
+    rows.sort_by(|(a, _), (b, _)| {
+        edits
+            .get(&b.origin)
+            .cmp(&edits.get(&a.origin))
+            .then_with(|| b.origin.cmp(&a.origin))
+    });
 }
 
 pub(super) type Faces = BTreeMap<String, Rc<Face>>;

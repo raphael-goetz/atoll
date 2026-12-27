@@ -98,7 +98,11 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         .with_root_context(client);
     dom.rebuild_in_place();
     settle(&mut dom, "the saved item in the library", |html| {
-        html.contains("Moon sword") && html.contains("Publish 1 change")
+        html.contains("Moon sword")
+            && html.contains("Publish 1 change")
+            && html.contains("Sorted by name")
+            && html.contains("Last changed first")
+            && !html.contains("Used in or status")
     })
     .await;
     interact(&mut dom, "kr-find", Some("missing"));

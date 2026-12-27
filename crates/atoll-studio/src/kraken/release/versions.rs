@@ -8,15 +8,8 @@ use super::{
     transfer::{Manifest, Transfer},
     *,
 };
+use crate::kraken::api::{Evidence, evidence_key};
 use atoll_types::{CallRequest, Cursor, Page};
-
-#[derive(Deserialize, Clone, PartialEq)]
-struct Evidence {
-    action: String,
-    after: String,
-    actor: Value,
-    at: String,
-}
 
 #[derive(Default)]
 struct Publications {
@@ -33,36 +26,6 @@ impl Publications {
             }
         }
     }
-}
-
-async fn publications(cms: Cms, cursor: Option<Cursor>) -> Result<Page<Evidence>, ApiError> {
-    let request = CallRequest {
-        input: json!({"limit":32}),
-        cursor,
-        ..CallRequest::default()
-    };
-    let result = (cms.session.client)()
-        .invoke::<Page<Evidence>>("kraken.history.audit", &request)
-        .await;
-    if let Err(error) = &result
-        && error.code == ErrorCode::Unauthorized
-    {
-        cms.session.expired.call(());
-    }
-    result.map(|response| Page {
-        items: response.output.items,
-        next_cursor: response.next_cursor,
-    })
-}
-
-// A release manifest contains metadata with integer numbers only. Sorting all
-// keys gives the same compact bytes as the audit writer, even with an ordered
-// serde_json map. A missing match leaves attribution unknown.
-fn evidence_key(manifest: &mut Value) -> String {
-    manifest.sort_all_objects();
-    blake3::hash(manifest.to_string().as_bytes())
-        .to_hex()
-        .to_string()
 }
 
 #[derive(Deserialize)]
@@ -155,7 +118,7 @@ pub(super) fn History(env: Environment, history: Vec<Deployment>) -> Element {
     let mut audit = use_resource(move || async move {
         if cms.can("history.audit") {
             let cursor = evidence.peek().next.clone();
-            let page = publications(cms, cursor).await?;
+            let page = cms.audit(cursor).await?;
             evidence.write().append(page);
         }
         Ok::<_, ApiError>(())
@@ -337,6 +300,8 @@ mod tests {
         );
         let record = Evidence {
             action: "kraken.release.publish".into(),
+            target: String::new(),
+            sequence: 1,
             after: key.clone(),
             actor: json!({"account":"owner"}),
             at: String::new(),

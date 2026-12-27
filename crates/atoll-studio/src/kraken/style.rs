@@ -39,7 +39,7 @@ concat!(
 .k-shelf-body nav [aria-current] { color:var(--text); font-weight:600 }
 .k-library-tools,.k-type-line { display:flex; align-items:center; flex-wrap:wrap; gap:.625rem }
 .k-library-tools > .ui-field { flex:0 1 18.75rem; min-inline-size:0; max-inline-size:100% }
-.k-library-tools > .ui-field:has(#kr-sort) { flex-basis:11rem }
+.k-library-tools > .ui-field:has(#kr-sort) { flex-basis:12.5rem }
 .k-library-tools > .ui-field > label { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
 .k-library-tools > .ui-field .ui-field-box { min-block-size:2.25rem }
 .k-library-tools > .ui-field :is(input,select) { font:400 .9375rem/1.5 var(--font-body) }

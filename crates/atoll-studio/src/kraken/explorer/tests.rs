@@ -14,6 +14,7 @@ fn entry(id: &str, key: &str, draft: &str) -> Entry {
             digest: "abc".into(),
         },
         author: "author".into(),
+        origin: draft.into(),
         status: if draft.is_empty() {
             "Published"
         } else {
@@ -110,10 +111,23 @@ fn search_combines_display_name_dependency_lifecycle_and_authorship_within_kind(
     assert!(data.visible("atoll.block", &f, &faces).is_empty());
     assert_eq!(data.visible("atoll.item", &f, &faces)[0].1, "Axe");
     f.changed = true;
-    let changes = data.visible("atoll.item", &f, &faces);
+    let mut changes = data.visible("atoll.item", &f, &faces);
+    catalog::recent_first(&mut changes, &BTreeMap::new());
     assert_eq!(changes.len(), 2);
     assert_eq!(changes[0].1, "Silver light");
     assert_eq!(changes[0].0.detail(&data), "Changed, not published");
+}
+
+#[test]
+fn a_later_edit_to_an_older_draft_sorts_first() {
+    let older = entry("a", "hub:wand", "first");
+    let newer = entry("b", "hub:axe", "second");
+    let mut rows = vec![(&newer, "Axe".into()), (&older, "Wand".into())];
+    let edits = BTreeMap::from([("first".into(), 9), ("second".into(), 6)]);
+    catalog::recent_first(&mut rows, &edits);
+    assert_eq!(rows[0].1, "Wand");
+    catalog::recent_first(&mut rows, &BTreeMap::new());
+    assert_eq!(rows[0].1, "Axe");
 }
 
 #[test]

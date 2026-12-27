@@ -366,7 +366,7 @@ fn Library(
                         SearchField { id:"kr-find", label:prompt.clone(), placeholder:prompt, value:f.search,
                             on_edit: move |v| filters.write().search = v }
                         Select { id:"kr-sort", label:"Sort by", value:if f.changed { "changed" } else { "name" },
-                            options: vec![Choice::new("name","Name"),Choice::new("changed","Unpublished first")],
+                            options: vec![Choice::new("name","Sorted by name"),Choice::new("changed","Last changed first")],
                             on_select:move |value:String| {
                                 let mut f=filters.write();
                                 f.changed = value == "changed";
@@ -463,11 +463,39 @@ fn Results(data: Rc<Catalog>, kind: Kind, mut faces: Signal<Faces>) -> Element {
             missed
         },
     ));
+    let by_change = use_memo(move || filters.read().changed);
+    let mut edits = use_resource(use_reactive(
+        (&data, &kind),
+        move |(data, kind)| async move {
+            if by_change() {
+                data.edits(cms, &kind.schema).await
+            } else {
+                Ok(BTreeMap::new())
+            }
+        },
+    ));
     let f = filters();
     let faces = faces.read();
-    let rows = data.visible(&kind.schema, &f, &faces);
+    let mut rows = data.visible(&kind.schema, &f, &faces);
+    if f.changed {
+        let order = edits.read();
+        let fallback = BTreeMap::new();
+        catalog::recent_first(
+            &mut rows,
+            order
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .unwrap_or(&fallback),
+        );
+    }
     let count = rows.len();
     rsx! {
+        if f.changed && matches!(edits.read().as_ref(),Some(Err(_))) {
+            div {class:"ui-row", role:"status",
+                "Couldn’t load edit history. Showing the newest drafts first."
+                Button { label:"Try again", on_press:move |_| edits.restart() }
+            }
+        }
         if loading() == Some(true) {
             div { class: "ui-row", role:"status",
                 "Some names and pictures couldn’t load."
