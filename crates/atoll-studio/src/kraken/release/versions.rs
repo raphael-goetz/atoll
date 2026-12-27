@@ -115,11 +115,14 @@ pub(super) fn History(env: Environment, history: Vec<Deployment>) -> Element {
     let mut limit = use_signal(|| 5usize);
     let expanded = use_signal(String::new);
     let mut evidence = use_signal(Publications::default);
+    let can_audit = use_memo(move || cms.can("history.audit"));
     let mut audit = use_resource(move || async move {
-        if cms.can("history.audit") {
+        if can_audit() {
             let cursor = evidence.peek().next.clone();
             let page = cms.audit(cursor).await?;
             evidence.write().append(page);
+        } else {
+            evidence.set(Publications::default());
         }
         Ok::<_, ApiError>(())
     });
@@ -127,7 +130,7 @@ pub(super) fn History(env: Environment, history: Vec<Deployment>) -> Element {
     let mut staff = use_resource(move || {
         let directory = directory.clone();
         async move {
-            if cms.can("history.audit") {
+            if can_audit() {
                 staff_names(cms, directory).await.map(Rc::new)
             } else {
                 Ok(Rc::new(People::new()))

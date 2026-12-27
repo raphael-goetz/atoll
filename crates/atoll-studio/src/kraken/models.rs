@@ -181,8 +181,9 @@ pub(super) fn Models() -> Element {
     // An open plan belongs to the chosen mob and the fields as they were.
     let planned = use_signal(|| None::<Order>);
     let pending = use_signal(|| false);
+    let can_search = use_memo(move || cms.can("entry.search"));
     let mut entries = use_resource(move || async move {
-        if !cms.can("entry.search") {
+        if !can_search() {
             return Ok(Vec::new());
         }
         cms.pages("entry.search", json!({"schema": "atoll.mob"}))
@@ -366,8 +367,9 @@ struct Running {
     release: String,
 }
 
-async fn targets(cms: Cms) -> Result<(Vec<Running>, Vec<Choice>), ApiError> {
-    let servers = content::servers::Directory::load(cms.session, cms.network, false).await?;
+async fn targets(cms: Cms, game_names: bool) -> Result<(Vec<Running>, Vec<Choice>), ApiError> {
+    let servers =
+        content::servers::Directory::load(cms.session, cms.network, false, game_names).await?;
     let running = servers
         .running
         .into_iter()
@@ -498,13 +500,15 @@ fn PreviewInGame(
     let mut error = use_signal(|| None::<String>);
     let mut done = use_signal(|| None::<String>);
     let network = cms.network();
-    let catalog = cms.session.catalog;
-    let allowed = |name: &str| catalog.read().iter().any(|op| op.name == name);
-    let can_spawn = allowed("actor.spawn");
-    let can_list = allowed("group.list") && allowed("instance.list") && cms.can("entry.search");
+    let can_spawn = content::use_allowed(cms.session.catalog, &["actor.spawn"])();
+    let can_list = content::use_allowed(
+        cms.session.catalog,
+        &["group.list", "instance.list", "kraken.entry.search"],
+    );
+    let game_names = content::use_allowed(cms.session.catalog, &["game.get"]);
     let mut listing = use_resource(move || async move {
-        if can_list {
-            targets(cms).await
+        if can_list() {
+            targets(cms, game_names()).await
         } else {
             Ok((Vec::new(), Vec::new()))
         }
@@ -603,7 +607,7 @@ fn PreviewInGame(
             if let Some(Err(error)) = listing() {
                 p { role:"alert", class:"ui-field-error", "{error.message}" }
             }
-            if can_list {
+            if can_list() {
                 div { class:"ce-target",
                     if !servers.is_empty() {
                         Select { id:"ce-server-kind",label:"Server",value:current,disabled:locked,

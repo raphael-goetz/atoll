@@ -114,10 +114,11 @@ async fn find(
     network: NetworkId,
     block: bool,
     id: &str,
+    game_names: bool,
 ) -> Result<Found, ApiError> {
     let client = &(session.client)();
     let super::servers::Directory { groups, running } =
-        super::servers::Directory::load(session, network, true).await?;
+        super::servers::Directory::load(session, network, true, game_names).await?;
     if groups.is_empty() {
         return Ok(Found::NoGroup);
     }
@@ -326,12 +327,8 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
     let session = use_context::<Session>();
     let block = schema == "atoll.block";
     let noun = if block { "block" } else { "item" };
-    let allowed = {
-        let catalog = session.catalog.read();
-        NEEDED
-            .iter()
-            .all(|name| catalog.iter().any(|op| op.name == *name))
-    };
+    let allowed = super::use_allowed(session.catalog, &NEEDED)();
+    let game_names = super::use_allowed(session.catalog, &["game.get"]);
     // Another check would replace the form that waits for its answer.
     let pending = use_signal(|| false);
     let mut found = use_resource(use_reactive(
@@ -341,7 +338,7 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
             if id.is_empty() || !allowed {
                 return None;
             }
-            Some(find(session, network, block, &id).await)
+            Some(find(session, network, block, &id, game_names()).await)
         },
     ));
     let body = if !allowed {

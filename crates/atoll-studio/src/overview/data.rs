@@ -1,7 +1,7 @@
 //! A refresh starts independent reads together. Limit the number in flight so
 //! the event streams, operator actions and the rest of the frame keep working.
-//! Retain only the fields Home needs. Don't fetch private evidence, support
-//! messages or secret values to build an attention row.
+//! Retain only the fields Home needs. Don't fetch private evidence, staff
+//! notes or secret values to build an attention row.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,8 +20,8 @@ use futures_util::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::reports;
-use crate::{control, instances::read, kraken, workspace::Session};
+use super::{changes, reports, support};
+use crate::{control, instances::read, kraken, live::Kept, workspace::Session};
 
 #[derive(Default)]
 pub(super) struct Facts {
@@ -32,6 +32,7 @@ pub(super) struct Facts {
     pub games: Option<Vec<Game>>,
     pub queues: Option<Queues>,
     pub support: Option<Vec<Ticket>>,
+    pub previews: BTreeMap<TicketId, support::Preview>,
     pub reports: Option<Vec<CaseRow>>,
     pub report_details: reports::Summaries,
     pub offline_names: BTreeMap<String, String>,
@@ -42,13 +43,55 @@ pub(super) struct Facts {
     pub accounts: Option<Vec<Account>>,
     pub tokens: Option<Vec<Token>>,
     pub can_audit: bool,
-    pub can_name_actors: bool,
+    pub changes: Option<changes::Changes>,
     pub blocked: BTreeSet<GroupId>,
     pub visited: bool,
     pub can_configure: bool,
     pub can_invite: bool,
     pub failures: BTreeSet<&'static str>,
+    pub updated: BTreeMap<&'static str, Timestamp>,
     pub complete: bool,
+}
+
+impl Facts {
+    pub fn stale_since(&self) -> Option<Timestamp> {
+        self.failures
+            .iter()
+            .filter_map(|label| self.updated.get(label))
+            .min()
+            .copied()
+    }
+
+    // One batch has independent answers and clocks. Moving a field through
+    // Kept avoids cloning the other readings or holding a signal over I/O.
+    fn apply<T>(
+        &mut self,
+        label: &'static str,
+        field: fn(&mut Self) -> &mut Option<T>,
+        result: Result<T, ApiError>,
+    ) -> Result<(), ApiError> {
+        let mut reading = Kept {
+            value: field(self).take(),
+            last_success: self.updated.get(label).copied(),
+            error: None,
+        };
+        reading.update(result);
+        *field(self) = reading.value;
+        if let Some(at) = reading.last_success {
+            self.updated.insert(label, at);
+        } else {
+            self.updated.remove(label);
+        }
+        if let Some(error) = reading.error {
+            self.failures.insert(label);
+            if error.code == ErrorCode::Unauthorized {
+                return Err(error);
+            }
+        } else {
+            self.failures.remove(label);
+        }
+        Ok(())
+    }
 }
 
 #[derive(Deserialize)]
@@ -148,12 +191,14 @@ pub(super) struct Player {
     pub name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Ticket {
     pub id: TicketId,
     pub player: String,
     pub waiting_since: Option<Timestamp>,
     pub unanswered: u32,
+    #[serde(default)]
+    pub last: u64,
 }
 
 #[derive(Deserialize)]
@@ -181,12 +226,12 @@ pub(super) struct Game {
     pub detail: Option<Detail>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Candidate {
     pub world: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Detail {
     pub candidate: Option<Candidate>,
     pub live: Option<Deployment>,
@@ -195,7 +240,7 @@ pub(super) struct Detail {
     pub release_id: Option<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Deployment {
     pub group_id: GroupId,
     pub release_id: Option<String>,
@@ -252,6 +297,7 @@ const READS: &[&str] = &[
     "game.list",
     "game.get",
     "support.list",
+    "support.get",
     "insights.cases",
     "moderation.case.list",
     "player.resolve",
@@ -321,22 +367,8 @@ impl<'a> Batch<'a> {
         if self.access.reads.contains(op) {
             let mut facts = self.facts;
             self.jobs.push(Box::pin(async move {
-                match request.await {
-                    Ok(value) => {
-                        let mut data = facts.write();
-                        *field(&mut data) = Some(value);
-                        data.failures.remove(label);
-                    }
-                    Err(error) => {
-                        let mut data = facts.write();
-                        *field(&mut data) = None;
-                        if error.code == ErrorCode::Unauthorized {
-                            return Err(error);
-                        }
-                        data.failures.insert(label);
-                    }
-                }
-                Ok(())
+                let result = request.await;
+                facts.write().apply(label, field, result)
             }));
         }
     }
@@ -367,7 +399,23 @@ async fn games(
                 match read(client, "game.get", &json!({"key": game.key})).await {
                     Ok(detail) => game.detail = Some(detail),
                     Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-                    Err(_) => return Ok((game, false)),
+                    Err(error) => {
+                        if !matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) {
+                            game.detail = facts
+                                .peek()
+                                .games
+                                .as_deref()
+                                .unwrap_or_default()
+                                .iter()
+                                .find(|old| {
+                                    old.key == game.key
+                                        && old.published == game.published
+                                        && old.tested == game.tested
+                                })
+                                .and_then(|old| old.detail.clone());
+                        }
+                        return Ok((game, false));
+                    }
                 }
             }
             Ok::<_, ApiError>((game, true))
@@ -403,11 +451,44 @@ async fn reviews(client: &Client) -> Result<Vec<Proposal>, ApiError> {
     Ok(reviews)
 }
 
-fn record(mut facts: Signal<Facts>, label: &'static str, success: bool) {
+pub(super) fn record(mut facts: Signal<Facts>, label: &'static str, success: bool) {
     if success {
-        facts.write().failures.remove(label);
+        let mut data = facts.write();
+        data.updated.insert(label, Timestamp::now());
+        data.failures.remove(label);
     } else {
         facts.write().failures.insert(label);
+    }
+}
+
+/// Read everything together on entry and retry. Thereafter alternate
+/// activity with the two sets of slower-changing information. Each minute
+/// includes one activity read and at most one of the larger batches.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(super) enum Pass {
+    Initial,
+    Activity,
+    Places,
+    Maintenance,
+}
+
+pub(super) const INTERVAL_MS: u32 = 30_000;
+pub(super) const BACKGROUND: [Pass; 4] = [
+    Pass::Activity,
+    Pass::Places,
+    Pass::Activity,
+    Pass::Maintenance,
+];
+
+impl Pass {
+    fn activity(self) -> bool {
+        matches!(self, Self::Initial | Self::Activity)
+    }
+    fn places(self) -> bool {
+        matches!(self, Self::Initial | Self::Places)
+    }
+    fn maintenance(self) -> bool {
+        matches!(self, Self::Initial | Self::Maintenance)
     }
 }
 
@@ -416,63 +497,77 @@ async fn network_reads(
     network: NetworkId,
     access: &Access,
     mut facts: Signal<Facts>,
+    pass: Pass,
 ) -> Result<(), ApiError> {
     let scope = json!({"network_id":network});
     let empty = json!({});
     let directory = json!({"limit":100});
     let mut batch = Batch::new(facts, access);
-    batch.add(
-        "group.list",
-        "servers",
-        control::list(client, "group.list", scope.clone()),
-        |s| &mut s.groups,
-    );
-    batch.add(
-        "instance.list",
-        "server health",
-        control::list(client, "instance.list", scope.clone()),
-        |s| &mut s.instances,
-    );
-    batch.add(
-        "insights.activity",
-        "player counts",
-        read(client, "insights.activity", &empty),
-        |s| &mut s.activity,
-    );
-    batch.add(
-        "queue.inspect",
-        "waiting players",
-        read(client, "queue.inspect", &scope),
-        |s| &mut s.queues,
-    );
-    batch.add("game.list", "games", games(client, access, facts), |s| {
-        &mut s.games
-    });
-    batch.add(
-        "support.list",
-        "support",
-        control::list(
-            client,
-            "support.list",
-            json!({"show":"waiting_for_staff","limit":200}),
-        ),
-        |s| &mut s.support,
-    );
-    batch.add(
-        "insights.cases",
-        "reports",
-        control::list(client, "insights.cases", empty.clone()),
-        |s| &mut s.reports,
-    );
-    if !access.reads.contains("insights.activity") {
+    if pass.activity() {
         batch.add(
-            "player.directory",
-            "online players",
-            read(client, "player.directory", &directory),
-            |s| &mut s.directory,
+            "instance.list",
+            "server health",
+            control::list(client, "instance.list", scope.clone()),
+            |s| &mut s.instances,
         );
+        batch.add(
+            "insights.activity",
+            "player counts",
+            read(client, "insights.activity", &empty),
+            |s| &mut s.activity,
+        );
+        batch.add(
+            "queue.inspect",
+            "waiting players",
+            read(client, "queue.inspect", &scope),
+            |s| &mut s.queues,
+        );
+        batch.add(
+            "support.list",
+            "support",
+            control::list(
+                client,
+                "support.list",
+                json!({"show":"waiting_for_staff","limit":200}),
+            ),
+            |s| &mut s.support,
+        );
+        batch.add(
+            "insights.cases",
+            "reports",
+            control::list(client, "insights.cases", empty.clone()),
+            |s| &mut s.reports,
+        );
+        if !access.reads.contains("insights.activity") {
+            batch.add(
+                "player.directory",
+                "online players",
+                read(client, "player.directory", &directory),
+                |s| &mut s.directory,
+            );
+        }
     }
-    if access.actions.contains("kraken.review.approve")
+    if pass.places() {
+        batch.add(
+            "group.list",
+            "servers",
+            control::list(client, "group.list", scope.clone()),
+            |s| &mut s.groups,
+        );
+        batch.add("game.list", "games", games(client, access, facts), |s| {
+            &mut s.games
+        });
+        if access.reads.contains("instance.list") {
+            batch.add(
+                "map.list",
+                "map pictures",
+                control::list(client, "map.list", empty.clone()),
+                |s| &mut s.maps,
+            );
+        }
+    }
+    if pass.maintenance()
+        && access.actions.contains("kraken.review.approve")
         && access.reads.contains("kraken.environment.list")
     {
         batch.add(
@@ -482,23 +577,20 @@ async fn network_reads(
             |s| &mut s.reviews,
         );
     }
-    if access.reads.contains("instance.list") {
-        batch.add(
-            "map.list",
-            "map pictures",
-            control::list(client, "map.list", empty.clone()),
-            |s| &mut s.maps,
-        );
-    }
     batch.run(5).await?;
+    if !pass.activity() {
+        return Ok(());
+    }
     let need_directory = {
         let data = facts.peek();
-        data.activity.is_none()
-            || data
-                .support
-                .as_ref()
-                .is_some_and(|tickets| !tickets.is_empty())
-            || data.reports.as_ref().is_some_and(|cases| !cases.is_empty())
+        data.activity.as_ref().is_none_or(|a| {
+            a.online > 0
+                && (data
+                    .support
+                    .as_ref()
+                    .is_some_and(|tickets| !tickets.is_empty())
+                    || data.reports.as_ref().is_some_and(|cases| !cases.is_empty()))
+        })
     };
     if !need_directory {
         let mut data = facts.write();
@@ -514,6 +606,7 @@ async fn network_reads(
         );
         names.run(1).await?;
     }
+    support::refresh(client, access, facts).await?;
     reports::refresh(client, access, facts).await
 }
 
@@ -541,8 +634,12 @@ async fn installation_reads(
                 &global
             }
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(_) => {
+            Err(error) => {
                 record(facts, "installation access", false);
+                if error.code != ErrorCode::Forbidden {
+                    return Ok(());
+                }
+                facts.write().updated.remove("installation access");
                 global = Access::default();
                 &global
             }
@@ -555,8 +652,11 @@ async fn installation_reads(
         data.can_configure = access.actions.contains("backup.configure");
         data.can_invite = access.actions.contains("account.create");
         data.can_audit = access.reads.contains("audit.query");
-        data.can_name_actors = access.reads.contains("account.list");
-        if !data.can_name_actors || !setup {
+        if !data.can_audit {
+            data.changes = None;
+            data.failures.remove("changes");
+        }
+        if !access.reads.contains("account.list") || !(setup || data.can_audit) {
             data.accounts = None;
             data.failures.remove("team");
         }
@@ -571,7 +671,14 @@ async fn installation_reads(
     }
     let empty = json!({});
     let mut batch = Batch::new(facts, access);
-    if setup {
+    let legacy = facts.peek().changes.as_ref().is_some_and(|c| c.legacy);
+    batch.add(
+        "audit.query",
+        "changes",
+        changes::page(&client, network, None, legacy, 5),
+        |s| &mut s.changes,
+    );
+    if setup || access.reads.contains("audit.query") {
         batch.add(
             "account.list",
             "team",
@@ -637,7 +744,12 @@ async fn placement(
             }
             Ok(_) => {}
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(_) => complete = false,
+            Err(error) => {
+                if error.code != ErrorCode::Forbidden && facts.peek().blocked.contains(&id) {
+                    blocked.insert(id);
+                }
+                complete = false;
+            }
         }
     }
     facts.write().blocked = blocked;
@@ -651,17 +763,22 @@ pub(super) async fn refresh(
     access: &Access,
     mut facts: Signal<Facts>,
     setup: bool,
+    pass: Pass,
 ) -> Result<(), ApiError> {
     let client = (session.client)();
     let network = async move {
         let Some(network) = session.network else {
             return Ok(());
         };
-        network_reads(&client, network, access, facts).await?;
-        if access.reads.contains("group.scaling.plan") {
+        network_reads(&client, network, access, facts, pass).await?;
+        if pass.activity() && access.reads.contains("group.scaling.plan") {
             placement(&client, network, facts).await?;
         }
-        if setup && access.reads.contains("insights.activity") && !facts.peek().visited {
+        if pass.activity()
+            && setup
+            && access.reads.contains("insights.activity")
+            && !facts.peek().visited
+        {
             let lobbies: Vec<_> = facts
                 .peek()
                 .groups
@@ -684,11 +801,15 @@ pub(super) async fn refresh(
         }
         Ok(())
     };
-    future::try_join(
-        network,
-        installation_reads(installation, session.network, access, facts, setup),
-    )
-    .await?;
+    if pass.maintenance() {
+        future::try_join(
+            network,
+            installation_reads(installation, session.network, access, facts, setup),
+        )
+        .await?;
+    } else {
+        network.await?;
+    }
     facts.write().complete = true;
     Ok(())
 }
@@ -697,6 +818,46 @@ pub(super) async fn refresh(
 mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
+
+    #[test]
+    fn one_activity_and_one_background_batch_share_each_quiet_minute() {
+        assert!(Pass::Initial.activity() && Pass::Initial.places() && Pass::Initial.maintenance());
+        let per_minute = 60_000_usize.div_ceil(INTERVAL_MS as usize);
+        for offset in 0..BACKGROUND.len() {
+            let passes = BACKGROUND.into_iter().cycle().skip(offset).take(per_minute);
+            assert_eq!(passes.clone().filter(|pass| pass.activity()).count(), 1);
+            assert_eq!(
+                passes
+                    .filter(|pass| pass.maintenance() || pass.places())
+                    .count(),
+                1
+            );
+        }
+        assert!(BACKGROUND.iter().any(|pass| pass.places()));
+        assert!(BACKGROUND.iter().any(|pass| pass.maintenance()));
+    }
+
+    #[test]
+    fn only_a_revoked_read_clears_the_previous_answer_on_home() {
+        let mut facts = Facts::default();
+        let apply = |facts: &mut Facts, result| {
+            facts.apply("team", |s| &mut s.accounts, result).unwrap();
+        };
+        apply(&mut facts, Ok(vec![]));
+        let at = facts.updated["team"];
+        for code in [ErrorCode::Unavailable, ErrorCode::RateLimited] {
+            apply(&mut facts, Err(ApiError::new(code, "Retry later")));
+            assert!(facts.accounts.is_some());
+            assert_eq!(facts.stale_since(), Some(at));
+        }
+        apply(&mut facts, Ok(vec![]));
+        assert!(facts.failures.is_empty() && facts.stale_since().is_none());
+        apply(
+            &mut facts,
+            Err(ApiError::new(ErrorCode::Forbidden, "Access removed")),
+        );
+        assert!(facts.accounts.is_none() && facts.stale_since().is_none());
+    }
 
     #[tokio::test]
     async fn one_failed_read_keeps_successes_and_a_missing_grant_never_polls_the_request() {

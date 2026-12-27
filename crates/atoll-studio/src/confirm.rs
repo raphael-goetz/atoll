@@ -122,6 +122,7 @@ pub fn Confirm(
     #[props(into)] plan: ReviewedPlan,
     action: String,
     scope: Scope,
+    #[props(default)] implicit_scope: bool,
     #[props(default)] sentences: Vec<String>,
     #[props(default = true)] connected: bool,
     #[props(default)] disabled: bool,
@@ -200,7 +201,7 @@ pub fn Confirm(
                     } }
             },
             div { class: "ui-stack",
-                p { "{name} · {scope.environment}" }
+                if !implicit_scope { p { "{name} · {scope.environment}" } }
                 if !scope.target.is_empty() { strong { "{scope.target}" } }
                 if let Some(message) = unavailable { p { role: "alert", "{message}" } }
                 if let Some(message) = error { p { role: "alert", "{message}" } }
@@ -218,6 +219,7 @@ pub fn Confirm(
                 if let Some(cost) = &impact.cost { p { "{cost}" } }
                 if let Some(migration) = &impact.migration { p { "{migration}" } }
                 Details { label: "Technical details", error: failure,
+                    if implicit_scope { p { "{name} · {scope.environment}" } }
                     if network.is_some() { CopyField { label: "Network ID", value: scope.network } }
                     p { "Review expires " Ago { at: clock.display_until.to_string() } }
                     pre { "{raw}" }

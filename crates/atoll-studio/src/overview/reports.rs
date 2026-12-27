@@ -12,12 +12,14 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::data::{Access, Facts};
+use super::data::{Access, Facts, record};
 use crate::instances::read;
 
 pub(super) type Summaries = BTreeMap<CaseId, Summary>;
 
+#[derive(Clone)]
 pub(super) struct Summary {
+    pub subject: PlayerRef,
     pub name: Option<String>,
     pub reason: String,
 }
@@ -57,7 +59,11 @@ impl Report {
             .find_map(|event| event.kind.reported)
             .map(|report| report.reason)
             .unwrap_or_default();
-        Summary { name, reason }
+        Summary {
+            subject: self.subject,
+            name,
+            reason,
+        }
     }
 }
 
@@ -73,6 +79,7 @@ pub(super) async fn refresh(
         .filter(|_| access.reads.contains("moderation.case.list"))
         .unwrap_or_default();
     let mut pending = BTreeMap::new();
+    let mut missed = BTreeSet::new();
     for (claimed, status) in [(false, "open"), (true, "claimed")] {
         let ids: BTreeSet<_> = rows
             .iter()
@@ -94,7 +101,12 @@ pub(super) async fn refresh(
                 }
             }
             Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(_) => continue,
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                facts.write().report_details.clear();
+                record(facts, "report details", true);
+                return Ok(());
+            }
+            Err(_) => missed.extend(ids),
         }
     }
 
@@ -122,9 +134,14 @@ pub(super) async fn refresh(
         if let Some(report) = pending.remove(&row.id) {
             let name = names.get(&report.subject.to_string()).cloned();
             details.insert(row.id, report.summary(name));
+        } else if missed.contains(&row.id)
+            && let Some(previous) = facts.peek().report_details.get(&row.id)
+        {
+            details.insert(row.id, previous.clone());
         }
     }
     facts.write().report_details = details;
+    record(facts, "report details", missed.is_empty());
     Ok(())
 }
 
@@ -144,6 +161,13 @@ async fn subject_names(
     if !access.reads.contains("player.resolve") {
         facts.write().offline_names.clear();
         return Ok(names);
+    }
+    for preview in facts.peek().previews.values() {
+        if let Some(name) = &preview.name {
+            names
+                .entry(preview.player.clone())
+                .or_insert_with(|| name.clone());
+        }
     }
     let mut seen = BTreeSet::new();
     let offline: Vec<_> = subjects

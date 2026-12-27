@@ -7,12 +7,13 @@ mod model;
 mod places;
 mod reports;
 mod steps;
+mod support;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
 use atoll_types::{NetworkId, Timestamp};
 use atoll_ui::{
-    Button, Glyph, Icon, ReadState, Sheet, ShellNavigation, format_number, format_quantity,
+    Button, Glyph, Icon, ReadState, Sheet, ShellNavigation, format_number,
     page::{Ago, Figure, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -36,7 +37,7 @@ use places::OpenPlaces;
 pub(super) fn OverviewScreen() -> Element {
     let session = use_context::<Session>();
     // Losing a grant also drops its cached readings and outstanding requests.
-    let access = Access::new(&session.catalog.read());
+    let access = use_memo(move || Access::new(&session.catalog.read()))();
     let key = format!("{:?}/{access:?}", session.network);
     rsx! { for key in [key] { Now { key: "{key}", access: access.clone() } } }
 }
@@ -57,19 +58,34 @@ fn Now(access: Access) -> Element {
         let access = permissions.clone();
         let installation = installation.clone();
         async move {
-            loop {
+            for pass in
+                std::iter::once(data::Pass::Initial).chain(data::BACKGROUND.into_iter().cycle())
+            {
                 live::wait_until_visible().await;
                 let show_steps = !*closed.peek();
-                if data::refresh(session, installation.clone(), &access, facts, show_steps)
-                    .await
-                    .is_err()
+                if data::refresh(
+                    session,
+                    installation.clone(),
+                    &access,
+                    facts,
+                    show_steps,
+                    pass,
+                )
+                .await
+                .is_err()
                 {
                     session.expired.call(());
                     return;
                 }
-                live::wait(20_000).await;
+                live::wait(data::INTERVAL_MS).await;
             }
         }
+    });
+    let retry = use_callback(move |()| {
+        if !session.connected() {
+            session.retry.call(());
+        }
+        refresh.restart();
     });
     let facts = facts.read();
     let live = session.live.read();
@@ -114,6 +130,15 @@ fn Now(access: Access) -> Element {
             HomeTools {}
             {heading(&facts, &home, started && !complete)}
             div { class: "home-sections",
+                if let Some(last_success) = facts.stale_since() {
+                    live::RefreshNotice { last_success, on_retry: retry }
+                } else if !facts.failures.is_empty() && live.updates_available() {
+                    Trouble {
+                        title: "Some information is missing",
+                        body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
+                        on_retry: retry,
+                    }
+                }
                 if choose {
                     if create {
                         section {
@@ -136,18 +161,6 @@ fn Now(access: Access) -> Element {
                 }
                 if !facts.complete {
                     Waiting { what: "your network" }
-                }
-                if !facts.failures.is_empty() && live.updates_available() {
-                    Trouble {
-                        title: "Some information is missing",
-                        body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
-                        on_retry: move |_| {
-                            if !session.connected() {
-                                session.retry.call(());
-                            }
-                            refresh.restart();
-                        },
-                    }
                 }
             }
         }
@@ -233,8 +246,7 @@ fn heading(facts: &Facts, home: &Home, setup: bool) -> Element {
     } else {
         home.title()
     };
-    let summary = summary(online(facts), home.servers).map(|line| rsx! { "{line}" });
-    rsx! { PageHead { title, summary } }
+    rsx! { PageHead { title } }
 }
 
 fn readings(
@@ -263,19 +275,6 @@ fn online(facts: &Facts) -> Option<u64> {
         .as_ref()
         .map(|a| a.online)
         .or_else(|| facts.directory.as_ref().map(|d| d.total))
-}
-
-fn summary(online: Option<u64>, servers: Option<usize>) -> Option<String> {
-    let count = online?;
-    let players = match count {
-        0 => return Some("Nobody is online.".to_owned()),
-        1 => "1 player is online".to_owned(),
-        n => format!("{} players are online", format_number(n)),
-    };
-    Some(match servers {
-        Some(n @ 1..) => format!("{players} on {}.", format_quantity(n, "server", "servers")),
-        _ => format!("{players}."),
-    })
 }
 
 fn figures(facts: &Facts, home: &Home, network: Option<NetworkId>) -> Element {
@@ -358,7 +357,9 @@ fn Needs(items: Vec<Need>) -> Element {
                 div { class: "ui-page-row", key: "{index}/{item.href}",
                     Icon { glyph: item.icon, size: 18 }
                     div { class: "ui-row-text",
-                        if in_heading {
+                        if let Some(excerpt) = &item.excerpt {
+                            span { class: "home-excerpt", strong { "{item.title}: " } "{excerpt}" }
+                        } else if in_heading {
                             span { "{item.detail}" }
                         } else {
                             strong { "{item.title}" }
@@ -379,9 +380,10 @@ fn Needs(items: Vec<Need>) -> Element {
 
 fn latest(facts: &Facts, snapshot: &Snapshot) -> Element {
     if facts.can_audit {
-        return rsx! {
-            changes::History { key: "{facts.can_name_actors}", can_name: facts.can_name_actors }
-        };
+        return changes::latest(
+            facts.changes.as_ref(),
+            facts.accounts.as_deref().unwrap_or_default(),
+        );
     }
     let items = snapshot.events.iter().rev().filter_map(|(cursor, name)| {
         Some((changes::action(name), *snapshot.occurred.get(cursor)?))

@@ -164,6 +164,11 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     assert_eq!(place.round.as_deref(), Some("Round 4"));
     let html = dioxus::ssr::render_element(rsx! { OpenPlaces { items: page.open } });
     assert!(html.contains("Round 4") && html.contains("3 are playing, 1 waiting"));
+    assert!(html.contains("Isometric preview"));
+    assert_eq!(html.matches("<canvas").count(), 1);
+    // Native rendering has no bitmap. The shared canvas stays hidden until
+    // the browser has a complete picture, leaving only the fallback visible.
+    assert!(html.contains("home-game") && html.contains("hidden"));
     assert!(!html.contains("Only from this computer") && !html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
 }
@@ -350,20 +355,14 @@ fn suspended_backups_need_configuration_but_a_failed_run_can_be_retried_in_setti
         )),
         ..Default::default()
     };
-    assert!(
-        home(&facts, network).needs[0]
-            .href
-            .contains("backup.configure")
-    );
+    let settings = Route::NetworkSettings {
+        network: Some(network.to_string()),
+    }
+    .to_string();
+    assert_eq!(home(&facts, network).needs[0].href, settings);
     facts.backup = Some(parse(json!({"config":{"enabled":true},"suspended":false,
         "unsatisfied":["No successful backup"],"last_failure":{}})));
-    assert_eq!(
-        home(&facts, network).needs[0].href,
-        Route::Settings {
-            network: Some(network.to_string())
-        }
-        .to_string()
-    );
+    assert_eq!(home(&facts, network).needs[0].href, settings);
 }
 
 #[test]
@@ -457,7 +456,6 @@ fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
     let html = dioxus::ssr::render_element(rsx! { {head} {body} });
     for label in [
         "All is well.",
-        "Nobody is online.",
         "players online",
         "game open",
         "players today",
@@ -467,6 +465,8 @@ fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
     ] {
         assert!(html.contains(label), "missing {label}");
     }
+    assert!(!html.contains("Nobody is online.") && !html.contains("ui-page-summary"));
+    assert!(html.contains(">0<"));
     assert!(html.find("Night road").unwrap() < html.find("Ghost House").unwrap());
     assert!(html.contains(&Route::group(Some(network), lobby).to_string()));
     assert!(html.contains("/games/manor?network="));
@@ -483,27 +483,6 @@ fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
     ] {
         assert!(!html.contains(unwanted), "unexpected {unwanted}");
     }
-}
-
-#[test]
-fn the_summary_says_who_is_online_and_never_guesses_a_missing_count() {
-    assert_eq!(
-        summary(Some(7), Some(3)).as_deref(),
-        Some("7 players are online on 3 servers.")
-    );
-    assert_eq!(
-        summary(Some(1), Some(1)).as_deref(),
-        Some("1 player is online on 1 server.")
-    );
-    assert_eq!(
-        summary(Some(0), Some(1)).as_deref(),
-        Some("Nobody is online.")
-    );
-    assert_eq!(
-        summary(Some(7), None).as_deref(),
-        Some("7 players are online.")
-    );
-    assert!(summary(None, Some(3)).is_none());
 }
 
 #[test]
@@ -567,6 +546,7 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
     facts.report_details.insert(
         case,
         reports::Summary {
+            subject: atoll_types::players::PlayerRef::generate(),
             name: Some("Guest42".into()),
             reason: "Advertising in chat <b>again</b>".into(),
         },
@@ -596,7 +576,11 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     };
     let reader = home(&facts, network);
     assert_eq!(reader.needs[0].button, "Review backups");
-    assert!(!reader.needs[0].href.contains("backup.configure"));
+    let destination = Route::NetworkSettings {
+        network: Some(network.to_string()),
+    }
+    .to_string();
+    assert_eq!(reader.needs[0].href, destination);
     facts.can_configure = true;
     let owner = home(&facts, network);
     let warning = &owner.needs[0];
@@ -604,10 +588,14 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(warning.detail, "One damaged disk and everything is gone");
     assert_eq!(warning.button, "Set up backups");
     assert_eq!(warning.command, "Set up backups");
-    assert_eq!(
-        warning.href,
-        Route::operations(None, "backup.configure".into()).to_string()
-    );
+    assert_eq!(warning.href, destination);
+    facts.backup = Some(parse(
+        json!({"config":{"enabled":false},"suspended":false,"unsatisfied":[]}),
+    ));
+    let disabled = home(&facts, network);
+    assert_eq!(disabled.needs[0].title, "Backups are off");
+    assert_eq!(disabled.needs[0].button, "Turn backups on");
+    assert_eq!(disabled.needs[0].href, destination);
 }
 
 #[test]

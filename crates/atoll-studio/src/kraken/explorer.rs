@@ -30,9 +30,34 @@ use catalog::{Catalog, Entry, Face, Faces, Kind};
 pub(super) use create::Start;
 pub(super) use options::Types;
 
+#[component]
+pub(super) fn SoundSources(id: String) -> Element {
+    let cms = use_context::<Cms>();
+    let mut sources = use_resource(move || {
+        let id = id.clone();
+        async move { catalog::sound_sources(cms, &id).await }
+    });
+    match sources.read().as_ref() {
+        Some(Ok(rows)) if !rows.is_empty() => rsx! {
+            section { class:"ce-section k-stack",
+                h3 { "Where it plays" }
+                for (name,view) in rows {
+                    Link { class:"k-type-line", to:view.route(Some(cms.network),cms.env), "{name}" }
+                }
+            }
+        },
+        Some(Err(error)) => rsx! {
+            p { role:"alert", "{error.message}" }
+            Button { label:"Try loading locations again", on_press:move |_|sources.restart() }
+        },
+        _ => rsx! {},
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Filters {
     search: String,
+    game: String,
     group: usize,
     schema: String,
     status: String,
@@ -83,7 +108,8 @@ pub(super) fn Explorer(
     #[props(default)] create: bool,
 ) -> Element {
     let cms = use_context::<Cms>();
-    let mut list = use_resource(move || Catalog::load(cms));
+    let game_names = crate::content::use_allowed(cms.session.catalog, &["game.list"]);
+    let mut list = use_resource(move || Catalog::load(cms, game_names()));
     let mut registered = use_context::<Signal<Option<(String, u32)>>>();
     let mut filters = use_context::<Signal<Filters>>();
     let mut notice = use_signal(|| None::<String>);
@@ -256,10 +282,11 @@ fn Tools(on_refresh: EventHandler<()>, on_import: EventHandler<()>) -> Element {
         MenuItem::new("types", "Own types"),
         MenuItem::new("models", "Model editor"),
     ];
-    if ["map.list", "map.import", "upload.begin"]
-        .iter()
-        .all(|name| cms.session.catalog.read().iter().any(|op| &op.name == name))
-    {
+    let can_import = crate::content::use_allowed(
+        cms.session.catalog,
+        &["map.list", "map.import", "upload.begin"],
+    );
+    if can_import() {
         items.push(MenuItem::new("maps", "Import map"));
     }
     items.push(MenuItem::new("refresh", "Refresh"));
@@ -293,12 +320,21 @@ fn Library(
     let totals = counts(&kinds);
     let mut filters = use_signal(|| {
         let mut f = remembered.peek().clone();
+        if data.games.len() < 2 || !data.games.contains_key(&f.game) || requested {
+            f.game.clear();
+        }
         if requested {
             if f.schema != kind.schema {
                 f.clear();
             }
             f.group = group(&kind.schema).unwrap_or_default();
-            f.schema.clone_from(&kind.schema);
+            f.schema = if kind.schema == "atoll.sound_emitter"
+                && data.versions.contains_key("atoll.sound")
+            {
+                "atoll.sound".into()
+            } else {
+                kind.schema.clone()
+            };
         } else if totals[f.group] == 0
             || !f.schema.is_empty() && !kinds.iter().any(|k| k.schema == f.schema && k.count > 0)
         {
@@ -325,6 +361,36 @@ fn Library(
         ..kind.clone()
     });
     let f = filters();
+    let (kinds, totals) = if f.game.is_empty() {
+        (kinds, totals)
+    } else {
+        let scoped = data.kinds_for(&f.game);
+        let counts = counts(&scoped);
+        (scoped, counts)
+    };
+    let mut games = data
+        .games
+        .iter()
+        .map(|(key, name)| Choice::new(key, name))
+        .collect::<Vec<_>>();
+    games.sort_by_cached_key(|game| game.label.to_lowercase());
+    games.insert(0, Choice::new("", "All games"));
+    let directory = data.clone();
+    let select_game = move |key: String| {
+        let kinds = directory.kinds_for(&key);
+        let mut f = filters.write();
+        f.game = key;
+        if counts(&kinds)[f.group] == 0 {
+            f.group = 0;
+        }
+        if !kinds
+            .iter()
+            .any(|kind| kind.schema == f.schema && kind.count > 0)
+        {
+            f.schema.clear();
+        }
+        f.remember();
+    };
     let default_kind = kinds
         .iter()
         .filter(|k| k.schema != "atoll.map")
@@ -409,6 +475,9 @@ fn Library(
                         SearchField { id:"kr-find",label:"Find content",placeholder:"Find content",value:f.search,
                             on_edit:move |v|filters.write().search=v }
                     }
+                    if games.len()>2 {
+                        Select { id:"kr-game",label:"Game",value:f.game,options:games,on_select:select_game }
+                    }
                     if data.pending>0 { {new(ButtonVariant::Neutral)} }
                     Button { id:"kr-filter",label:if has_filters { "Filter (on)" } else { "Filter" },
                         variant:ButtonVariant::Quiet,expanded:filtering(),on_press:move |_|filtering.toggle() }
@@ -478,7 +547,7 @@ fn needs_body(row: &Entry) -> bool {
     !row.pin.tombstone
         && (uses_cards(schema)
             || !names::built_in(schema)
-            || row.pin.schema_version > 1
+            || (row.pin.schema_version > 1 && schema != "atoll.sound_emitter")
             || matches!(
                 schema.as_str(),
                 "atoll.npc" | "atoll.menu" | "atoll.sidebar"
@@ -511,7 +580,8 @@ fn Results(
             let mut missed = false;
             let mut batch = Faces::new();
             for row in &data.entries {
-                if !needs_body(row)
+                if data.nested.contains(&row.selection())
+                    || !needs_body(row)
                     || !(filter.includes(&row.pin.schema)
                         || starter.as_ref() == Some(&row.pin.schema))
                     || faces.peek().contains_key(&row.selection())
@@ -541,7 +611,7 @@ fn Results(
             missed
         }
     }));
-    let by_change = use_memo(move || filters.read().changed);
+    let by_change = use_memo(move || filters.read().changed && cms.can("history.audit"));
     let catalog = data.clone();
     let mut edits = use_resource(move || {
         let data = catalog.clone();
@@ -581,7 +651,7 @@ fn Results(
         rows.truncate(per_kind);
         let places = rows
             .iter()
-            .any(|(r, _)| !r.draft.is_empty() || data.used_by.contains_key(&r.selection()));
+            .any(|(r, _)| r.detail_in(&data, &f.game).is_some());
         sections.push((kind, rows, places));
     }
     let edit = |row: &Entry| {
@@ -594,10 +664,7 @@ fn Results(
         }
         view.route(Some(cms.network), cms.env)
     };
-    let detail = |row: &Entry| {
-        (!row.draft.is_empty() || data.used_by.contains_key(&row.selection()))
-            .then(|| row.detail(&data))
-    };
+    let detail = |row: &Entry| row.detail_in(&data, &f.game);
     rsx! {
         if f.changed && matches!(order.as_ref(),Some(Err(_))) {
             div {class:"ui-row",role:"status",
@@ -626,7 +693,9 @@ fn Results(
                         tbody {
                             for (row,name) in rows {
                                 tr {key:"{row.pin.id}",
-                                    th {scope:"row", Link { to:edit(row), "{name}" }}
+                                    th {scope:"row", Link { to:edit(row), "{name}"
+                                        if let Some(size) = row.kit_size() { span { class:"kr-subtle", " · {size}" } }
+                                    }}
                                     if *places {
                                         td { if let Some(place)=detail(row) {"{place}"} }
                                     }

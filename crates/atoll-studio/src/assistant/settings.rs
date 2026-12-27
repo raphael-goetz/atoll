@@ -287,24 +287,27 @@ fn SettingsContent() -> Element {
     let mut generation = use_signal(|| 0u64);
     // The notice outlives the form, which starts over after every change.
     let notice = use_signal(|| None::<Notice>);
-    let status = use_resource(move || async move {
+    let (mut status, since) = crate::integrations::settings::kept::use_kept(move || async move {
         let generation = generation();
-        let status = read::<Status>(&client(), STATUS, &json!({})).await;
-        (generation, status)
+        read::<Status>(&client(), STATUS, &json!({}))
+            .await
+            .map(|status| (generation, status))
     });
     let current = status.read().clone();
     match current {
         None => rsx! { Spinner { label: "Loading {ASSISTANT_NAME} settings" } },
-        Some((_, Err(error))) => rsx! {
+        Some(Err(error)) => rsx! {
             Alert { title: "{ASSISTANT_NAME} settings unavailable", tone: AlertTone::Warning, body: error.message }
             Button { label: "Try again", on_press: move |_| generation += 1 }
         },
         // The key belongs to the loaded status, not to the reload in flight:
         // a form keyed by the latter would start from the old status.
-        Some((loaded, Ok(status))) => rsx! {
+        Some(Ok((loaded, settings))) => rsx! {
+            crate::integrations::settings::kept::RefreshNotice { since }
+            if since().is_some() {Button {label:"Try again",on_press:move |_|status.restart()}}
             for loaded in [loaded] {
-                ProviderForm { key: "{loaded}", status: status.clone(), notice, on_saved: move |_| generation += 1 }
-                super::moderation::Helper { provider: status.provider.as_ref().map(|p| p.kind.clone()) }
+                ProviderForm { key: "{loaded}", status: settings.clone(), notice, on_saved: move |_| generation += 1 }
+                super::moderation::Helper { provider: settings.provider.as_ref().map(|p| p.kind.clone()) }
             }
         },
     }

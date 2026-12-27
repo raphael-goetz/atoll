@@ -59,9 +59,76 @@ async fn network_settings_show_the_four_destinations_and_load_installation_contr
     open(
         &owner,
         &format!("/settings/networks?network={id}"),
-        &["New network", "Atoll version", "Backups", "Updates"],
+        &[
+            "New network",
+            "Version",
+            "Running since",
+            "Backups",
+            "Updates",
+            "Data folder",
+            "Authorized operations",
+        ],
     )
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request_a_copy() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path().join("control")).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    let path = format!("/settings/networks?network={id}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the backup setup button", |html| {
+        html.contains("backup-settings")
+    })
+    .await;
+    assert!(html.contains("Set up backups") && !html.contains("Backups are not configured"));
+    interact(&mut dom, "backup-settings", None);
+    let path = tmp.path().canonicalize().unwrap().join("copies");
+    interact(&mut dom, "backup-folder", Some(path.to_str().unwrap()));
+    press(&mut dom, "Next");
+    assert!(dioxus::ssr::render(&dom).contains("atoll backup keygen"));
+    let recipient = format!("atoll-recipient-v1-{}", "01".repeat(32));
+    interact(&mut dom, "backup-recipient", Some(&recipient));
+    press(&mut dom, "Next");
+    interact(&mut dom, "backup-daily", Some("10"));
+    press(&mut dom, "Review settings");
+    settle(&mut dom, "the reviewed schedule", |html| {
+        html.contains("Start backups") && html.contains(&recipient)
+    })
+    .await;
+    let status = || async {
+        owner
+            .read::<Value>("backup.status", &json!({}))
+            .await
+            .unwrap()
+            .output
+    };
+    assert!(status().await["config"].is_null());
+    press(&mut dom, "Start backups");
+    settle(&mut dom, "saved backups", |html| {
+        html.contains("Back up now") && html.contains("Kept backups")
+    })
+    .await;
+    assert_eq!(status().await["config"]["retention"]["daily"], 10);
+    interact(&mut dom, "settings-backup", None);
+    settle(&mut dom, "the backup request", |html| {
+        html.contains("What will happen") && html.contains("next scheduled check")
+    })
+    .await;
+    press(&mut dom, "Request backup");
+    settle(&mut dom, "the queued backup", |html| {
+        html.contains("Backup requested.")
+    })
+    .await;
+    assert_eq!(status().await["pending"], true);
     server.abort();
 }
 
@@ -110,9 +177,24 @@ async fn invitations_require_review_and_create_no_implicit_role() {
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
     settle(&mut dom, "the installation team", |html| {
-        html.contains("team-invite") && html.contains("Tokens for programs")
+        html.contains("team-invite")
+            && html.contains("Tokens for programs")
+            && html.contains("May do everything, in all networks.")
     })
     .await;
+    let account = owner
+        .read::<Vec<Value>>("account.list", &json!({}))
+        .await
+        .unwrap()
+        .output;
+    let id = account[0]["id"].as_str().unwrap();
+    interact(&mut dom, &format!("access-{id}-trigger"), None);
+    let html = settle(&mut dom, "the owner's menu", |html| {
+        html.contains("Manage access")
+    })
+    .await;
+    assert!(!html.contains("Remove Owner") && !html.contains("Disable sign-in"));
+    interact(&mut dom, &format!("access-{id}-trigger"), None);
     interact(&mut dom, "team-invite", None);
     interact(&mut dom, "invite-name", Some("Workshop builder"));
     interact(&mut dom, "invite-handle", Some("workshop"));
@@ -294,11 +376,14 @@ async fn integrations_show_destinations_and_take_the_discord_key_after_a_review(
         .with_root_context(history)
         .with_root_context(admin.clone());
     dom.rebuild_in_place();
-    let html = settle(&mut dom, "destinations and the form", |html| {
-        html.contains("Moderation channel") && html.contains("Linking is off")
+    let html = settle(&mut dom, "destinations and the linking summary", |html| {
+        html.contains("Moderation channel") && html.contains("Discord account linking · Off")
     })
     .await;
     assert!(!html.contains("STUDIO-TOKEN-MARKER"));
+    assert!(!html.contains("integrations-discord-key"));
+    interact(&mut dom, "integrations-discord-setup", None);
+    let html = dioxus::ssr::render(&dom);
     assert!(html.contains(&format!("/v1/discord/interactions/{id}")));
 
     press(&mut dom, "Edit destination");

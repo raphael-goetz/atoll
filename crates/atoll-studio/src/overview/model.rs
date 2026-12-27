@@ -21,6 +21,7 @@ pub(super) struct Need {
     pub priority: Priority,
     pub icon: Glyph,
     pub title: String,
+    pub excerpt: Option<String>,
     pub detail: String,
     pub button: &'static str,
     pub command: String,
@@ -46,6 +47,7 @@ impl Need {
             priority,
             icon,
             title: title.into(),
+            excerpt: None,
             detail: detail.into(),
             button,
             command: command.unwrap_or_else(|| button.into()),
@@ -132,9 +134,14 @@ impl Home {
             let Some(since) = ticket.waiting_since else {
                 continue;
             };
+            let preview = data
+                .previews
+                .get(&ticket.id)
+                .filter(|p| access.reads.contains("support.get") && p.matches(ticket));
             let player = players
                 .get(ticket.player.as_str())
                 .copied()
+                .or_else(|| preview.and_then(|p| p.name.as_deref()))
                 .or_else(|| data.offline_names.get(&ticket.player).map(String::as_str));
             let name = player.unwrap_or("A player");
             let reply = access.actions.contains("support.reply");
@@ -159,6 +166,11 @@ impl Home {
                     case: Some(ticket.id.to_string()),
                 },
             );
+            if let Some(preview) = preview {
+                item.title = name.to_owned();
+                item.detail.clear();
+                item.excerpt = Some(preview.body.clone());
+            }
             item.since = Some(since);
             self.needs.push(item);
         }
@@ -453,7 +465,7 @@ impl Home {
     fn installation(&mut self, data: &Facts, network: Option<NetworkId>, now: Timestamp) {
         if let Some(backup) = &data.backup
             && (backup.suspended
-                || backup.config.is_none()
+                || backup.config.as_ref().is_none_or(|config| !config.enabled)
                 || !backup.unsatisfied.is_empty()
                 || backup.last_failure.is_some())
         {
@@ -475,6 +487,12 @@ impl Home {
                     "There is no backup of your network yet",
                     "One damaged disk and everything is gone",
                 )
+            } else if backup.config.as_ref().is_some_and(|config| !config.enabled) {
+                (
+                    Priority::Other,
+                    "Backups are off",
+                    "The saved schedule won’t make new copies.",
+                )
             } else {
                 (
                     Priority::Other,
@@ -485,25 +503,20 @@ impl Home {
                         .map_or("A backup is missing.", String::as_str),
                 )
             };
-            // Settings can start a backup immediately. Only the installation
-            // configuration can set up a repository or resume after restore.
-            let needs_setup = backup.suspended || backup.config.as_ref().is_none_or(|c| !c.enabled);
-            let route = if data.can_configure && needs_setup {
-                Route::operations(None, "backup.configure".into())
-            } else {
-                Route::Settings {
-                    network: network.map(|id| id.to_string()),
-                }
+            let route = Route::NetworkSettings {
+                network: network.map(|id| id.to_string()),
             };
             self.needs.push(Need::new(
                 priority,
                 Glyph::Warning,
                 title,
                 detail,
-                if data.can_configure && backup.config.is_none() && !backup.suspended {
-                    "Set up backups"
-                } else {
-                    "Review backups"
+                match &backup.config {
+                    None if data.can_configure && !backup.suspended => "Set up backups",
+                    Some(config) if data.can_configure && !config.enabled && !backup.suspended => {
+                        "Turn backups on"
+                    }
+                    _ => "Review backups",
                 },
                 None,
                 route,

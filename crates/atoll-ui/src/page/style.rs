@@ -25,7 +25,7 @@ pub(crate) const CSS: &str = r#"
 .ui-thing { --pad:1.125rem; display:flex; flex-direction:column; align-items:start; gap:.625rem; position:relative;
   isolation:isolate; padding:var(--pad); background:var(--card); border:1px solid var(--card-edge); color:var(--text); overflow-wrap:anywhere }
 .ui-thing:is(:hover,:focus-within) { border-color:var(--card-edge-hover) }
-.ui-thing h3,.ui-thing strong { font:400 1.75rem/1 var(--font-display); letter-spacing:normal }
+.ui-thing h2,.ui-thing h3,.ui-thing strong { font:400 1.75rem/1 var(--font-display); letter-spacing:normal }
 .ui-thing .ui-page-link::after { content:""; position:absolute; inset:0 }
 .ui-thing .ui-page-actions { position:relative; margin-block-start:auto; padding-block-start:var(--space-1) }
 .ui-thing-picture { display:grid; overflow:hidden; place-items:center; inline-size:calc(100% + 2 * var(--pad)); aspect-ratio:2;

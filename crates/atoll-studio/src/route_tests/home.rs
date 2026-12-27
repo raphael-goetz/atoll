@@ -135,6 +135,38 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
         json!({"network_id":network,"name":"standby"}),
     )
     .await;
+    // A quiet dashboard can produce more than 200 successful reads between
+    // two visits. Older hosts have only the bounded client-side fallback.
+    use atoll_ops::{
+        AuditSink, PrincipalKind,
+        audit::{AuditQuery, AuditRow, Outcome},
+    };
+    if serde_json::from_value::<AuditQuery>(json!({"changes": true})).is_ok() {
+        store
+            .write(|tx| {
+                for _ in 0..220 {
+                    atoll_auth::AuditLog
+                        .access(
+                            tx,
+                            AuditRow {
+                                actor: "local".into(),
+                                kind: PrincipalKind::Local,
+                                delegation: None,
+                                operation: "instance.list".into(),
+                                scope: format!("network:{network}"),
+                                target: "instances".into(),
+                                request_id: OperationId::generate(),
+                                timestamp: atoll_types::Timestamp::now(),
+                                outcome: Outcome::Success,
+                                metadata: Default::default(),
+                            },
+                        )
+                        .unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
         "/overview?network={network}"
     )));
@@ -150,7 +182,7 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
     assert!(html.contains("Give someone else access") && !html.contains("players online"));
     interact(&mut dom, "home-dismiss-steps", None);
     let html = settle(&mut dom, "Home readings", |html| {
-        html.contains("players online")
+        html.contains("players online") && html.contains("added a server template")
     })
     .await;
     assert!(
@@ -164,10 +196,10 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
             && !html.contains("Control uptime")
             && !html.contains("Authorized operations")
     );
-    assert!(!html.contains("added a server template") && html.contains("All changes"));
+    assert!(html.contains("Latest changes") && html.contains("All changes"));
     interact(&mut dom, "home-all-changes", None);
     let history = settle(&mut dom, "the network’s change history", |html| {
-        html.contains("added a server template")
+        html.matches("added a server template").count() == 2
     })
     .await;
     assert!(history.contains("home-history"));
@@ -186,7 +218,8 @@ async fn the_home_report_names_the_subject_and_opens_that_case() {
     let store = Store::open(tmp.path()).unwrap();
     let (owner, server) = serve(&store, Limits::default()).await;
     let network = sample_network(&owner, &store).await;
-    Authenticator::new(store.clone())
+    let auth = Authenticator::new(store.clone());
+    let login = auth
         .player_login(
             Subject {
                 network,
@@ -216,6 +249,24 @@ async fn the_home_report_names_the_subject_and_opens_that_case() {
     )
     .await;
     let case = report["case_id"].as_str().unwrap();
+    let reference = serde_json::from_value(player).unwrap();
+    let ticket = store
+        .write(|tx| {
+            use atoll_moderation::support;
+            let sent = support::send(
+                tx,
+                network,
+                reference,
+                OperationId::generate(),
+                "My best time is missing",
+                support::Via::Game,
+                atoll_types::Timestamp::now(),
+            )?;
+            Ok(sent.ticket)
+        })
+        .unwrap();
+    auth.player_disconnect(login.subject(), login.session().epoch)
+        .unwrap();
     open(
         &owner,
         &format!("/overview?network={network}"),
@@ -223,8 +274,55 @@ async fn the_home_report_names_the_subject_and_opens_that_case() {
             "Guest33 was reported",
             "Advertising in chat",
             &format!("case={case}"),
+            "Guest33:",
+            "My best time is missing",
+            "Answer",
+            &format!("case={ticket}"),
         ],
     )
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn the_open_report_list_used_by_home_follows_every_cursor() {
+    use atoll_store::Storage;
+    use atoll_types::{AccountId, Timestamp, insights::CaseRow, players::PlayerRef};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(
+        &store,
+        Limits {
+            page_size: 25,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let network = sample_network(&owner, &store).await;
+    store
+        .write(|tx| {
+            let staff = AccountId::generate();
+            for _ in 0..101 {
+                atoll_moderation::cases::open(
+                    tx,
+                    network,
+                    staff,
+                    PlayerRef::generate(),
+                    "Private report".into(),
+                    &[],
+                    Timestamp::now(),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let rows = crate::control::list::<CaseRow>(
+        &owner.with_scope(Scope::Network(network)),
+        "insights.cases",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 101);
     server.abort();
 }

@@ -3,13 +3,13 @@ use super::*;
 use crate::integrations::settings::change::{Change, Save};
 use atoll_ui::ControlSize;
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Index {
     candidates: BTreeMap<String, Candidate>,
     releases: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Candidate {
     key: Key,
 }
@@ -116,23 +116,22 @@ fn Publication(selection: Selection, release: String, number: usize) -> Element 
 pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> Element {
     let session = use_context::<Session>();
     let map = selection.map.clone();
-    let mut index = use_resource(move || {
+    let (mut index, since) = use_kept(move || {
         let map = map.clone();
         async move {
             (session.client)()
                 .read::<Index>("map.release.list", &json!({"map":map}))
                 .await
                 .map(|r| r.output)
-                .map_err(|e| failure(session, e))
         }
     });
     let mut review = use_signal(|| None::<Change>);
     let data = index.read();
     let versions = match data.as_ref() {
         Some(Ok(index)) => index,
-        Some(Err(message)) => {
+        Some(Err(error)) => {
             return rsx! {
-                p { role:"alert", "{message}" }
+                p { role:"alert", "{error.message}" }
                 Button { label:"Try again", on_press:move |_| index.restart() }
             };
         }
@@ -145,6 +144,8 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
     let target = selection.clone();
     rsx! {
         div { class:"ui-stack map-versions",
+            RefreshNotice { since }
+            if since().is_some() { Button { label:"Try again", on_press:move |_| index.restart() } }
             div { class:"ui-row",
                 for (branch, revision) in &record.branches {
                     if branch == &selection.branch && revision == &selection.revision {
