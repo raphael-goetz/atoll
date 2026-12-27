@@ -7,7 +7,7 @@ use atoll_ui::{
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{
     Replica, failure,
@@ -18,10 +18,7 @@ use super::{
     settings::{Placement, policy_line},
     summary::{GroupRow, kind, ticks},
 };
-use crate::{
-    Route, control, live,
-    workspace::{JoinAddress, Session},
-};
+use crate::{Route, control, live, workspace::Session};
 
 #[component]
 pub(super) fn Overview(
@@ -38,8 +35,6 @@ pub(super) fn Overview(
     let selected = row.replicas.iter().find(|r| Some(r.base.id) == copy);
     let group = &row.group;
     let revision = selected.map_or(group.revision, |r| r.revision);
-    let queues = can("queue.settings.get");
-    let routes = can("routing.policy.get");
     let active = row
         .replicas
         .iter()
@@ -49,11 +44,7 @@ pub(super) fn Overview(
         .rollout
         .as_ref()
         .is_some_and(|update| update.pending());
-    let join = session.live.read().join.clone();
-    let host = join
-        .as_ref()
-        .and_then(|j| j.for_group(group.id))
-        .and_then(|h| h.address.clone());
+    let host = server_join(session.live.read().join.as_ref(), group.id);
     let directory = row
         .replicas
         .iter()
@@ -83,12 +74,8 @@ pub(super) fn Overview(
                         Picture { key: "{group.template_id}-{version}", network, template:group.template_id, revision:version }
                     }
                 }
-                if let Some(address) = host {
-                    Join { address }
-                } else if join.is_none() && (queues || routes) {
-                    for id in [group.id] {
-                        Address { key:"{id}-{queues}-{routes}", network, group:id, queues, routes }
-                    }
+                if let Some((address,local_only)) = host {
+                    Join { address, local_only }
                 }
             }
         }
@@ -419,89 +406,24 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
     }
 }
 
-fn join_host(settings: &Value, group: GroupId) -> Option<String> {
-    settings["policy"]["rooms"]
-        .as_array()?
-        .iter()
-        .find(|room| room["group"] == json!(group))
-        .and_then(|room| room["host"].as_str())
-        .map(str::to_owned)
-}
-
-fn route_host(publication: &Value, group: GroupId) -> Option<String> {
-    let rules = publication["policy"]["rules"].as_array()?;
-    // Only advertise an exact, unrestricted join rule. Do not infer a public
-    // hostname from Studio's own location or a machine's private port.
-    rules.iter().enumerate().find_map(|(i, rule)| {
-        let host = rule["when"]["host"].as_str()?;
-        if host.is_empty()
-            || host.contains('*')
-            || rule["group"] != json!(group)
-            || rule["selection"] == "deny"
-            || rule["when"]
-                .as_object()?
-                .iter()
-                .any(|(key, v)| match key.as_str() {
-                    "host" => false,
-                    "purpose" => !v.is_null() && v != "join",
-                    "permissions" => v.as_array().is_some_and(|p| !p.is_empty()),
-                    _ => !v.is_null(),
-                })
-            || rules[..i].iter().any(|prior| {
-                prior["when"]["host"]
-                    .as_str()
-                    .is_none_or(|h| h == host || h.contains('*'))
-            })
-        {
-            return None;
-        }
-        Some(host.to_owned())
-    })
+// The proxy supplies the complete address, including any non-default port.
+// The frame already shows the network address with its own local-only notice.
+fn server_join(join: Option<&live::JoinAddress>, group: GroupId) -> Option<(String, bool)> {
+    let join = join?;
+    let host = join.for_group(group)?;
+    let address = host
+        .address
+        .as_ref()
+        .filter(|value| !value.is_empty() && Some(*value) != join.address.as_ref())?;
+    Some((address.clone(), host.local_only))
 }
 
 #[component]
-fn Join(address: String) -> Element {
-    let shared =
-        try_consume_context::<Signal<JoinAddress>>().and_then(|value| value.read().0.clone());
-    if shared.as_ref() == Some(&address) {
-        return rsx! {};
-    }
-    rsx! { CopyField { label:"Players join at",value:address,compact:false } }
-}
-
-#[component]
-fn Address(network: NetworkId, group: GroupId, queues: bool, routes: bool) -> Element {
-    let session = use_context::<Session>();
-    let mut address = use_resource(move || async move {
-        let input = json!({"network_id":network});
-        let client = (session.client)();
-        if queues {
-            match read(&client, "queue.settings.get", &input).await {
-                Ok(settings) => {
-                    if let Some(host) = join_host(&settings, group) {
-                        return Ok::<_, ApiError>(Some(host));
-                    }
-                }
-                Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => (),
-                Err(e) => return Err(e),
-            }
-        }
-        if routes {
-            let rules = read(&client, "routing.policy.get", &input).await?;
-            return Ok(route_host(&rules, group));
-        }
-        Ok(None)
-    });
-    let value = address.read();
-    match value.as_ref() {
-        Some(Ok(Some(host))) => {
-            rsx! { Join { address:host.clone() } }
-        }
-        Some(Err(e)) if !matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => rsx! {
-            Trouble { title:"Couldn’t check the join address",body:failure(e),on_retry:move |_| address.restart() }
-        },
-        _ => rsx! {},
-    }
+fn Join(address: String, local_only: bool) -> Element {
+    rsx! { div {
+        CopyField { label:"Players join at",value:address,compact:false }
+        if local_only { p { class:"servers-note", "Only from this computer." } }
+    } }
 }
 
 #[cfg(test)]
@@ -532,26 +454,31 @@ mod tests {
     }
 
     #[test]
-    fn only_a_dedicated_unrestricted_address_is_advertised_for_this_server() {
+    fn only_the_proxys_dedicated_address_is_advertised_with_its_port_and_scope() {
         let group = GroupId::generate();
-        let when = json!({"host":"play.example.invalid","permissions":[],"purpose":"join"});
-        let route = json!({"when":when,"group":group,"selection":"lobby"});
-        let mut data = json!({"policy":{"rules":[route]}});
-        assert_eq!(
-            route_host(&data, group).as_deref(),
-            Some("play.example.invalid")
+        let mut join:live::JoinAddress=serde_json::from_value(json!({
+            "address":"localhost:25580", "local_only":true,
+            "hosts":[{"group_id":group,"address":"court.localhost:25580","local_only":true,"selection":"group","room":true}]
+        })).unwrap();
+        assert_eq!(server_join(None, group), None);
+        assert_eq!(server_join(Some(&join), GroupId::generate()), None);
+        let (address, local_only) = server_join(Some(&join), group).unwrap();
+        assert_eq!(address, "court.localhost:25580");
+        let html = dioxus::ssr::render_element(rsx! { Join {address, local_only} });
+        assert!(
+            html.contains("Only from this computer.") && html.contains("court.localhost:25580")
         );
-        assert_eq!(route_host(&data, GroupId::generate()), None);
-        data["policy"]["rules"][0]["when"]["permissions"] = json!(["team"]);
-        assert_eq!(route_host(&data, group), None);
-        data["policy"]["rules"] =
-            json!([{"when":{"host":"*.example.invalid"},"selection":"deny"},route]);
-        assert_eq!(route_host(&data, group), None);
-        let rooms = json!({"policy":{"rooms":[{"group":group,"host":"game.example.invalid"}]}});
-        assert_eq!(
-            join_host(&rooms, group).as_deref(),
-            Some("game.example.invalid")
-        );
-        assert_eq!(join_host(&rooms, GroupId::generate()), None);
+        join.hosts[0].local_only = false;
+        join.hosts[0].address = Some("court.example.invalid".into());
+        let (address, local_only) = server_join(Some(&join), group).unwrap();
+        let public = dioxus::ssr::render_element(rsx! {Join {address,local_only}});
+        assert!(!public.contains("Only from this computer."));
+        join.hosts[0].selection = "deny".into();
+        assert_eq!(server_join(Some(&join), group), None);
+        join.hosts[0].selection = "group".into();
+        join.hosts[0].address = join.address.clone();
+        assert_eq!(server_join(Some(&join), group), None);
+        join.hosts[0].address = None;
+        assert_eq!(server_join(Some(&join), group), None);
     }
 }
