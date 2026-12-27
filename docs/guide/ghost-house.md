@@ -111,6 +111,10 @@ After the draw, disconnecting reserves your seat for 30 seconds by default.
 You can return during that time. The hunt or escape deadline ends outstanding
 reservations before the game decides who won.
 
+A seat in a lobby is also kept for 30 seconds, but only for the lobby's own
+address. If you leave the lobby and join the address of a game, you go to
+that game.
+
 ## When the house hunts
 
 You have ten seconds after the door slam before the house can appear.
