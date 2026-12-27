@@ -146,6 +146,12 @@ impl Authority {
                             Ok(host) => host,
                             Err(error) => return Ok(Err(error)),
                         };
+                        if let Entrance::Menu { group } = entrance {
+                            let state = crate::repository::Snapshot::load(tx, *network)?;
+                            if !crate::live::menu_game_open(tx, &state.desired, *group, None)? {
+                                return Ok(Err(SeatError::Ineligible));
+                            }
+                        }
                         // If reclaim expired or routing refused it, a player
                         // with no live attachment can still wait for a lobby.
                         // Enrollment alone never consumes a remaining grant.

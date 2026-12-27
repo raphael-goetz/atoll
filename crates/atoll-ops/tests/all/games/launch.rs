@@ -576,6 +576,54 @@ async fn stale_or_failed_launch_leaves_neither_a_template_nor_a_room() {
 }
 
 #[tokio::test]
+async fn ghost_lobby_stops_menu_visits_when_the_game_is_withdrawn_during_the_wait() {
+    use atoll_control::{MenuTransfer, admission::Authority, menu_transfer, queues::Entrance};
+    use atoll_routing::seats::SeatError;
+
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let network = serde_json::from_value(f.network()).unwrap();
+    let from = serde_json::from_value(f.groups().await[0]["id"].clone()).unwrap();
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let baseline = f.change("game.publish", json!({"key":"hill"})).await;
+    let trial = f.trial_publication().await;
+    let launched = f
+        .change(LAUNCH, json!({"key":"hill","release":trial,"replicas":0}))
+        .await;
+    let group = serde_json::from_value(launched["group_id"].clone()).unwrap();
+    let gate = || {
+        f.store
+            .read(|tx| Ok(menu_transfer(tx, network, from, group)?))
+            .unwrap()
+    };
+    let seats = Authority::managed(f.store.clone(), network);
+    let enter = |name| {
+        let player = crate::control::holding_player(&f.store, network, name);
+        seats.enqueue_at(player, &Entrance::Menu { group }, &[], Default::default())
+    };
+    assert_eq!(gate(), Some(MenuTransfer::WaitingRoom));
+    let (ticket, _) = enter("Early").unwrap();
+    assert!(!seats.queue_position(ticket, true).unwrap().game_refused);
+    f.end_untried_publication();
+    assert_eq!(gate(), None);
+    // The proxy may already have picked up the move when the gate closed.
+    assert!(matches!(enter("Late"), Err(SeatError::Ineligible)));
+    seats.refresh().unwrap();
+    assert!(seats.queue_position(ticket, true).unwrap().game_refused);
+    seats.leave_queue(ticket, false).unwrap();
+    let restored = f
+        .change(
+            LAUNCH,
+            json!({"key":"hill","release":baseline["release_id"],"replicas":0}),
+        )
+        .await;
+    assert_eq!(restored["group_id"], launched["group_id"]);
+    assert_eq!(gate(), Some(MenuTransfer::WaitingRoom));
+}
+
+#[tokio::test]
 async fn ghost_lobby_names_the_trial_and_refuses_a_withdrawn_gate() {
     let f = Fixture::new().await;
     f.servers(false).await;

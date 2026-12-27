@@ -521,16 +521,16 @@ pub enum ReleaseTrial {
     Withdrawn,
 }
 
-impl<S: Storage> Kraken<S> {
+impl ReleaseTrial {
     /// Check the exact release in the caller's transaction. The gate can be
     /// cleared or reused, but the next generation's audit survives collection
     /// and records a recovery even when the baseline bytes never changed.
-    pub fn release_trial(&self, tx: &impl ReadTransaction, id: ReleaseId) -> Result<ReleaseTrial> {
+    pub fn read(tx: &impl ReadTransaction, network: NetworkId, id: ReleaseId) -> Result<Self> {
         let audit = tx
-            .get(AUDIT, &(self.network, id))?
+            .get(AUDIT, &(network, id))?
             .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "unknown content release"))?
             .value;
-        let scope = (self.network, audit.environment);
+        let scope = (network, audit.environment);
         let policy = Policy::load(tx, &scope)?;
         if let Some(gate) = policy
             .rollout
@@ -550,7 +550,7 @@ impl<S: Storage> Kraken<S> {
                 .ok_or_else(incomplete)?
                 .value;
             let next = tx
-                .get(AUDIT, &(self.network, next))?
+                .get(AUDIT, &(network, next))?
                 .ok_or_else(incomplete)?
                 .value;
             if next.guard_recovery || next.replaced_halted {
@@ -558,6 +558,13 @@ impl<S: Storage> Kraken<S> {
             }
         }
         Ok(ReleaseTrial::Available)
+    }
+}
+
+impl<S: Storage> Kraken<S> {
+    /// Check this network's publication in the same transaction as its selection.
+    pub fn release_trial(&self, tx: &impl ReadTransaction, id: ReleaseId) -> Result<ReleaseTrial> {
+        ReleaseTrial::read(tx, self.network, id)
     }
 
     /// The release that servers following this environment should run. While a

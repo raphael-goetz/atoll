@@ -11,7 +11,10 @@ use std::{
     sync::Arc,
 };
 
-use atoll_kraken::operations::{ServerDelivery, ServerDeployment};
+use atoll_kraken::{
+    distribution::ReleaseTrial,
+    operations::{ServerDelivery, ServerDeployment},
+};
 use atoll_store::ReadTransaction;
 use atoll_types::{
     ApiError, ContentId, ErrorCode, GroupId, InstanceId, NetworkId, NodeId, PlayerId, ReleaseId,
@@ -20,7 +23,7 @@ use atoll_types::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{Boundary, GroupKind, Intent, repository::Snapshot};
+use crate::{Boundary, Desired, GroupKind, Intent, repository::Snapshot};
 
 /// Directory below a server's data directory with one file per click.
 pub const CLICKS_DIR: &str = "clicks";
@@ -421,6 +424,26 @@ pub enum MenuTransfer {
     WaitingRoom,
 }
 
+// A route names a group, not a publication. Check the release at the time
+// of the click and again under the writer when a ticket or seat is issued.
+// During a rolling upgrade the actual slot may still have the old revision.
+pub(crate) fn menu_game_open(
+    tx: &impl ReadTransaction,
+    desired: &Desired,
+    group: GroupId,
+    revision: Option<u64>,
+) -> Result<bool, ApiError> {
+    let group = desired.group(group)?;
+    if group.kind != GroupKind::Arena {
+        return Ok(true);
+    }
+    let manifest = desired.manifest(group.template_id, revision.unwrap_or(group.revision))?;
+    let Some(release) = manifest.content_release else {
+        return Ok(true);
+    };
+    Ok(ReleaseTrial::read(tx, desired.network.id, release)? != ReleaseTrial::Withdrawn)
+}
+
 /// Resolve the group's entry point in the same snapshot as the environment
 /// and kind checks. An unavailable group has no route from this server.
 pub fn menu_transfer(
@@ -429,14 +452,19 @@ pub fn menu_transfer(
     from: GroupId,
     to: GroupId,
 ) -> Result<Option<MenuTransfer>, ApiError> {
-    let groups = route_targets(tx, network)?;
+    let state = match Snapshot::load(tx, network) {
+        Ok(state) => state,
+        Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
+        Err(error) => return Err(error),
+    };
+    let groups = &state.desired.groups;
     let allowed = match (groups.get(&from), groups.get(&to)) {
         (Some(from), Some(to)) => {
             takes_menu_transfers(to.kind) && from.environment == to.environment
         }
         _ => false,
     };
-    if !allowed {
+    if !allowed || !menu_game_open(tx, &state.desired, to, None)? {
         return Ok(None);
     }
     let rooms = crate::queues::settings(tx, network)?.policy.rooms;

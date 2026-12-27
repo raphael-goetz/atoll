@@ -43,6 +43,7 @@ impl Round<'_> {
         let mut unplayable = None;
         let pressure = ledger.pressure(&[], self.now);
         let snapshot = Snapshot::load(tx, self.network)?;
+        let from_menu = book.has_menu_ticket(&roster);
         for instance in self.instances {
             let a = &instance.assignment;
             if instance.retiring
@@ -57,6 +58,16 @@ impl Round<'_> {
             let Some(runtime) = instance.serving_runtime(self.now) else {
                 continue;
             };
+            if from_menu
+                && !crate::live::menu_game_open(
+                    tx,
+                    self.desired,
+                    self.room.group,
+                    Some(a.revision),
+                )?
+            {
+                continue;
+            }
             // Only arena matches have a game host. Say so instead of leaving
             // the players to wait for a match that would run no game.
             if !(matches!(instance.group_kind, Some(GroupKind::Arena | GroupKind::Dev))

@@ -71,6 +71,14 @@ impl Lease {
 }
 
 impl Book {
+    fn has_menu_ticket(&self, roster: &[Participant]) -> bool {
+        roster.iter().any(|p| {
+            self.entries
+                .get(&p.member.player)
+                .is_some_and(|ticket| ticket.id == p.ticket && ticket.menu)
+        })
+    }
+
     pub(crate) fn returning(&self, player: atoll_types::PlayerId, group: GroupId) -> bool {
         self.leases.values().any(|lease| {
             lease.view.phase == MatchPhase::Running
@@ -214,6 +222,22 @@ impl Book {
             && lease.view.slot == placement.slot
             && match lease.view.phase {
                 MatchPhase::Transferring => {
+                    // A withdrawal may race a seat offer between two pulses.
+                    // Recheck the concrete release before redeeming that offer.
+                    if self.has_menu_ticket(&lease.roster)
+                        && !Snapshot::load(tx, network)
+                            .and_then(|state| {
+                                crate::live::menu_game_open(
+                                    tx,
+                                    &state.desired,
+                                    lease.view.group,
+                                    Some(lease.revision),
+                                )
+                            })
+                            .unwrap_or(false)
+                    {
+                        return false;
+                    }
                     self.intact(tx, network, now, lease, &lease.charges(ledger, now))
                 }
                 MatchPhase::Starting | MatchPhase::Running => lease
@@ -227,6 +251,7 @@ impl Book {
 
 struct Round<'a> {
     network: NetworkId,
+    desired: &'a crate::Desired,
     now: Timestamp,
     instances: &'a [Instance],
     replicas: &'a [Replica],
@@ -339,6 +364,20 @@ impl Round<'_> {
             lease.view.slot = Some(slot);
         }
         let current = arena.and_then(|a| a.matches.iter().find(|m| Some(m.id) == lease.view.slot));
+        if matches!(
+            lease.view.phase,
+            MatchPhase::Preparing | MatchPhase::Transferring
+        ) && book.has_menu_ticket(&lease.roster)
+            && !crate::live::menu_game_open(
+                tx,
+                self.desired,
+                self.room.group,
+                Some(lease.revision),
+            )?
+        {
+            self.unplayable(book, lease, "Kraken withdrew this game's release".into());
+            self.abort(book, ledger, lease);
+        }
         let expired = self.now >= lease.view.deadline;
         if expired
             && lease.view.phase == MatchPhase::Preparing
@@ -530,6 +569,23 @@ impl Round<'_> {
     }
 
     fn tick(&self, tx: &mut WriteTx, book: &mut Book, ledger: &mut Ledger) -> Result<(), ApiError> {
+        // A sleeping group has no slot to refuse a game. Return its menu
+        // visitors even when the withdrawal happened during the countdown.
+        let mut waiting = book
+            .entries
+            .values_mut()
+            .filter(|t| {
+                t.room == Some(self.room.group) && t.menu && !t.game_refused && t.waiting(self.now)
+            })
+            .peekable();
+        if waiting.peek().is_some()
+            && !crate::live::menu_game_open(tx, self.desired, self.room.group, None)?
+        {
+            for ticket in waiting {
+                ticket.game_refused = true;
+                ticket.ready = false;
+            }
+        }
         let ids: Vec<_> = book
             .leases
             .iter()
@@ -633,17 +689,12 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
         }
         .query(tx, Boundary::Network(network))?
         .compile()?;
+        let snapshot = Snapshot::load(tx, network)?;
         let instances = ListInstances {
             network_id: network,
             group_id: None,
         }
-        .project_snapshot(
-            tx,
-            &Snapshot::load(tx, network)?,
-            now,
-            false,
-            std::convert::identity,
-        )?;
+        .project_snapshot(tx, &snapshot, now, false, std::convert::identity)?;
         let replicas: Vec<_> = instances
             .iter()
             .map(|instance| instance.routing_replica(now))
@@ -654,6 +705,7 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             };
             let round = Round {
                 network,
+                desired: &snapshot.desired,
                 now,
                 instances: &instances,
                 replicas: &replicas,
