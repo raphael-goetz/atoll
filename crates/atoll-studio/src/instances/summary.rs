@@ -1,6 +1,7 @@
 //! A server's current state is about the copies still doing work. Historical
 //! assignments stay addressable and in history, but contribute no load.
-use atoll_types::Timestamp;
+use atoll_client::Client;
+use atoll_types::{ApiError, Timestamp};
 use atoll_ui::{Status, format_number, page::Mood};
 
 use super::{GroupInfo, Replica};
@@ -8,6 +9,49 @@ use crate::{
     control::{self, Intent, Phase, Policy},
     words,
 };
+
+// One poller owns this cache for one network and set of read permissions.
+// Player counts change much faster than game titles do.
+#[derive(Default)]
+pub(super) struct Titles {
+    names: words::ServerNames,
+    loaded: Option<Timestamp>,
+}
+
+impl Titles {
+    fn due(&self, now: Timestamp) -> bool {
+        self.loaded
+            .and_then(|at| now.duration_since(at))
+            .is_none_or(|age| age.as_secs() >= 60)
+    }
+
+    pub(super) async fn get<'a>(
+        &mut self,
+        client: &Client,
+        groups: impl IntoIterator<Item = &'a str>,
+    ) -> Result<&words::ServerNames, ApiError> {
+        if self.due(Timestamp::now()) {
+            self.names = words::ServerNames::load(client, groups).await?;
+            self.loaded = Some(Timestamp::now());
+        }
+        Ok(&self.names)
+    }
+}
+
+#[test]
+fn ordinary_status_refreshes_reuse_the_names_for_a_minute() {
+    let start = Timestamp::now();
+    let mut titles = Titles::default();
+    assert!(titles.due(start));
+    titles.loaded = Some(start);
+    let later = |seconds| {
+        start
+            .checked_add(std::time::Duration::from_secs(seconds))
+            .unwrap()
+    };
+    assert!(!titles.due(later(59)));
+    assert!(titles.due(later(60)));
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct GroupRow {

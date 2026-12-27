@@ -23,7 +23,7 @@ impl Record {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Game {
     key: String,
     name: String,
@@ -39,14 +39,24 @@ struct GameView {
     candidate: Option<World>,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Usage {
     names: BTreeMap<String, Vec<String>>,
     remaining: Option<std::collections::VecDeque<Game>>,
-    failed: bool,
+    failed: Option<Timestamp>,
 }
 
 impl Usage {
+    fn interrupted(&mut self, code: ErrorCode) {
+        if matches!(
+            code,
+            ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
+        ) {
+            *self = Self::default();
+        }
+        self.failed.get_or_insert_with(Timestamp::now);
+    }
+
     fn record(&mut self, key: &str, candidate: Option<World>) {
         let Some(queue) = self.remaining.as_mut() else {
             return;
@@ -65,27 +75,37 @@ impl Usage {
 
 // game.list has no map field. Compare exact world revisions, never names.
 // Check one small batch at a time and keep completed matches on retry.
-async fn usage(session: Session, mut index: Signal<Usage>) {
-    if session.network.is_none() || !allowed(session, "game.list") || !allowed(session, "game.get")
-    {
+fn use_game_access(session: Session) -> Memo<bool> {
+    use_memo(move || {
+        session.network.is_some() && allowed(session, "game.list") && allowed(session, "game.get")
+    })
+}
+
+async fn usage(session: Session, mut index: Signal<Usage>, access: Memo<bool>) {
+    if !access() {
+        index.set(Usage::default());
         return;
     }
     let client = (session.client)();
-    index.write().failed = false;
-    if index.peek().remaining.is_none() {
+    let mut next_index = index.peek().clone();
+    if next_index.remaining.as_ref().is_none_or(|q| q.is_empty()) {
         crate::live::wait_until_visible().await;
         match control::list::<Game>(&client, "game.list", json!({})).await {
-            Ok(games) => index.write().remaining = Some(games.into()),
+            Ok(games) => {
+                next_index = Usage {
+                    remaining: Some(games.into()),
+                    ..Usage::default()
+                }
+            }
             Err(error) => {
+                index.write().interrupted(error.code);
                 failure(session, error);
-                index.write().failed = true;
                 return;
             }
         }
     }
     for _ in 0..16 {
-        let next = index
-            .peek()
+        let next = next_index
             .remaining
             .as_ref()
             .and_then(|queue| queue.front())
@@ -96,18 +116,20 @@ async fn usage(session: Session, mut index: Signal<Usage>) {
             .read::<GameView>("game.get", &json!({"key": key}))
             .await;
         match result {
-            Ok(view) => index.write().record(&key, view.output.candidate),
+            Ok(view) => next_index.record(&key, view.output.candidate),
             // A game removed after listing should not hide later matches.
             Err(error) if error.code == ErrorCode::NotFound => {
-                index.write().record(&key, None);
+                next_index.record(&key, None);
             }
             Err(error) => {
+                index.write().interrupted(error.code);
                 failure(session, error);
-                index.write().failed = true;
-                break;
+                return;
             }
         }
     }
+    next_index.failed = None;
+    index.set(next_index);
 }
 
 fn size(metadata: &Value) -> Option<String> {
@@ -139,14 +161,17 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
     let session = use_context::<Session>();
     let target = selection.clone();
     let index = use_signal(Usage::default);
-    let mut games = use_resource(move || usage(session, index));
+    let access = use_game_access(session);
+    let mut games = use_resource(move || usage(session, index, access));
+    let edits = use_memo(move || session.network.is_some() && allowed(session, "build.edits"));
     let changed = use_resource(move || {
         let selection = target.clone();
         async move {
             // Only indexed, saved bulk edits have a reliable clock.
-            if session.network.is_none() || !allowed(session, "build.edits") {
+            if !edits() {
                 return None;
             }
+            crate::live::wait_until_visible().await;
             let input = json!({"map": selection.map, "branch": selection.branch});
             match control::list::<Edit>(&(session.client)(), "build.edits", input).await {
                 Ok(edits) => edits.into_iter().filter(|e| e.saved).map(|e| e.at).max(),
@@ -174,7 +199,8 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
             if let Some(names) = usage.names.get(&selection.revision) {
                 p { "Used by " {names.join(", ")} }
             }
-            if games.finished() && (usage.failed || usage.remaining.as_ref().is_some_and(|q| !q.is_empty())) {
+            if let Some(at)=usage.failed { p {role:"status","Couldn’t update game use. First missed update " Ago {at:at.to_string()} } }
+            if games.finished() && (usage.failed.is_some() || usage.remaining.as_ref().is_some_and(|q| !q.is_empty())) {
                 Button { label:"Check more games", on_press:move |_|games.restart() }
             }
             if let Some(Some(at)) = &*changed.read() {
@@ -194,16 +220,29 @@ fn caption<'a>(name: &str, games: &'a [String]) -> Option<&'a str> {
 }
 
 #[component]
-fn Card(item: Record, selection: Selection, names: Vec<String>, isometric: bool) -> Element {
+fn Card(
+    item: Record,
+    selection: Selection,
+    names: Vec<String>,
+    isometric: bool,
+    reload: u64,
+) -> Element {
     let session = use_context::<Session>();
     let mut picture = use_signal(|| Picture::Working);
     let mut generation = use_signal(|| 0u64);
+    let mut previous = use_signal(|| reload);
+    use_effect(use_reactive((&reload,), move |(now,)| {
+        if now != *previous.peek() && *picture.peek() != Picture::Ready {
+            generation += 1;
+        }
+        previous.set(now);
+    }));
     let can_make = picture() == Picture::Large && !item.archived && allowed(session, "map.render");
     rsx! {
         ThingCard { title:item.name.clone(),
             href:selection.route(session.network, None).to_string(),
             picture:rsx! {
-                Thumbnail { key:"{isometric}/{generation}", isometric, map:item.id.clone(),
+                Thumbnail { generation:generation(), isometric, map:item.id.clone(),
                     revision:selection.revision.clone(), state:picture }
             },
             state:rsx! {
@@ -239,21 +278,19 @@ pub(super) fn Gallery() -> Element {
         limit.set(BATCH);
         atoll_ui::preferences::write("maps", "archived", usize::from(value));
     };
-    let mut library = use_resource(move || async move {
+    let (mut library, since) = use_kept(move || async move {
         let include_archived = archived();
-        crate::live::wait_until_visible().await;
-        records(&(session.client)(), include_archived)
-            .await
-            .map_err(|e| failure(session, e))
+        records(&(session.client)(), include_archived).await
     });
-    let mut index = use_signal(Usage::default);
+    let index = use_signal(Usage::default);
+    let access = use_game_access(session);
     let mut games = use_resource(move || async move {
         let visible = library
             .read()
             .as_ref()
             .is_some_and(|result| result.as_ref().is_ok_and(|items| !items.is_empty()));
-        if visible {
-            usage(session, index).await;
+        if visible && since().is_none() {
+            usage(session, index, access).await;
         }
     });
     let open_new = use_callback(move |_| new_map.set(true));
@@ -264,7 +301,6 @@ pub(super) fn Gallery() -> Element {
     });
     let reload = use_callback(move |_| {
         refresh += 1;
-        index.set(Usage::default());
         library.restart();
     });
     let mut actions = vec![crate::actions::Action::callback(
@@ -286,10 +322,10 @@ pub(super) fn Gallery() -> Element {
     let result = library.read();
     let items = match result.as_ref() {
         Some(Ok(items)) => items,
-        Some(Err(message)) => {
+        Some(Err(error)) => {
             return rsx! {
                 PageHead { title: "Maps" }
-                EmptyState { title:"Cannot open maps", guidance:message.clone(), kind:EmptyKind::Unavailable,
+                EmptyState { title:"Cannot open maps", guidance:error.message.clone(), kind:EmptyKind::Unavailable,
                     action:rsx! { Button { label:"Try again", on_press:move |_| library.restart() } }
                 }
             };
@@ -329,6 +365,8 @@ pub(super) fn Gallery() -> Element {
                     } }
             } }
             if !message.read().is_empty() { p { role:"status", "{message}" } }
+            RefreshNotice { since }
+            if since().is_some() { Button {label:"Try again", on_press:move |_|library.restart()} }
             if show_search(items.len(), &query) {
                 div { class:"ui-row map-filters",
                     SearchField { id:"map-search", label:"Search maps", placeholder:"Name or category",
@@ -345,8 +383,8 @@ pub(super) fn Gallery() -> Element {
             div { class:"map-grid",
                 for item in matches.into_iter().take(limit()) {
                     if let Some(selection) = item.primary() {
-                        Card { key:"{item.id}/{selection.revision}/{refresh}", item:item.clone(),
-                            names:index.read().names.get(&selection.revision).cloned().unwrap_or_default(),
+                        Card { key:"{item.id}/{selection.revision}", item:item.clone(),reload:refresh(),
+                            names:if access() {index.read().names.get(&selection.revision).cloned().unwrap_or_default()} else {Vec::new()},
                             selection, isometric:isometric() }
                     }
                 }
@@ -355,9 +393,9 @@ pub(super) fn Gallery() -> Element {
                 Button { label:"Show more maps", on_press:move |_| limit += BATCH }
             }
             if count > 0 {
-                if index.read().failed {
+                if let Some(at)=index.read().failed {
                     div { class:"ui-row",
-                        p { role:"status", "Couldn’t check every game that uses these maps." }
+                        p { role:"status", "Couldn’t update game use. First missed update " Ago {at:at.to_string()} }
                         Button { label:"Try again", on_press:move |_|games.restart() }
                     }
                 } else if let Some(left) = index.read().remaining.as_ref().map(|queue|queue.len()).filter(|n|*n>0 && games.finished()) {
@@ -425,7 +463,24 @@ mod tests {
         index.record("first", version());
         index.record("second", version());
         assert_eq!(index.names["reef"], ["first", "second"]);
-        assert!(index.remaining.unwrap().is_empty());
+        assert!(index.remaining.as_ref().unwrap().is_empty());
+        index.interrupted(ErrorCode::Unavailable);
+        assert_eq!(index.names["reef"], ["first", "second"]);
+        let missed = index.failed.unwrap();
+        index.interrupted(ErrorCode::RateLimited);
+        assert_eq!(index.failed, Some(missed));
+        index.interrupted(ErrorCode::Forbidden);
+        assert!(index.names.is_empty());
+    }
+
+    #[test]
+    fn a_map_card_uses_the_shared_canvas_and_explains_pending_work() {
+        let html = dioxus::ssr::render_element(rsx! {
+            Thumbnail { map:"house",revision:"one",isometric:true }
+        });
+        assert!(html.contains("<canvas") && html.contains("map-picture"));
+        assert!(html.contains("The picture is being made"));
+        assert!(!html.contains("<img"));
     }
 
     #[test]

@@ -85,187 +85,20 @@ async fn resolve(client: &Client, game: &Game) -> Result<Pin, ApiError> {
 
 pub(super) fn use_map(game: &Game) -> Resource<Result<Option<Pin>, ApiError>> {
     let session = use_context::<Session>();
+    let permitted =
+        use_memo(move || allowed(session, "map.list") && allowed(session, "kraken.entry.get"));
+    let mut keep = super::refresh::use_last("the game map");
     use_resource(use_reactive((game,), move |(game,)| async move {
-        if !allowed(session, "map.list") || !allowed(session, "kraken.entry.get") {
-            return Ok(None);
+        if !permitted() {
+            return keep("hidden", Ok(None));
         }
-        resolve(&(session.client)(), &game).await.map(Some)
+        let revision = game
+            .candidate
+            .as_ref()
+            .and_then(|candidate| candidate["world"].as_str());
+        let result = resolve(&(session.client)(), &game).await.map(Some);
+        keep(revision.unwrap_or("unresolved"), result)
     }))
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
-#[derive(Deserialize)]
-struct Previews {
-    revision: String,
-    isometric: Option<String>,
-    thumbnail: Option<String>,
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
-impl Previews {
-    fn presets(&self, revision: &str) -> impl Iterator<Item = &'static str> {
-        [
-            ("isometric", &self.isometric),
-            ("overhead", &self.thumbnail),
-        ]
-        .into_iter()
-        .filter_map(move |(preset, digest)| {
-            (self.revision == revision && digest.as_ref().is_some_and(|id| !id.is_empty()))
-                .then_some(preset)
-        })
-    }
-}
-
-#[cfg(any(target_arch = "wasm32", test))]
-#[derive(Debug, PartialEq)]
-struct Crop {
-    left: usize,
-    top: usize,
-    width: usize,
-    height: usize,
-    ground: [u8; 3],
-}
-
-/// Both cameras leave transparent space around the occupied terrain. Sample
-/// the two edges of each occupied row so a large building in the middle
-/// doesn't determine the colour of the ground outside the overhead view.
-#[cfg(any(target_arch = "wasm32", test))]
-fn crop(rgba: &[u8], width: usize) -> Option<Crop> {
-    let stride = width.checked_mul(4)?;
-    if stride == 0 || !rgba.len().is_multiple_of(stride) {
-        return None;
-    }
-    let (mut left, mut top) = (width, rgba.len() / stride);
-    let (mut right, mut bottom) = (0, 0);
-    let mut edges = std::collections::BTreeMap::new();
-    for (y, row) in rgba.chunks_exact(stride).enumerate() {
-        let mut occupied = row
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .enumerate()
-            .filter(|(_, p)| p[3] != 0);
-        let Some((x, first)) = occupied.next() else {
-            continue;
-        };
-        let (end, last) = occupied.next_back().unwrap_or((x, first));
-        left = left.min(x);
-        top = top.min(y);
-        right = right.max(end + 1);
-        bottom = y + 1;
-        for &[r, g, b, _] in [first, last] {
-            *edges.entry([r, g, b]).or_insert(0usize) += 1;
-        }
-    }
-    let (ground, _) = edges.into_iter().max_by_key(|(_, n)| *n)?;
-    Some(Crop {
-        left,
-        top,
-        width: right - left,
-        height: bottom - top,
-        ground,
-    })
-}
-
-/// The thumbnail endpoint needs the network scope header. A plain img URL
-/// would lose that scope, and the Studio policy disallows data URLs.
-#[cfg(target_arch = "wasm32")]
-async fn draw(pin: &Pin, id: &str, preset: &str, session: Session) -> Option<String> {
-    use wasm_bindgen_futures::JsFuture;
-    use web_sys::{
-        AbortController, Blob, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, Request,
-        RequestInit, Response, wasm_bindgen::JsCast,
-    };
-    struct Fetch(AbortController);
-    impl Drop for Fetch {
-        fn drop(&mut self) {
-            self.0.abort();
-        }
-    }
-    let win = web_sys::window()?;
-    let canvas: HtmlCanvasElement = win.document()?.get_element_by_id(id)?.dyn_into().ok()?;
-    let context: CanvasRenderingContext2d = canvas.get_context("2d").ok()??.dyn_into().ok()?;
-    let abort = Fetch(AbortController::new().ok()?);
-    let init = RequestInit::new();
-    init.set_signal(Some(&abort.0.signal()));
-    let url = format!(
-        "/v1/maps/{}/{}/thumbnail?preset={preset}",
-        pin.map, pin.revision
-    );
-    let request = Request::new_with_str_and_init(&url, &init).ok()?;
-    let scope = serde_json::to_string(&atoll_types::Scope::Network(session.network?)).ok()?;
-    request.headers().set("x-atoll-scope", &scope).ok()?;
-    crate::live::wait_until_visible().await;
-    let response: Response = JsFuture::from(win.fetch_with_request(&request))
-        .await
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    if response.status() == 401 {
-        session.expired.call(());
-    }
-    if !response.ok() {
-        return None;
-    }
-    let blob: Blob = JsFuture::from(response.blob().ok()?)
-        .await
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let bitmap: ImageBitmap = JsFuture::from(win.create_image_bitmap_with_blob(&blob).ok()?)
-        .await
-        .ok()?
-        .dyn_into()
-        .ok()?;
-    let width = bitmap.width();
-    let height = bitmap.height();
-    if width == 0 || height == 0 || width > 1024 || height > 1024 {
-        bitmap.close();
-        return None;
-    }
-    canvas.set_width(width);
-    canvas.set_height(height);
-    let drawn = context.draw_image_with_image_bitmap(&bitmap, 0., 0.);
-    bitmap.close();
-    drawn.ok()?;
-    let pixels = context
-        .get_image_data(0., 0., width.into(), height.into())
-        .ok()?;
-    let bounds = crop(&pixels.data().0, width as usize)?;
-    canvas.set_width(bounds.width as u32);
-    canvas.set_height(bounds.height as u32);
-    context
-        .put_image_data(&pixels, -(bounds.left as f64), -(bounds.top as f64))
-        .ok()?;
-    let [r, g, b] = bounds.ground;
-    Some(format!("rgb({r} {g} {b})"))
-}
-
-/// A game can appear before its map finishes rendering. Poll only while
-/// this revision is mounted and missing, then keep the decoded canvas.
-#[cfg(target_arch = "wasm32")]
-async fn load(pin: Pin, id: String, session: Session) -> Option<(&'static str, String)> {
-    let revision = pin.revision.to_string();
-    let input = json!({"map":pin.map.to_string(), "revision":revision});
-    while allowed(session, "tiles.status") && allowed(session, "tiles.thumbnail") {
-        match read::<Previews>(&(session.client)(), "tiles.status", &input).await {
-            Ok(status) => {
-                for preset in status.presets(&revision) {
-                    if let Some(ground) = draw(&pin, &id, preset, session).await {
-                        return Some((preset, ground));
-                    }
-                }
-            }
-            Err(e) if e.code == ErrorCode::Unauthorized => {
-                session.expired.call(());
-                return None;
-            }
-            Err(e) if e.code == ErrorCode::Forbidden => return None,
-            Err(_) => {}
-        }
-        crate::live::interval().await;
-    }
-    None
 }
 
 #[component]
@@ -274,50 +107,18 @@ pub(super) fn Picture(
     pin: Option<Pin>,
     #[props(default)] alternate: bool,
 ) -> Element {
-    // Keep the key inside a fragment so a new revision replaces the canvas
-    // and cancels any in-flight download for the preceding revision.
-    rsx! {
-        if let Some(pin)=pin {
-            Photo { key:"{pin.map}/{pin.revision}", pin, template, alternate }
-        } else if let Some(template)=template {
-            span { class:"games-picture", aria_hidden:"true", Art { template, alternate } }
-        }
-    }
-}
-
-#[component]
-fn Photo(pin: Pin, template: Option<String>, alternate: bool) -> Element {
-    let loaded = use_signal(|| None::<(&'static str, String)>);
-    let preview = loaded.read();
-    let pending = preview.is_none() && template.is_none();
-    let id = format!(
-        "game-picture-{}-{}",
-        pin.map,
-        dioxus::core::current_scope_id().0
-    );
-    #[cfg(target_arch = "wasm32")]
-    let session = use_context::<Session>();
-    rsx! {
-        if pending {
+    let fallback = match template {
+        Some(template) => rsx! { Art {template,alternate} },
+        None => rsx! {
             span { class:"games-note", "The picture of this map is being made." }
             span { "Open map" }
-        }
-        span { class:"games-picture", aria_hidden:"true", hidden:pending,
-            canvas { id:id.clone(), class:"ui-pixelated", hidden:preview.is_none(),
-                "data-preset":preview.as_ref().map(|(preset,_)|*preset),
-                background_color:preview.as_ref().filter(|(preset,_)|*preset=="overhead").map(|(_,ground)|ground.clone()),
-                onmounted:move |_| {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let mut loaded = loaded;
-                        let (pin, id) = (pin.clone(), id.clone());
-                        spawn(async move { loaded.set(load(pin, id, session).await); });
-                    }
-                }
-            }
-            if preview.is_none() {
-                if let Some(template)=template { Art { template, alternate } }
-            }
+        },
+    };
+    rsx! {
+        span { class:"games-picture",aria_hidden:"true",
+            if let Some(pin)=pin {
+                crate::map_picture::MapPicture { map:pin.map.to_string(),revision:pin.revision.to_string(),fallback }
+            } else { {fallback} }
         }
     }
 }
@@ -372,82 +173,6 @@ fn Art(template: String, alternate: bool) -> Element {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_new_revision_requests_a_new_canvas_but_a_refresh_keeps_the_picture() {
-        use dioxus::core::Mutation;
-        let mut dom = VirtualDom::new(|| {
-            let revision = if dioxus::core::generation() == 0 {
-                "first"
-            } else {
-                "next"
-            };
-            let pin = Pin {
-                map: "house".parse().unwrap(),
-                branch: "main".parse().unwrap(),
-                revision: revision.parse().unwrap(),
-            };
-            rsx! { Picture { pin } }
-        });
-        dom.rebuild_in_place();
-        let mut mounts_canvas = || {
-            dom.mark_dirty(ScopeId::APP);
-            dom.render_immediate_to_vec().edits.iter().any(|change| {
-                matches!(change, Mutation::NewEventListener { name, .. } if name == "mounted")
-            })
-        };
-        assert!(mounts_canvas());
-        assert!(!mounts_canvas());
-    }
-
-    #[test]
-    fn the_pinned_revision_chooses_isometric_then_overhead_without_guessing() {
-        let mut status: Previews = serde_json::from_value(json!({
-            "revision":"published","thumbnail":"top","isometric":"side"
-        }))
-        .unwrap();
-        assert_eq!(
-            status.presets("published").collect::<Vec<_>>(),
-            ["isometric", "overhead"]
-        );
-        assert!(status.presets("earlier").next().is_none());
-        status.isometric = None;
-        assert_eq!(
-            status.presets("published").collect::<Vec<_>>(),
-            ["overhead"]
-        );
-        status.thumbnail = None;
-        assert!(status.presets("published").next().is_none());
-    }
-
-    #[test]
-    fn transparent_margins_and_a_house_in_the_middle_do_not_shrink_or_tint_the_map() {
-        let mut rgba = vec![0_u8; 8 * 5 * 4];
-        assert_eq!(crop(&rgba, 8), None);
-        for y in 1..4 {
-            for x in 2..7 {
-                let i = (8 * y + x) * 4;
-                let pixel = if x == 2 || x == 6 {
-                    [50, 160, 40, 255]
-                } else {
-                    [90, 90, 90, 255]
-                };
-                rgba[i..i + 4].copy_from_slice(&pixel);
-            }
-        }
-        assert_eq!(
-            crop(&rgba, 8),
-            Some(Crop {
-                left: 2,
-                top: 1,
-                width: 5,
-                height: 3,
-                ground: [50, 160, 40],
-            })
-        );
-        assert_eq!(crop(&rgba[..rgba.len() - 1], 8), None);
-    }
-
     #[test]
     fn different_templates_and_two_houses_have_distinct_fallback_pictures() {
         let draw = |template: &str, alternate| {

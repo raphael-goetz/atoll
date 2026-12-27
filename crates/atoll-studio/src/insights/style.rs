@@ -1,21 +1,23 @@
 r#"
 .studio-insights { gap:var(--space-8) }
 .studio-insights .insights-filters { align-items:center }
-.insights-filters .ui-menu-trigger { inline-size:2.5rem; justify-content:center; padding-inline:0 }
-.insights-filters .ui-menu-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
-.insights-filters .ui-menu-trigger > svg:last-child { display:none }
+#insights-group-trigger { color:var(--text); inline-size:2.5rem; justify-content:center; padding-inline:0 }
+#insights-group-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
+#insights-group-trigger > svg:last-child { display:none }
 .studio-insights .ui-chart { border:0; background:transparent; padding:0 }
-.studio-insights .ui-chart-head .ui-data-caption,
+/* Trends supplies a level-two heading, including when there are no samples. */
+.studio-insights .ui-chart-head,
 .studio-insights .ui-plot-guide,
 .studio-insights .ui-legend-item:only-child svg,
 .studio-insights [data-solo-line=true] .ui-plot:not(:hover,:focus-within) .ui-plot-dot { display:none }
 .studio-insights .ui-legend-item:only-child { color:var(--muted); font:var(--type-caption) }
-.trends-wait { display:grid; gap:var(--space-2); margin-block:var(--space-2) }
-.studio-insights :is(.ui-chart-data summary,.ui-sample-axis,.ui-data-caption,.ui-caption) {
+.studio-insights :is(.ui-sample-axis,.ui-data-caption,.ui-caption) {
   font:var(--type-caption); text-transform:none; letter-spacing:normal
 }
-.studio-insights .ui-chart-data summary { display:list-item; padding-block:var(--space-2) }
-.trends-section,.trends-waits,.trends-measure {
+/* The one page disclosure controls the shared chart and both other tables. */
+.studio-insights .ui-chart-data summary,
+.studio-insights .ui-chart-data:not([open]) { display:none }
+.trends-section,.trends-measure {
   display:grid; grid-template-columns:minmax(0,1fr); align-content:start;
   margin:0; min-inline-size:0; gap:var(--space-3)
 }
@@ -23,7 +25,7 @@ r#"
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));
   gap:var(--space-6) var(--space-8); align-items:start
 }
-.trends-columns h3 { font:var(--type-body); font-weight:700; letter-spacing:normal }
+.trends-columns h2 { font:var(--type-body); font-weight:700; letter-spacing:normal }
 .trends-columns p { margin-block-start:var(--space-2) }
 .trends-measure { gap:var(--space-1); container:trends-measure / inline-size }
 .trends-bar {
@@ -32,8 +34,8 @@ r#"
 }
 .trends-bar > span { overflow-wrap:anywhere }
 .trends-bar strong { text-align:end; overflow-wrap:anywhere }
-.trends-track { background:var(--raised); block-size:0.75rem }
-.trends-track span { display:block; block-size:100%; background:var(--series-1) }
+.trends-track { display:block; inline-size:100%; background:var(--raised); block-size:0.75rem }
+.trends-track rect { fill:var(--series-1) }
 .trends-values { margin:0; font-variant-numeric:tabular-nums }
 .trends-values > div {
   display:flex; flex-wrap:wrap; gap:var(--space-2); padding-block:var(--space-2);
@@ -45,7 +47,7 @@ r#"
   .trends-track { grid-column:1/-1; grid-row:2; margin-block-end:var(--space-2) }
 }
 @media (forced-colors:active) {
-  .trends-track span { background:CanvasText; forced-color-adjust:none }
+  .trends-track rect { fill:CanvasText; forced-color-adjust:none }
 }
 
 .studio-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:var(--ui-gap) }
@@ -63,7 +65,7 @@ r#"
 .home-needs .ui-row-text { display:flex; align-items:baseline; gap:var(--space-3) }
 .home-needs .ui-row-text > strong { min-inline-size:0 }
 .home-needs .ui-row-text time { white-space:nowrap }
-.home-needs .home-reason { min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.home-needs .home-excerpt,.home-needs .home-reason { min-inline-size:0; max-inline-size:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 @media (width < 1100px) {
   .home-needs .ui-row-text { flex-wrap:wrap; gap:var(--space-1) var(--space-2) }
   .home-needs .home-reason { white-space:normal }
@@ -76,8 +78,8 @@ r#"
 .home-place .ui-thing { --pad:var(--space-3); block-size:100%; gap:var(--space-1) }
 .home-place .ui-thing h3 { font-size:1.5rem; max-inline-size:100% }
 .home-picture { position:relative; inline-size:100%; block-size:100%; overflow:hidden }
-.home-picture > :is(svg,canvas) {
-  position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated
+.home-picture > :is(svg,.map-picture) {
+  position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated
 }
 .home-copy:empty { display:none }
 .home-copy code { user-select:all }

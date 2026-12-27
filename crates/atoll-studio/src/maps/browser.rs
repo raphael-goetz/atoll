@@ -12,12 +12,11 @@ use futures_channel::oneshot;
 use js_sys::{ArrayBuffer, Uint8Array};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
-    AbortController, Blob, CanvasRenderingContext2d, HtmlCanvasElement, ImageBitmap, Request,
-    RequestInit, Response, Window,
+    AbortController, HtmlCanvasElement, Request, RequestInit, Response, Window,
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
 };
 
-use super::{Picture, Report, Selection, Session, viewport::View};
+use super::{Report, Selection, Session, viewport::View};
 use std::{cell::Cell, rc::Rc};
 
 struct Abort(AbortController);
@@ -48,68 +47,6 @@ async fn get(url: &str, session: Session, abort: &AbortController) -> Result<Res
         session.expired.call(());
     }
     Ok(response)
-}
-
-pub(super) async fn thumbnail(
-    map: &str,
-    revision: &str,
-    isometric: bool,
-    session: Session,
-) -> Result<Picture, JsValue> {
-    let win = web_sys::window().ok_or(JsValue::NULL)?;
-    let canvas = canvas(&win, &format!("map-thumb-{map}")).ok_or(JsValue::NULL)?;
-    let abort = Abort(AbortController::new()?);
-    let preset = if isometric { "isometric" } else { "overhead" };
-    let mut response = get(
-        &format!("/v1/maps/{map}/{revision}/thumbnail?preset={preset}"),
-        session,
-        &abort.0,
-    )
-    .await?;
-    if response.status() == 404 {
-        let text = JsFuture::from(response.text()?)
-            .await?
-            .as_string()
-            .ok_or(JsValue::NULL)?;
-        let error =
-            serde_json::from_str::<atoll_types::ApiError>(&text).map_err(|_| JsValue::NULL)?;
-        let picture = Picture::missing(&error);
-        if !isometric || picture != Picture::Manual {
-            return Ok(picture);
-        }
-        // Reports published before the angled preset may only have overhead.
-        response = get(
-            &format!("/v1/maps/{map}/{revision}/thumbnail?preset=overhead"),
-            session,
-            &abort.0,
-        )
-        .await?;
-    }
-    if !response.ok() {
-        return Err(JsValue::NULL);
-    }
-    let blob: Blob = JsFuture::from(response.blob()?).await?.dyn_into()?;
-    let bitmap: ImageBitmap = JsFuture::from(win.create_image_bitmap_with_blob(&blob)?)
-        .await?
-        .dyn_into()?;
-    let ctx: CanvasRenderingContext2d =
-        canvas.get_context("2d")?.ok_or(JsValue::NULL)?.dyn_into()?;
-    canvas.set_width(bitmap.width());
-    canvas.set_height(bitmap.height());
-    ctx.draw_image_with_image_bitmap(&bitmap, 0., 0.)?;
-    let pixels = ctx.get_image_data(
-        0.,
-        0.,
-        f64::from(bitmap.width()),
-        f64::from(bitmap.height()),
-    )?;
-    if let Some([x, y, width, height]) = super::picture_bounds(&pixels.data().0, bitmap.width()) {
-        canvas.set_width(width);
-        canvas.set_height(height);
-        ctx.draw_image_with_image_bitmap(&bitmap, -f64::from(x), -f64::from(y))?;
-    }
-    bitmap.close();
-    Ok(Picture::Ready)
 }
 
 struct Geometry {

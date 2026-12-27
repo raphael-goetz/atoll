@@ -176,6 +176,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     })
     .await;
     assert!(html.contains("Bots will play the first test privately"));
+    assert!(html.contains("Night Watch") && !html.contains("pier · Development"));
     let scoped = client.clone().with_scope(Scope::Network(network));
     assert_eq!(
         scoped
@@ -306,6 +307,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         .unwrap()
         .0;
     assert!(card.contains("href=\"/games/night-watch") && card.contains("Night Watch"));
+    assert!(card.contains("<h2") && !card.contains("<h3"));
     assert!(!card.contains("<button"));
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for("rules")));
     let mut editor = VirtualDom::new(App)

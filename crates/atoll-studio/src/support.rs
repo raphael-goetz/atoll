@@ -18,6 +18,7 @@ use serde_json::json;
 use crate::{
     Route,
     instances::read,
+    live::{Kept, RefreshNotice, use_kept},
     staff::{Desk, Tab, offers},
     workspace::Session,
 };
@@ -74,7 +75,8 @@ impl Summary {
 pub(crate) struct Workload {
     pub changes: Signal<u64>,
     pub tickets: Resource<Result<Vec<inbox::Ticket>, ApiError>>,
-    summary: Resource<Result<Summary, ApiError>>,
+    summary: Signal<Kept<Summary>>,
+    retry_summary: Callback<()>,
 }
 
 impl Workload {
@@ -90,8 +92,8 @@ impl Workload {
         let reports = self
             .summary
             .read()
+            .value
             .as_ref()
-            .and_then(|r| r.as_ref().ok())
             .map_or(0, Summary::waiting);
         (support, reports)
     }
@@ -100,36 +102,34 @@ impl Workload {
 #[derive(Clone, Copy)]
 struct SharedSummary {
     changes: Signal<u64>,
-    summary: Resource<Result<Summary, ApiError>>,
+    summary: Signal<Kept<Summary>>,
+    retry_summary: Callback<()>,
 }
 
 /// One subscription to the summary serves both the sidebar and the Inbox.
-/// A catalog heartbeat only restarts it if access actually changes.
-pub(crate) fn use_waiting(session: Session) -> u64 {
-    let mut changes = use_signal(|| 0u64);
+/// The first heartbeat completes the sign-in read. The badge already
+/// loaded on mount, so only subsequent heartbeats need another read.
+pub(crate) fn use_waiting(session: Session, heartbeat: Signal<crate::live::Heartbeat>) -> u64 {
+    let changes = use_signal(|| 0u64);
+    let tick = use_memo(move || heartbeat.read().count.saturating_sub(1));
     let allowed =
         use_memo(move || session.network.is_some() && offers(&session.catalog.read(), SUMMARY));
-    let summary = use_resource(move || async move {
+    let (summary, retry_summary) = use_kept(move || async move {
         changes();
+        tick();
         if !allowed() {
             return Ok(Summary::default());
         }
         crate::live::wait_until_visible().await;
         read(&(session.client)(), SUMMARY, &json!({})).await
     });
-    use_future(move || async move {
-        loop {
-            crate::live::interval().await;
-            changes += 1;
-        }
+    use_context_provider(|| SharedSummary {
+        changes,
+        summary,
+        retry_summary,
     });
-    use_context_provider(|| SharedSummary { changes, summary });
     if allowed() {
-        summary
-            .read()
-            .as_ref()
-            .and_then(|result| result.as_ref().ok())
-            .map_or(0, Summary::unanswered)
+        summary.read().value.as_ref().map_or(0, Summary::unanswered)
     } else {
         0
     }
@@ -138,7 +138,20 @@ pub(crate) fn use_waiting(session: Session) -> u64 {
 pub(crate) fn use_workload() -> Workload {
     let session = use_context::<Session>();
     let client = session.client;
-    let SharedSummary { changes, summary } = use_context();
+    let SharedSummary {
+        mut changes,
+        summary,
+        retry_summary,
+    } = use_context();
+    // Live Inbox events and staff actions still update immediately. Poll
+    // the open desk independently for changes with no event subscription.
+    use_future(move || async move {
+        loop {
+            crate::live::wait(60_000).await;
+            crate::live::wait_until_visible().await;
+            changes += 1;
+        }
+    });
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
     let tickets = use_resource(move || async move {
         changes();
@@ -152,6 +165,7 @@ pub(crate) fn use_workload() -> Workload {
         changes,
         tickets,
         summary,
+        retry_summary,
     })
 }
 
@@ -211,12 +225,18 @@ pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element 
 fn InboxFigures() -> Element {
     let workload = use_context::<Workload>();
     let roster = use_context::<crate::staff::Roster>();
+    let session = use_context::<Session>();
+    let summary = workload.summary.read();
     if roster.selected().is_some()
-        || !workload
-            .summary
-            .read()
+        || !offers(&session.catalog.read(), SUMMARY)
+        || summary.error.as_ref().is_some_and(|error| {
+            matches!(error.code, ErrorCode::Unauthorized | ErrorCode::Forbidden)
+        })
+        || (summary
+            .value
             .as_ref()
-            .is_some_and(|summary| summary.as_ref().is_ok_and(|s| *s != Summary::default()))
+            .is_none_or(|s| *s == Summary::default())
+            && summary.error.is_none())
     {
         return rsx! {};
     }
@@ -225,17 +245,20 @@ fn InboxFigures() -> Element {
 
 #[component]
 fn Figures() -> Element {
-    let mut workload = use_context::<Workload>();
+    let workload = use_context::<Workload>();
     let session = use_context::<Session>();
     let current = workload.summary.read();
-    match &*current {
-        Some(Ok(s)) => rsx! {
+    match (&current.value, &current.error) {
+        (Some(s), _) => rsx! {
+            if let Some(at) = current.stale_since() {
+                RefreshNotice { last_success: at, on_retry: workload.retry_summary }
+            }
             if offers(&session.catalog.read(), inbox::LIST) { {figures(s, false)} }
             if offers(&session.catalog.read(), timeline::LIST) { {figures(s, true)} }
         },
-        Some(Err(error)) if error.code != ErrorCode::Forbidden => rsx! {
+        (None, Some(error)) if error.code != ErrorCode::Forbidden => rsx! {
             Button { label: "Try loading figures again", variant: ButtonVariant::Ghost,
-                on_press: move |_| workload.summary.restart() }
+                on_press: workload.retry_summary }
         },
         _ => rsx! {},
     }

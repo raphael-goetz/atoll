@@ -5,10 +5,8 @@ r#"
 .games-gallery { grid-template-columns:repeat(auto-fill,minmax(min(100%,19rem),1fr)); gap:1.25rem; margin-block-end:var(--space-6) }
 .games-picture { display:block; position:relative; inline-size:100%; aspect-ratio:18/11; overflow:hidden }
 .ui-thing-picture .games-picture { block-size:100%; aspect-ratio:auto }
-.games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated }
-.games-picture canvas[data-preset=overhead] { object-fit:contain }
-.games-picture canvas[data-preset=isometric] { background:var(--art-basalt) }
-.games-picture[hidden],.games-picture canvas[hidden] { display:none }
+.games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }
+.games-picture:has(.games-note) { display:grid; aspect-ratio:auto; border:0 }
 .games-map-link { display:grid; gap:var(--space-2); justify-items:start }
 .games-map-link:hover .games-picture { border-color:var(--accent) }
 #game-map,#game-rounds { scroll-margin-block:5rem }
@@ -36,7 +34,7 @@ r#"
 .games-stations p,.games-note { font-size:.8125rem; color:var(--muted); line-height:1.46 }
 .games-stations .ui-btn { margin-block-start:var(--space-3) }
 .games-stations .ui-page-details { border:0; padding:0 }
-.games-results,.games-timeline { overflow:auto; font-variant-numeric:tabular-nums }
+.games-results,.games-timeline { position:relative; overflow:auto; font-variant-numeric:tabular-nums }
 .games-results table { inline-size:100%; border-collapse:collapse; text-align:start }
 .games-results th { font-size:.8125rem; color:var(--muted); font-weight:400; text-align:start; height:2.5rem; border-block-end:1px solid var(--border) }
 .games-results td { height:3.25rem; border-block-end:1px solid var(--card-edge) }

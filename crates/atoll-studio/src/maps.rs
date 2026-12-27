@@ -31,7 +31,12 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::{Route, control, workspace::Session};
+use crate::{
+    Route, control,
+    integrations::settings::kept::{RefreshNotice, use_kept},
+    map_picture::{MapPicture, Picture},
+    workspace::Session,
+};
 
 // Map IDs, branch names and revision hashes all use this safe URL alphabet.
 #[derive(Clone, Debug, PartialEq)]
@@ -142,27 +147,7 @@ fn map_scope(session: Session, target: &str) -> atoll_ui::Scope {
     scope
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Picture {
-    Ready,
-    Working,
-    Large,
-    Failed,
-    Manual,
-    #[cfg(target_arch = "wasm32")]
-    Unavailable,
-}
-
 impl Picture {
-    fn missing(error: &ApiError) -> Self {
-        match error.details["preview"].as_str() {
-            Some("large") => Self::Large,
-            Some("working") => Self::Working,
-            Some("failed") => Self::Failed,
-            _ => Self::Manual,
-        }
-    }
-
     fn message(self) -> &'static str {
         match self {
             Self::Ready => "",
@@ -176,71 +161,21 @@ impl Picture {
     }
 }
 
-// Drop the renderer's transparent padding before scaling to the card. Do not
-// trim dark blocks or assume that a non-square world is centered in its tile.
-#[cfg(any(test, target_arch = "wasm32"))]
-fn picture_bounds(pixels: &[u8], width: u32) -> Option<[u32; 4]> {
-    if width == 0 {
-        return None;
-    }
-    let (mut left, mut top, mut right, mut bottom) = (width, u32::MAX, 0, 0);
-    for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-        if pixel[3] == 0 {
-            continue;
-        }
-        let x = i as u32 % width;
-        let y = i as u32 / width;
-        left = left.min(x);
-        top = top.min(y);
-        right = right.max(x + 1);
-        bottom = bottom.max(y + 1);
-    }
-    (right > left).then(|| [left, top, right - left, bottom - top])
-}
-
 #[component]
 fn Thumbnail(
     map: String,
     revision: String,
     isometric: bool,
     state: Option<Signal<Picture>>,
+    #[props(default)] generation: u64,
 ) -> Element {
-    let id = format!("map-thumb-{map}");
     let own = use_signal(|| Picture::Working);
     let loaded = state.unwrap_or(own);
-    #[cfg(target_arch = "wasm32")]
-    let session = use_context::<Session>();
-    let title = if isometric {
-        "Isometric preview"
-    } else {
-        "Overhead preview"
-    };
     rsx! {
         div { class:"map-thumb",
-            canvas { class:"ui-pixelated", width:"256", height:"256", id, aria_label:title, role:"img", hidden:loaded()!=Picture::Ready,
-                onmounted:move |_| {
-                    #[cfg(target_arch = "wasm32")]
-                    {
-                        let mut loaded = loaded;
-                        let (map, revision) = (map.clone(), revision.clone());
-                        spawn(async move {
-                            let mut delay = 4_000;
-                            loop {
-                                crate::live::wait_until_visible().await;
-                                let state = browser::thumbnail(&map, &revision, isometric, session).await
-                                    .unwrap_or(Picture::Unavailable);
-                                loaded.set(state);
-                                if state != Picture::Working { break; }
-                                crate::live::wait(delay).await;
-                                delay = (delay * 2).min(30_000);
-                            }
-                        });
-                    }
-                }
-            }
-            if loaded() != Picture::Ready {
-                span { class:"ui-row ui-caption", role:"status", Icon { glyph:Glyph::Map, size:24 }
-                    {loaded().message()}
+            MapPicture {map,revision,overhead:!isometric,state:loaded,generation,
+                fallback:rsx! {
+                    span { class:"ui-row ui-caption", role:"status", Icon { glyph:Glyph::Map,size:24 } {loaded().message()} }
                 }
             }
         }
@@ -388,7 +323,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         }
     });
     let mut refreshing = use_signal(|| false);
-    let mut refresh_error = use_signal(|| None::<String>);
+    let mut missed = use_signal(|| None::<atoll_types::Timestamp>);
     let mut versions = use_signal(|| false);
     let show_versions = use_callback(move |()| versions.set(true));
     let refresh = use_callback({
@@ -401,14 +336,28 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                 return;
             };
             refreshing.set(true);
-            refresh_error.set(None);
             let client = (session.client)();
             let selection = selection.clone();
             spawn(async move {
                 crate::live::wait_until_visible().await;
                 match data.with_preview(&client, &selection).await {
-                    Ok(updated) => page.set(Some(Ok(updated))),
-                    Err(err) => refresh_error.set(Some(failure(session, err))),
+                    Ok(updated) => {
+                        missed.set(None);
+                        page.set(Some(Ok(updated)));
+                    }
+                    Err(err)
+                        if matches!(
+                            err.code,
+                            ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound
+                        ) =>
+                    {
+                        page.set(Some(Err(failure(session, err))));
+                    }
+                    Err(_) => {
+                        missed
+                            .write()
+                            .get_or_insert_with(atoll_types::Timestamp::now);
+                    }
                 }
                 refreshing.set(false);
             });
@@ -481,8 +430,8 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                         on_refresh:refresh }
                 }
             }
-            if let Some(message) = refresh_error() {
-                Alert { title:"Preview refresh failed.", tone:AlertTone::Danger, body:message }
+            if missed().is_some() {
+                RefreshNotice { since:missed }
                 Button { label:"Try again", on_press:refresh, disabled:refreshing() }
             }
             viewport::Viewer { selection, link, page:page_data.clone(),
