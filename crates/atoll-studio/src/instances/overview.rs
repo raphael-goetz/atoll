@@ -93,7 +93,9 @@ pub(super) fn Overview(
                 }
             }
         }
-        History { key:"{earlier}", network,row:row.clone(),copy,expanded:earlier }
+        for expanded in [earlier] {
+            History { key:"{expanded}", network, row:row.clone(), copy, expanded }
+        }
         Details { label:"Technical details", open:false, remember:"server-details",
             div { class:"ui-stack",
                 {facts(&row, selected)}

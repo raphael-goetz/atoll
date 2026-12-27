@@ -463,38 +463,40 @@ fn LogStream(
         if position.read().gap {
             p { role: "status", "Some earlier lines are no longer available." }
         }
-        ServerLog { key: "{epoch}", scope: scope.clone(), feed, limited, paused:position.read().follow == Follow::Paused,
-            on_intent: move |intent| match intent {
-                LogIntent::ReviewExport(_, records) => export.set(Some(export_text(&records))),
-                LogIntent::Details(_, record) => details.set(Some(record)),
-                LogIntent::Earlier(..) => {}
-            },
-            p { "Limit which lines the server sends to the log and command history." }
-            StreamBar { id: "instance-logs", position: position(),
-                on_toggle: move |_| {
-                    let mut state = position.write();
-                    state.follow = if state.follow == Follow::Paused { Follow::Starting } else { Follow::Paused };
+        for revision in [epoch()] {
+            ServerLog { key: "{revision}", scope: scope.clone(), feed, limited, paused:position.read().follow == Follow::Paused,
+                on_intent: move |intent| match intent {
+                    LogIntent::ReviewExport(_, records) => export.set(Some(export_text(&records))),
+                    LogIntent::Details(_, record) => details.set(Some(record)),
+                    LogIntent::Earlier(..) => {}
                 },
-                Select { id: "instance-logs-level", label: "Minimum level", size: ControlSize::Small, value: level_value,
-                    options: vec![
-                        Choice::new("", "All levels"), Choice::new("debug", "Debug"), Choice::new("info", "Info"),
-                        Choice::new("warn", "Warning"), Choice::new("error", "Error"),
-                    ],
-                    on_select: move |value: String| {
-                        min_level.set(match value.as_str() {
-                            "debug" => Some(LogLevel::Debug),
-                            "info" => Some(LogLevel::Info),
-                            "warn" => Some(LogLevel::Warn),
-                            "error" => Some(LogLevel::Error),
-                            _ => None,
-                        });
-                        restart();
-                    } }
-                TextField { id: "instance-logs-contains", label: "Contains", size: ControlSize::Small, value: draft(),
-                    error: invalid.clone(), max_length: atoll_types::instances::MAX_LOG_FILTER,
-                    on_edit: move |value| draft.set(value) }
-                Button { label: "Apply filter", icon: Glyph::Search, disabled: invalid.is_some() || draft() == contains(),
-                    on_press: move |_| { contains.set(draft()); apply_filter(); } }
+                p { "Limit which lines the server sends to the log and command history." }
+                StreamBar { id: "instance-logs", position: position(),
+                    on_toggle: move |_| {
+                        let mut state = position.write();
+                        state.follow = if state.follow == Follow::Paused { Follow::Starting } else { Follow::Paused };
+                    },
+                    Select { id: "instance-logs-level", label: "Minimum level", size: ControlSize::Small, value: level_value,
+                        options: vec![
+                            Choice::new("", "All levels"), Choice::new("debug", "Debug"), Choice::new("info", "Info"),
+                            Choice::new("warn", "Warning"), Choice::new("error", "Error"),
+                        ],
+                        on_select: move |value: String| {
+                            min_level.set(match value.as_str() {
+                                "debug" => Some(LogLevel::Debug),
+                                "info" => Some(LogLevel::Info),
+                                "warn" => Some(LogLevel::Warn),
+                                "error" => Some(LogLevel::Error),
+                                _ => None,
+                            });
+                            restart();
+                        } }
+                    TextField { id: "instance-logs-contains", label: "Contains", size: ControlSize::Small, value: draft(),
+                        error: invalid.clone(), max_length: atoll_types::instances::MAX_LOG_FILTER,
+                        on_edit: move |value| draft.set(value) }
+                    Button { label: "Apply filter", icon: Glyph::Search, disabled: invalid.is_some() || draft() == contains(),
+                        on_press: move |_| { contains.set(draft()); apply_filter(); } }
+                }
             }
         }
         if let Some(record) = details() {
