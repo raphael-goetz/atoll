@@ -39,9 +39,13 @@ pub(crate) fn read(path: &Path, issues: &mut Vec<String>) -> Option<Publish> {
         Ok(fields) => parse(&fields, issues),
         Err(error) => {
             // Displaying a TOML error verbatim would print the private input.
-            let line = error
-                .span()
-                .map_or(1, |span| text[..span.start].lines().count().max(1));
+            let line = error.span().map_or(1, |span| {
+                text.bytes()
+                    .take(span.start)
+                    .filter(|b| *b == b'\n')
+                    .count()
+                    + 1
+            });
             issues.push(format!(
                 "The publish file needs valid TOML near line {line}."
             ));
@@ -51,32 +55,55 @@ pub(crate) fn read(path: &Path, issues: &mut Vec<String>) -> Option<Publish> {
 }
 
 pub(crate) fn local_path(text: &str) -> bool {
+    if text.contains(env!("CARGO_MANIFEST_DIR")) {
+        return true;
+    }
     let lower = text.to_ascii_lowercase().replace('\\', "/");
-    [
-        "file:/",
-        "/users/",
-        "/home/",
-        "/private/",
-        "/tmp/",
-        "/var/folders/",
-        "/volumes/",
-        ":/users/",
-        "/.lazyboard/",
-        "/target/final/",
-    ]
-    .iter()
-    .any(|prefix| lower.contains(prefix))
+    lower.contains("file:/")
+        || lower.contains(":/users/")
+        || lower
+            .split(|c: char| c.is_whitespace() || matches!(c, '\'' | '"' | '>' | '(' | '='))
+            .any(|word| {
+                [
+                    "/users/",
+                    "/home/",
+                    "/private/",
+                    "/tmp/",
+                    "/var/folders/",
+                    "/volumes/",
+                    "/target/final/",
+                ]
+                .iter()
+                .any(|prefix| word.starts_with(prefix))
+            })
+}
+
+pub(crate) fn has_todo(value: &str) -> bool {
+    value
+        .split(|c: char| !c.is_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case("TODO"))
 }
 
 fn example(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
+    let url = Url::parse(&lower).ok();
+    let domain = url
+        .as_ref()
+        .and_then(Url::host_str)
+        .or_else(|| lower.rsplit_once('@').map(|(_, domain)| domain))
+        .unwrap_or_default()
+        .trim_end_matches('.');
     lower.starts_with("example ")
         || lower == "example"
-        || lower.contains(".invalid")
-        || ["example.com", "example.net", "example.org", ".example/"]
-            .iter()
-            .any(|domain| lower.contains(domain))
-        || lower.ends_with(".example")
+        || [
+            "example.com",
+            "example.net",
+            "example.org",
+            "invalid",
+            "example",
+        ]
+        .iter()
+        .any(|reserved| domain == *reserved || domain.ends_with(&format!(".{reserved}")))
 }
 
 fn check_text(name: &str, value: &str, issues: &mut Vec<String>) {
@@ -90,7 +117,7 @@ fn check_text(name: &str, value: &str, issues: &mut Vec<String>) {
     if local_path(value) {
         issues.push(format!("{name} contains a local path."));
     }
-    if value.to_ascii_uppercase().contains("TODO") {
+    if has_todo(value) {
         issues.push(format!("{name} still contains TODO."));
     }
     if value.to_ascii_lowercase().contains("noindex") {
@@ -129,6 +156,7 @@ pub(crate) fn https(value: &str) -> bool {
         && !value.contains(char::is_whitespace)
         && Url::parse(value).is_ok_and(|url| {
             url.has_host()
+                && !url.path().starts_with("//")
                 && url.username().is_empty()
                 && url.password().is_none()
                 && url
@@ -268,6 +296,15 @@ mod tests {
         for field in ["address", "email", "host.name", "host.country", "imprint"] {
             assert!(missing.contains(field), "{field}");
         }
+    }
+
+    #[test]
+    fn placeholders_are_words_or_reserved_domains() {
+        assert!(!has_todo("Mastodon"));
+        assert!(!example("https://nonexample.org/users/page"));
+        assert!(!local_path("https://isles.test/users/page"));
+        assert!(example("https://a.example.org/visit"));
+        assert!(!https("https://isles.test//elsewhere"));
     }
 
     #[test]
