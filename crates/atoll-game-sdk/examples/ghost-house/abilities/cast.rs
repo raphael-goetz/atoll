@@ -16,12 +16,14 @@ fn visibility(ctx: &Ctx, seats: &mut [Seat], i: usize) -> Result<(), HostError> 
     // Reserve cleanup before applying an effect that cannot expire by itself.
     let id = ctx.after(ticks, VISIBILITY + i as u32)?;
     if seat.ghost {
-        reveal(ctx, seats, seat.id, true);
+        reveal(ctx, seats, seat.id);
     } else if let Err(error) = ctx.hide(seat.id, None, true) {
         check(ctx, ctx.cancel(id).map(|_| ()));
         return Err(error);
     }
     let expiry = ctx.tick().saturating_add(u64::from(ticks));
+    // A previous expiry must never clear a fresh cast.
+    seats[i].power.clearing = 0;
     if let Some((_, prior)) = seats[i].power.visibility.replace((expiry, id)) {
         check(ctx, ctx.cancel(prior).map(|_| ()));
     }

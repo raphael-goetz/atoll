@@ -312,6 +312,7 @@ impl Game for House {
             return;
         };
         let now = ctx.tick();
+        abilities::retry_clears(ctx, &mut r.seats);
         if !self.gear.prepared {
             self.gear.prepare(ctx);
             haunting.released = self.gear.released();

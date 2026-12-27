@@ -83,6 +83,8 @@ pub(super) struct Power {
     hindered_until: u64,
     // At most one timer for the current shade or sight effect.
     visibility: Option<(u64, u32)>,
+    // Seat bits survive a handle change. A Shade has only its own bit.
+    clearing: u16,
     wisp: Option<Wisp>,
     hint_until: u64,
     sensed: Option<Vec3>,
@@ -191,9 +193,9 @@ fn hinder(ctx: &Ctx, seat: &Seat, ticks: u32) {
     check(ctx, ctx.effect(seat.id, Status::Slowness, ticks, level));
 }
 
-fn reveal(ctx: &Ctx, seats: &[Seat], viewer: PlayerId, enabled: bool) {
+fn reveal(ctx: &Ctx, seats: &[Seat], viewer: PlayerId) {
     for subject in seats.iter().filter(|s| !s.ghost && s.active()) {
-        check(ctx, ctx.glow(subject.id, viewer, enabled));
+        check(ctx, ctx.glow(subject.id, viewer, true));
     }
 }
 
@@ -228,7 +230,7 @@ pub(super) fn restore(ctx: &Ctx, seats: &[Seat], player: PlayerId, gear: &Gear) 
     }
     if power.visibility.is_some_and(|(until, _)| until > now) {
         if seat.ghost {
-            reveal(ctx, seats, player, true);
+            reveal(ctx, seats, player);
         } else {
             check(ctx, ctx.hide(player, None, true));
         }
@@ -328,11 +330,58 @@ pub(super) fn timer(ctx: &Ctx, seats: &mut [Seat], tag: u32, released: bool) {
             .is_some_and(|(until, _)| until <= ctx.tick())
     {
         seat.power.visibility = None;
-        let id = seat.id;
-        if seat.ghost && ctx.name(id).is_some() {
-            reveal(ctx, seats, id, false);
-        } else if seat.active() {
-            check(ctx, ctx.hide(id, None, false));
+        queue_clear(seats, i as usize);
+        clear(ctx, seats, i as usize, &mut 16);
+    }
+}
+
+fn queue_clear(seats: &mut [Seat], i: usize) {
+    let mut bits = 0;
+    for (j, subject) in seats.iter().enumerate() {
+        if !subject.ghost && subject.until.is_none() && (seats[i].ghost || i == j) {
+            bits |= 1 << j;
+        }
+    }
+    seats[i].power.clearing = bits;
+}
+
+fn clear(ctx: &Ctx, seats: &mut [Seat], i: usize, left: &mut usize) {
+    let viewer = &seats[i];
+    let mut pending = viewer.power.clearing;
+    if viewer.until.is_some() {
+        // The host drops effects on departure.
+        pending = 0;
+    }
+    for (j, subject) in seats.iter().enumerate() {
+        if pending == 0 || *left == 0 {
+            break;
+        }
+        let bit = 1 << j;
+        if pending & bit == 0 {
+            continue;
+        }
+        if subject.until.is_some() {
+            pending &= !bit;
+            continue;
+        }
+        *left -= 1;
+        let result = if viewer.ghost {
+            ctx.glow(subject.id, viewer.id, false)
+        } else {
+            ctx.hide(subject.id, None, false)
+        };
+        if result.is_ok() {
+            pending &= !bit;
+        }
+    }
+    seats[i].power.clearing = pending;
+}
+
+pub(super) fn retry_clears(ctx: &Ctx, seats: &mut [Seat]) {
+    let mut left = 4;
+    for i in 0..seats.len() {
+        if seats[i].power.clearing != 0 {
+            clear(ctx, seats, i, &mut left);
         }
     }
 }
@@ -340,11 +389,12 @@ pub(super) fn timer(ctx: &Ctx, seats: &mut [Seat], tag: u32, released: bool) {
 /// The host restores visibility at round release. Stop all callbacks now,
 /// so a wisp cannot hit anyone during the results screen or the next round.
 pub(super) fn end(ctx: &Ctx, seats: &mut [Seat]) {
-    for seat in seats {
-        if let Some((_, id)) = seat.power.visibility.take() {
+    for i in 0..seats.len() {
+        if let Some((_, id)) = seats[i].power.visibility.take() {
             check(ctx, ctx.cancel(id).map(|_| ()));
+            queue_clear(seats, i);
         }
-        if let Some(wisp) = seat.power.wisp.take() {
+        if let Some(wisp) = seats[i].power.wisp.take() {
             check(ctx, ctx.cancel(wisp.timer).map(|_| ()));
         }
     }

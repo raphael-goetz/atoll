@@ -324,3 +324,49 @@ fn ending_the_round_cancels_both_ghost_timers() {
     let calls = game.mock().take();
     assert!(timers.iter().all(|id| calls.contains(&Action::Cancel(*id))));
 }
+
+#[test]
+fn refused_visibility_clears_retry_only_the_missing_viewer_pairs() {
+    let (mut game, now) = start(Kind::Shade, 16);
+    let ghost = seats(&game)[0].id;
+    let shade = seats(&game)[2].id;
+    click(&mut game, shade, Kind::Shade.item(), 0);
+    let fade = scheduled(&game.mock().take(), 100);
+    game.tick(now + 40);
+    click(&mut game, ghost, assets::GHOST_ITEMS[1], 2);
+    let sight = scheduled(&game.mock().take(), 60);
+    game.tick(now + 100);
+    game.mock().take();
+    for expiry in [fade, sight] {
+        game.mock().refuse_next.set(Some(HostError::LimitExceeded));
+        game.on_event(expiry);
+    }
+    let first = game.mock().take();
+    assert_eq!(
+        first
+            .iter()
+            .filter(|a| matches!(a, Action::Glow(_, _, false)))
+            .count(),
+        13
+    );
+    assert!(!first.contains(&Action::Hide(shade, None, false)));
+    game.tick(now + 101);
+    let retry = game.mock().take();
+    assert!(retry.contains(&Action::Glow(shade, ghost, false)));
+    assert!(retry.contains(&Action::Hide(shade, None, false)));
+    assert_eq!(
+        retry
+            .iter()
+            .filter(|a| matches!(a, Action::Glow(..)))
+            .count(),
+        1
+    );
+    game.tick(now + 102);
+    assert!(
+        !game
+            .mock()
+            .take()
+            .iter()
+            .any(|a| matches!(a, Action::Glow(..) | Action::Hide(..)))
+    );
+}
