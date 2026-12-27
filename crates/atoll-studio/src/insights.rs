@@ -290,18 +290,7 @@ fn Dashboard(
         .map(|data| rsx! { "{board::summary(data)}" });
     rsx! {
         PageHead { title: "Trends", summary,
-            back: BackLink { label: "Home".into(), href: Route::overview(Some(network)).to_string() } }
-        div { class: "ui-stack studio-insights",
-            div { class: "ui-row insights-filters",
-                SegmentedControl { id: "insights-range", label: "Time range",
-                    options: PERIODS.iter().map(|p| Choice::new(p.id, p.label)).collect::<Vec<_>>(),
-                    selected: current.id,
-                    on_select: move |id| {
-                        if let Some(selected) = PERIODS.iter().find(|p| p.id == id) {
-                            period.set(*selected);
-                        }
-                    }
-                }
+            actions: rsx! {
                 if activity && options.len() > 1 {
                     DropdownMenu {
                         id: "insights-group", label: "Choose a server", icon: Glyph::More,
@@ -317,9 +306,22 @@ fn Dashboard(
                             }
                         }
                     }
-                    if let Some(name) = filter {
-                        span { class: "ui-caption", "Players and wait times for {name}" }
+                }
+            },
+            back: BackLink { label: "Home".into(), href: Route::overview(Some(network)).to_string() } }
+        div { class: "ui-stack studio-insights",
+            div { class: "ui-row insights-filters",
+                SegmentedControl { id: "insights-range", label: "Time range",
+                    options: PERIODS.iter().map(|p| Choice::new(p.id, p.label)).collect::<Vec<_>>(),
+                    selected: current.id,
+                    on_select: move |id| {
+                        if let Some(selected) = PERIODS.iter().find(|p| p.id == id) {
+                            period.set(*selected);
+                        }
                     }
+                }
+                if activity && let Some(name) = filter {
+                    span { class: "ui-caption", "Players and wait times for {name}" }
                 }
             }
             if let Some(Err(error)) = &*names {

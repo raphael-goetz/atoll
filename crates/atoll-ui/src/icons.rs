@@ -72,7 +72,7 @@ pub fn Icon(glyph: Glyph, #[props(default = 16)] size: u16) -> Element {
     rsx! {
         svg { class: "ui-icon", "data-directional": "{directional}", "aria-hidden": "true",
             width: "{size}", height: "{size}", view_box: "0 0 24 24", fill: "none",
-            stroke: "currentColor", stroke_width: "1.8", stroke_linecap: "round", stroke_linejoin: "round",
+            stroke: "currentColor", stroke_width: if glyph == Glyph::More { "3.6" } else { "1.8" }, stroke_linecap: "round", stroke_linejoin: "round",
             path { d: glyph.path() }
         }
     }

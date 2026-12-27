@@ -1,9 +1,6 @@
 r#"
 .studio-insights { gap:var(--space-8) }
 .studio-insights .insights-filters { align-items:center }
-.insights-filters .ui-menu-trigger { inline-size:2.5rem; justify-content:center; padding-inline:0 }
-.insights-filters .ui-menu-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
-.insights-filters .ui-menu-trigger > svg:last-child { display:none }
 .studio-insights .ui-chart { border:0; background:transparent; padding:0 }
 .studio-insights .ui-chart-head .ui-data-caption,
 .studio-insights .ui-plot-guide,
