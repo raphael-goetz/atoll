@@ -6874,11 +6874,20 @@ impl World {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
             return CenterSend::Current;
         };
-        let Some(chunk) = self
-            .level
-            .try_get_or_fetch_chunk(center_chunk, Arc::clone)
-            .await
-        else {
+        let chunk = tokio::select! {
+            biased;
+            () = java_client.await_close_interrupt() => {
+                // Dropping the fetch releases its ticket even on an offline region.
+                let _sender = player.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                return if player.owns_destination(self, epoch) {
+                    CenterSend::Unavailable
+                } else {
+                    CenterSend::Superseded
+                };
+            }
+            chunk = self.level.try_get_or_fetch_chunk(center_chunk, Arc::clone) => chunk,
+        };
+        let Some(chunk) = chunk else {
             return if player.kick_if_current(
                 crate::net::DisconnectReason::Kicked,
                 &TextComponent::text("Could not load the destination chunk."),

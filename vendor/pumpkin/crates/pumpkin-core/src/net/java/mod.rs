@@ -2092,6 +2092,14 @@ mod tests {
             world.send_center_chunk(&player, epoch).await,
             CenterSend::Superseded
         );
+        // A closed connection cannot acquire a new terrain ticket, even
+        // when there is no replacement teleport to supersede the request.
+        let epoch = player.begin_destination(&world).unwrap();
+        client.close();
+        assert_eq!(
+            world.send_center_chunk(&player, epoch).await,
+            CenterSend::Unavailable
+        );
         server.shutdown().await;
         Ok(())
     }
