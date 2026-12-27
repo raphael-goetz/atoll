@@ -118,6 +118,10 @@ impl RawGame for Fixture {
 
     fn tick(tick: u64) {
         match mode().as_str() {
+            "late-winner" => {
+                let _ = atoll_game_sdk::progress::Outcome::winner("two").commit();
+                let _ = host::finish_round(RoundOutcome::Finished);
+            }
             "spin" => {
                 let mut spins = 0_u64;
                 loop {

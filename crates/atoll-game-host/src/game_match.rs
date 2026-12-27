@@ -661,6 +661,7 @@ impl GameMatch {
         else {
             return false;
         };
+        self.data_mut().departing.clear();
         // A full result outbox can refuse a start before the guest ran.
         // On the same map the original setup is still owed to the caller.
         let current = self.current();
@@ -951,7 +952,11 @@ impl GameMatch {
             });
         }
         self.settle();
-        self.data_mut().departing.clear();
+        // A tick, join or timer can still try to name a departed winner
+        // before publication. Standalone callers finish their batch here.
+        if self.staged.is_none() {
+            self.data_mut().departing.clear();
+        }
     }
 
     /// Start the next round. Returns false if the guest stopped or results
@@ -1811,6 +1816,43 @@ mod tests {
                 if both { 2 } else { 1 }
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_tick_cannot_reinstate_the_winner_who_just_left() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("award", "1")
+                .with_setting("mode", "late-winner")
+                .with_capability(Capability::Results),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "award")?;
+        let player = Uuid::from_u128(2);
+        game.player_joined(player, "Two");
+        assert!(game.start_round());
+        assert!(
+            results::Host::commit(
+                game.store.data_mut(),
+                results::RoundResult {
+                    winner: Some("Two".into()),
+                    placements: Vec::new(),
+                    summary: String::new(),
+                }
+            )
+            .is_ok()
+        );
+        game.begin_sample();
+        game.player_left(player);
+        game.tick();
+        assert!(game.finish_sample(true));
+        let record = game.take_unsettled().pop().ok_or("lost record")?;
+        assert_eq!(record.outcome, RoundOutcome::Finished);
+        assert!(record.result.is_none());
+        assert!(record.result_at.is_none());
+        assert!(game.data().departing.is_empty());
         Ok(())
     }
 

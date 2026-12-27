@@ -73,7 +73,7 @@ pub(crate) struct MatchData {
     pub(crate) play: play::Play,
     pub(crate) roster: BTreeMap<u32, Member>,
     pub(crate) next_handle: u32,
-    /// A departing player's name must not turn into a team label in player-left.
+    /// Keep departed names from becoming team labels during the same sample.
     pub(crate) departing: Vec<String>,
     pub(crate) tick: u64,
     pub(crate) round_active: bool,
