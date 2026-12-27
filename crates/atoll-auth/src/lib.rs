@@ -88,6 +88,11 @@ pub struct Authenticator {
 struct Source(String);
 
 impl Authenticator {
+    /// Check that a control-host service uses this installation's store.
+    pub fn belongs_to(&self, store: &Store) -> bool {
+        self.store.data_dir() == store.data_dir()
+    }
+
     /// Use the same embedded store as the operation registry.
     pub fn new(store: Store) -> Self {
         Self {

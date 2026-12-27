@@ -162,7 +162,7 @@ impl Control {
             Some(directory) => {
                 let seats = seats(store.clone(), network);
                 let (router, cluster) =
-                    cluster_authority(store, network, bindings, seats, directory)?;
+                    cluster_authority(auth, store, network, bindings, seats, directory)?;
                 (router, Some(cluster))
             }
             None => (authority(store, network, bindings), None),

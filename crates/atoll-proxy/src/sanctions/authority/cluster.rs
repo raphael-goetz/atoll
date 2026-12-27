@@ -254,22 +254,27 @@ impl ClusterHandle {
 }
 
 /// Mount one authenticated network authority for independent proxy processes.
-/// Pass the network's durable seat authority and its trusted, ordered replica
+/// Pass a clone of the management API's authenticator so that both services
+/// share pending menu clicks. Use the same store, seat authority and replica
 /// directory. Standalone seats are supported for isolated test deployments.
 /// Run construction on a blocking worker, including startup inventory reads.
 pub fn cluster_authority(
+    auth: atoll_auth::Authenticator,
     store: Store,
     network: NetworkId,
     proxies: BTreeMap<TokenId, InstanceId>,
     seats: Authority,
     directory: Arc<dyn BackendDirectory>,
 ) -> Result<(Router, ClusterHandle), ProxyError> {
+    if !auth.belongs_to(&store) {
+        return Err(ProxyError::Config("cluster authenticator store mismatch"));
+    }
     if seats.is_managed() && !seats.belongs_to(&store, network) {
         return Err(ProxyError::Config(
             "cluster admission store or network mismatch",
         ));
     }
-    let mut host = Host::new(store, network, proxies);
+    let mut host = Host::with_auth(auth, store, network, proxies);
     let mut state = State::default();
     let now = Timestamp::now();
     for session in recover_edge_sessions(&host.store, network).map_err(|_| ProxyError::Cache)? {

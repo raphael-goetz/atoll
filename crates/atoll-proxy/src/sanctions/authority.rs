@@ -236,8 +236,7 @@ pub fn local_authority_with(
     proxy: InstanceId,
 ) -> (Router, String) {
     let token = hex::encode(rand::random::<[u8; 32]>());
-    let mut host = Host::new(store, network, BTreeMap::new());
-    host.auth = auth;
+    let mut host = Host::with_auth(auth, store, network, BTreeMap::new());
     host.local = Some((proxy, Sha256::digest(token.as_bytes()).into()));
     (router(host), token)
 }
@@ -410,9 +409,18 @@ async fn wait_for_observation(host: &Host) -> Result<(), StatusCode> {
 
 impl Host {
     fn new(store: Store, network: NetworkId, proxies: BTreeMap<TokenId, InstanceId>) -> Self {
+        Self::with_auth(Authenticator::new(store.clone()), store, network, proxies)
+    }
+
+    fn with_auth(
+        auth: Authenticator,
+        store: Store,
+        network: NetworkId,
+        proxies: BTreeMap<TokenId, InstanceId>,
+    ) -> Self {
         Self {
             cluster: None,
-            auth: Authenticator::new(store.clone()),
+            auth,
             feed: Feed::new(store.clone(), network),
             store,
             network,

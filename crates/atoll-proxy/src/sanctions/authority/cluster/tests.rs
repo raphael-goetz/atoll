@@ -7,6 +7,8 @@ use atoll_types::GroupId;
 use std::net::Ipv4Addr;
 use uuid::Uuid;
 
+mod clicks;
+
 fn login(host: &Host, edge: InstanceId, player: PlayerId) -> Result<(), StatusCode> {
     let request = Request::Login {
         attempt: host.begin_login(edge, player)?,
@@ -51,6 +53,7 @@ fn startup<const N: usize>(
         .map(|edge| (TokenId::generate(), edge))
         .collect();
     cluster_authority(
+        atoll_auth::Authenticator::new(store.clone()),
         store,
         network,
         bindings,
@@ -1021,8 +1024,10 @@ fn exercise_migration_grant(replace_grant: bool) {
     let (mut publisher, reader) =
         DirectoryPublisher::new(Snapshot::new(1, vec![backend.clone()]).unwrap());
     let seats = Authority::standalone();
+    let store = Store::open(dir.path()).unwrap();
     let (_, handle) = cluster_authority(
-        Store::open(dir.path()).unwrap(),
+        atoll_auth::Authenticator::new(store.clone()),
+        store,
         network,
         [(TokenId::generate(), source), (TokenId::generate(), target)].into(),
         seats.clone(),
