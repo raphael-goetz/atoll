@@ -172,7 +172,7 @@ fn Machine(single: bool) -> Element {
             p { "Every Java server reserves memory. You pay for spares even when nobody plays." }
             div { class: "split results",
                 figure { class: "chart",
-                    figcaption { "The same {COMPARISON_BOTS} players, less than half the processor time" }
+                    figcaption { "The same {COMPARISON_BOTS} bots, less than half the processor time" }
                     p { class: "note", "CPU time per bot per second, including the proxy" }
                     dl {
                         for (name, time, series) in [("Atoll", ATOLL_MS, "atoll"), ("Paper with Velocity", PAPER_MS, "paper")] {
@@ -191,7 +191,7 @@ fn Machine(single: bool) -> Element {
                     }
                 }
                 div { class: "load", id: "load",
-                    h3 { "With {PLAYERS} test players" }
+                    h3 { "With {PLAYERS} bots" }
                     p { "A desktop ran a lobby, {ARENAS} and a survival server for {LOAD_TIME}." }
                     dl {
                         div { dt { "CPU threads" } dd { "{CPU_THREADS}" } }

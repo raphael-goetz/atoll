@@ -73,7 +73,7 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
                     dd { "Atoll is free. Operators pay for the machine, traffic and electricity." }
                     dt { "Desktop test" }
                     dd {
-                        "With {PLAYERS} test players, a lobby, {ARENAS} and a survival server used {CPU_THREADS} CPU threads and {memory} GiB over {LOAD_TIME}. "
+                        "With {PLAYERS} bots, a lobby, {ARENAS} and a survival server used {CPU_THREADS} CPU threads and {memory} GiB over {LOAD_TIME}. "
                         a { href: "index.html#load", "See the network test" }
                     }
                     if let Some(mail) = contact {

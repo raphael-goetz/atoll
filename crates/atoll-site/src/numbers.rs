@@ -28,7 +28,7 @@ pub(crate) fn numbers() -> Element {
                             "Each side had {COMPARISON_THREADS} CPU threads for a proxy, lobby and arena. Both used flat worlds with view and simulation distance {VIEW_DISTANCE}. We timed {WINDOW_SECONDS} seconds after a {WARMUP_SECONDS}-second warm-up."
                         }
                         td {
-                            "CPU time per player-second"
+                            "CPU time per bot per second"
                             strong { "Atoll {ATOLL_MS} ms" }
                             strong { "Paper with Velocity {PAPER_MS} ms" }
                         }

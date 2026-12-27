@@ -135,7 +135,9 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         .split_once("</section>")
         .unwrap()
         .0;
-    assert!(load.contains(&format!("With {PLAYERS} test players")));
+    assert!(load.contains(&format!("With {PLAYERS} bots")));
+    assert!(press.contains(&format!("With {PLAYERS} bots")));
+    assert!(home.contains(&format!("The same {COMPARISON_BOTS} bots")));
     for html in [&home, &press] {
         let shots = attributes(html, "src=\"")
             .filter(|file| file.ends_with(".webp"))
@@ -233,7 +235,7 @@ fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     }
     for text in [
         format!("{IDLE_MIB} MiB"),
-        format!("With {PLAYERS} test players"),
+        format!("With {PLAYERS} bots"),
         CPU_THREADS.to_string(),
         memory_gib(),
         "GiB of memory".to_owned(),
