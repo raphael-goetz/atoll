@@ -3,13 +3,16 @@ use super::*;
 async fn fresh_loads_use_the_requested_route_and_exact_scope() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
-    // Each URL mounts a fresh session and runs discovery, subscriptions and
-    // the initial page reads. These independent visits share a test account.
-    let limits = Limits {
-        requests_per_minute: 1_000,
-        ..Limits::default()
-    };
-    let (client, server) = serve(&store, limits).await;
+    // This matrix starts a fresh gate, network directory and subscriptions for
+    // each URL in quick succession. The frame suite exercises throttling separately.
+    let (client, server) = serve(
+        &store,
+        Limits {
+            requests_per_minute: 2_000,
+            ..Limits::default()
+        },
+    )
+    .await;
     let catalog = client.discover().await.unwrap();
     let topics = live::topics(&catalog);
     assert!(topics.iter().any(|name| name == "group.scale"));

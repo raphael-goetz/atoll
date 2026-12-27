@@ -186,12 +186,47 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         json!([])
     );
     press(&mut dom, "Make the game");
-    let html = settle(&mut dom, "the game page and its queued bot test", |html| {
-        html.contains("Waiting for a test server")
-            && html.contains("Night Watch")
-            && html.contains("Tested by bots")
+    // Applying a scaffold stages a world and validates its entries before
+    // the separate test can be admitted. Allow for a slow two-core host.
+    let result = timeout(Duration::from_secs(60), async {
+        loop {
+            let html = dioxus::ssr::render(&dom);
+            if html.contains("Waiting for a test server") && html.contains("Tested by bots") {
+                break html;
+            }
+            if html.contains("games-error")
+                || html.contains("Check the test again")
+                || html.contains("Game unavailable")
+                || html.contains("Check the report here")
+            {
+                break html;
+            }
+            dom.wait_for_work().await;
+            dom.render_immediate(&mut NoOpMutations);
+        }
     })
     .await;
+    let html = result.unwrap_or_else(|_| dioxus::ssr::render(&dom));
+    if !html.contains("Waiting for a test server") {
+        let visible = html
+            .rsplit("<main")
+            .next()
+            .unwrap_or_default()
+            .split("</main>")
+            .next()
+            .unwrap_or_default()
+            .split("<pre")
+            .next()
+            .unwrap_or_default()
+            .split('<')
+            .filter_map(|s| s.split_once('>').map(|(_, text)| text.trim()))
+            .filter(|text| !text.is_empty())
+            .take(55)
+            .collect::<Vec<_>>();
+        panic!("creation did not reach the queued test: {visible:?}");
+    }
+    assert_control_references(&html);
+    assert!(html.contains("Night Watch") && html.contains("Tested by bots"));
     for label in [
         "Made",
         "Published",
@@ -224,7 +259,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         &["Night Watch", "Open game", "Not open yet"],
     )
     .await;
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path_for("rules")));
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for("rules")));
     let mut editor = VirtualDom::new(App)
         .with_root_context(history)
         .with_root_context(client);
