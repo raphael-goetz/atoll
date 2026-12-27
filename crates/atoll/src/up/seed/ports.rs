@@ -3,10 +3,17 @@
 
 use std::net::{Ipv4Addr, TcpListener};
 
+use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction};
+use atoll_types::NodeId;
+
 use super::{
     ApiError, Context, ErrorCode, HEADROOM, NetworkId, Node, PortRange, Registry, Resources,
     STEADY_MEMORY_MIB, SetNodePorts, apply,
 };
+
+// Once the old pool has been checked, even two individual ports are an
+// operator choice. Only a failed upgrade should try again on the next boot.
+const CHECKED: Table<NodeId, ()> = Table::new("up.local_ports", 1);
 
 fn count(capacity: Resources) -> usize {
     let available = capacity.memory_mib.saturating_sub(HEADROOM.memory_mib);
@@ -40,17 +47,18 @@ pub(super) fn local_ports(
 pub(super) async fn upgrade(
     registry: &Registry,
     setup: &Context,
+    store: &Store,
     network_id: NetworkId,
-    node: Node,
+    node: &Node,
     capacity: Resources,
-) -> Node {
+) -> Result<(), ApiError> {
+    if store.read(|tx| tx.get(CHECKED, &node.id))?.is_some() {
+        return Ok(());
+    }
     // Earlier starts reserved two individual ports. A range or any extra
     // port already reflects an operator's choice, including --game-ports.
-    if node.ports.len() != 2 || node.ports.iter().any(|r| r.first != r.last) {
-        return node;
-    }
-    let expand = async {
-        apply(
+    if node.ports.len() == 2 && node.ports.iter().all(|r| r.first == r.last) {
+        apply::<Node>(
             registry,
             setup,
             "node.ports.set",
@@ -60,20 +68,18 @@ pub(super) async fn upgrade(
                 ports: local_ports(&node.ports, capacity)?,
             },
         )
-        .await
-    };
-    match expand.await {
-        Ok(expanded) => expanded,
-        Err(error) => {
-            tracing::warn!(%error, "Could not add local game ports. Continuing with the saved ports.");
-            node
-        }
+        .await?;
     }
+    store.write(|tx| {
+        tx.put(CHECKED, &node.id, &(), None)?;
+        Ok(())
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::{Authenticator, Principal, Store, json, provision_on, read, widen};
+    use super::super::{Authenticator, Principal, json, provision_on, read, widen};
     use super::*;
 
     #[test]
@@ -139,17 +145,28 @@ mod tests {
             .await
         };
         let legacy = set(pair.clone()).await?;
+        // Simulate an installation from before up recorded the migration.
+        let forget = || {
+            store.write(|tx| {
+                tx.delete(CHECKED, &fresh.id, None)?;
+                Ok(())
+            })
+        };
+        forget()?;
         // The supervisor has no write grant. A refused upgrade leaves the
         // original pair available until setup can try again.
-        let kept = upgrade(
-            &registry,
-            &first.context,
-            network_id,
-            legacy.clone(),
-            capacity,
-        )
-        .await;
-        assert_eq!(kept, legacy);
+        assert!(
+            upgrade(
+                &registry,
+                &first.context,
+                &store,
+                network_id,
+                &legacy,
+                capacity,
+            )
+            .await
+            .is_err()
+        );
         assert_eq!(node().await?, legacy);
         start().await?;
         let expanded = node().await?;
@@ -157,6 +174,11 @@ mod tests {
         assert!(pair.iter().all(|r| expanded.ports.contains(r)));
         start().await?;
         assert_eq!(node().await?, expanded);
+
+        // An operator can subsequently choose just two ports.
+        set(pair.clone()).await?;
+        start().await?;
+        assert_eq!(node().await?, legacy);
 
         let custom = set(widen(
             &pair,
@@ -166,6 +188,7 @@ mod tests {
             },
         ))
         .await?;
+        forget()?;
         start().await?;
         assert_eq!(node().await?, custom);
         Ok(())

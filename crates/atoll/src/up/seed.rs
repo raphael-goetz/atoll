@@ -317,6 +317,9 @@ async fn provision_on(
     let node = local_node(registry, &setup, &network, credential_id, budget).await?;
     let node_id = node.id;
     node_config(&node_dir, network_id, node_id)?;
+    if let Err(error) = ports::upgrade(registry, &setup, store, network_id, &node, budget).await {
+        tracing::warn!(%error, "Could not finish local port setup. Continuing with the saved ports.");
+    }
     if let Some(target) = measured
         && let Err(error) =
             resources::resize(registry, &setup, store, &network, &node, target).await
@@ -434,7 +437,7 @@ async fn local_node(
                 && node.environment.as_deref() == Some(ENVIRONMENT)
                 && node.enrollment_id.is_none() =>
         {
-            Ok(ports::upgrade(registry, setup, network_id, node, target).await)
+            Ok(node)
         }
         Some(_) => Err(conflicting_installation()),
         None => {
