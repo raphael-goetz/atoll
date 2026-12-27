@@ -1,10 +1,9 @@
 //! What one bot sees, as printable events.
 
-use std::{collections::HashMap, sync::Arc};
+use std::collections::HashMap;
 
-use atoll_testkit::{BotEvent, InteractionChange};
+use atoll_testkit::{BotEvent, InteractionChange, Terrain};
 use atoll_wire::{
-    blocks::ChunkColumn,
     figures::{FigureData, FigurePacket},
     hud::HudPacket,
     menus::{WindowPacket, WindowStack},
@@ -66,24 +65,9 @@ pub(crate) struct View {
     seat: Option<i32>,
     /// On the death screen.
     pub(crate) dead: bool,
-    /// Chunk packets of this world as received.
-    chunks: HashMap<[i32; 2], Arc<[u8]>>,
-    /// Blocks that changed after their chunk arrived.
-    changes: HashMap<[i32; 3], u16>,
+    pub(crate) terrain: Terrain,
     /// Last printed state under the feet. Empty while a line is due.
     ground: Option<u16>,
-}
-
-/// Chunks farther from a new one are forgotten.
-const KEEP: i32 = 32;
-
-/// Lowest layer of a vanilla dimension.
-fn bottom(dimension: &str) -> Option<i32> {
-    match dimension {
-        "minecraft:overworld" => Some(-64),
-        "minecraft:the_nether" | "minecraft:the_end" => Some(0),
-        _ => None,
-    }
 }
 
 struct Figure {
@@ -267,37 +251,12 @@ impl View {
         let [x, y, z] = self.position;
         // As in the game, the block just below the feet carries the player.
         let below = [x, y - 0.2, z].map(|value| value.floor() as i32);
-        let state = self.block(below)?;
+        let state = self.terrain.block(below)?;
         if self.ground.replace(state) == Some(state) {
             return None;
         }
         let block = atoll_pumpkin::block_name(state).filter(|name| !name.ends_with("air"));
         Some(("ground", json!({"position": below, "block": block})))
-    }
-
-    fn block(&self, at: [i32; 3]) -> Option<u16> {
-        if let Some(state) = self.changes.get(&at) {
-            return Some(*state);
-        }
-        let [x, y, z] = at;
-        let packet = self.chunks.get(&[x.div_euclid(16), z.div_euclid(16)])?;
-        // The packet ID takes one byte.
-        let column = ChunkColumn::decode(packet.get(1..)?).ok()?;
-        let local = |value: i32| value.rem_euclid(16) as usize;
-        let bottom = bottom(self.dimension.as_deref()?)?;
-        // Below and above the world is nothing.
-        Some(column.get(local(x), y, local(z), bottom).unwrap_or(0))
-    }
-
-    fn chunk(&mut self, position: [i32; 2], packet: Arc<[u8]>) {
-        let near =
-            |[x, z]: [i32; 2]| (x - position[0]).abs() <= KEEP && (z - position[1]).abs() <= KEEP;
-        self.chunks.retain(|at, _| near(*at));
-        self.changes.retain(|[x, _, z], _| {
-            let at = [x.div_euclid(16), z.div_euclid(16)];
-            at != position && near(at)
-        });
-        self.chunks.insert(position, packet);
     }
 
     fn under_feet(&self, chunk: [i32; 2]) -> bool {
@@ -308,6 +267,7 @@ impl View {
     /// Take one observation and return the lines to print for it.
     pub(crate) fn observe(&mut self, event: BotEvent) -> (Vec<Line>, Option<End>) {
         let mut lines = Vec::new();
+        self.terrain.observe(&event);
         // The boxes of one mob arrive without other packets in between.
         if !matches!(
             event,
@@ -398,14 +358,10 @@ impl View {
             }
             BotEvent::PackPop { uuid, .. } => lines.push(("pack", json!({"removed": uuid}))),
             BotEvent::Heard(packet) => lines.push(("sound", sound(packet))),
-            BotEvent::Chunk { position, packet } => {
-                self.chunk(position, packet);
-                if self.under_feet(position) {
-                    lines.extend(self.ground());
-                }
+            BotEvent::Chunk { position, .. } if self.under_feet(position) => {
+                lines.extend(self.ground());
             }
-            BotEvent::BlocksChanged { states, .. } => {
-                self.changes.extend(states);
+            BotEvent::BlocksChanged { .. } => {
                 lines.extend(self.ground());
             }
             BotEvent::Hud(packet) => self.hud(packet, &mut lines),
@@ -539,8 +495,6 @@ impl View {
     }
 
     fn leave_world(&mut self) {
-        self.chunks.clear();
-        self.changes.clear();
         self.ground = None;
     }
 

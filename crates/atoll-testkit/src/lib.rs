@@ -55,6 +55,7 @@ use uuid::Uuid;
 
 pub use atoll_wire::{PROTOCOL_VERSION, blocks::LightSample, serverbound::ChatMode};
 pub use interactions::InteractionChange;
+pub use terrain::Terrain;
 
 /// Packs a player has on disk. A Minecraft client keeps a server's pack under
 /// its ID and hash, so the same file under a new ID is downloaded again.
@@ -274,6 +275,8 @@ pub enum BotEvent {
         /// Packet ID and payload, without framing or compression.
         packet: std::sync::Arc<[u8]>,
     },
+    /// The client must discard this chunk and subsequent local changes to it.
+    ChunkForgotten([i32; 2]),
     /// Changed light layers, when chunk observation is enabled.
     LightUpdate {
         /// Chunk coordinates in the dimension.

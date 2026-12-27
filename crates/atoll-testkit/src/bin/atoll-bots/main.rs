@@ -277,6 +277,7 @@ async fn read(
         let (lines, end) = match next {
             Ok(event) => lock(&view).observe(event),
             Err(broadcast::error::RecvError::Lagged(count)) => {
+                lock(&view).terrain.clear();
                 emit(
                     &name,
                     "error",
