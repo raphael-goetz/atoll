@@ -76,8 +76,8 @@ fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp) -> Element
         .filter(|(games, range, at, _)| *games == visible && *range == period && *at == updated);
     rsx! {
         section { class: "trends-section",
-            h2 { "What do they play?" }
-            p { class: "ui-caption", "Peak players by game server · {period.label}" }
+            h2 { "Which games do they like?" }
+            p { class: "ui-caption", "Peak players by game" }
             if let Some((_, _, _, rows)) = matching {
                 {peaks(rows)}
                 if rows.iter().any(|(_, peak)| peak.is_none()) {

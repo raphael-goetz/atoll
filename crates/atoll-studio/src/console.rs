@@ -436,7 +436,7 @@ fn ResultPane(run: Signal<Run>, read: bool, connected: bool, submit: Callback<Ac
                 for response in [response] {
                     Output { key: "{response.trace_id}", run }
                 }
-                Details { label:"Technical details",
+                Details { label: "Technical details",
                     CopyField { label: "Trace", value: response.trace_id.to_string(), compact: true }
                     if let Some((id, digest)) = &state.confirmed {
                         CopyField { label: "Plan", value: id.to_string(), compact: true }

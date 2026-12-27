@@ -43,6 +43,13 @@ pub struct Command {
 }
 
 fn matches<'a>(commands: &'a [Command], needle: &str, studio: bool) -> Vec<&'a Command> {
+    if studio && needle.is_empty() {
+        let actions = commands.iter().filter(|cmd| cmd.group == "Do").take(6);
+        let places = commands
+            .iter()
+            .filter(|cmd| cmd.group == "Go to" && cmd.id.starts_with("place-"));
+        return actions.chain(places).collect();
+    }
     let mut groups: Vec<(&str, Vec<&Command>)> = Vec::new();
     for cmd in commands {
         if studio && cmd.group == "Operations" && !needle.contains('.') {
@@ -203,7 +210,7 @@ pub fn CommandPalette(
                     }
                     {
                         let intent = cmd.intent.clone();
-                        let context = if studio && cmd.group == "Do" { "" } else { &cmd.context };
+                        let context = if studio && matches!(cmd.group.as_str(), "Do" | "Account") { "" } else { &cmd.context };
                         rsx! {
                             div { key: "{cmd.id}", id: "{id}-option-{cmd.id}", role: "option", aria_selected: "{i == index}",
                                 aria_label: "{cmd.group}, {cmd.label}, {context}",
@@ -314,11 +321,35 @@ mod tests {
         let mut items = commands();
         items[0].group = "Operations".into();
         items[0].label = "group.scale".into();
-        assert_eq!(matches(&items, "", true).len(), 2);
+        assert!(matches(&items, "", true).is_empty());
         assert!(matches(&items, "scale", true).is_empty());
         assert_eq!(matches(&items, "group.", true), [&items[0]]);
         items[0].group = "Developer console".into();
         assert_eq!(matches(&items, "scale", true), [&items[0]]);
+    }
+
+    #[test]
+    fn a_blank_studio_search_offers_six_actions_then_only_the_primary_places() {
+        let mut items = commands();
+        items[0].group = "Go to".into();
+        items[0].id = "place-home".into();
+        items[1].group = "Go to".into();
+        items[1].id = "page-trends".into();
+        items[1].label = "Trends".into();
+        for i in 1..=8 {
+            items.push(Command {
+                id: format!("action-{i}"),
+                group: "Do".into(),
+                label: format!("Answer {i}"),
+                ..items[2].clone()
+            });
+        }
+        let first = matches(&items, "", true);
+        assert_eq!(first.len(), 7);
+        assert!(first[..6].iter().all(|c| c.group == "Do"));
+        assert_eq!(first[6].id, "place-home");
+        assert_eq!(matches(&items, "answer 8", true), [&items[10]]);
+        assert_eq!(matches(&items, "trends", true), [&items[1]]);
     }
 
     fn commands() -> Vec<Command> {

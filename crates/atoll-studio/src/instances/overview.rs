@@ -93,7 +93,9 @@ pub(super) fn Overview(
                 }
             }
         }
-        History { key:"{earlier}", row:row.clone(),copy,expanded:earlier }
+        for expanded in [earlier] {
+            History { key:"{expanded}", network, row:row.clone(), copy, expanded }
+        }
         Details { label:"Technical details", open:false, remember:"server-details",
             div { class:"ui-stack",
                 {facts(&row, selected)}
@@ -308,6 +310,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
             input["server"] = json!(server);
         }
         loop {
+            live::wait_until_visible().await;
             let result = read::<Directory>(&(session.client)(), "player.directory", &input).await;
             if matches!(&result,Err(error) if error.code == ErrorCode::Unauthorized) {
                 session.expired.call(());
@@ -340,7 +343,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
                     for player in here {
                         li {
                             if let Some(reference) = &player.reference {
-                                ServerLink { label:player.name.clone(), href:format!("{}#player={reference}", Route::players(session.network)) }
+                                Link { class:"servers-name",to:format!("{}#player={reference}", Route::players(session.network)), "{player.name}" }
                             } else { strong { "{player.name}" } }
                             span { class:"servers-joined", " joined " Ago { at:player.online_since.to_string() } }
                         }

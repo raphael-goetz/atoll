@@ -68922,6 +68922,16 @@
             "minimum": 1,
             "type": "integer"
           },
+          "mine": {
+            "default": false,
+            "description": "Only cases assigned to the authenticated account.",
+            "type": "boolean"
+          },
+          "oldest_first": {
+            "default": false,
+            "description": "Start with the longest wait. An appeal starts a new wait.",
+            "type": "boolean"
+          },
           "status": {
             "anyOf": [
               {
@@ -122431,7 +122441,7 @@
     },
     "/v1/operations/moderation.case.list": {
       "post": {
-        "description": "Optionally filter by status. Evidence is always withheld from listings.",
+        "description": "Filter by status or by assignment to yourself. Newest first by default. Use oldest_first for the longest wait, counting from the appeal when reopened. Listings withhold evidence.",
         "operationId": "moderation.case.list",
         "parameters": [
           {
@@ -122507,7 +122517,7 @@
             "session": []
           }
         ],
-        "summary": "List the newest cases",
+        "summary": "List moderation cases",
         "x-capability": "moderation.read",
         "x-idempotent": true,
         "x-risk": "read",

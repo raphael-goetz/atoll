@@ -4,7 +4,7 @@
 
 use atoll_client::Client;
 use atoll_types::{
-    ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Plan,
+    ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Plan, Timestamp,
     instances::{
         ConsoleCommand, ConsoleReceipt, InstanceLogs, LogCursor, LogFilter, LogLevel, LogPage,
         LogStream as Stream, console_command,
@@ -13,13 +13,17 @@ use atoll_types::{
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, CommandEntry, CommandState, Connection,
     ConsoleAction, ConsoleIntent, ConsolePane, ConsoleSession, ControlSize, Fragment, Glyph,
-    LogBody, LogIntent, LogRecord, LogViewer, LogWindow, Modal, ModalKind, Scope, Select,
-    TextField, Transcript, format_number, page::Trouble,
+    LogBody, LogIntent, LogRecord, Modal, ModalKind, Scope, Select, TextField, Transcript,
+    format_number, page::Trouble,
 };
 use dioxus::prelude::*;
 
 use super::{Proposal, Replica, Review, ReviewPanel, Same, failure};
 use crate::live;
+
+mod log;
+pub(super) use log::Lines;
+use log::ServerLog;
 
 /// Lines per request. A page with `more` set is followed immediately.
 const PAGE: u32 = 200;
@@ -81,8 +85,8 @@ fn level(level: Option<LogLevel>) -> atoll_ui::LogLevel {
     }
 }
 
-// Log lines have byte positions but no structured event time. Display the
-// local receipt time and keep the full date and offset available on hover.
+// The cursor is a byte offset. When the producer does not supply an event
+// time, identify the local receipt time explicitly in the entry details.
 fn stamp() -> (i64, String, String) {
     #[cfg(target_arch = "wasm32")]
     {
@@ -151,43 +155,104 @@ fn live_logs_hide_ansi_styles_and_preserve_untrusted_control_markers() {
     assert_eq!(plain_line("raw\x1b[2J\r\x1b[31").as_str(), "raw␛[2J␍␛[31");
 }
 
+// A timestamp alone might be part of the message. Recognize a tracing
+// prefix only as a unit. Never split the body at an arbitrary colon.
+fn tracing_line(text: &str) -> Option<(Timestamp, LogLevel, &str)> {
+    let (time, rest) = text.split_once(char::is_whitespace)?;
+    let (severity, body) = rest.trim_start().split_once(char::is_whitespace)?;
+    let level = match severity {
+        "TRACE" => LogLevel::Trace,
+        "DEBUG" => LogLevel::Debug,
+        "INFO" => LogLevel::Info,
+        "WARN" | "WARNING" => LogLevel::Warn,
+        "ERROR" => LogLevel::Error,
+        _ => return None,
+    };
+    let body = body.trim_start();
+    let message = match body.split_once(": ") {
+        Some((target, message))
+            if target.split("::").all(|part| {
+                !part.is_empty() && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+            }) =>
+        {
+            message.trim_start()
+        }
+        _ => body,
+    };
+    (!message.is_empty()).then_some((time.parse().ok()?, level, message))
+}
+
+#[test]
+fn ordinary_output_keeps_its_prefix_and_colons() {
+    for line in [
+        "INFO chat: hello",
+        "2026-12-27T18:42:01Z Joined: two players",
+        "12:04 INFO not tracing",
+        "2026-12-27T18:42:01Z INFO module: ",
+    ] {
+        assert!(tracing_line(line).is_none());
+    }
+    let (_, level, text) =
+        tracing_line("2026-12-27T18:42:01.310Z  WARN server::world: Île: waiting").unwrap();
+    assert_eq!(level, LogLevel::Warn);
+    assert_eq!(text, "Île: waiting");
+}
+
 /// Append one page to the receive window and advance the cursor.
-pub(crate) fn absorb(position: &mut Position, window: &mut LogWindow, page: &LogPage) {
+pub(super) fn absorb(position: &mut Position, window: &mut Lines, page: &LogPage) {
     let (seconds, time, full) = stamp();
     if page.gap && position.cursor.is_some() {
         position.received += 1;
-        window.push(LogRecord {
-            id: position.received,
-            unix_seconds: seconds,
-            time: time.clone(),
-            timestamp: format!("Received {full}"),
-            body: LogBody::Gap {
-                through: "the oldest retained line".into(),
+        window.push(
+            LogRecord {
+                id: position.received,
+                unix_seconds: seconds,
+                time: time.clone(),
+                timestamp: format!("Received {full}"),
+                body: LogBody::Gap {
+                    through: "the oldest retained line".into(),
+                },
             },
-        });
+            0,
+        );
     }
     position.gap |= page.gap;
     position.redacted |= page.redacted;
     for line in &page.lines {
         position.received += 1;
-        let source = match (line.stream, line.level) {
+        let message = plain_line(&line.text);
+        let parsed = tracing_line(message.as_str());
+        let severity = parsed.map(|(_, level, _)| level).or(line.level);
+        let source = match (line.stream, severity) {
             (Stream::Stdout, Some(l @ (LogLevel::Trace | LogLevel::Debug))) => {
                 format!("stdout · {}", l.as_str())
             }
             (Stream::Stdout, _) => "stdout".into(),
             (Stream::Stderr, _) => "stderr".into(),
         };
-        window.push(LogRecord {
-            id: position.received,
-            unix_seconds: seconds,
-            time: time.clone(),
-            timestamp: format!("Received {full}"),
-            body: LogBody::Line {
-                level: level(line.level),
-                source: Transcript::redacted([Fragment::Visible(&source)]),
-                message: plain_line(&line.text),
+        let (unix_seconds, time, timestamp, skip) = match parsed {
+            Some((at, _, body)) => (
+                at.into_jiff().as_second(),
+                super::history::clock(at),
+                format!("{at} (received {full})"),
+                message.as_str().len() - body.len(),
+            ),
+            None => (seconds, time.clone(), format!("Received {full}"), 0),
+        };
+        window.push(
+            LogRecord {
+                id: position.received,
+                unix_seconds,
+                time,
+                timestamp,
+                body: LogBody::Line {
+                    level: level(severity),
+                    source: Transcript::redacted([Fragment::Visible(&source)]),
+                    message,
+                },
             },
-        });
+            skip,
+        );
     }
     position.cursor = Some(page.next);
 }
@@ -275,6 +340,7 @@ fn Poller(
         let contains = contains.clone();
         async move {
             loop {
+                live::wait_until_visible().await;
                 if position.peek().follow == Follow::Paused {
                     live::wait(500).await;
                     continue;
@@ -356,8 +422,7 @@ fn LogStream(
     on_lost: EventHandler<String>,
 ) -> Element {
     let mut session = session;
-    let window_scope = scope.clone();
-    let mut feed = use_signal(|| LogWindow::new(window_scope.clone()));
+    let mut feed = use_signal(Lines::default);
     let mut position = use_signal(Position::default);
     let mut min_level = use_signal(|| None::<LogLevel>);
     let mut contains = use_signal(String::new);
@@ -366,14 +431,13 @@ fn LogStream(
     let mut retry = use_signal(|| 0u64);
     let mut export = use_signal(|| None::<(String, usize)>);
     let mut details = use_signal(|| None::<std::rc::Rc<LogRecord>>);
-    let restart_scope = scope.clone();
     let mut restart = move || {
-        feed.set(LogWindow::new(restart_scope.clone()));
+        feed.set(Lines::default());
         position.set(Position::default());
         epoch += 1;
     };
-    let mut apply_filter = restart.clone();
-    let level_value = min_level().map_or("", LogLevel::as_str).to_owned();
+    let mut apply_filter = restart;
+    let level_value = min_level().map_or("", LogLevel::as_str);
     let invalid = LogFilter {
         contains: Some(draft()),
         ..LogFilter::default()
@@ -381,21 +445,7 @@ fn LogStream(
     .validate()
     .err()
     .map(str::to_owned);
-    let connection = match &position.read().follow {
-        Follow::Reconnecting(_) => Connection::Reconnecting {
-            last_updated: live::now(),
-        },
-        _ => Connection::Connected,
-    };
     let limited = min_level().is_some() || !contains().is_empty();
-    let paused = position.read().follow == Follow::Paused;
-    let status = if paused {
-        "Log paused"
-    } else if limited {
-        "Log filters are on"
-    } else {
-        "More log options"
-    };
     rsx! {
         for attempt in [retry()] {
             Poller { key: "{epoch}-{attempt}", client, target, min_level: min_level(), contains: contains(), position, on_lost,
@@ -413,40 +463,40 @@ fn LogStream(
         if position.read().gap {
             p { role: "status", "Some earlier lines are no longer available." }
         }
-        LogViewer { id: "instance-log-view-{epoch}", scope: scope.clone(), zone: "local time", feed, connection, can_export: true,
-            on_intent: move |intent| match intent {
-                LogIntent::ReviewExport(_, records) => export.set(Some(export_text(&records))),
-                LogIntent::Details(_, record) => details.set(Some(record)),
-                LogIntent::Earlier(..) => {}
-            } }
-        details { class: "server-log-options",
-            summary { "{status}" }
-            p { "Limit which lines the server sends to the log and command history." }
-            StreamBar { id: "instance-logs", position: position(),
-                on_toggle: move |_| {
-                    let mut state = position.write();
-                    state.follow = if state.follow == Follow::Paused { Follow::Starting } else { Follow::Paused };
+        for revision in [epoch()] {
+            ServerLog { key: "{revision}", scope: scope.clone(), feed, limited, paused:position.read().follow == Follow::Paused,
+                on_intent: move |intent| match intent {
+                    LogIntent::ReviewExport(_, records) => export.set(Some(export_text(&records))),
+                    LogIntent::Details(_, record) => details.set(Some(record)),
+                    LogIntent::Earlier(..) => {}
                 },
-                Select { id: "instance-logs-level", label: "Minimum level", size: ControlSize::Small, value: level_value,
-                    options: vec![
-                        Choice::new("", "All levels"), Choice::new("debug", "Debug"), Choice::new("info", "Info"),
-                        Choice::new("warn", "Warning"), Choice::new("error", "Error"),
-                    ],
-                    on_select: move |value: String| {
-                        min_level.set(match value.as_str() {
-                            "debug" => Some(LogLevel::Debug),
-                            "info" => Some(LogLevel::Info),
-                            "warn" => Some(LogLevel::Warn),
-                            "error" => Some(LogLevel::Error),
-                            _ => None,
-                        });
-                        restart();
-                    } }
-                TextField { id: "instance-logs-contains", label: "Contains", size: ControlSize::Small, value: draft(),
-                    error: invalid.clone(), max_length: atoll_types::instances::MAX_LOG_FILTER,
-                    on_edit: move |value| draft.set(value) }
-                Button { label: "Apply filter", icon: Glyph::Search, disabled: invalid.is_some(),
-                    on_press: move |_| { contains.set(draft()); apply_filter(); } }
+                p { "Limit which lines the server sends to the log and command history." }
+                StreamBar { id: "instance-logs", position: position(),
+                    on_toggle: move |_| {
+                        let mut state = position.write();
+                        state.follow = if state.follow == Follow::Paused { Follow::Starting } else { Follow::Paused };
+                    },
+                    Select { id: "instance-logs-level", label: "Minimum level", size: ControlSize::Small, value: level_value,
+                        options: vec![
+                            Choice::new("", "All levels"), Choice::new("debug", "Debug"), Choice::new("info", "Info"),
+                            Choice::new("warn", "Warning"), Choice::new("error", "Error"),
+                        ],
+                        on_select: move |value: String| {
+                            min_level.set(match value.as_str() {
+                                "debug" => Some(LogLevel::Debug),
+                                "info" => Some(LogLevel::Info),
+                                "warn" => Some(LogLevel::Warn),
+                                "error" => Some(LogLevel::Error),
+                                _ => None,
+                            });
+                            restart();
+                        } }
+                    TextField { id: "instance-logs-contains", label: "Contains", size: ControlSize::Small, value: draft(),
+                        error: invalid.clone(), max_length: atoll_types::instances::MAX_LOG_FILTER,
+                        on_edit: move |value| draft.set(value) }
+                    Button { label: "Apply filter", icon: Glyph::Search, disabled: invalid.is_some() || draft() == contains(),
+                        on_press: move |_| { contains.set(draft()); apply_filter(); } }
+                }
             }
         }
         if let Some(record) = details() {

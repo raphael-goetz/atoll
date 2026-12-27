@@ -49,6 +49,7 @@ pub(super) fn proposal(entry: &Entry, action: &str, scope: atoll_ui::Scope) -> O
 
 #[component]
 pub(crate) fn Move(entry: Entry) -> Element {
+    let mut moved = use_context::<super::Roster>().moved;
     let workspace = use_context::<Workspace>();
     let mut change = use_signal(|| None::<Proposal>);
     let mut requested = use_signal(|| false);
@@ -74,7 +75,7 @@ pub(crate) fn Move(entry: Entry) -> Element {
             }
             if let Some(proposal) = change() {
                 super::Change { proposal, explanation: "If the player moves, the server refuses this request.",
-                    on_close: move |_| change.set(None), on_applied: move |_| requested.set(true) }
+                    on_close: move |_| change.set(None), on_applied: move |_| { requested.set(true); moved += 1; } }
             }
         }
     }
@@ -125,15 +126,28 @@ pub(super) fn Observation() -> Element {
     let mut current = use_signal(|| None::<View>);
     let mut stopping = use_signal(|| false);
     let mut failed = use_signal(|| false);
-    use_future(move || async move {
+    let moved = use_context::<super::Roster>().moved;
+    use_resource(move || async move {
+        moved();
         loop {
+            live::wait_until_visible().await;
             if let Ok(found) = client()
                 .read::<Option<View>>("observe.get", &json!({}))
                 .await
             {
                 current.set(found.output);
             }
-            live::wait(2_000).await;
+            // Follow an active transfer closely. An idle page can wait for
+            // the normal interval, or the next explicit Move request.
+            let active = current
+                .peek()
+                .as_ref()
+                .is_some_and(|view| view.stage.get("closed").is_none());
+            if active {
+                live::wait(2_000).await;
+            } else {
+                live::interval().await;
+            }
         }
     });
     let Some(view) = current() else {

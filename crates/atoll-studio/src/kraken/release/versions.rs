@@ -113,7 +113,7 @@ fn publisher(evidence: &Evidence, people: &People) -> String {
 pub(super) fn History(env: Environment, history: Vec<Deployment>) -> Element {
     let cms = use_context::<Cms>();
     let mut limit = use_signal(|| 5usize);
-    let mut expanded = use_signal(|| env.active.clone().unwrap_or_default());
+    let expanded = use_signal(String::new);
     let mut evidence = use_signal(Publications::default);
     let mut audit = use_resource(move || async move {
         if cms.can("history.audit") {
@@ -144,21 +144,11 @@ pub(super) fn History(env: Environment, history: Vec<Deployment>) -> Element {
     let more = evidence.read().next.is_some();
     let pending = audit.state().cloned() == UseResourceState::Pending;
     rsx! {
-        section { class: "k-stack", aria_label: "Published versions",
+        section { class: "kr-versions", aria_label: "Published versions",
             for release in history.iter().take(limit()) {
-                for id in [release.release_id.clone()] {
-                    article { class: "kr-version kr-stack", key: "{id}",
-                        div { class: "ui-row",
-                            h2 { "Version {release.generation}" }
-                            if env.active.as_ref() == Some(&id) { span { "Current" } }
-                            Button { label: if expanded() == id { "Hide options" } else { "View options" },
-                                expanded: expanded() == id,
-                                on_press: move |_| expanded.set(if expanded() == id { String::new() } else { id.clone() }) }
-                        }
-                        Version { env: env.clone(), release: release.clone(), evidence, names: names.clone(),
-                            expanded: expanded() == release.release_id,
-                            parent_retained: release.parent.as_ref().is_some_and(|id| history.iter().any(|other| other.release_id == *id))
-                        }
+                article { class: "kr-version kr-stack", key: "{release.release_id}",
+                    Version { env: env.clone(), release: release.clone(), evidence, names: names.clone(), expanded,
+                        parent_retained: release.parent.as_ref().is_some_and(|id| history.iter().any(|other| other.release_id == *id))
                     }
                 }
             }
@@ -168,7 +158,7 @@ pub(super) fn History(env: Environment, history: Vec<Deployment>) -> Element {
             if audit_failed {
                 p { role: "alert", "Could not check who published these versions." }
                 Button { label: "Retry publisher details", on_press: move |_| audit.restart() }
-            } else if more {
+            } else if more && !expanded.read().is_empty() {
                 Button { label: "Look up earlier publishers", variant: ButtonVariant::Quiet,
                     pending: pending.then(|| "Looking up publishers…".to_owned()), on_press: move |_| audit.restart() }
             }
@@ -197,7 +187,7 @@ fn totals(release: &Deployment) -> String {
 fn Version(
     env: Environment,
     release: Deployment,
-    expanded: bool,
+    mut expanded: Signal<String>,
     parent_retained: bool,
     evidence: Signal<Publications>,
     names: Rc<People>,
@@ -234,24 +224,32 @@ fn Version(
     };
     let logs = evidence.read();
     let attribution = logs.by_manifest.get(key);
+    let open = *expanded.read() == release.release_id;
+    let id = release.release_id.clone();
+    let generation = release.generation;
     rsx! {
-        if let Some(record) = attribution {
-            div { class: "ui-row kr-subtle",
-                span { {publisher(record, &names)} }
+        button { class: "ui-row kr-choice", id: "kr-version-{generation}", r#type: "button",
+            aria_expanded: open,
+            onclick: move |_| expanded.set(if open { String::new() } else { id.clone() }),
+            strong { "Version {generation}" }
+            if env.active.as_ref() == Some(&release.release_id) { span { "Current" } }
+            if let Some(record) = attribution {
+                span { class: "kr-subtle", {publisher(record, &names)} }
                 Ago { at: record.at.clone() }
+            } else if open {
+                span { class: "kr-subtle", "Publisher unavailable" }
             }
-        } else {
-            p { class: "kr-subtle", "Publisher unavailable" }
+            atoll_ui::Icon { glyph: atoll_ui::Glyph::ChevronDown }
         }
-        if parent_retained {
-            ChangeSummary { release: release.clone(), manifest: manifest.clone() }
-        } else {
-            p { {totals(&release)} }
-            if release.parent.is_none() && release.entries > 0 {
-                p { class: "kr-subtle", {manifest.names(None)} }
+        if open {
+            if parent_retained {
+                ChangeSummary { release: release.clone(), manifest: manifest.clone() }
+            } else {
+                p { {totals(&release)} }
+                if release.parent.is_none() && release.entries > 0 {
+                    p { class: "kr-subtle", {manifest.names(None)} }
+                }
             }
-        }
-        if expanded {
             Transfer { env, release, manifest: manifest.clone(),
                 publisher: attribution.and_then(|record| record.actor["account"].as_str()).map(str::to_owned) }
         }
@@ -270,7 +268,7 @@ fn ChangeSummary(release: Deployment, manifest: Rc<Manifest>) -> Element {
             let summary = &report["summary"];
             let names = manifest.names(Some(&report["items"]));
             rsx! {
-                p { {format!("{} added · {} changed · {} removed", summary["added"],summary["changed"],summary["removed"])} }
+                p { {change_counts(summary)} }
                 if !names.is_empty() { p { class: "kr-subtle", "{names}" } }
             }
         }

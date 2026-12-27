@@ -2,7 +2,7 @@
 //! of entries. Read only the two exact revisions the person selected.
 
 use atoll_types::{ApiError, ErrorCode};
-use atoll_ui::Button;
+use atoll_ui::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -26,11 +26,14 @@ pub(super) fn label(row: &Value) -> String {
     title(text(entry, "key"), &Value::Null)
 }
 
-fn field(path: &str) -> String {
+pub(super) fn field(path: &str) -> String {
     let path = path
         .strip_prefix("/payload/")
         .unwrap_or(path)
         .trim_start_matches('/');
+    if let Some(locale) = path.strip_prefix("text/translations/") {
+        return format!("Text ({locale})");
+    }
     match path {
         "key" => "Name in code".into(),
         "material" => "Base item".into(),
@@ -42,7 +45,7 @@ fn field(path: &str) -> String {
                 .replace("~1", "/")
                 .replace("~0", "~")
                 .replace('_', " ")
-                .replace('/', " · ");
+                .replace('/', " / ");
             let mut letters = path.chars();
             match letters.next() {
                 Some(first) => format!("{}{}", first.to_uppercase(), letters.as_str()),
@@ -239,9 +242,11 @@ pub(super) fn BeforeAfter(draft: String, row: Value) -> Element {
     let cms = use_context::<Cms>();
     let guard = use_context::<ReviewPin>();
     let summary = description(&row);
+    let mut preview = use_signal(|| false);
+    let source = draft.clone();
     let target = row.clone();
     let mut pair = use_resource(move || {
-        let draft = draft.clone();
+        let draft = source.clone();
         let target = target.clone();
         async move { load_pair(cms, &draft, &target, guard).await }
     });
@@ -254,6 +259,17 @@ pub(super) fn BeforeAfter(draft: String, row: Value) -> Element {
                 }
                 if let Some(entry) = after {
                     {side(if before.is_some() { "After" } else { &summary }, entry, &row)}
+                }
+            }
+            if let Some(entry) = after {
+                Button { id: "kr-preview", variant: ButtonVariant::Quiet,
+                    label: if matches!(text(entry, "schema"), "atoll.message" | "atoll.motd"
+                            | "atoll.tab_list" | "atoll.sidebar" | "atoll.server_list" | "atoll.item") {
+                        "Preview in the game"
+                    } else { "Saved fields" },
+                    expanded: preview(), on_press: move |_| preview.toggle() }
+                if preview() {
+                    super::Preview { draft, id: text(&row, "id").to_owned(), entry: entry.clone() }
                 }
             }
         },
@@ -278,7 +294,7 @@ mod tests {
         assert!(matches_revision(&entry, &entry));
         assert!(!matches_revision(&entry, &next));
         let row = json!({"before":entry,"after":next,"fields":["/payload/text/translations/de"]});
-        assert_eq!(description(&row), "Text · translations · de");
+        assert_eq!(description(&row), "Text (de)");
         assert_eq!(
             simple(entry.pointer("/payload/text/translations/de")).as_deref(),
             Some("Guten Tag")

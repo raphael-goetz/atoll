@@ -27,7 +27,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 pub(super) use detail::{GroupScreen, InstanceScreen};
-pub(super) use groups::{GroupsScreen, ServerTabs};
+pub(super) use groups::{GroupsScreen, ServerLink};
 
 use crate::{Route, control};
 
@@ -216,11 +216,6 @@ impl Replica {
     pub(crate) fn connections(&self) -> Option<u32> {
         self.base.runtime.as_ref().and_then(|r| r.connections)
     }
-}
-
-/// The last six characters identify a replica within its group.
-pub(crate) fn short(id: &str) -> String {
-    id[id.len().saturating_sub(6)..].to_owned()
 }
 
 /// Read one page of a typed query, or fail with the server's message.

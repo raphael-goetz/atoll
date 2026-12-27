@@ -17,9 +17,9 @@ use serde_json::json;
 use super::data::Account;
 
 #[derive(Deserialize)]
-pub(super) struct Change {
-    pub timestamp: Timestamp,
-    pub operation: String,
+struct Change {
+    timestamp: Timestamp,
+    operation: String,
     actor: String,
     kind: String,
     metadata: Metadata,
@@ -62,7 +62,7 @@ impl Change {
             )
     }
 
-    pub(super) fn sentence(&self, accounts: &[Account]) -> String {
+    fn sentence(&self, accounts: &[Account]) -> String {
         let actor = match self.kind.as_str() {
             "staff" => accounts
                 .iter()
@@ -121,18 +121,6 @@ pub(super) fn action(name: &str) -> &'static str {
     }
 }
 
-pub(super) async fn latest(
-    client: &Client,
-    network: Option<NetworkId>,
-) -> Result<Vec<Change>, ApiError> {
-    Ok(page(client, network, None)
-        .await?
-        .items
-        .into_iter()
-        .take(5)
-        .collect())
-}
-
 async fn page(
     client: &Client,
     network: Option<NetworkId>,
@@ -174,7 +162,7 @@ async fn page(
 // The audit grant is installation-wide. Keep the network filter even when
 // the workspace automatically selects its only network.
 #[component]
-pub(super) fn History(accounts: Vec<Account>) -> Element {
+pub(super) fn History(can_name: bool) -> Element {
     let mut open = use_signal(|| false);
     let link_id = "home-all-changes";
     rsx! {
@@ -184,16 +172,35 @@ pub(super) fn History(accounts: Vec<Account>) -> Element {
         }
         if open() {
             Sheet { id: "home-history", title: "All changes", on_dismiss: move |_| open.set(false),
-                Pages { accounts }
+                Pages { can_name }
             }
         }
     }
 }
 
 #[component]
-fn Pages(accounts: Vec<Account>) -> Element {
+fn Pages(can_name: bool) -> Element {
     let session = use_context::<crate::workspace::Session>();
     let installation = use_hook(crate::origin_client);
+    // Actor names are optional and have a separate permission. A failure
+    // here must not conceal the history or block paging through it.
+    let directory = installation.clone();
+    let accounts = use_resource(move || {
+        let client = directory.clone();
+        async move {
+            if can_name && let Some(client) = client {
+                crate::live::wait_until_visible().await;
+                match crate::control::list::<Account>(&client, "account.list", json!({})).await {
+                    Ok(names) => return names,
+                    Err(error) if error.code == ErrorCode::Unauthorized => session.expired.call(()),
+                    Err(_) => {}
+                }
+            }
+            Vec::new()
+        }
+    });
+    let names = accounts.read();
+    let actors = names.as_deref().unwrap_or_default();
     let mut history = use_signal(Vec::<Cursor>::new);
     let mut results = use_resource(move || {
         let client = installation.clone();
@@ -201,6 +208,7 @@ fn Pages(accounts: Vec<Account>) -> Element {
             let client = client
                 .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "Can’t reach Atoll."))?;
             let cursor = history.read().last().cloned();
+            crate::live::wait_until_visible().await;
             let result = page(&client, session.network, cursor).await;
             if matches!(&result, Err(error) if error.code == ErrorCode::Unauthorized) {
                 session.expired.call(());
@@ -221,7 +229,7 @@ fn Pages(accounts: Vec<Account>) -> Element {
                     }
                     for change in &page.items {
                         div { class: "home-change",
-                            span { {change.sentence(&accounts)} }
+                            span { {change.sentence(actors)} }
                             Ago { at: change.timestamp.to_string() }
                         }
                     }
@@ -235,7 +243,7 @@ fn Pages(accounts: Vec<Account>) -> Element {
                     }
                 },
                 Some(Err(error)) => rsx! {
-                    Trouble { title: "Can’t read older changes", body: crate::words::error(error.code),
+                    Trouble { title: "Can’t read changes", body: crate::words::error(error.code),
                         on_retry: move |_| results.restart() }
                 },
                 None => rsx! { Waiting { what: "changes" } },

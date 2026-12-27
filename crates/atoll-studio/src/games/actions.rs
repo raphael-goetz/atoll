@@ -469,6 +469,7 @@ pub(super) fn TestProgress(game_key: String) -> Element {
         let destination = Route::games(session.network, Some(game_key.clone()));
         async move {
             while let Some(receipt) = (actions.job)() {
+                live::wait_until_visible().await;
                 if !allowed(session, "job.get") {
                     actions.notice.set(Some(
                         "The test has started. Check the report here in a few minutes.".into(),
@@ -650,7 +651,8 @@ mod tests {
     use atoll_types::{Impact, PlanId, Timestamp};
 
     #[component]
-    fn LaunchFixture(connected: bool, permitted: bool) -> Element {
+    fn LaunchFixture(connected: bool, permitted: bool, technical: bool) -> Element {
+        use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(technical)));
         let review = Review {
             change: Change::Launch {
                 release: Some("published".into()),
@@ -691,11 +693,11 @@ mod tests {
 
     #[test]
     fn opening_shows_the_room_and_reviewed_version_and_locks_if_access_is_lost() {
-        let render = |connected, permitted| {
-            dioxus::ssr::render_element(rsx! {LaunchFixture {connected,permitted}})
+        let render = |connected, permitted, technical| {
+            dioxus::ssr::render_element(rsx! {LaunchFixture {connected,permitted,technical}})
         };
-        let html = render(true, true);
-        let (visible, technical) = html.split_once("<details").unwrap();
+        let visible = render(true, true, false);
+        assert!(!visible.contains("Technical details") && !visible.contains("previous_release"));
         for word in [
             "What will happen",
             "Reef",
@@ -708,7 +710,9 @@ mod tests {
         ] {
             assert!(visible.contains(word), "{word}");
         }
-        assert!(html.contains("Open to players"));
+        assert!(visible.contains("Open to players"));
+        let html = render(true, true, true);
+        let (_, technical) = html.split_once("<details").unwrap();
         for word in [
             "published",
             "earlier",
@@ -717,10 +721,11 @@ mod tests {
         ] {
             assert!(technical.contains(word), "{word}");
         }
-        let offline = render(false, true);
+        let offline = render(false, true, false);
         assert!(offline.contains("Reconnect before confirming") && offline.contains("disabled"));
-        let denied = render(true, false);
+        let denied = render(true, false, false);
         assert!(denied.contains("no longer have permission") && denied.contains("disabled"));
+        assert!(denied.contains("Technical details") && denied.contains("previous_release"));
     }
 
     #[test]

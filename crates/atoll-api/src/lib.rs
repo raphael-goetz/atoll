@@ -49,8 +49,10 @@ use pages::Pages;
 pub struct Limits {
     /// Maximum JSON request size in bytes.
     pub body_bytes: usize,
-    /// Token bucket capacity and refill per minute, per subject.
+    /// Capacity and refill per minute per subject outside browser sessions.
     pub requests_per_minute: u32,
+    /// Capacity and refill per minute for a signed-in browser session.
+    pub session_requests_per_minute: u32,
     /// Maximum active HTTP requests and live subscriptions per subject.
     pub concurrent: usize,
     /// Maximum descriptors or top-level list items per response.
@@ -70,6 +72,7 @@ impl Default for Limits {
         Self {
             body_bytes: 256 * 1024,
             requests_per_minute: 240,
+            session_requests_per_minute: 1_200,
             concurrent: 16,
             page_size: 100,
             page_bytes: 512 * 1024,

@@ -48,7 +48,8 @@ approved = true
 [[asset]]
 id = "studio-app"
 scope = "studio"
-patterns = ["index.html", "studio-*.js", "studio-*.wasm", "studio-*.css"]
+patterns = ["index.html", "studio-*.js", "studio-*.wasm", "studio-*.css",
+            "index.html.gz", "studio-*.js.gz", "studio-*.wasm.gz", "studio-*.css.gz"]
 provenance = "Built by cargo xtask studio from crates/atoll-studio, crates/atoll-ui and design/tokens.json"
 license = "GPL-3.0-only"
 redistribution = "Embedded in the atoll binary"
@@ -57,7 +58,7 @@ approved = true
 [[asset]]
 id = "studio-fonts"
 scope = "studio"
-patterns = ["studio-*.woff2"]
+patterns = ["studio-*.woff2", "studio-*.woff2.gz"]
 provenance = "Jersey 10, Tiny5, Noto Sans and Noto Sans Mono subsets in design/fonts, from the pinned Google Fonts tree listed in design/fonts/README.md"
 license = "OFL-1.1"
 redistribution = "Each license is kept in the Studio stylesheet and in licenses/fonts"

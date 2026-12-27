@@ -178,6 +178,53 @@ fn a_review_shows_the_saved_and_requested_values_and_ignores_other_operations() 
 }
 
 #[tokio::test]
+async fn choosing_a_machine_on_servers_opens_only_its_controls() {
+    use crate::{
+        App,
+        route_tests::{change, interact, sample_network, serve_raw, settle},
+    };
+    use atoll_api::Limits;
+    use atoll_store::Store;
+    use atoll_types::TokenId;
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    change(
+        &owner,
+        "node.register",
+        json!({
+            "network_id":network,"name":"second","credential_id":TokenId::generate(),
+            "capacity":{"cpu_millis":1000,"memory_mib":1024},
+            "ports":[{"first":27100,"last":27101}]
+        }),
+    )
+    .await;
+    let saved = directory(&owner, network).await.unwrap();
+    let target = saved.machines.iter().find(|m| m.name == "second").unwrap();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(
+        Route::groups(Some(network)).to_string(),
+    ));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history.clone())
+        .with_root_context(owner);
+    dom.rebuild_in_place();
+    let id = format!("machine-link-{}", target.id);
+    settle(&mut dom, "the second machine", |s| s.contains(&id)).await;
+    interact(&mut dom, &id, None);
+    let page = settle(&mut dom, "the selected machine limits", |s| {
+        s.contains(&format!("machine-limits-{}", target.id))
+    })
+    .await;
+    assert_eq!(history.current_route(), machine_link(network, target.id));
+    assert!(page.contains("Network limits") && !page.contains("Servers here"));
+    service.abort();
+}
+
+#[tokio::test]
 async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_read_only() {
     use crate::{
         App,
@@ -221,6 +268,10 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
     let mut dom = page(owner.clone());
     let saved = directory(&owner, network).await.unwrap();
     let machine = &saved.machines[0];
+    // An explicit stale selection must never open the sole remaining machine.
+    let missing = machine_link(network, NodeId::generate());
+    let selected = crate::support::parameter(&missing, "machine");
+    assert_eq!(saved.select(selected.as_deref()), Destination::Missing);
     let button = format!("machine-limits-{}", machine.id);
     let more = format!("machine-more-{}-trigger", machine.id);
     let shown = settle(&mut dom, "the machine controls", |html| {
@@ -264,7 +315,16 @@ async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_rea
             memory_mib: 3_072
         }
     );
-    interact(&mut dom, "machine-add", None);
+    interact(&mut dom, &more, None);
+    let menu = dioxus::ssr::render(&dom);
+    let add_id = menu
+        .split('<')
+        .find(|tag| tag.starts_with("button ") && tag.contains("aria-label=\"Add a machine\""))
+        .and_then(|tag| tag.split_once("id=\""))
+        .and_then(|(_, attrs)| attrs.split_once('"'))
+        .unwrap()
+        .0;
+    interact(&mut dom, add_id, None);
     let setup = dioxus::ssr::render(&dom);
     assert!(setup.contains("atoll node run") && setup.contains("Register machine"));
     service.abort();

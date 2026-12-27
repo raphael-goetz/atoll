@@ -1,4 +1,5 @@
 use super::*;
+mod addresses;
 
 #[test]
 fn the_asset_builder_includes_the_shared_studio_styles() {
@@ -119,7 +120,7 @@ async fn request_limit_preserves_the_link_and_explains_the_wait() {
     let (client, server) = serve(
         &store,
         Limits {
-            requests_per_minute: 0,
+            session_requests_per_minute: 0,
             ..Limits::default()
         },
     )
@@ -169,7 +170,7 @@ async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
     open(
         &viewer,
         &path,
-        &["Network overview", "studio-notifications-trigger"],
+        &["Network overview", "studio-account-trigger"],
     )
     .await;
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
@@ -178,7 +179,7 @@ async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
         .with_root_context(viewer);
     dom.rebuild_in_place();
     timeout(Duration::from_secs(8), async {
-        while !dioxus::ssr::render(&dom).contains("studio-notifications-trigger") {
+        while !dioxus::ssr::render(&dom).contains("studio-account-trigger") {
             dom.wait_for_work().await;
             dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
         }
@@ -215,6 +216,7 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
         .0;
     for absent in [
         "Breadcrumbs",
+        "studio-notifications",
         "Connected",
         "Sign out",
         "Theme",
@@ -242,18 +244,25 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
     }
     assert!(!nav.contains("Players join at"));
     interact(&mut dom, "ui-find", None);
-    let results = settle(&mut dom, "Chat and a server in search", |html| {
-        html.contains(">Chat<") && html.contains("Open harbor")
+    let results = settle(&mut dom, "the seven places", |html| {
+        html.contains("ui-commands-option-place-settings")
     })
     .await;
+    assert_eq!(results.matches("id=\"ui-commands-option-place-").count(), 7);
+    assert!(!results.contains("ui-commands-option-page-chat"));
     assert!(!results.contains("ui-commands-option-group.scale"));
+    interact(&mut dom, "ui-commands-search", Some("harbor"));
+    settle(&mut dom, "a server by name", |html| {
+        html.contains("Do, Open harbor")
+    })
+    .await;
     interact(&mut dom, "ui-commands-search", Some("group."));
     let results = settle(&mut dom, "technical search", |html| {
         html.contains("ui-commands-option-group.scale")
     })
     .await;
     assert!(!results.contains("ui-commands-option-page-chat"));
-    interact(&mut dom, "ui-commands-search", Some(""));
+    interact(&mut dom, "ui-commands-search", Some("chat"));
     interact(&mut dom, "ui-commands-option-page-chat", None);
     settle(&mut dom, "Chat", |html| html.contains("Chat filters")).await;
     interact(&mut dom, "studio-account-trigger", None);
@@ -275,5 +284,42 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
         html.contains("Choose a result")
     })
     .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn recent_changes_open_from_search_without_a_bell_or_default_action() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/groups?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    settle(&mut dom, "the connected network", |html| {
+        html.contains("lagoon") && html.contains("ui-find")
+    })
+    .await;
+    interact(&mut dom, "ui-find", None);
+    let html = settle(&mut dom, "the palette", |html| {
+        html.contains("ui-commands-search")
+    })
+    .await;
+    assert!(!html.contains("ui-commands-option-recent-changes"));
+    interact(&mut dom, "ui-commands-search", Some("notifications"));
+    settle(&mut dom, "Recent changes", |html| {
+        html.contains("ui-commands-option-recent-changes")
+    })
+    .await;
+    interact(&mut dom, "ui-commands-option-recent-changes", None);
+    let html = settle(&mut dom, "the changes panel", |html| {
+        html.contains("studio-changes") && html.contains("Recent changes")
+    })
+    .await;
+    assert!(!html.contains("ui-commands-search"));
     server.abort();
 }

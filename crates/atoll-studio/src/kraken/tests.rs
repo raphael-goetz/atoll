@@ -14,7 +14,7 @@ use atoll_types::{ApiError, ErrorCode, Scope};
 use serde_json::{Value, json};
 
 use super::{Route, View, api::collect};
-use crate::route_tests::{change, open, serve_raw};
+use crate::route_tests::{change, interact, open, serve_raw, settle};
 
 #[test]
 fn routes_round_trip_without_carrying_a_draft_across_networks() {
@@ -102,13 +102,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             },
             "dev",
         ),
-        &[
-            "New type",
-            "Type key",
-            "Check compatibility",
-            "Technical details",
-            "Type fields",
-        ],
+        &["New type", "Type key", "Check compatibility", "Type fields"],
     )
     .await;
 
@@ -118,19 +112,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         .await
         .unwrap();
     assert_eq!(schemas.len(), 23);
-    open(
-        &base,
-        &explorer,
-        &[
-            "New item",
-            "More kinds",
-            "Fonts and texts",
-            "Resource pack",
-            "Versions",
-            "Own types",
-        ],
-    )
-    .await;
+    open(&base, &explorer, &["Nothing here yet", "kr-new", "Filter"]).await;
     let entry = |id: String, draft: String| View::Entry {
         schema: "atoll.message".into(),
         version: 1,
@@ -140,15 +122,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(entry(String::new(), String::new()), "dev"),
-        &[
-            "New text",
-            "Entry key",
-            "Save draft",
-            "Technical details",
-            "Undo",
-            "Redo",
-            "Entry fields",
-        ],
+        &["New text", "Entry key", "Entry fields"],
     )
     .await;
 
@@ -172,7 +146,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(entry(id.clone(), draft.clone()), "dev"),
-        &["hub:arrival", "Welcome aboard", "Publish"],
+        &["Arrival", "Welcome aboard", "Publish 1 change"],
     )
     .await;
     open(
@@ -180,10 +154,10 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &explorer,
         &[
             "Arrival",
-            "New text",
+            "Screens and texts",
             "Changed, not published",
             "Publish 1 change",
-            "Find text",
+            "Find content",
         ],
     )
     .await;
@@ -196,26 +170,30 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &["different environment"],
     )
     .await;
-    {
-        use crate::route_tests::{interact, settle};
+    let mount = |view: View| {
         use dioxus::prelude::VirtualDom;
         use dioxus_history::{History, MemoryHistory};
         use std::rc::Rc;
-
-        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(route(
-            queue(&draft),
-            "dev",
-        )));
+        let history: Rc<dyn History> =
+            Rc::new(MemoryHistory::with_initial_path(route(view, "dev")));
         let mut dom = VirtualDom::new(crate::App)
             .with_root_context(history)
             .with_root_context(base.clone());
         dom.rebuild_in_place();
+        dom
+    };
+    {
+        let mut dom = mount(queue(&draft));
+        settle(&mut dom, "the option to preview the translation", |html| {
+            html.contains("kr-preview")
+        })
+        .await;
+        interact(&mut dom, "kr-preview", None);
         let preview = settle(
             &mut dom,
             "the checked changes and both translations",
             |html| {
                 [
-                    "Checks passed",
                     "Welcome aboard",
                     "Willkommen",
                     "Review and publish",
@@ -223,6 +201,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
                 ]
                 .iter()
                 .all(|text| html.contains(text))
+                    && !html.contains("Checking the changes")
                     && !html.contains("Waiting for the comparison")
             },
         )
@@ -307,13 +286,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(queue(correction), "dev"),
-        &[
-            "/payload/text/translations/de",
-            "Before",
-            "After",
-            "Willkommen an Bord",
-            "Text · translations · de",
-        ],
+        &["Before", "After", "Willkommen an Bord", "Text (de)"],
     )
     .await;
 
@@ -340,24 +313,34 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         .unwrap();
     assert_eq!(consumers[0]["staged"], 1);
     assert_eq!(consumers[0]["active"], Value::Null);
-    open(
-        &base,
-        &route(
-            View::Release {
-                draft: String::new(),
+    let versions = View::Release {
+        draft: String::new(),
+    };
+    {
+        let mut dom = mount(versions.clone());
+        settle(
+            &mut dom,
+            "the published version and its failed delivery",
+            |html| {
+                [
+                    "Version 1",
+                    "Published by Owner",
+                    "Unsupported binding",
+                    "Servers using this version",
+                ]
+                .iter()
+                .all(|text| html.contains(text))
             },
-            "dev",
-        ),
-        &[
-            "Version 1",
-            "Published by Owner",
-            "Send to…",
-            "Unsupported binding",
-            "Show delivery steps",
-            "Servers using this version",
-        ],
-    )
-    .await;
+        )
+        .await;
+        interact(&mut dom, "kr-version-1", None);
+        settle(
+            &mut dom,
+            "the selected version can be sent elsewhere",
+            |html| html.contains("Send to…"),
+        )
+        .await;
+    }
     let release = &published["release_id"];
     let transfer = change(
         &staff,
@@ -369,7 +352,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(queue(dest), "staging"),
-        &["Locked source", "Checks passed", "Welcome aboard"],
+        &["From a published version", "Welcome aboard"],
     )
     .await;
     let approved = change(
@@ -394,17 +377,18 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     .await
     .unwrap();
     assert!(compared.is_empty());
-    open(
-        &base,
-        &route(
-            View::Release {
-                draft: String::new(),
-            },
-            "dev",
-        ),
-        &["Compare versions", "No changes between these snapshots."],
-    )
-    .await;
+    {
+        let mut dom = mount(versions);
+        settle(&mut dom, "comparison offered on demand", |html| {
+            html.contains("Compare versions")
+        })
+        .await;
+        interact(&mut dom, "kr-compare", None);
+        settle(&mut dom, "identical content in both versions", |html| {
+            html.contains("No changes between these snapshots.")
+        })
+        .await;
+    }
     assert_eq!(
         read(
             &staff,
@@ -417,7 +401,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(View::Explorer, "staging"),
-        &["Arrival", "Published", "Staging"],
+        &["Arrival", "Texts", "Staging"],
     )
     .await;
     server.abort();
@@ -495,7 +479,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     assert!(broken["summary"].is_null());
     assert_eq!(broken["diagnostics"][0]["entry"], id, "{broken}");
     let (rendered, link) = super::packs::render_draft(&broken, draft).unwrap();
-    assert!(rendered.contains("Fix this in Content"));
+    assert!(rendered.contains("href="));
     let fix = View::Entry {
         schema: "atoll.font".into(),
         version: 1,
@@ -506,7 +490,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &fix.route(Some(n), "dev").to_string(),
-        &["port:board", "Save draft"],
+        &["Board", "Saved", "Publish 1 change"],
     )
     .await;
     change(
@@ -646,8 +630,13 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .output;
     let (rendered, _) =
         super::packs::render_draft(&after, next["draft_id"].as_str().unwrap()).unwrap();
-    assert!(rendered.contains("Compared with") && rendered.contains("Modified"));
-    assert_eq!(after["summary"]["diff"]["base"], release);
-    assert!(after["summary"]["diff"]["modified"].as_u64().unwrap() > 0);
+    let diff = &after["summary"]["diff"];
+    assert_eq!(diff["base"], release);
+    let changed = diff["modified"].as_u64().unwrap();
+    assert!(changed > 0);
+    assert!(rendered.contains("Changes since the previous build"));
+    assert!(rendered.contains(&format!("{changed} changed")));
+    assert!(rendered.contains("Download size"));
+    assert!(!rendered.contains(release.as_str().unwrap()));
     server.abort();
 }

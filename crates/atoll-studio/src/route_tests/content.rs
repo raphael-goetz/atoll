@@ -205,3 +205,208 @@ fn the_content_sheet_includes_all_page_styles() {
         assert!(SHEET.contains(region));
     }
 }
+
+#[tokio::test]
+async fn a_solo_copy_reaches_confirmation_without_a_second_submit() {
+    copy_and_publish("dev", "Development").await;
+}
+
+#[tokio::test]
+async fn a_copy_reaches_live_only_after_independent_review() {
+    copy_and_publish("production", "Live").await;
+}
+
+async fn copy_and_publish(environment: &str, destination: &str) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, server, base, _) = serve_raw(
+        &store,
+        Limits {
+            requests_per_minute: 2000,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let network = sample_network(&owner, &store).await;
+    let protected = environment == "production";
+    let author = if protected {
+        member(&owner, &store, &base, network, "admin").await
+    } else {
+        owner.clone()
+    };
+    let staff = author.clone().with_scope(Scope::Network(network));
+    let publisher = owner.clone().with_scope(Scope::Network(network));
+    // Build the source through the normal approval rules. It belongs to
+    // version one, so only the copy should be waiting for publication.
+    change(&publisher, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":environment,"name":"Moon sword"}),
+    )
+    .await;
+    let source=change(&staff,"kraken.draft.add",json!({
+        "draft_id":draft["draft_id"],"expected":0,"key":"dock:moon_sword","schema":"atoll.item","version":1,
+        "payload":{"display_name":[{"text":"Moon sword"}],"material":"minecraft:iron_sword"}
+    })).await;
+    let submission = change(
+        &staff,
+        "kraken.review.request",
+        json!({"draft_id":draft["draft_id"],"expected":1}),
+    )
+    .await;
+    let pinned = json!({"draft_id":draft["draft_id"],"candidate":submission["candidate"]});
+    if protected {
+        change(&publisher, "kraken.review.approve", pinned.clone()).await;
+    }
+    let first = change(&publisher, "kraken.release.publish", pinned).await;
+
+    let mut route = Route::kraken(Some(network));
+    if let Route::Kraken {
+        environment: place, ..
+    } = &mut route
+        && protected
+    {
+        *place = Some(environment.into());
+    }
+    let library = route.to_string();
+    let mount = |client: &Client, path: &str| {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history.clone())
+            .with_root_context(client.clone());
+        dom.rebuild_in_place();
+        (dom, history)
+    };
+    let (mut dom, history) = mount(&author, &library);
+    let initial = settle(&mut dom, "the original sword in the library", |html| {
+        html.contains("Moon sword") && html.contains("kr-new")
+    })
+    .await;
+    assert!(!initial.contains("Publish 1 change"));
+    interact(&mut dom, "kr-new", None);
+    settle(&mut dom, "the one available copy", |html| {
+        html.contains("Copy of Moon sword")
+    })
+    .await;
+    select(&mut dom, "kr-new-kind-option-copy", "copy");
+    interact(&mut dom, "kr-start", None);
+    settle(&mut dom, "a saved copy", |html| {
+        html.contains("Copy of Moon sword")
+            && html.contains("Saved")
+            && html.contains("Publish 1 change")
+            && history.current_route().contains("draft=")
+    })
+    .await;
+    interact(
+        &mut dom,
+        "kr-value2f646973706c61795f6e616d65",
+        Some("Sun sword"),
+    );
+    settle(
+        &mut dom,
+        "the saved new name without a second change",
+        |html| {
+            html.contains("Sun sword")
+                && html.contains("Saved")
+                && html.contains("Publish 1 change")
+                && !html.contains("Unsaved changes")
+        },
+    )
+    .await;
+    interact(&mut dom, "kr-publish", None);
+    let compared = |html: &str| {
+        html.contains("Sun sword")
+            && html.contains("What players will see")
+            && html.contains("Rounds in progress keep the current version.")
+            && !html.contains("Checking the changes")
+            && !html.contains("Waiting for the comparison")
+    };
+    let review = settle(&mut dom, "the new item and its effect on players", |html| {
+        compared(html)
+            && html.contains(if protected {
+                "Request review"
+            } else {
+                "Review and publish"
+            })
+    })
+    .await;
+    assert!(review.contains("Iron sword"));
+    assert_eq!(review.contains("Who needs to review"), protected);
+    interact(&mut dom, "kr-submit", None);
+    if protected {
+        let waiting = settle(&mut dom, "a separate reviewer", |html| {
+            html.contains("Waiting for approval")
+        })
+        .await;
+        assert!(!waiting.contains("kraken-release.publish"));
+        let address = history.current_route();
+        drop(dom);
+        (dom, _) = mount(&owner, &address);
+        settle(
+            &mut dom,
+            "the reviewed copy for a different account",
+            |html| compared(html) && html.contains("kr-approve"),
+        )
+        .await;
+        interact(&mut dom, "kr-approve", None);
+        settle(&mut dom, "the approved submission", |html| {
+            html.contains("kraken-release.publish") && html.contains("Publish to Live")
+        })
+        .await;
+        interact(&mut dom, "kraken-release.publish", None);
+    }
+    let confirm = format!("Publish to {destination}");
+    settle(&mut dom, "the final plan", |html| {
+        html.contains("What will happen")
+            && html.contains("Servers and proxies can switch")
+            && html.contains(&confirm)
+    })
+    .await;
+    let active = async || {
+        publisher
+            .read::<Value>(
+                "kraken.environment.get",
+                &json!({"environment":environment}),
+            )
+            .await
+            .unwrap()
+            .output["active"]
+            .clone()
+    };
+    assert_eq!(active().await, first["release_id"]);
+    super::settings::press(&mut dom, &confirm);
+    let success = format!("Published version 2 to {destination}");
+    settle(&mut dom, "the publication receipt", |html| {
+        html.contains(&success)
+    })
+    .await;
+    let release = publisher
+        .read::<Value>("kraken.release.get", &json!({"release_id":active().await}))
+        .await
+        .unwrap()
+        .output;
+    let content = release["content"].as_object().unwrap();
+    assert_eq!(content.len(), 2);
+    let original = source["entry_id"].as_str().unwrap();
+    assert_eq!(content[original]["revision"], 1);
+    let copy = content.values().find(|row| row["id"] != original).unwrap();
+    let item = publisher
+        .read::<Value>(
+            "kraken.entry.get",
+            &json!({"id":copy["id"],"revision":copy["revision"]}),
+        )
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(item["payload"]["display_name"][0]["text"], "Sun sword");
+    assert_eq!(item["payload"]["material"], "minecraft:iron_sword");
+    drop(dom);
+    let (mut dom, _) = mount(&author, &library);
+    let live = settle(&mut dom, "both swords in the published library", |html| {
+        html.contains("Moon sword") && html.contains("Sun sword")
+    })
+    .await;
+    assert!(!live.contains("Publish 1 change") && !live.contains("Changed, not published"));
+    server.abort();
+}

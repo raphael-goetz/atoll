@@ -442,7 +442,7 @@ fn RichText(
         div { class: "k-stack",
             Toolbar { label: "Format {label}", actions }
             TextField { id, label: label.clone(), value: value.clone(), required, error, kind: TextKind::Multiline,
-                hint: "Format the full value or edit tags directly. Sample bindings appear below.", on_edit }
+                hint: "Formatting applies to the whole text. You can also edit the tags.", on_edit }
             if !value.is_empty() { div { aria_label: "Formatted sample", {preview(&value)} } }
         }
     }
@@ -588,6 +588,7 @@ impl Group {
             return Self::Plain;
         }
         match name {
+            "translations" | "components" if !required && !present => Self::More,
             "material" | "model" | "shape" | "textures" | "display" | "skin" | "icon"
             | "animations" | "glyphs" | "color" | "background" | "font" | "image" => Self::Looks,
             "display_name" | "name" | "description" | "lore" | "title" | "text" | "lines"
@@ -728,21 +729,25 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
         .as_u64()
         .is_some_and(|n| items.len() as u64 >= n);
     let minimum = node["minItems"].as_u64().unwrap_or_default();
+    let removable = items.len() as u64 > minimum;
+    let count = items.len();
     let next = seed(&form.def.schema["json_schema"], item(&node, items.len()));
     rsx! {
         for (index, row) in items.iter().enumerate() {
             div { class: "k-stack", key: "{row_key(index,row)}",
                 Node { form: form.clone(), node: item(&node,index).clone(), path: "{path}/{index}", label: format!("Item {}",index+1), required: true }
-                div { class: "ui-row",
-                    for (title, offset, disabled) in [("Move up",-1,index==0), ("Move down",1,index+1==items.len()), ("Remove",0,items.len() as u64 <= minimum)] {
-                        Button { key: "{title}", label: title, disabled, size: ControlSize::Small,
-                            on_press: {
-                                let path = path.clone();
-                                let items = items.clone();
-                                move |_| {
-                                    let mut list = items.clone();
-                                    if offset == 0 { list.remove(index); } else { list.swap(index, index.saturating_add_signed(offset)); }
-                                    body.write().set(&path, Value::Array(list));
+                if count > 1 || removable {
+                    div { class: "ui-row",
+                        for (title, offset, _) in [("Move up",-1,index>0), ("Move down",1,index+1<count), ("Remove",0,removable)].into_iter().filter(|(_,_,enabled)| *enabled) {
+                            Button { key: "{title}", label: title, size: ControlSize::Small,
+                                on_press: {
+                                    let path = path.clone();
+                                    let items = items.clone();
+                                    move |_| {
+                                        let mut list = items.clone();
+                                        if offset == 0 { list.remove(index); } else { list.swap(index, index.saturating_add_signed(offset)); }
+                                        body.write().set(&path, Value::Array(list));
+                                    }
                                 }
                             }
                         }
@@ -792,7 +797,6 @@ fn BaseItem(id: String, value: String, error: Option<String>, mut body: Signal<B
         div { class:"kr-stack",
             Select { id:"kr-base-kind", label:"Base item", required:true, options,
                 value:if other { "other".to_owned() } else { value.clone() },
-                hint:"This is what players see until you add a custom model.",
                 error:if other { None } else { error.clone() },
                 on_select:move |key:String| {
                     custom.set(key == "other");
