@@ -315,10 +315,16 @@ fn the_rig_inspector_and_timeline_render_on_the_server() {
             super::rig::TimelineControls { loaded: model, timeline }
         }
     }
-    let model = Shared::new(loaded());
+    let mut source = project();
+    source["outliner"][0]["children"] =
+        json!([{"uuid":"arm","name":"arm","origin":[0,8,0],"children":["cube"]}]);
+    let model = Shared::new(Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap());
     let html = dioxus::ssr::render_element(rsx! { Fixture { model } });
     for text in [
         "Bone tree",
+        "padding-inline-start",
+        "calc(0 * var(--space-4))",
+        "calc(1 * var(--space-4))",
         "body",
         "Pivot (sixteenths, parent-relative)",
         "Timeline",
