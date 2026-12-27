@@ -76,8 +76,9 @@ impl RawGame for Fixture {
         if mode() == "unanswered" {
             assert!(atoll_game_sdk::bindings::atoll::game::combat::intercept(true).is_ok());
         }
-        if mode()=="finish-on-start" {
-            let _=host::finish_round(RoundOutcome::Finished);
+        if mode() == "finish-on-start" {
+            assert!(atoll_game_sdk::progress::Outcome::winner("blue").commit().is_ok());
+            let _ = host::finish_round(RoundOutcome::Finished);
         }
         if mode() == "restart-trap" && round > 1 {
             let _ = host::finish_round(RoundOutcome::Finished);
@@ -109,9 +110,9 @@ impl RawGame for Fixture {
     fn player_left(player: PlayerId) {
         host::log(&format!("left {player}"));
         PLAYERS.with_borrow_mut(|players| players.retain(|id| *id != player));
-        if mode()=="finalists" && PLAYERS.with_borrow(|players|players.len()==1) {
-            let _=atoll_game_sdk::progress::Outcome::winner("Two").commit();
-            let _=host::finish_round(RoundOutcome::Finished);
+        if mode() == "finalists" && PLAYERS.with_borrow(|players| players.len() == 1) {
+            let _ = atoll_game_sdk::progress::Outcome::winner("Two").commit();
+            let _ = host::finish_round(RoundOutcome::Finished);
         }
     }
 
@@ -168,7 +169,7 @@ impl RawGame for Fixture {
                 let _ = messages::broadcast(&format!("timer {} fired", timer.tag));
             }
             GameEvent::Signal(signal) => {
-                assert_ne!(signal.name,"trap-on-signal");
+                assert_ne!(signal.name, "trap-on-signal");
                 host::log(&format!("signal {}", signal.name));
                 let first = PLAYERS.with_borrow(|players| players.first().copied());
                 let result = match (signal.name.as_str(), first) {

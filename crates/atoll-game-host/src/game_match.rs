@@ -36,6 +36,7 @@ pub enum MatchStatus {
 
 #[derive(Default)]
 struct Publication {
+    round: u32,
     records: Vec<RoundRecord>,
     ticked: bool,
 }
@@ -65,7 +66,9 @@ pub struct GameMatch {
     writes: Arc<()>,
     awaiting_world: bool,
     reload_due: bool,
-    completed_effects: usize,
+    // Some(n) marks an ended round's first n undrained effects. Some(0)
+    // still has a batch in flight. None is fresh setup, even after reset.
+    completed_effects: Option<usize>,
 }
 
 /// Pause new rounds at this many waiting records. Open rounds can still finish.
@@ -237,7 +240,7 @@ impl GameMatch {
             writes: Arc::new(()),
             awaiting_world: false,
             reload_due: false,
-            completed_effects: 0,
+            completed_effects: None,
         })
     }
 
@@ -640,7 +643,10 @@ impl GameMatch {
     /// Keep a provisional start or a sampled tick private until publication.
     pub fn begin_sample(&mut self) {
         debug_assert!(self.staged.is_none());
-        self.staged = Some(Publication::default());
+        self.staged = Some(Publication {
+            round: self.round,
+            ..Default::default()
+        });
     }
 
     /// Publish at the engine's generation check. Rejected starts still use
@@ -649,17 +655,34 @@ impl GameMatch {
         if !accepted && self.staged.is_some() && self.round_active() {
             self.end_round(RoundOutcome::Aborted);
         }
-        let Some(Publication { records, ticked }) = self.staged.take() else {
+        let Some(Publication {
+            records,
+            ticked,
+            round,
+        }) = self.staged.take()
+        else {
             return false;
         };
-        let valid = accepted && self.current();
+        // A full result outbox can refuse a start before the guest ran.
+        // On the same map the original setup is still owed to the caller.
+        let current = self.current();
+        if !accepted
+            && !ticked
+            && round == self.round
+            && current
+            && self.status == MatchStatus::Running
+            && records.is_empty()
+        {
+            return false;
+        }
+        let valid = accepted && current;
         for record in records {
             self.publish(record, valid);
         }
         if !valid {
             self.writes = Arc::new(());
             self.data_mut().effects.clear();
-            self.completed_effects = 0;
+            self.completed_effects = None;
             self.reload_due = false;
         } else if std::mem::take(&mut self.reload_due) && self.status == MatchStatus::Running {
             self.safe_point();
@@ -692,7 +715,7 @@ impl GameMatch {
         data.timers.clear();
         data.release(None);
         data.effects.clear();
-        self.completed_effects = 0;
+        self.completed_effects = None;
     }
 
     /// Seal the round that just ended: its result and statistic changes.
@@ -741,7 +764,7 @@ impl GameMatch {
 
     /// Take the effects queued since the last call, in call order.
     pub fn take_effects(&mut self) -> Vec<Effect> {
-        self.completed_effects = 0;
+        self.completed_effects = self.completed_effects.map(|_| 0);
         let mut effects = std::mem::take(&mut self.store.data_mut().data.effects);
         // Keep the last complete replacement for each member at its original
         // position. Earlier commands must not trigger inventory synchronizations.
@@ -847,12 +870,21 @@ impl GameMatch {
         if self.status != MatchStatus::Running || self.data().handle(uuid).is_some() {
             return None;
         }
-        let data = self.data_mut();
+        let data = &mut self.store.data_mut().data;
         data.next_handle = data.next_handle.checked_add(1)?;
-        // A signal can queue private effects after the previous sample and
-        // before a disconnect and rejoin. Never bind those to the new handle.
-        data.effects
-            .retain(|effect| effect.targets_current(|target| target != uuid));
+        // Keep the boundary between stale effects and new setup in sync
+        // when discarding private writes for a previous connection.
+        let mut old = self.completed_effects.unwrap_or_default();
+        data.effects.retain(|effect| {
+            let keep = effect.targets_current(|target| target != uuid);
+            if old > 0 {
+                old -= 1;
+                if !keep && let Some(n) = &mut self.completed_effects {
+                    *n -= 1;
+                }
+            }
+            keep
+        });
         let handle = data.next_handle;
         data.roster.insert(
             handle,
@@ -938,11 +970,10 @@ impl GameMatch {
             );
             return false;
         }
-        if self.round != 0 {
+        if let Some(mut remaining) = self.completed_effects.take() {
             self.writes = Arc::new(());
             // Only already-ended callbacks are stale. A replacement's
             // match-created and fresh joins still belong to the next start.
-            let mut remaining = std::mem::take(&mut self.completed_effects);
             self.data_mut().effects.retain(|effect| {
                 if remaining == 0 {
                     return true;
@@ -1051,7 +1082,7 @@ impl GameMatch {
         });
         self.seal_round(outcome);
         self.data_mut().release_round();
-        self.completed_effects = self.data().effects.len();
+        self.completed_effects = Some(self.data().effects.len());
         if delivered && (self.staged.is_some() || !self.current()) {
             self.reload_due = true;
         } else if delivered {
@@ -1181,7 +1212,7 @@ impl GameMatch {
             "game match reloaded"
         );
         self.writes = Arc::new(());
-        self.completed_effects = 0;
+        self.completed_effects = None;
         self.store = store;
         self.instance = Some(instance);
         self.build = Arc::clone(next);
@@ -1189,6 +1220,7 @@ impl GameMatch {
         if let Some(outcome) = finished {
             self.seal_round(outcome);
             self.data_mut().release_round();
+            self.completed_effects = Some(self.data().effects.len());
         }
         Ok(())
     }
@@ -1510,7 +1542,9 @@ mod tests {
         let bytes = std::fs::read(guests()?.first)?;
         let host = GameHost::new(HostPolicy::default())?;
         host.activate(
-            GameManifest::new("start", "1").with_setting("mode", "finish-on-start"),
+            GameManifest::new("start", "1")
+                .with_setting("mode", "finish-on-start")
+                .with_capability(Capability::Results),
             &bytes,
         )?;
         let mut game = host.create_match(1, 1, "start")?;
@@ -1521,6 +1555,10 @@ mod tests {
             assert_eq!(game.unsettled().count(), 0);
             assert_eq!(game.finish_sample(accepted), accepted);
             let record = game.take_unsettled().pop().ok_or("lost record")?;
+            assert_eq!(
+                record.result.and_then(|r| r.winner).as_deref(),
+                accepted.then_some("blue")
+            );
             assert_eq!(
                 record.outcome,
                 if accepted {
@@ -1534,6 +1572,27 @@ mod tests {
         game.signal("trap-on-signal", "");
         assert!(matches!(game.status(), MatchStatus::Ended(_)));
         assert_eq!(queued.strong_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn reconnect_keeps_only_the_next_rounds_welcome() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("welcome", "1").with_capability(Capability::Messages),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "welcome")?;
+        let id = Uuid::from_u128(1);
+        game.player_joined(id, "Old");
+        assert!(game.start_round());
+        game.end_round(RoundOutcome::Aborted);
+        game.player_left(id);
+        game.player_joined(id, "New");
+        assert!(game.start_round());
+        assert!(matches!(game.take_effects().as_slice(),
+            [Effect::Message { player, text }] if *player == id && text == "welcome New from build first"
+        ));
         Ok(())
     }
 
@@ -1572,10 +1631,20 @@ mod tests {
         assert!(game.players().is_empty());
         game.set_world(Arc::new(Map));
         assert_eq!(game.reloads(), 1);
+        // A refused start before round-started keeps setup on this map.
+        game.begin_sample();
+        assert!(!game.finish_sample(false));
         assert!(matches!(
             game.take_effects().as_slice(),
             [Effect::SetBlock { .. }]
         ));
+        let setup = game.delivery();
+        assert!(game.start_round());
+        assert_ne!(setup.strong_count(), 0);
+        game.end_round(RoundOutcome::Aborted);
+        let old = game.delivery();
+        assert!(game.start_round());
+        assert_eq!(old.strong_count(), 0);
         assert_eq!(
             game.log()
                 .iter()
