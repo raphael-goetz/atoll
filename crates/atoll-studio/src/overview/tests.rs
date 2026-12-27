@@ -72,7 +72,10 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     );
     let html = dioxus::ssr::render_element(rsx! { Needs { items: page.needs } });
     assert!(html.contains("A player is waiting") && html.contains("2 unanswered messages"));
-    assert!(html.contains("/support?network=") && html.contains("/settings?network="));
+    let backups = Route::NetworkSettings {
+        network: Some(network.to_string()),
+    };
+    assert!(html.contains("/support?network=") && html.contains(&backups.to_string()));
     assert!(html.contains(&format!("case={ticket}")));
     assert!(!html.contains("unknown"));
     assert_eq!(html.matches("href=").count(), 4);
@@ -493,13 +496,16 @@ fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_li
     let readings = |facts: &Facts| {
         dioxus::ssr::render_element(figures(facts, &home(facts, network), Some(network)))
     };
-    let young = readings(&facts);
+    let young = readings(&facts).replace("&#38;", "&").replace("&amp;", "&");
     for route in [
         Route::players(Some(network)),
         Route::games(Some(network), None),
         Route::insights(Some(network)),
     ] {
-        assert!(young.contains(&format!("href=\"{route}\"")));
+        assert!(
+            young.contains(&format!("href=\"{route}\"")),
+            "missing {route} in {young}"
+        );
     }
     assert!(!young.contains("last 24 hours") && !young.contains("Trend, oldest first"));
     facts.activity = Some(quiet_activity("2026-03-01T06:00:00Z"));
