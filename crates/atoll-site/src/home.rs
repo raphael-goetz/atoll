@@ -111,7 +111,7 @@ fn Make() -> Element {
         (
             Picture::Arena,
             "Make a game",
-            "Start from a template. Bots must win before you publish, even after a kit change.",
+            "Start from a template and set your own rules. Bots have to win a round before players can get in.",
         ),
         (
             Picture::Survival,
