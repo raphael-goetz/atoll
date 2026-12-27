@@ -49,7 +49,19 @@ pub(crate) const CSS: &str = r#"
   font:var(--type-label); letter-spacing:var(--tracking-label); font-size:clamp(16px,1.5vw,24px);
   background:var(--ocean); color:var(--art-foam)
 }
-.site .chart figcaption { font-size:var(--copy); font-weight:600; line-height:1.5; max-width:38ch }
+.site .studio,.site .machine > :is(h2,p) { text-align:center }
+.site .studio p,.site .machine > p { margin-inline:auto }
+.site .studio figure { margin-top:clamp(2rem,4vw,4rem) }
+.site .studio figcaption { margin-top:1rem }
+/* Two 16:10 images stacked with a gap match the height of the large one. */
+.shots { --gap:clamp(.75rem,1.3vw,1.5rem); display:grid; gap:var(--gap); grid-template-columns:1fr calc((100% - 2.6 * var(--gap)) / 3) }
+.shots a { display:block; cursor:zoom-in }
+.shots a:first-child { grid-row:span 2 }
+.site .shots img,.site .press .screens img { border:1px solid var(--border) }
+.site .shots a:hover img,.site .press .screens a:hover img { border-color:var(--accent) }
+.shots.full { grid-template-columns:minmax(0,1fr) }
+.site .results { margin-block:clamp(3rem,6vw,6rem) }
+.site .chart figcaption { font:var(--type-metric); letter-spacing:var(--tracking-metric); font-size:clamp(2.375rem,4vw,4rem); line-height:.94; text-wrap:balance; margin-bottom:1rem }
 .site .chart dl { margin-block:2rem }
 .chart dl div { display:grid; grid-template-columns:1fr auto; align-items:baseline; gap:8px 1rem; margin-block:1.5rem }
 .chart dt { font-size:var(--copy) }
@@ -76,25 +88,26 @@ pub(crate) const CSS: &str = r#"
 .site .night h2 { font-size:clamp(3.75rem,7.4vw,7.25rem); color:var(--art-sun) }
 .site .night p { max-width:40ch }
 .site .night .origin { margin-top:1.75rem; color:var(--art-cloud) }
+.site .command { padding-top:clamp(3rem,6vw,6rem); border-top:1px solid var(--border) }
 .site .command figure { color:var(--text); background:var(--canvas-band); border:1px solid var(--border) }
 .site .command figcaption { display:flex; align-items:center; gap:12px; padding:1rem 1.5rem; border-bottom:1px solid var(--border); color:var(--muted) }
 .site .command pre { padding:clamp(1rem,3vw,2.5rem); white-space:pre-wrap; overflow-wrap:anywhere }
-.site .command :is(pre,code,samp) { font:var(--type-code); letter-spacing:var(--tracking-code); font-size:clamp(.875rem,1.32vw,1.125rem); line-height:1.65 }
+.site .command :is(pre,code,samp) { font:clamp(.875rem,1.32vw,1.125rem)/1.65 ui-monospace,monospace }
 .site .command pre span { color:var(--success) }
 .site .command code { font-weight:700 }
 .site .load { text-align:center }
 .site .load p { margin-inline:auto }
-.site .load dl { display:flex; flex-wrap:wrap; justify-content:center; gap:1.5rem clamp(3rem,10vw,10rem); margin-block:3rem }
+.site .load dl { display:flex; flex-wrap:wrap; justify-content:center; gap:1.5rem clamp(1.5rem,4vw,4rem); margin-block:2rem }
 .site .load dl div { display:flex; flex-direction:column-reverse; gap:8px }
 .load dt { font-size:var(--copy) }
-.load dd { color:var(--promise); font:var(--type-display); letter-spacing:var(--tracking-display); font-size:clamp(5rem,10vw,10rem) }
+.load dd { color:var(--promise); font:var(--type-display); letter-spacing:var(--tracking-display); font-size:clamp(4rem,8vw,8rem) }
 .status .split { align-items:start; margin-top:3rem }
 .site .status h3 { font-size:clamp(2.25rem,3.8vw,3.5rem) }
 .status ul { padding-inline-start:1.25rem; list-style-type:square; font-size:var(--copy); line-height:1.6; margin-bottom:0 }
 .status li { padding-inline-start:6px; margin-block-start:.75rem }
 .status li::marker { color:var(--success) }
 .status .split div+div li::marker { color:var(--warning) }
-.site .questions { display:grid; grid-template-columns:1fr 2fr; gap:1.5rem; border-top:1px solid var(--border) }
+.site .questions { display:grid; grid-template-columns:1fr 2fr; gap:1.5rem; margin-top:var(--air); padding-top:3rem; border-top:1px solid var(--border) }
 .questions details { border-bottom:1px solid var(--border) }
 .questions summary { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding-block:1.375rem; font-size:var(--copy); list-style:none }
 .questions summary::-webkit-details-marker { display:none }
@@ -102,10 +115,10 @@ pub(crate) const CSS: &str = r#"
 .questions details[open] svg { transform:rotate(180deg) }
 .site .questions p { margin-block:0 1.5rem; max-width:60ch }
 .site .ui-footer { background:var(--canvas) }
-.site .ui-footer .ui-section-container { inline-size:min(calc(100% - var(--gutter) * 2),72rem) }
-.site .ui-footer .ui-reveal,.site .ui-footer-brand { display:flex; flex-wrap:wrap; align-items:center; gap:1.5rem 2rem }
-.site .ui-footer .ui-reveal { justify-content:space-between }
-.site .ui-footer-legal { margin:0; padding:0; border:0; font-size:1rem; color:var(--muted) }
+.site .ui-footer .wrap { padding-block:3rem }
+.site .foot-links { display:flex; flex-wrap:wrap; align-items:center; gap:.75rem 1.75rem; margin-bottom:1.5rem }
+.site .foot-links .brand { margin-right:auto }
+.site .ui-footer-legal { max-width:none; font-size:1rem; color:var(--muted) }
 .site .preview { display:grid; width:1200px; height:630px; align-items:center; grid-template-columns:44% 56%; padding:0 44px 0 60px }
 .site .preview h1 { font-size:76px; margin-top:3rem }
 .site .preview p { margin-bottom:0; font-size:22px }
@@ -130,6 +143,8 @@ pub(crate) const CSS: &str = r#"
   .site .actions .ui-game-face { padding-inline:1rem }
   .site .actions .ui-btn { font-size:1.625rem }
   .site .wrap { max-width:34rem }
+  .shots { grid-template-columns:repeat(2,minmax(0,1fr)) }
+  .shots a:first-child { grid-area:1/1/2/-1 }
   .site .split,.site .questions,.make li,.make li:nth-child(even) { grid-template-columns:minmax(0,1fr) }
   .make li:nth-child(even) img { grid-area:auto }
   .make li img,.make li:last-child img { width:min(78%,16rem) }
@@ -150,7 +165,7 @@ pub(crate) const CSS: &str = r#"
   .site .mast nav,.site .stage,.site .actions,.site .ui-skip,.site .night::after,.site .night::before { display:none }
   .site .hero { padding-block:1rem; gap:1rem }
   .site .hero h1,.site h2,.site .night h2 { font-size:34pt; color:black }
-  .site h3,.site .status h3 { font-size:24pt }
+  .site h3,.site .status h3,.site .chart figcaption { font-size:24pt }
   .site .hero .sea { max-width:26rem }
   .site .sea figcaption span { print-color-adjust:exact; font-size:10pt }
   .site .wrap,.site .night .wrap { max-width:none }
@@ -158,6 +173,12 @@ pub(crate) const CSS: &str = r#"
   .site .make li,.site .make li:nth-child(even) { grid-template-columns:25% 1fr; gap:1rem }
   .site .make li:nth-child(even) img { grid-area:auto }
   .site .make li img,.site .night img { max-width:14rem }
+  .site .studio figure,.site .questions { margin-top:1rem }
+  .site .studio figure { break-inside:avoid }
+  .site .results { margin-block:1.5rem }
+  .site .results,.site .command { grid-template-columns:repeat(2,minmax(0,1fr)); gap:1rem }
+  .site .load dd { font-size:40pt }
+  .site .command,.site .questions { padding-top:1rem }
   .site .night,.site .night .origin,.site .ui-footer { color:black; background:white }
   .site .meter span { print-color-adjust:exact }
   .site details::details-content { content-visibility:visible; display:block }
