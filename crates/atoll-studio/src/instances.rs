@@ -9,6 +9,7 @@ mod groups;
 mod health;
 mod history;
 mod overview;
+pub(crate) mod polling;
 mod scaling;
 mod settings;
 mod streams;

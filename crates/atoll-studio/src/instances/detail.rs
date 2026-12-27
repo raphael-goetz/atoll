@@ -3,7 +3,7 @@
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Timestamp};
 use atoll_ui::{
-    Button, Choice, DropdownMenu, MenuItem, ReadState, Scope, Select,
+    Button, Choice, DropdownMenu, MenuItem, Scope, Select,
     page::{BackLink, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -12,10 +12,7 @@ use serde_json::json;
 use super::{
     ChangeDialog, GroupInfo, Proposal, Replica,
     files::FileBrowser,
-    groups::{
-        ChooseNetwork, MissingAccess, ScaleDialog, ServerLink, allowed, refresh_failed,
-        release_warning,
-    },
+    groups::{ChooseNetwork, MissingAccess, ScaleDialog, ServerLink, allowed, release_warning},
     overview::Overview,
     read,
     settings::Settings,
@@ -154,25 +151,17 @@ fn Server(
     let session = use_context::<Session>();
     let client = session.client;
     let expired = session.expired;
-    let mut state = use_signal(|| ReadState::<GroupRow>::Loading);
-    let mut updated = use_signal(String::new);
+    let mut state = use_signal(live::Kept::default);
     let mut refresh = use_future(move || async move {
         let mut titles = Titles::default();
         loop {
             live::wait_until_visible().await;
-            match load(&client(), network, group, estimate, games, &mut titles).await {
-                Err(error) if error.code == ErrorCode::Unauthorized => {
-                    expired.call(());
-                    return;
-                }
-                Ok(row) => {
-                    updated.set(Timestamp::now().to_string());
-                    state.set(ReadState::Ready(row));
-                }
-                Err(error) => {
-                    let old = state.peek().clone();
-                    state.set(refresh_failed(old, &updated.peek(), &error));
-                }
+            let result = load(&client(), network, group, estimate, games, &mut titles).await;
+            let unauthorized = matches!(&result, Err(e) if e.code==ErrorCode::Unauthorized);
+            state.write().update(result);
+            if unauthorized {
+                expired.call(());
+                return;
             }
             live::interval().await;
         }
@@ -187,7 +176,7 @@ fn Server(
     let settings = selection.destination(network, group, "settings");
     let overview = selection.destination(network, group, "overview");
     let count = use_callback(move |()| {
-        let pending = matches!(&*state.peek(), ReadState::Ready(row) if row.group.rollout.as_ref().is_some_and(|update| update.pending()));
+        let pending = matches!(&state.peek().value, Some(row) if row.group.rollout.as_ref().is_some_and(|update| update.pending()));
         if rules || !permissions.scale || pending {
             navigator.push(settings.clone());
         } else {
@@ -195,7 +184,8 @@ fn Server(
         }
     });
     let mut actions = Vec::new();
-    if let ReadState::Ready(row) = &*snapshot
+    if let Some(row) = &snapshot.value
+        && snapshot.error.is_none()
         && selection.copy.is_none()
         && modal().is_none()
         && change.read().is_none()
@@ -224,16 +214,14 @@ fn Server(
         }
     }
     crate::actions::use_actions(actions);
-    let row = match &*snapshot {
-        ReadState::Loading => return rsx! { Waiting { what: "Server" } },
-        ReadState::Empty => return rsx! { MissingServer {} },
-        ReadState::Failed { message } => {
-            return rsx! {
-                Trouble { title: "Couldn’t load the server", body: message.clone(), on_retry: move |_| refresh.restart() }
+    let Some(row) = &snapshot.value else {
+        return match &snapshot.error {
+            None => rsx! { Waiting { what:"Server" } },
+            Some(error) => rsx! {
+                Trouble {title:"Couldn’t load the server", body:super::failure(error),on_retry:move |_| refresh.restart()}
                 Button { label: "Open servers", shell_link: true, href: Route::groups(Some(network)).to_string() }
-            };
-        }
-        ReadState::Ready(row) | ReadState::Stale { data: row, .. } => row,
+            },
+        };
     };
     let selected = selection
         .copy
@@ -245,11 +233,13 @@ fn Server(
     let editing = selection.tab.as_deref() == Some("settings");
     let earlier = selection.tab.as_deref() == Some("history");
     let close = overview.clone();
-    let fresh = matches!(&*snapshot, ReadState::Ready(_));
+    let fresh = snapshot.error.is_none();
     let connected = fresh && session.connected();
     let action = move |intent| match intent {
         Action::Stop(id, generation) | Action::Drain(id, generation) => {
-            if let ReadState::Ready(row) = &*state.peek()
+            let current = state.peek();
+            if current.error.is_none()
+                && let Some(row) = &current.value
                 && let Some(copy) = row
                     .replicas
                     .iter()
@@ -268,8 +258,8 @@ fn Server(
     rsx! {
         ServerHead { network, row: row.clone(), selection: selection.clone(), permissions,
             enabled: fresh, on_action: action }
-        if !fresh {
-            Trouble { title: "Couldn’t refresh this server", body: "These are the last known figures. Atoll will try again.", on_retry: move |_| refresh.restart() }
+        if let Some(at)=snapshot.stale_since() {
+            live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
         }
         {release_warning(&row.group)}
         match current {
@@ -290,7 +280,7 @@ fn Server(
         }
         match modal() {
             Some(Action::Count) if permissions.scale => rsx! {
-                ScaleDialog { network, row: row.clone(), scope: scope(network, row, None),
+                ScaleDialog { network, row: row.clone(), enabled:connected, scope: scope(network, row, None),
                     on_dismiss: move |_| modal.set(None), on_review: move |proposal| { modal.set(None); change.set(Some(proposal)); } }
             },
             Some(action @ (Action::Restart | Action::Upgrade)) if permissions.versions => rsx! {

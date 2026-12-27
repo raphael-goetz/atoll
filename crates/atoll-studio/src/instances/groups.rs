@@ -96,29 +96,6 @@ async fn load_rows(
     Ok(rows)
 }
 
-// A transient outage may leave the last reading on screen. Loss of access
-// must also remove the network's previous placement diagnostics.
-pub(super) fn refresh_failed<T>(
-    previous: ReadState<T>,
-    updated: &str,
-    error: &ApiError,
-) -> ReadState<T> {
-    if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) {
-        return ReadState::Failed {
-            message: failure(error),
-        };
-    }
-    match previous {
-        ReadState::Ready(data) | ReadState::Stale { data, .. } => ReadState::Stale {
-            data,
-            last_updated: updated.to_owned(),
-        },
-        _ => ReadState::Failed {
-            message: failure(error),
-        },
-    }
-}
-
 #[component]
 pub(crate) fn GroupsScreen() -> Element {
     let session = use_context::<Session>();
@@ -140,29 +117,17 @@ fn Directory(network: NetworkId, games: bool) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let expired = session.expired;
-    let mut rows = use_signal(|| ReadState::<Vec<GroupRow>>::Loading);
-    let mut updated = use_signal(String::new);
+    let mut rows = use_signal(live::Kept::default);
     let mut refresh = use_future(move || async move {
         let mut titles = Titles::default();
         loop {
             live::wait_until_visible().await;
-            match load_rows(&client(), network, games, &mut titles).await {
-                Err(error) if error.code == ErrorCode::Unauthorized => {
-                    expired.call(());
-                    return;
-                }
-                Ok(data) => {
-                    updated.set(Timestamp::now().to_string());
-                    rows.set(if data.is_empty() {
-                        ReadState::Empty
-                    } else {
-                        ReadState::Ready(data)
-                    });
-                }
-                Err(error) => {
-                    let previous = rows.peek().clone();
-                    rows.set(refresh_failed(previous, &updated.peek(), &error));
-                }
+            let result = load_rows(&client(), network, games, &mut titles).await;
+            let unauthorized = matches!(&result, Err(e) if e.code==ErrorCode::Unauthorized);
+            rows.write().update(result);
+            if unauthorized {
+                expired.call(());
+                return;
             }
             live::interval().await;
         }
@@ -175,12 +140,9 @@ fn Directory(network: NetworkId, games: bool) -> Element {
     let estimate = ["node.list", "network.list"]
         .iter()
         .all(|op| allowed(&session, op));
-    let state = rows();
-    let data = match &state {
-        ReadState::Ready(data) => Some(data.as_slice()),
-        ReadState::Empty => Some(&[][..]),
-        _ => None,
-    };
+    let snapshot = rows.read();
+    let data = snapshot.value.as_deref();
+    let state = directory_state(&snapshot);
     let open = use_callback(move |()| adding.set(true));
     let can_restart = [
         "group.get",
@@ -190,13 +152,12 @@ fn Directory(network: NetworkId, games: bool) -> Element {
     ]
     .iter()
     .all(|op| allowed(&session, op));
-    let restarting = match &state {
-        ReadState::Ready(rows) | ReadState::Stale { data: rows, .. } if can_restart => rows
-            .iter()
-            .find(|row| Some(row.group.id) == restart() && restartable(row)),
-        _ => None,
-    };
-    let idle = data.is_some() && !adding() && restart().is_none();
+    let restarting = data.filter(|_| can_restart).and_then(|rows| {
+        rows.iter()
+            .find(|row| Some(row.group.id) == restart() && restartable(row))
+    });
+    let fresh = data.is_some() && snapshot.error.is_none();
+    let idle = fresh && !adding() && restart().is_none();
     use_actions(if create && idle {
         vec![Action::callback(
             "Add servers",
@@ -212,7 +173,7 @@ fn Directory(network: NetworkId, games: bool) -> Element {
             actions: rsx! {
                 if create {
                     Button { id: "add-servers", label: "Add servers", variant: ButtonVariant::Game,
-                        icon: Glyph::Plus, disabled: data.is_none(), on_press: move |_| adding.set(true) }
+                        icon: Glyph::Plus, disabled: !fresh, on_press: move |_| adding.set(true) }
                 }
             }
         }
@@ -221,6 +182,9 @@ fn Directory(network: NetworkId, games: bool) -> Element {
                 RestartAction { key: "{row.group.id}", id:row.group.id, name:row.group.name.clone(),
                     on_open:move |id| restart.set(Some(id)) }
             }
+        }
+        if let Some(at) = snapshot.stale_since() {
+            live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
         }
         if estimate && let Some(data) = data {
             machines::Room { network,
@@ -233,13 +197,13 @@ fn Directory(network: NetworkId, games: bool) -> Element {
                 names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
         }
         if adding() && create && !matches!(state, ReadState::Failed { .. }) {
-            AddServers { network, fresh:data.is_some(), names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
+            AddServers { network, fresh, names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
                 on_cancel: move |_| adding.set(false), on_created: move |_| { adding.set(false); refresh.restart(); } }
         }
         if restart().is_some() {
             if let Some(row) = restarting {
                 super::versions::VersionDialog { network,group:row.group.clone(),restart:true,
-                    connected:data.is_some() && session.connected(),on_cancel:move |_|restart.set(None),
+                    connected:fresh && session.connected(),on_cancel:move |_|restart.set(None),
                     on_applied:move |_| {restart.set(None);refresh.restart();} }
             } else {
                 Modal { id:"restart-unavailable",title:"Restart unavailable", on_dismiss:move |_|restart.set(None),
@@ -301,6 +265,18 @@ fn sort_by(mut sorting: Signal<(usize, bool)>, index: usize) {
     atoll_ui::preferences::write("sort", "servers", index * 2 + usize::from(choice.1));
 }
 
+// A confirmed empty list is still a usable answer while offline.
+pub(super) fn directory_state(rows: &live::Kept<Vec<GroupRow>>) -> ReadState<Vec<GroupRow>> {
+    match (&rows.value, &rows.error) {
+        (Some(data), _) if data.is_empty() => ReadState::Empty,
+        (Some(data), _) => ReadState::Ready(data.clone()),
+        (_, Some(error)) => ReadState::Failed {
+            message: failure(error),
+        },
+        _ => ReadState::Loading,
+    }
+}
+
 #[component]
 pub(crate) fn GroupsPanel(
     network: NetworkId,
@@ -344,9 +320,6 @@ pub(crate) fn GroupsPanel(
         if reverse { cmp.reverse() } else { cmp }
     });
     rsx! {
-        if matches!(rows, ReadState::Stale { .. }) {
-            Trouble { title: "Couldn’t refresh servers", body: "Showing the last counts while Atoll tries again.", on_retry }
-        }
         for row in data { {release_warning(&row.group)} }
         div { class: "servers-scroll", role: "region", aria_label: "Servers", tabindex: "0",
             table { class: "servers-table servers-directory", aria_label: "Servers",
@@ -413,6 +386,7 @@ pub(crate) fn ScaleDialog(
     network: NetworkId,
     row: GroupRow,
     scope: Scope,
+    enabled: bool,
     on_dismiss: EventHandler<()>,
     on_review: EventHandler<Proposal>,
 ) -> Element {
@@ -447,7 +421,7 @@ pub(crate) fn ScaleDialog(
     rsx! {
         Modal { id: "group-scale", title: "Change how many · {row.group.name}", kind: ModalKind::Form, on_dismiss,
             actions: rsx! {
-                Button { label: "What will happen", variant: ButtonVariant::Primary, disabled: parsed.is_none(), on_press: submit }
+                Button { label: "What will happen", variant: ButtonVariant::Primary, disabled: !enabled || parsed.is_none(), on_press: submit }
             },
             div { class: "ui-stack",
                 p { "{format_number(row.running())} of {format_number(row.desired)} running. Atoll will show what changes before you confirm." }

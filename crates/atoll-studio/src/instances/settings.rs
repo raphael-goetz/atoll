@@ -323,24 +323,18 @@ fn PolicyEditor(
 
 #[component]
 fn Forecast(network: NetworkId, group: GroupId) -> Element {
-    let session = use_context::<Session>();
-    let mut forecast = use_signal(|| None::<Result<Scaling, String>>);
-    let mut refresh = use_future(move || async move {
-        loop {
-            live::wait_until_visible().await;
-            let input = json!({"network_id":network,"group_id":group});
-            let result = read::<Scaling>(&(session.client)(), "group.scaling.plan", &input).await;
-            forecast.set(Some(result.map_err(|e| failure(&e))));
-            live::wait(15_000).await;
-        }
+    let (forecast, mut refresh) = super::polling::use_poll(15_000, move |client| async move {
+        let input = json!({"network_id":network,"group_id":group});
+        read::<Scaling>(&client, "group.scaling.plan", &input).await
     });
     let state = forecast.read();
-    match state.as_ref() {
-        Some(Ok(view)) => rsx! { p { "Additional cost · {view.cost()}" } {view.render()} },
-        Some(Err(message)) => {
-            rsx! { Trouble { title:"Couldn’t load the estimate",body:message.clone(),on_retry:move |_| refresh.restart() } }
+    rsx! {
+        if let Some(at)=state.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}}
+        match (&state.value,&state.error) {
+            (Some(view),_)=>rsx!{p { "Additional cost · {view.cost()}" } {view.render()}},
+            (_,Some(error))=>rsx! {Trouble {title:"Couldn’t load the estimate",body:failure(error),on_retry:move |_|refresh.restart()}},
+            _=>rsx!{}
         }
-        None => rsx! {},
     }
 }
 

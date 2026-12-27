@@ -185,8 +185,8 @@ async fn survey(
     let templates = if sizes {
         match list::<Template>(&client, "template.list", json!({"network_id":network})).await {
             Ok(templates) => Some(templates),
-            Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-            Err(_) => None,
+            Err(error) if error.code == ErrorCode::Forbidden => None,
+            Err(error) => return Err(error),
         }
     } else {
         None
@@ -209,7 +209,7 @@ async fn survey(
                 reports.insert(id, sample.at);
                 usage.insert(id, sample.heartbeat);
             }
-            Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+            Err(error) if error.code != ErrorCode::Forbidden => return Err(error),
             _ => {}
         }
     }
@@ -351,20 +351,22 @@ fn MachineLines(
     let session = use_context::<Session>();
     let (survey, mut refresh) =
         use_poll(15_000, move |client| survey(client, network, sizes, health));
+    let survey = survey.read();
     let now = Timestamp::now();
     let edit_limits =
         allowed(session, "node.resources.set") || allowed(session, "network.resources.set");
     let edit_ports = allowed(session, "node.ports.set");
     rsx! {
         section { aria_label:"Machines", class:"machine-lines",
-            match &*survey.read() {
-                ReadState::Ready(data) | ReadState::Stale { data, .. } => {
+            match (&survey.value,&survey.error) {
+                (Some(data),_) => {
                     let machines = &data.survey.directory.machines;
-                    let stale = matches!(&*survey.peek(),ReadState::Stale{..});
-                    let estimates = if upgrading || stale || !data.sizes || !health { None }
-                        else { data.survey.estimates(&reservations, now) };
+                    let stale = survey.stale_since();
+                    let at = stale.unwrap_or(now);
+                    let estimates = if upgrading || !data.sizes || !health { None }
+                        else { data.survey.estimates(&reservations, at) };
                     rsx! {
-                        if stale { Trouble { title:"Couldn’t refresh machines", body:"These are the last readings.",on_retry:move |_|refresh.restart() } }
+                        if let Some(at)=stale { live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()} }
                         if machines.is_empty() {
                             a { href: Route::machines(Some(network)).to_string(),
                                 if allowed(session, "node.register") { "Add a machine" } else { "Machines" }
@@ -378,7 +380,7 @@ fn MachineLines(
                                     Some(Space::NoHost) => true,
                                     _ => edit_limits,
                                 };
-                                host_line(data, machine, space, &reservations, now, edit)
+                                host_line(data, machine, space, &reservations, at, edit)
                             }
                         }
                         if machines.len() > 1 && let Some((total, _)) = estimates {
@@ -387,8 +389,8 @@ fn MachineLines(
                         if upgrading { p { class:"machine-note","Atoll will check for more room when the update finishes." } }
                     }
                 },
-                ReadState::Failed { message } => rsx! {
-                    Trouble { title:"Couldn’t load the machines", body:message.clone(),on_retry:move |_|refresh.restart() }
+                (_,Some(error)) => rsx! {
+                    Trouble { title:"Couldn’t load the machines", body:failure(error),on_retry:move |_|refresh.restart() }
                 },
                 _ => rsx! { Waiting { what:"machine readings" } }
             }

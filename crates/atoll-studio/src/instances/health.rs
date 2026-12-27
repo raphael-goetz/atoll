@@ -80,7 +80,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{failure, read};
-use crate::{live, workspace::Session};
+use crate::live;
 
 #[component]
 pub(super) fn Health(
@@ -89,29 +89,20 @@ pub(super) fn Health(
     instance: InstanceId,
     generation: u64,
 ) -> Element {
-    let session = use_context::<Session>();
-    let mut health = use_signal(|| None::<Result<Series, String>>);
-    let mut load = use_future(move || async move {
-        loop {
-            live::wait_until_visible().await;
-            let input = json!({"network_id":network,"node_id":node});
-            let sample =
-                read::<Vec<HealthSample>>(&(session.client)(), "node.health", &input).await;
-            health.set(Some(
-                sample
-                    .map(|samples| Series::new(&samples, instance, generation))
-                    .map_err(|error| failure(&error)),
-            ));
-            live::wait(10_000).await;
-        }
+    let (health, mut load) = super::polling::use_poll(15_000, move |client| async move {
+        let input = json!({"network_id":network,"node_id":node});
+        read::<Vec<HealthSample>>(&client, "node.health", &input)
+            .await
+            .map(|samples| Series::new(&samples, instance, generation))
     });
     let state = health.read();
-    match state.as_ref() {
-        Some(Ok(series)) => readings(series),
-        Some(Err(message)) => {
-            rsx! { Trouble { title:"Couldn’t load the last five minutes",body:message.clone(),on_retry:move |_| load.restart() } }
+    rsx! {
+        if let Some(at)=state.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|load.restart()}}
+        match (&state.value,&state.error) {
+            (Some(series),_)=>readings(series),
+            (_,Some(error))=>rsx!{Trouble {title:"Couldn’t load the last five minutes",body:failure(error),on_retry:move |_|load.restart()}},
+            _=>rsx!{}
         }
-        None => rsx! {},
     }
 }
 

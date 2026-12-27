@@ -45,17 +45,18 @@ pub(super) fn Overview(
         .as_ref()
         .is_some_and(|update| update.pending());
     let host = server_join(session.live.read().join.as_ref(), group.id);
-    let directory = row
+    let mut directory = row
         .replicas
         .iter()
         .filter(|r| copy.is_none_or(|id| id == r.base.id) && !r.base.phase.terminal())
         .map(|r| r.base.id)
         .collect::<Vec<_>>();
+    directory.sort_unstable();
     rsx! {
         div { class: "servers-columns",
             div {
                 if !directory.is_empty() && can("player.directory") {
-                    Here { key: "{network}-{group.id}-{copy:?}", copies:directory }
+                    Here { key: "{network}-{group.id}-{copy:?}-{directory:?}", copies:directory.clone() }
                 }
                 if active > 1 && copy.is_none() {
                     Copies { network, row:row.clone(), copy, console:can("instance.logs"), technical:false }
@@ -289,30 +290,25 @@ struct Player {
 #[component]
 fn Here(copies: Vec<InstanceId>) -> Element {
     let session = use_context::<Session>();
-    let mut list = use_signal(|| None::<Result<Directory, String>>);
-    let mut poll = use_future(use_reactive((&copies,), move |(copies,)| async move {
+    let server = match copies.as_slice() {
+        [server] => Some(*server),
+        _ => None,
+    };
+    let (list, mut poll) = super::polling::use_poll(60_000, move |client| async move {
         let mut input = json!({"limit":500});
-        if let [server] = copies.as_slice() {
+        if let Some(server) = server {
             input["server"] = json!(server);
         }
-        loop {
-            live::wait_until_visible().await;
-            let result = read::<Directory>(&(session.client)(), "player.directory", &input).await;
-            if matches!(&result,Err(error) if error.code == ErrorCode::Unauthorized) {
-                session.expired.call(());
-                return;
-            }
-            list.set(Some(result.map_err(|e| failure(&e))));
-            live::wait(60_000).await;
-        }
-    }));
+        read::<Directory>(&client, "player.directory", &input).await
+    });
     let data = list.read();
-    let directory = match data.as_ref() {
-        None => return rsx! { Waiting { what:"Players" } },
-        Some(Err(message)) => {
-            return rsx! { Trouble { title:"Couldn’t load players", body:message.clone(), on_retry:move |_| poll.restart() } };
-        }
-        Some(Ok(data)) => data,
+    let Some(directory) = &data.value else {
+        return match &data.error {
+            None => rsx! {Waiting {what:"Players"}},
+            Some(error) => {
+                rsx! { Trouble { title:"Couldn’t load players", body:failure(error),on_retry:move |_|poll.restart() } }
+            }
+        };
     };
     let mut here = directory
         .players
@@ -322,6 +318,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
     here.sort_by_key(|player| player.online_since);
     let partial = directory.players.len() < directory.total as usize;
     rsx! {
+        if let Some(at)=data.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|poll.restart()}}
         if !here.is_empty() || partial {
             section { class:"servers-players",
                 h2 { "Players here" }

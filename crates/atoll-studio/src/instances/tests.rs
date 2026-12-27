@@ -125,20 +125,32 @@ fn only_a_current_ready_report_counts_as_healthy() {
 
 #[test]
 fn losing_network_access_clears_stale_group_diagnostics() {
-    use super::groups::refresh_failed;
+    use super::groups::directory_state;
     use atoll_types::{ApiError, ErrorCode};
 
-    let rows = ReadState::Ready(vec![row()]);
-    let outage = ApiError::new(ErrorCode::Unavailable, "Offline");
-    let stale = refresh_failed(rows, "now", &outage);
-    assert!(matches!(stale, ReadState::Stale { .. }));
-    for code in [ErrorCode::Forbidden, ErrorCode::NotFound] {
-        let denied = ApiError::new(code, "Unavailable");
-        assert!(matches!(
-            refresh_failed(stale.clone(), "now", &denied),
-            ReadState::Failed { .. }
-        ));
+    for code in [ErrorCode::Forbidden, ErrorCode::Unauthorized] {
+        let mut rows = crate::live::Kept::default();
+        rows.update(Ok(vec![row()]));
+        let at = rows.last_success;
+        for error in [
+            ErrorCode::Unavailable,
+            ErrorCode::RateLimited,
+            ErrorCode::NotFound,
+        ] {
+            rows.update(Err(ApiError::new(error, "Offline")));
+            assert_eq!(rows.stale_since(), at);
+            let html = render(
+                rsx! {DirectoryFixture{network:NetworkId::generate(), rows:directory_state(&rows)}},
+            );
+            assert!(html.contains("Lobbies") && html.contains("Missing a report"));
+        }
+        rows.update(Err(ApiError::new(code, "Unavailable")));
+        assert!(matches!(directory_state(&rows), ReadState::Failed { .. }));
     }
+    let mut empty = crate::live::Kept::default();
+    empty.update(Ok(Vec::new()));
+    empty.update(Err(ApiError::new(ErrorCode::Internal, "Unavailable")));
+    assert!(matches!(directory_state(&empty), ReadState::Empty));
 }
 
 fn plan() -> Plan {
