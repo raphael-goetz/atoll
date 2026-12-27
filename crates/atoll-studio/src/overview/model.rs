@@ -28,6 +28,10 @@ pub(super) struct Need {
 }
 
 impl Need {
+    pub(super) fn names_fault(&self) -> bool {
+        matches!(self.priority, Priority::Broken | Priority::Slow)
+    }
+
     fn new(
         priority: Priority,
         icon: Glyph,
@@ -75,7 +79,7 @@ pub(super) struct Home {
 impl Home {
     pub(super) fn title(&self) -> String {
         match self.needs.as_slice() {
-            [one] if matches!(one.priority, Priority::Broken | Priority::Slow) => one.title.clone(),
+            [one] if one.names_fault() => one.title.clone(),
             [one] if one.priority == Priority::Waiting => "A player needs you".into(),
             [_, _, ..] => {
                 format!("{} things need you", format_number(self.needs.len()))

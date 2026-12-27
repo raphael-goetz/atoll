@@ -44,7 +44,15 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     facts.instances = Some(parse(json!([server(group, 19_000)])));
     assert_eq!(home(&facts, network).title(), "Night road is a little slow");
     facts.instances = Some(parse(json!([server(group, 14_999)])));
-    assert_eq!(home(&facts, network).title(), "Night road is slow");
+    let page = home(&facts, network);
+    assert_eq!(page.title(), "Night road is slow");
+    let head = heading(&facts, &page, false);
+    let html = dioxus::ssr::render_element(rsx! {
+        {head}
+        Needs { items: page.needs }
+    });
+    assert_eq!(html.matches("Night road is slow").count(), 1);
+    assert!(html.contains("Players may notice a delay.") && html.contains("Check server"));
     facts.backup = Some(parse(json!({"suspended":true,"unsatisfied":[]})));
     assert_eq!(home(&facts, network).title(), "2 things need you");
     let ticket = TicketId::generate();

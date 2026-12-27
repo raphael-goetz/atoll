@@ -336,14 +336,21 @@ fn FigureLink(route: Route, title: &'static str, children: Element) -> Element {
 
 #[component]
 fn Needs(items: Vec<Need>) -> Element {
+    // When the headline already names the only fault, the row can go
+    // straight to its effect and the action that resolves it.
+    let in_heading = matches!(items.as_slice(), [item] if item.names_fault());
     rsx! {
         section { class: "home-needs", aria_label: "Needs you",
             for (index, item) in items.into_iter().enumerate() {
                 div { class: "ui-page-row", key: "{index}/{item.href}",
                     Icon { glyph: item.icon, size: 18 }
                     div { class: "ui-row-text",
-                        strong { "{item.title}" }
-                        if !item.detail.is_empty() {
+                        if in_heading {
+                            span { "{item.detail}" }
+                        } else {
+                            strong { "{item.title}" }
+                        }
+                        if !in_heading && !item.detail.is_empty() {
                             span { class: "ui-page-detail home-reason", title: item.detail.clone(), "{item.detail}" }
                         }
                         if let Some(since) = item.since {
