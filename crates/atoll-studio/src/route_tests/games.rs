@@ -267,6 +267,16 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         page.rebuild_in_place();
         let html = settle(&mut page, ready, |html| html.contains(ready)).await;
         assert!(html.contains("Night Watch") && html.contains("game-more-trigger"));
+        let trigger = html
+            .split_once("id=\"game-more-trigger\"")
+            .unwrap()
+            .1
+            .split_once("</button>")
+            .unwrap()
+            .0;
+        assert!(html.contains("More actions for Night Watch"));
+        assert_eq!(trigger.matches("<svg").count(), 1);
+        assert!(!trigger.contains("ui-btn-text"));
         assert!(!html.contains(">Change rules<"));
         if tab == "map" {
             assert!(!html.contains("No spawn or marker problems reported"));
