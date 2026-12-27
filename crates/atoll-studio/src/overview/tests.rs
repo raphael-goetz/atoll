@@ -266,12 +266,14 @@ fn only_a_routable_waiting_room_is_open_without_a_running_copy() {
     let mut game: data::Game =
         parse(json!({"key":"race","name":"Race","published":true,"tested":true}));
     game.detail = Some(parse(json!({"releasable":true,
-        "live":{"group_id":id,"host":"race.localhost","state":"waiting"}})));
+        "release_id":"race","candidate":{"world":"course"},
+        "live":{"group_id":id,"release_id":"race","host":"race.localhost","state":"waiting"}})));
     let facts = Facts {
         groups: Some(parse(
             json!([{"id":id,"name":"race","kind":"arena","target":0}]),
         )),
         instances: Some(vec![]),
+        maps: Some(parse(json!([{"id":"track","branches":{"main":"course"}}]))),
         games: Some(vec![game]),
         ..Default::default()
     };
@@ -288,6 +290,10 @@ fn only_a_routable_waiting_room_is_open_without_a_running_copy() {
         .open
     };
     assert!(open(&join)[0].detail.contains("Starts when players join"));
+    assert_eq!(
+        open(&join)[0].picture,
+        Some(("track".into(), "course".into()))
+    );
     join.hosts[0].selection = "deny".into();
     assert!(open(&join).is_empty());
 }

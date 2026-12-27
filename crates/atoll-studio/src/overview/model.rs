@@ -245,8 +245,11 @@ impl Home {
                     .filter(|t| t.room == Some(group.id) && !t.detached && !t.connecting)
                     .count()
             });
-            let picture = serving.iter().find_map(|r| {
-                let revision = r.map.as_ref()?;
+            let revision = serving
+                .iter()
+                .find_map(|r| r.map.as_ref())
+                .or_else(|| game.and_then(Game::published_map));
+            let picture = revision.and_then(|revision| {
                 let map = data
                     .maps
                     .as_ref()?
@@ -485,6 +488,20 @@ impl Game {
 
     fn group(&self) -> Option<GroupId> {
         self.detail.as_ref()?.live.as_ref().map(|d| d.group_id)
+    }
+
+    // A sleeping game has no runtime map. Use the tested map only if
+    // the same publication is live and no new draft could have replaced it.
+    fn published_map(&self) -> Option<&String> {
+        let detail = self.detail.as_ref()?;
+        let release = detail.release_id.as_ref()?;
+        if detail.draft_id.is_some()
+            || !detail.releasable
+            || detail.live.as_ref()?.release_id.as_ref() != Some(release)
+        {
+            return None;
+        }
+        Some(&detail.candidate.as_ref()?.world)
     }
 
     fn has_room(&self) -> bool {

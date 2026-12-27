@@ -174,7 +174,13 @@ pub(super) struct Game {
 }
 
 #[derive(Deserialize)]
+pub(super) struct Candidate {
+    pub world: String,
+}
+
+#[derive(Deserialize)]
 pub(super) struct Detail {
+    pub candidate: Option<Candidate>,
     pub live: Option<Deployment>,
     pub releasable: bool,
     pub draft_id: Option<String>,
