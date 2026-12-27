@@ -14,10 +14,13 @@ link = "https://chat.example.invalid/invite"
 
 [host]
 name = "Example hosting company"
-country = "Example country"
+privacy = "https://host.example.invalid/privacy"
+
+# Always required. The privacy notice names who is responsible for the site.
+[operator]
+name = "Example operator"
 
 # Replace this section with imprint = false ABOVE all sections only when you
 # have checked that you do not need an imprint where you live.
 [imprint]
-name = "Example operator"
 address = ["Example street", "Example town", "Example country"]

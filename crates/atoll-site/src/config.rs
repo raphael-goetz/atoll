@@ -11,7 +11,10 @@ pub(crate) struct Publish {
     pub(crate) repository: Option<String>,
     pub(crate) licence: Option<String>,
     pub(crate) join: Option<Join>,
-    pub(crate) imprint: Option<Imprint>,
+    /// Named in the privacy notice, with or without an imprint.
+    pub(crate) operator: String,
+    /// The address lines, unless the owner declared that none are needed.
+    pub(crate) imprint: Option<Vec<String>>,
     pub(crate) host: Host,
 }
 
@@ -47,14 +50,10 @@ pub(crate) struct Join {
     pub(crate) link: String,
 }
 
-pub(crate) struct Imprint {
-    pub(crate) name: String,
-    pub(crate) address: Vec<String>,
-}
-
 pub(crate) struct Host {
     pub(crate) name: String,
-    pub(crate) country: String,
+    /// The host's own privacy notice covers retention and transfers.
+    pub(crate) privacy: String,
 }
 
 pub(crate) fn read(path: &Path, issues: &mut Vec<String>) -> Option<Publish> {
@@ -233,6 +232,7 @@ fn parse(fields: &Table, issues: &mut Vec<String>) -> Option<Publish> {
             "repository",
             "licence",
             "join",
+            "operator",
             "imprint",
             "host",
         ],
@@ -265,16 +265,21 @@ fn parse(fields: &Table, issues: &mut Vec<String>) -> Option<Publish> {
         .get("host")
         .and_then(Value::as_table)
         .unwrap_or(&empty);
-    keys(host, "host.", &["name", "country"], issues);
+    keys(host, "host.", &["name", "privacy"], issues);
     let host = Host {
         name: field(host, "host.name", issues),
-        country: field(host, "host.country", issues),
+        privacy: link(host, "host.privacy", issues),
     };
+    let operator = fields
+        .get("operator")
+        .and_then(Value::as_table)
+        .unwrap_or(&empty);
+    keys(operator, "operator.", &["name"], issues);
+    let operator = field(operator, "operator.name", issues);
     let imprint = match fields.get("imprint") {
         Some(Value::Boolean(false)) => None,
         Some(Value::Table(imprint)) => {
-            keys(imprint, "imprint.", &["name", "address"], issues);
-            let name = field(imprint, "imprint.name", issues);
+            keys(imprint, "imprint.", &["address"], issues);
             let mut address = Vec::new();
             if let Some(lines) = imprint
                 .get("address")
@@ -289,10 +294,10 @@ fn parse(fields: &Table, issues: &mut Vec<String>) -> Option<Publish> {
             } else {
                 issues.push("imprint.address needs at least one address line in a list.".into());
             }
-            Some(Imprint { name, address })
+            Some(address)
         }
         _ => {
-            issues.push("imprint needs a name and address, or an explicit false.".into());
+            issues.push("imprint needs an address, or an explicit false.".into());
             None
         }
     };
@@ -302,6 +307,7 @@ fn parse(fields: &Table, issues: &mut Vec<String>) -> Option<Publish> {
         repository,
         licence,
         join,
+        operator,
         imprint,
         host,
     })
@@ -320,7 +326,14 @@ mod tests {
     #[test]
     fn all_required_keys_are_named_at_once() {
         let missing = errors("");
-        for field in ["address", "email", "host.name", "host.country", "imprint"] {
+        for field in [
+            "address",
+            "email",
+            "operator.name",
+            "host.name",
+            "host.privacy",
+            "imprint",
+        ] {
             assert!(missing.contains(field), "{field}");
         }
     }
@@ -345,8 +358,8 @@ mod tests {
             "join.label",
             "join.link",
             "host.name",
-            "host.country",
-            "imprint.name",
+            "host.privacy",
+            "operator.name",
             "imprint.address",
         ] {
             assert!(
@@ -368,7 +381,7 @@ imprint = true
 link = "http://join.test"
 [host]
 name = "TODO"
-country = " "
+privacy = "http://host.test/privacy"
 "#,
         );
         for key in [
@@ -380,7 +393,8 @@ country = " "
             "join.link",
             "join.label",
             "host.name",
-            "host.country",
+            "host.privacy must be an https",
+            "operator.name",
         ] {
             assert!(report.contains(key), "{key}");
         }

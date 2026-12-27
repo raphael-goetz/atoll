@@ -115,11 +115,12 @@ pub(crate) fn render(
                 (
                     Page::Imprint,
                     Some(Publish {
-                        imprint: Some(owner),
+                        imprint: Some(address),
+                        operator,
                         email,
                         ..
                     }),
-                ) => notices::imprint(owner, email),
+                ) => notices::imprint(operator, address, email),
                 _ => bail!("{} needs publication details.", page.file()),
             };
             rsx! {

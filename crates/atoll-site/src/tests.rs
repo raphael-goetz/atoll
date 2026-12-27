@@ -339,9 +339,10 @@ label = "Join the test"
 link = "https://join.isles.test/invite"
 [host]
 name = "Harbour & Bay"
-country = "Test Islands"
-[imprint]
+privacy = "https://harbour.test/privacy?a=1&b=2"
+[operator]
 name = "Test Crew"
+[imprint]
 address = ["Jetty Square", "Test Harbour"]
 "#;
 
@@ -488,7 +489,12 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         "Privacy",
         "Datenschutz",
         "Test Crew",
-        "Test Islands",
+        "Article 6(1)(f) GDPR",
+        "Art. 6 Abs. 1 Buchst. f DSGVO",
+        "object to its use",
+        "widersprechen",
+        "only to answer",
+        "nur für die Antwort",
         "Join the test",
         "mailto:",
         "IP address",
@@ -497,6 +503,10 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     ] {
         assert!(privacy.contains(text), "{text}");
     }
+    let policies: Vec<_> = attributes(&privacy, "href=\"")
+        .filter(|href| href.starts_with("https://harbour.test/privacy?a=1&"))
+        .collect();
+    assert_eq!(policies.len(), 2);
     let imprint = read("imprint.html")?;
     for text in ["Impressum", "Jetty Square", "Test Harbour", "Test Crew"] {
         assert!(imprint.contains(text));
@@ -556,7 +566,9 @@ email = "team@isles.test"
 imprint = false
 [host]
 name = "Test network"
-country = "Test Islands"
+privacy = "https://harbour.test/privacy"
+[operator]
+name = "Test Crew"
 "#,
     )?;
     export::publish(root(), &source, &target)?;
@@ -570,8 +582,8 @@ country = "Test Islands"
     assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
     let privacy = fs::read_to_string(dir.join("privacy.html"))?;
     assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
-    assert!(privacy.contains("The site operator is responsible"));
-    assert!(privacy.contains("Verantwortlich ist der Betreiber"));
+    assert!(privacy.contains("Test Crew is responsible for this site."));
+    assert!(privacy.contains("Verantwortlich für diese Website ist Test Crew."));
     let (notice, _) = privacy.split_once("</main>").unwrap();
     assert_eq!(notice.matches("mailto:team@isles.test").count(), 2);
     let mut zip = zip::ZipArchive::new(fs::File::open(target.join("atoll-site.zip"))?)?;
@@ -609,7 +621,8 @@ fn invalid_inputs_report_every_problem_without_writing_or_replacing_anything() -
     for field in [
         "address",
         "email",
-        "host.country",
+        "host.privacy",
+        "operator.name",
         "host.name",
         "imprint",
         "studio-map.webp",

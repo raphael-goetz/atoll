@@ -2,15 +2,15 @@
 
 use dioxus::prelude::*;
 
-use crate::config::{Imprint, Publish};
+use crate::config::Publish;
 
-pub(crate) fn imprint(owner: &Imprint, email: &str) -> Element {
+pub(crate) fn imprint(operator: &str, address: &[String], email: &str) -> Element {
     rsx! {
         main { class: "wrap notice", id: "main", tabindex: "-1",
             h1 { "Imprint " span { lang: "de", "Impressum" } }
             address {
-                strong { "{owner.name}" }
-                for line in &owner.address {
+                strong { "{operator}" }
+                for line in address {
                     br {}
                     "{line}"
                 }
@@ -23,9 +23,9 @@ pub(crate) fn imprint(owner: &Imprint, email: &str) -> Element {
 
 pub(crate) fn privacy(config: &Publish) -> Element {
     let host = &config.host.name;
-    let country = &config.host.country;
+    let policy = &config.host.privacy;
     let email = &config.email;
-    let name = config.imprint.as_ref().map(|owner| owner.name.as_str());
+    let operator = &config.operator;
     let outside = config
         .join
         .as_ref()
@@ -34,18 +34,21 @@ pub(crate) fn privacy(config: &Publish) -> Element {
         main { class: "wrap notice", id: "main", tabindex: "-1",
             h1 { "Privacy" }
             p {
-                "This site uses no cookies or scripts. We don’t count visitors. All pictures, fonts and styles come from this site."
+                "{operator} is responsible for this site. You can reach us at " a { href: "mailto:{email}", "{email}" } ". If you write to us, we use your details only to answer."
             }
             p {
-                "{host} ({country}) serves the pages. It sees your IP address and the page you request and may keep them in its logs."
+                "This site uses no cookies or scripts. We don’t count visitors. All pictures and fonts come from this site."
             }
             p {
-                if let Some(owner) = name {
-                    "{owner} is responsible for this site. Contact "
-                } else {
-                    "The site operator is responsible for handling your data. Contact "
-                }
-                a { href: "mailto:{email}", "{email}" } ". You can ask what data is held about you, request its deletion and complain to a data protection authority."
+                "{host} serves the pages. It sees your IP address, the page you request and the time, and usually your browser and the page you came from. It may keep this in its logs."
+            }
+            p {
+                "{host} needs this data to deliver the pages and keep its service safe. The legal basis is our legitimate interest in running this site (Article 6(1)(f) GDPR). How long it keeps logs and where it sends data is in "
+                a { href: "{policy}", "its privacy notice" }
+                "."
+            }
+            p {
+                "You can ask to see, correct, restrict or delete your data, object to its use and complain to a data protection authority."
             }
             if let Some(join) = outside {
                 p { "The “{join.label}” button opens another service. Its own privacy rules apply there." }
@@ -53,18 +56,21 @@ pub(crate) fn privacy(config: &Publish) -> Element {
             section { lang: "de",
                 h2 { "Datenschutz" }
                 p {
-                    "Diese Website verwendet weder Cookies noch Skripte. Wir zählen keine Besucher. Alle Bilder, Schriften und Stile kommen von dieser Website."
+                    "Verantwortlich für diese Website ist {operator}. Sie erreichen uns unter " a { href: "mailto:{email}", "{email}" } ". Wenn Sie uns schreiben, nutzen wir Ihre Angaben nur für die Antwort."
                 }
                 p {
-                    "{host} ({country}) liefert die Seiten aus. Der Anbieter sieht Ihre IP-Adresse und die angeforderte Seite und kann beides in Protokollen speichern."
+                    "Diese Website verwendet weder Cookies noch Skripte. Wir zählen keine Besucher. Alle Bilder und Schriften liegen auf dieser Website."
                 }
                 p {
-                    if let Some(owner) = name {
-                        "Verantwortlich für diese Website ist {owner}. "
-                    } else {
-                        "Verantwortlich ist der Betreiber dieser Website. "
-                    }
-                    "Sie erreichen den Betreiber unter " a { href: "mailto:{email}", "{email}" } ". Sie können Auskunft über Ihre Daten und deren Löschung verlangen und sich bei einer Datenschutzaufsichtsbehörde beschweren."
+                    "{host} liefert die Seiten aus. Der Anbieter sieht Ihre IP-Adresse, die angeforderte Seite und die Uhrzeit, meist auch Ihren Browser und die Seite, von der Sie kommen. Er kann diese Daten in Protokollen speichern."
+                }
+                p {
+                    "{host} braucht diese Daten, um die Seiten auszuliefern und den Dienst zu schützen. Rechtsgrundlage ist unser berechtigtes Interesse am Betrieb dieser Website (Art. 6 Abs. 1 Buchst. f DSGVO). Wie lange Protokolle aufbewahrt und wohin Daten übertragen werden, steht in der "
+                    a { href: "{policy}", "Datenschutzerklärung des Anbieters" }
+                    "."
+                }
+                p {
+                    "Sie haben das Recht auf Auskunft, Berichtigung, Löschung und Einschränkung der Verarbeitung. Sie können der Verarbeitung widersprechen und sich bei einer Datenschutzaufsichtsbehörde beschweren."
                 }
                 if let Some(join) = outside {
                     p { "Die Schaltfläche „{join.label}“ führt zu einem anderen Dienst. Dort gelten dessen Datenschutzregeln." }
