@@ -176,6 +176,7 @@ async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
     })
     .await;
     assert!(!after.contains("support-claim"));
+    assert!(!after.contains("Reply queued."));
     interact(&mut dom, "support-note", Some("Known problem"));
     interact(&mut dom, "support-note-add", None);
     settle(&mut dom, "the note", |html| {

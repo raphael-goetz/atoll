@@ -728,7 +728,6 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
                         unsent.set(Some("The earlier reply is already in this conversation. Your edit is still here. Send again to post it separately.".into()));
                     }
                     Ok(reply::Outcome::Queued) => {
-                        feedback.saved("Reply queued.", ticket_link(roster.network, ticket.id));
                         draft.set(String::new());
                         key.set(None);
                     }
