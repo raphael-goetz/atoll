@@ -76,7 +76,13 @@ async fn one_network_replaces_the_unscoped_address_and_two_offer_one_menu() {
     })
     .await;
     assert!(!html.contains("required-network"));
-    assert_eq!(history.current_route(), path);
+    // Dioxus can serialize an empty query with a trailing question mark.
+    // Choosing between networks must leave both the route and history alone.
+    assert_eq!(
+        history.current_route().parse::<Route>().unwrap(),
+        path.parse::<Route>().unwrap()
+    );
+    assert!(!history.can_go_back());
     interact(&mut dom, "studio-networks-trigger", None);
     let html = settle(&mut dom, "both visible networks", |html| {
         html.contains("lagoon") && html.contains("pier")
@@ -189,7 +195,7 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
     let store = Store::open(tmp.path()).unwrap();
     let (client, server) = serve(&store, Limits::default()).await;
     let network = sample_network(&client, &store).await;
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
         "/groups?network={network}"
     )));
     let mut dom = VirtualDom::new(App)
