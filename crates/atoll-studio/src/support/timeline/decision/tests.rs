@@ -8,6 +8,7 @@ use atoll_types::{
     sanctions::Issue,
 };
 
+use super::super::queue;
 use super::*;
 use crate::route_tests::{change, member, open, sample_network, serve_raw};
 
@@ -178,6 +179,11 @@ async fn another_moderators_claim_prevents_the_issue_even_after_a_refresh() {
         }),
     )
     .await;
+    let mine = queue(&other, "claimed", true).await.unwrap();
+    assert_eq!(mine.len(), 1);
+    assert_eq!(mine[0].case.id, decision.id);
+    assert!(queue(&client, "claimed", true).await.unwrap().is_empty());
+    assert_eq!(queue(&client, "claimed", false).await.unwrap().len(), 1);
     assert!(
         decision
             .apply(&client, "sanction.issue", &input, &plan)

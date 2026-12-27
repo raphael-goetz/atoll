@@ -119,6 +119,7 @@ pub fn Confirm(
         expired() || deadline <= Timestamp::now(),
     );
     let ready = !disabled && !busy && unavailable.is_none() && error.is_none();
+    let failure = unavailable.is_some() || error.is_some();
     let approved = plan.clone();
     let impact = plan.impact;
     let raw = serde_json::to_string_pretty(&impact)
@@ -159,7 +160,7 @@ pub fn Confirm(
                 }
                 if let Some(cost) = &impact.cost { p { "{cost}" } }
                 if let Some(migration) = &impact.migration { p { "{migration}" } }
-                Details { label: "Technical details",
+                Details { label: "Technical details", error: failure,
                     if network.is_some() { CopyField { label: "Network ID", value: scope.network } }
                     p { "Review expires " Ago { at: plan.expires_at.to_string() } }
                     pre { "{raw}" }
@@ -193,6 +194,7 @@ mod tests {
     #[test]
     fn keeps_scope_and_warning_visible_and_raw_changes_closed() {
         let mut dom = VirtualDom::new(|| {
+            use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
             rsx! {
                 Confirm { plan: plan(), action: "Restart Harbor",
                     scope: Scope { network: "Island".into(), environment: "Live".into(), target: "Harbor".into() },
@@ -222,6 +224,7 @@ mod tests {
         let network = NetworkId::generate();
         let mut dom = VirtualDom::new_with_props(
             |id: NetworkId| {
+                use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
                 rsx! {
                     Confirm { plan: plan(), action: "Start Harbor", scope: Scope {
                         network: id.to_string(), environment: "Live".into(), target: "Harbor".into()

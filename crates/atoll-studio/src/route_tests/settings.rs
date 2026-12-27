@@ -580,7 +580,7 @@ async fn the_drawer_applies_an_operate_plan_and_finishes_an_item_draft() {
     .await;
     let path = format!("/overview?network={id}");
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
-    let mut dom = VirtualDom::new(App)
+    let mut dom = VirtualDom::new(DetailedApp)
         .with_root_context(history)
         .with_root_context(owner.clone());
     dom.rebuild_in_place();

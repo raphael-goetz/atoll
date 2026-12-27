@@ -153,7 +153,7 @@ async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
         html.contains("I lost my items")
             && html.contains("Nobody has taken this yet")
             && html.contains("support-claim")
-            && html.contains("Players never see these notes.")
+            && html.contains("Add a note for the team")
     })
     .await;
     for distraction in [
@@ -162,6 +162,8 @@ async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
         "Jump to latest",
         "Pause following",
         "support-reply-count",
+        "No notes yet.",
+        "class=\"ui-stack studio-support-notes\"",
     ] {
         assert!(!before.contains(distraction), "{distraction}");
     }
@@ -177,7 +179,7 @@ async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
     interact(&mut dom, "support-note", Some("Known problem"));
     interact(&mut dom, "support-note-add", None);
     settle(&mut dom, "the note", |html| {
-        html.contains("Known problem") && !html.contains("No notes yet.")
+        html.contains("Known problem") && html.contains("Staff only")
     })
     .await;
     interact(&mut dom, "support-actions-trigger", None);
@@ -272,24 +274,24 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
         .unwrap();
     let path = format!("/support?network={network}");
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
-    let mut dom = VirtualDom::new(App)
+    let mut dom = VirtualDom::new(DetailedApp)
         .with_root_context(history.clone())
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
-    let html = settle(&mut dom, "the Support tab and search", |html| {
-        html.contains("find-player") && html.contains("No conversations here")
+    let html = settle(&mut dom, "the Inbox tab and search", |html| {
+        html.contains("find-player") && html.contains("The inbox is empty")
     })
     .await;
-    for label in ["Online", "Everyone", "Chat", "Support", "Reports"] {
+    for label in ["Players", "Chat", "Inbox"] {
         assert!(html.contains(label), "{label}");
     }
     assert!(!html.contains("ui-wait-count"));
     find_player(&mut dom, "Windward");
     let html = settle(&mut dom, "the offline player beside the inbox", |html| {
-        html.contains("Last here") && html.contains("Technical details")
+        html.contains("Last here") && html.contains("profile-sanction")
     })
     .await;
-    assert!(html.contains("No conversations here"));
+    assert!(html.contains("The inbox is empty"));
     assert!(!html.contains(">Move<"));
     interact(&mut dom, "profile-sanction", None);
     let form = settle(&mut dom, "sanctions beside the offline player", |html| {
@@ -330,17 +332,11 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
         reference
     );
     let direct = crate::player::permalink(network, reference);
-    assert!(html.contains("Player link") && !direct.contains("Windward"));
+    assert!(html.contains("class=\"players-profile\"") && !direct.contains("Windward"));
     open(
         &owner,
         &direct,
-        &[
-            "Windward",
-            "Last here",
-            "History",
-            "Spent",
-            "World confirmed",
-        ],
+        &["Windward", "Last here", "History", "Spent", "First here"],
     )
     .await;
     server.abort();

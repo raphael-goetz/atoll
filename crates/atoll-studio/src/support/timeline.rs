@@ -23,7 +23,7 @@ use crate::{
     instances::{Proposal, read},
     player::PlayerName,
     staff::{
-        Change, Roster, Tab, offers, problem,
+        Change, Roster, offers, problem,
         sanctions::{self, Record, SanctionForm},
     },
     workspace::Session,
@@ -49,8 +49,8 @@ pub(crate) struct Case {
     pub subject: PlayerRef,
     pub revision: u64,
     pub status: String,
-    priority: String,
-    assignee: Option<String>,
+    pub(super) priority: String,
+    pub(super) assignee: Option<String>,
     pub created_at: Timestamp,
     timeline: Vec<Event>,
     evidence: Vec<CaseSnapshot>,
@@ -61,6 +61,18 @@ struct Event {
     revision: u64,
     at: Timestamp,
     kind: Kind,
+}
+
+impl Event {
+    fn in_history(&self) -> bool {
+        matches!(
+            self.kind,
+            Kind::Claimed { .. }
+                | Kind::Reassigned { .. }
+                | Kind::EvidenceAttached {}
+                | Kind::AppealDecided { .. }
+        )
+    }
 }
 
 #[derive(Deserialize)]
@@ -110,7 +122,7 @@ enum Reporter {
 }
 
 impl Case {
-    fn reason(&self) -> &str {
+    pub(super) fn reason(&self) -> &str {
         self.timeline
             .iter()
             .find_map(|event| match &event.kind {
@@ -127,12 +139,33 @@ impl Case {
         })
     }
 
-    fn pending(&self) -> Option<AppealId> {
-        self.timeline.iter().find_map(|event| {
+    pub(super) fn is_appeal(&self) -> bool {
+        self.timeline
+            .iter()
+            .any(|e| matches!(e.kind, Kind::AppealFiled { .. }))
+    }
+
+    pub(super) fn updated_at(&self) -> Timestamp {
+        self.timeline
+            .last()
+            .map_or(self.created_at, |event| event.at)
+    }
+
+    /// Reopened reports wait from the new appeal, not the original filing.
+    pub(super) fn waiting_since(&self) -> Timestamp {
+        self.pending_entry().map_or(self.created_at, |(_, at)| at)
+    }
+
+    pub(super) fn pending(&self) -> Option<AppealId> {
+        self.pending_entry().map(|(id, _)| id)
+    }
+
+    fn pending_entry(&self) -> Option<(AppealId, Timestamp)> {
+        self.timeline.iter().rev().find_map(|event| {
             let Kind::AppealFiled {appeal} = event.kind else { return None };
             (!self.timeline.iter().any(|e| matches!(e.kind,
                 Kind::AppealDecided {appeal:id} | Kind::AppealSettledByErasure {appeal:id} if appeal == id
-            ))).then_some(appeal)
+            ))).then_some((appeal, event.at))
         })
     }
 
@@ -151,7 +184,7 @@ impl Case {
 }
 
 pub(crate) fn link(network: NetworkId, case: CaseId) -> String {
-    format!("{}&case={case}", Tab::Reports.href(network))
+    format!("/reports?network={network}&case={case}")
 }
 
 pub(crate) async fn recent(
@@ -161,104 +194,21 @@ pub(crate) async fn recent(
     read(client, LIST, &json!({"status":status,"limit":100})).await
 }
 
-#[component]
-pub(super) fn Reports(selected: Option<String>) -> Element {
-    let workspace = use_context::<Session>();
-    let roster = use_context::<Roster>();
-    let changes = use_context::<Workload>().changes;
-    let client = workspace.client;
-    let nav = use_navigator();
-    const FILTERS: [&str; 3] = ["waiting", "appeals", "resolved"];
-    let mut filter = use_signal(|| {
-        let saved = atoll_ui::preferences::read("filter", "reports-filter").unwrap_or_default();
-        FILTERS.get(saved).copied().unwrap_or("waiting").to_owned()
-    });
-    let mut rows = use_resource(move || async move {
-        changes();
-        if !offers(&workspace.catalog.read(), LIST) {
-            return Ok(vec![]);
-        }
-        if filter() == "resolved" {
-            return recent(&client(), Some("resolved")).await;
-        }
-        let mut open = recent(&client(), Some("open")).await?;
-        open.extend(recent(&client(), Some("claimed")).await?);
-        open.sort_by_key(|row| (row.case.priority != "high", row.case.created_at));
-        if filter() == "appeals" {
-            open.retain(|row| row.case.pending().is_some());
-        }
-        Ok(open)
-    });
-    // A case can change order after a claim or be removed from this
-    // filter after resolution. Preserve the selected case and its drafts.
-    let mut pinned = use_signal(|| None);
-    use_effect(move || {
-        if let Some(Ok(rows)) = &*rows.read()
-            && let Some(row) = rows.first()
-            && pinned.peek().is_none()
-        {
-            pinned.set(Some(row.case.id));
-        }
-    });
-    let cases = rows.read();
-    let list = cases.as_ref().and_then(|r| r.as_ref().ok());
-    let explicit = selected.as_deref().and_then(|v| v.parse::<CaseId>().ok());
-    let invalid = selected.is_some() && explicit.is_none();
-    let current = explicit
-        .or(pinned())
-        .or_else(|| list?.first().map(|view| view.case.id));
-    rsx! {
-        div { class: "players-inbox",
-            section { class: "ui-stack", aria_label: "Reports and appeals",
-                Select { id: "reports-filter", label: "Show", value: filter(), options: vec![
-                    Choice::new("waiting","Waiting for staff"), Choice::new("appeals","Pending appeals"),
-                    Choice::new("resolved","Resolved")],
-                    on_select: move |v| {
-                        if let Some(i) = FILTERS.iter().position(|option| *option == v) {
-                            atoll_ui::preferences::write("filter","reports-filter",i);
-                        }
-                        pinned.set(None);
-                        rows.clear();
-                        filter.set(v);
-                        nav.replace(Tab::Reports.href(roster.network));
-                    } }
-                match &*cases {
-                    None => rsx! { Waiting { what: "reports" } },
-                    Some(Err(error)) => rsx! {
-                        Trouble { title: "Couldn’t load reports", body: problem(error), on_retry: move |_| rows.restart() }
-                    },
-                    Some(Ok(list)) if list.is_empty() => rsx! {
-                        p { role: "status", "No reports here. Choose another view to see other cases." }
-                    },
-                    Some(Ok(list)) => rsx! {
-                        ul { class: "players-inbox-list",
-                            for view in list {
-                                li { key: "{view.case.id}", class: "players-pick",
-                                    "data-selected": "{current == Some(view.case.id)}",
-                                    PlayerName { reference: view.case.subject }
-                                    Link { to: link(roster.network, view.case.id),
-                                        span { class: "players-snippet", "{view.case.reason()}" }
-                                        span { class: "ui-caption",
-                                            if view.case.pending().is_some() { "Appeal · " }
-                                            if view.case.priority == "high" { "High priority · " }
-                                            if view.case.status == "claimed" { "Claimed · " }
-                                            Ago { at: view.case.created_at.to_string() }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        if list.len() >= 100 { p { class: "ui-caption", "Showing up to 100 recent cases per state." } }
-                    },
-                }
-            }
-            if invalid {
-                p { role: "alert", "This report link is invalid. Choose a report from the list." }
-            } else if let Some(id) = current {
-                Report { key: "{id}", id }
-            }
-        }
-    }
+/// Filter before applying the server's limit. Otherwise a busy queue could
+/// hide the oldest waiting reports or all of the current reviewer’s claims.
+pub(super) async fn queue(
+    client: &atoll_client::Client,
+    status: &str,
+    mine: bool,
+) -> Result<Vec<View>, ApiError> {
+    read(
+        client,
+        LIST,
+        &json!({
+            "status":status, "limit":100, "mine":mine, "oldest_first":status != "resolved"
+        }),
+    )
+    .await
 }
 
 fn event_line(event: &Event, staff: &[Account]) -> Element {
@@ -278,7 +228,9 @@ fn event_line(event: &Event, staff: &[Account]) -> Element {
             p { "{reason}" }
             if evidence == "unavailable" { span { class: "ui-caption", "No chat was preserved with this statement. " } }
         },
-        Kind::Commented { by, text } => rsx! { strong { "Staff note · {who(by)}" } p { "{text}" } },
+        Kind::Commented { by, text } => rsx! {
+            div { class: "players-note", strong { "Staff note · {who(by)}" } p { "{text}" } }
+        },
         Kind::Resolved {
             by,
             note,
@@ -334,7 +286,7 @@ fn evidence(view: &View) -> Element {
 }
 
 #[component]
-fn Report(id: CaseId) -> Element {
+pub(super) fn Report(id: CaseId) -> Element {
     let workspace = use_context::<Session>();
     let roster = use_context::<Roster>();
     let changes = use_context::<Workload>().changes;
@@ -362,14 +314,22 @@ fn Report(id: CaseId) -> Element {
                 p { class: "ui-caption", "Assigned to {accounts::name(&accounts, owner)}" }
             }
             ol { class: "players-events",
-                for event in &case.timeline { {event_line(event, &accounts)} }
+                for event in case.timeline.iter().filter(|event| !event.in_history()) { {event_line(event, &accounts)} }
             }
             {evidence(view)}
             CaseAssist { case: id.to_string() }
             Decisions { subject: case.subject, id, revision: case.revision, status: case.status.clone(), appeal: case.pending() }
             NoteEditor { id, revision: case.revision, prefix: "report" }
+            if case.timeline.iter().any(Event::in_history) {
+                Details { label: "History",
+                    ol { class: "players-events",
+                        for event in case.timeline.iter().filter(|event| event.in_history()) { {event_line(event, &accounts)} }
+                    }
+                }
+            }
             if roster.selected().is_none() {
                 Details { label: "Technical details",
+                    super::Figures {}
                     CopyField { label: "Case", value: id.to_string() }
                     for event in &case.timeline {
                         if let Kind::EvidenceReferenced { reference } = &event.kind {
@@ -477,14 +437,21 @@ pub(crate) fn NoteEditor(id: CaseId, revision: u64, prefix: String) -> Element {
     if !offers(&workspace.catalog.read(), COMMENT) {
         return rsx! {};
     }
+    let hint = if prefix == "profile" {
+        "Only staff can see this note on the most recent report."
+    } else {
+        "Only staff can see this note."
+    };
     let body = text().trim().to_owned();
     rsx! {
-        div { class: "ui-stack players-note",
-            TextField { id: "{prefix}-note", label: "Staff note", value: text(),
-                hint: "Only staff can see this note.", on_edit: move |v| text.set(v) }
-            ReviewButton { title: "Add note", operation: COMMENT, disabled: body.is_empty(),
-                input: json!({"id":id,"expected_revision":revision,"change":{"comment":body}}),
-                explanation: "Add a private note to this report. {body}", on_saved: move |_| text.set(String::new()) }
+        Details { label: "Add a note for the team",
+            div { class: "ui-stack",
+                TextField { id: "{prefix}-note", label: "Staff note", value: text(),
+                    hint: "{hint}", on_edit: move |v| text.set(v) }
+                ReviewButton { title: "Add note", operation: COMMENT, disabled: body.is_empty(),
+                    input: json!({"id":id,"expected_revision":revision,"change":{"comment":body}}),
+                    explanation: "Add a private note to this report. {body}", on_saved: move |_| text.set(String::new()) }
+            }
         }
     }
 }
@@ -685,10 +652,13 @@ mod tests {
             AppealId::generate(),
         );
         let at = Timestamp::now();
+        let created = at
+            .checked_sub(std::time::Duration::from_secs(86_400))
+            .unwrap();
         let event = |kind| json!({"revision":1,"at":at,"kind":kind});
         let mut case: Case = serde_json::from_value(json!({
             "id":CaseId::generate(),"subject":PlayerRef::generate(),"revision":5,"status":"claimed",
-            "priority":"normal","created_at":at,"evidence":[],"timeline":[
+            "priority":"normal","created_at":created,"evidence":[],"timeline":[
                 event(json!({"appeal_filed":{"appeal":one}})),
                 event(json!({"appeal_decided":{"appeal":one}})),
                 event(json!({"appeal_filed":{"appeal":two}})),
@@ -698,12 +668,16 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(case.pending(), Some(two));
+        assert!(case.is_appeal());
+        assert_eq!(case.waiting_since(), at);
+        assert_eq!(case.updated_at(), at);
         case.timeline.push(Event {
             revision: 6,
             at,
             kind: Kind::AppealDecided { appeal: two },
         });
         assert!(case.pending().is_none());
+        assert_eq!(case.waiting_since(), created);
     }
 
     #[test]

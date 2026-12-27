@@ -69,16 +69,72 @@ fn counts_are_things_not_revisions_and_closed_kinds_remain_reachable() {
     assert_eq!(selected.count, 2);
     assert_eq!(selected.version, 2);
     assert_eq!(first_kind(&kinds, "atoll.block", "").unwrap().count, 0);
-    let links = sections(&kinds, "atoll.message");
-    let texts = links
-        .iter()
-        .filter(|(_, name, _)| name == "Fonts and texts")
-        .collect::<Vec<_>>();
-    assert_eq!(texts.len(), 1);
-    assert_eq!(texts[0].0.schema, "atoll.message");
-    assert!(texts[0].2);
+    assert_eq!(counts(&kinds), [2, 2, 0, 0, 0, 0]);
+    assert!(
+        kinds
+            .iter()
+            .any(|k| k.schema == "atoll.font" && k.count == 0)
+    );
     assert_eq!(publish_label(1), "Publish 1 change");
     assert_eq!(publish_label(12), "Publish 12 changes");
+}
+
+#[test]
+fn six_groups_cover_every_type_and_maps_only_join_search() {
+    let mut f = Filters::default();
+    let mut kinds = catalog().kinds();
+    for schema in [
+        "atoll.kit",
+        "atoll.sound",
+        "atoll.mob",
+        "atoll.map",
+        "atoll.npc",
+        "atoll.sound_emitter",
+        "atoll.hud",
+    ] {
+        kinds.push(Kind {
+            schema: schema.to_owned(),
+            count: 1,
+            version: 1,
+        });
+    }
+    assert_eq!(counts(&kinds), [8, 3, 2, 2, 1, 0]);
+    assert!(!f.includes("atoll.map"));
+    assert!(f.includes("game.quest"));
+    f.group = 3;
+    assert!(f.includes("atoll.scene") && f.includes("atoll.hologram"));
+    assert!(!f.includes("atoll.item"));
+    f.search = "manor".into();
+    assert!(f.includes("atoll.map"));
+    f.schema = "atoll.scene".into();
+    assert!(!f.includes("atoll.map"));
+    assert_eq!(group("game.quest"), Some(5));
+}
+
+#[test]
+fn pictures_and_possible_names_need_a_payload_but_key_only_kinds_do_not() {
+    let mut row = entry("a", "realm:test", "");
+    for schema in [
+        "atoll.item",
+        "atoll.rig",
+        "atoll.npc",
+        "atoll.menu",
+        "game.quest",
+    ] {
+        row.pin.schema = schema.to_owned();
+        assert!(needs_body(&row));
+    }
+    for schema in [
+        "atoll.kit",
+        "atoll.sound",
+        "atoll.scene",
+        "atoll.network_settings",
+    ] {
+        row.pin.schema = schema.to_owned();
+        assert!(!needs_body(&row));
+    }
+    row.pin.schema_version = 2;
+    assert!(needs_body(&row));
 }
 
 #[test]

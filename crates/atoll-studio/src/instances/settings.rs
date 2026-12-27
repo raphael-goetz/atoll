@@ -3,7 +3,7 @@
 use atoll_types::{GroupId, InstanceId, NetworkId, Timestamp};
 use atoll_ui::{
     Button, NumberField, Switch, format_number, format_quantity,
-    page::{Ago, Details, Trouble},
+    page::{Ago, SidePanel, Trouble},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -12,7 +12,7 @@ use super::{
     GroupInfo, Proposal, detail::scope, failure, groups::allowed, read, scaling::Scaling,
     summary::GroupRow,
 };
-use crate::{Route, control::Policy, live, words, workspace::Session};
+use crate::{control::Policy, live, workspace::Session};
 
 #[derive(Clone, Debug, PartialEq)]
 struct Rules {
@@ -152,13 +152,25 @@ fn threshold(unit: &str, count: u32) -> String {
     format!("Start another one when fewer than {count} {noun} {verb} free.")
 }
 
+pub(super) fn policy_line(group: &GroupInfo) -> String {
+    if let Some(manual) = group.manual.filter(|m| m.expires_at > Timestamp::now()) {
+        return format!("Temporarily set to {}.", format_number(manual.replicas));
+    }
+    match group.policy {
+        Policy::Fixed { replicas } => format!("Atoll keeps {} running.", format_number(replicas)),
+        Policy::ReadyBuffer { max, .. } => {
+            format!("Atoll decides how many run, up to {}.", format_number(max))
+        }
+    }
+}
+
 #[component]
 pub(super) fn Settings(
     network: NetworkId,
     row: GroupRow,
     copy: Option<InstanceId>,
     enabled: bool,
-    on_count: EventHandler<()>,
+    on_close: EventHandler<()>,
     on_review: EventHandler<Proposal>,
 ) -> Element {
     let session = use_context::<Session>();
@@ -166,43 +178,45 @@ pub(super) fn Settings(
     let pending = group.rollout.as_ref().is_some_and(|r| r.pending());
     let writable = allowed(&session, "group.scaling.set") && !pending;
     rsx! {
-        div { class:"servers-form",
-            if copy.is_some() {
-                p { "These settings apply to all copies of {group.name}." }
-            }
-            h2 { "Places for players" }
-            p { "{format_number(group.capacity.players)} seats per copy. To change the number of seats, add a server with the new limit." }
-            if allowed(&session, "group.create") {
-                div { Button { label:"Open servers", href:Route::groups(Some(network)).to_string(),shell_link:true } }
-            }
-            h2 { "How many run" }
-            p { "{sentence(group)}" }
-            if let Some(manual) = group.manual.filter(|m| m.expires_at > Timestamp::now()) {
-                p { "Temporarily set to {manual.replicas}. The usual rules return " Ago { at:manual.expires_at.to_string() } "." }
-            }
-            if allowed(&session,"group.scale") && !pending {
-                div { Button { label:words::term("scale"),disabled:!enabled,on_press:on_count } }
-            }
-            if pending { p { "Wait for the current update to finish before changing these rules." } }
-            if writable {
-                PolicyEditor { network,row:row.clone(),enabled,on_review }
-            } else if let Some(seconds) = group.dev_idle_seconds {
-                p { "Stops after {seconds} seconds empty." }
-            }
-            Details { label:"Technical details",open:false,remember:"server-capacity",
-                if let Some(placement) = &group.placement { {placement.render()} }
-                if let Some(counter) = &group.counter {
-                    for window in &counter.schedule {
-                        p { "Scheduled minimum of {window[\"minimum\"]} from "
-                            Ago { at:window["start"].as_str().unwrap_or_default().to_owned() } " to "
-                            Ago { at:window["end"].as_str().unwrap_or_default().to_owned() } }
+        SidePanel { title:"How many run?", on_close,
+            div { class:"servers-form",
+                if copy.is_some() {
+                    p { "These settings apply to all copies of {group.name}." }
+                }
+                p { class:"servers-note", "{format_number(group.capacity.players)} seats per copy. A different limit needs a new server." }
+                if let Some(manual) = group.manual.filter(|m| m.expires_at > Timestamp::now()) {
+                    p { "The usual rules return " Ago { at:manual.expires_at.to_string() } "." }
+                }
+                if pending { p { "Wait for the current update to finish before changing these rules." } }
+                if writable {
+                    PolicyEditor { network,row:row.clone(),enabled,on_review }
+                } else {
+                    p { "{sentence(group)}" }
+                    if let Some(seconds) = group.dev_idle_seconds {
+                        p { "Stops after {seconds} seconds empty." }
                     }
                 }
-                if allowed(&session,"group.scaling.plan") && !pending {
-                    Forecast { network,group:group.id }
-                }
-                p { "{words::running(row.running(),row.desired)}" }
             }
+        }
+    }
+}
+
+#[component]
+pub(super) fn Placement(network: NetworkId, row: GroupRow) -> Element {
+    let session = use_context::<Session>();
+    let group = &row.group;
+    let pending = group.rollout.as_ref().is_some_and(|r| r.pending());
+    rsx! {
+        if let Some(placement) = &group.placement { {placement.render()} }
+        if let Some(counter) = &group.counter {
+            for window in &counter.schedule {
+                p { "Scheduled minimum of {window[\"minimum\"]} from "
+                    Ago { at:window["start"].as_str().unwrap_or_default().to_owned() } " to "
+                    Ago { at:window["end"].as_str().unwrap_or_default().to_owned() } }
+            }
+        }
+        if allowed(&session,"group.scaling.plan") && !pending {
+            Forecast { network,group:group.id }
         }
     }
 }
@@ -246,7 +260,7 @@ fn PolicyEditor(
         .as_ref()
         .map_or("players", |c| c.unit.as_str());
     let input = draft.input(network, group);
-    let unchanged = draft == Rules::new(group);
+    let unchanged = input == Rules::new(group).input(network, group);
     let request = input.as_ref().ok().map(|input| Proposal {
         operation: "group.scaling.set",
         title: format!("Save rules for {}", group.name),
@@ -262,38 +276,45 @@ fn PolicyEditor(
                 div { Button { label:"Reload rules", on_press:move |_| { rules.set(Rules::new(&reset)); original.set(reset.clone()); } } }
             } else {
                 if !dev {
-                    Switch { id:"server-automatic",label:"Start and stop copies as players come and go",
+                    Switch { id:"server-automatic",label:"Let Atoll decide",
                         checked:draft.automatic,on_toggle:move |enabled| rules.write().automatic=enabled }
                 }
                 if draft.automatic {
                     div { class:"servers-fields",
-                        NumberField { id:"server-maximum",label:"Most copies at once",min:1,max:4096,value:draft.maximum,
-                            on_edit:move |n| rules.write().maximum=n }
                         if !dev {
-                            NumberField { id:"server-minimum",label:"Always running",max:4096,value:draft.minimum.clone(),
+                            NumberField { id:"server-minimum",label:"At least",max:4096,value:draft.minimum.clone(),
                                 on_edit:move |n| rules.write().minimum=n }
-                            NumberField { id:"server-ready",label:"Empty copies kept ready",max:4096,value:draft.ready.clone(),
-                                on_edit:move |n| rules.write().ready=n }
-                            NumberField { id:"server-spare",label: if unit=="players" { "Seats to keep free".to_owned() } else { format!("Keep free ({unit})") },
-                                value:draft.spare.clone(),on_edit:move |n| rules.write().spare=n }
                         }
+                        NumberField { id:"server-maximum",label:"At most",min:1,max:4096,value:draft.maximum,
+                            on_edit:move |n| rules.write().maximum=n }
                     }
-                    if !dev && let Ok(spare) = draft.spare.parse::<u32>() {
-                        if spare > 0 { p { class:"servers-preview","{threshold(unit,spare)}" } }
-                        else if draft.ready == "0" && draft.minimum == "0" {
-                            p { "When no one is waiting or playing and no places are held, this server can sleep." }
-                        }
+                    if !dev {
+                        NumberField { id:"server-spare",label:"Start another one when fewer than",
+                            unit: if unit=="players" { "seats are free".to_owned() } else { format!("{} are free", unit.replace('_', " ")) },
+                            value:draft.spare.clone(),on_edit:move |n| rules.write().spare=n }
+                    }
+                    if !dev && draft.spare == "0" && draft.ready == "0" && draft.minimum == "0" {
+                        p { "This server can sleep when empty." }
                     }
                 } else {
-                    NumberField { id:"server-usual",label:"Usual number running",max:4096,value:draft.fixed,
+                    NumberField { id:"server-usual",label:"Copies",max:4096,value:draft.fixed,
                         on_edit:move |n| rules.write().fixed=n }
                 }
                 if draft.automatic || dev {
-                    NumberField { id:"server-idle",label:"Wait before stopping an empty copy",unit:"seconds",min:1,max:86400,
-                        value:draft.idle,on_edit:move |n| rules.write().idle=n }
+                    details {
+                        summary { "When empty" }
+                        div { class:"servers-form",
+                            if !dev {
+                                NumberField { id:"server-ready",label:"Empty copies kept ready",max:4096,value:draft.ready.clone(),
+                                    on_edit:move |n| rules.write().ready=n }
+                            }
+                            NumberField { id:"server-idle",label:"Wait before stopping an empty copy",unit:"seconds",min:1,max:86400,
+                                value:draft.idle,on_edit:move |n| rules.write().idle=n }
+                        }
+                    }
                 }
                 if let Err(message) = input { p { role:"alert","{message}" } }
-                div { Button { label:"Review rules",disabled:!enabled || unchanged || request.is_none(),
+                div { Button { id:"server-save", label:"Save",disabled:!enabled || unchanged || request.is_none(),
                     on_press:move |_| if let Some(change) = request.clone() { on_review.call(change); } } }
             }
         }
