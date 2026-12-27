@@ -1124,22 +1124,18 @@ impl Play<'_> {
     async fn enqueue(&mut self, member: Member, host: &str) -> Result<(), ProxyError> {
         let (proxy, id) = (self.proxy, self.id);
         let patience = Instant::now() + AUTHORITY_PATIENCE;
-        let (mut lobby, mut told) = (false, false);
+        let mut fallback = None;
+        let mut told = false;
         loop {
-            match self.relay(enqueue(proxy, id, member, host, lobby)).await? {
+            match self
+                .relay(enqueue(proxy, id, member, host, fallback.is_some()))
+                .await?
+            {
                 Ok(place) => {
                     if let Some(waiting) = &mut self.waiting {
                         waiting.attach(place);
                     }
-                    return Ok(());
-                }
-                // The mode of this address does not take the player, for example
-                // because its queue is full or because the authority still has
-                // them in a match whose server has just ended. A lobby may.
-                Err(error @ (SeatError::Ineligible | SeatError::Full)) if !lobby => {
-                    tracing::warn!("A queue refused a player, who now waits for a lobby");
-                    lobby = true;
-                    if error == SeatError::Full {
+                    if fallback == Some(SeatError::Full) {
                         let line = if self.german() {
                             "Dieser Modus ist voll oder startet gerade. Du wartest auf eine Lobby."
                         } else {
@@ -1147,8 +1143,15 @@ impl Play<'_> {
                         };
                         self.client.link.send(limbo::status(line)?).await?;
                     }
+                    return Ok(());
                 }
-                Err(SeatError::Full) => {
+                // A mode can be full or still have the player in a match
+                // whose server just ended. Try the lobby once.
+                Err(error @ (SeatError::Ineligible | SeatError::Full)) if fallback.is_none() => {
+                    tracing::warn!("A queue refused a player, trying the lobby");
+                    fallback = Some(error);
+                }
+                Err(SeatError::Full | SeatError::GlobalFull) => {
                     let reason = if self.german() {
                         "Die Warteschlange ist voll oder geschlossen."
                     } else {
