@@ -337,7 +337,7 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
 | Route | Operation | Shows |
 | --- | --- | --- |
 | `/support` | `moderation.support.summary` (`moderation.read`) | Open, claimed and resolved cases, high priority, oldest and median unresolved age, median time to resolve, outcomes, pending appeals and appeal outcomes. With `case=…` also the case's assist panel. Also open conversations, longest wait, first reply and resolution times of [live support](../guide/support.md), read from counters. |
-| `/players` | `player.summary` (`players.read`) | Online now, active and sessions in 24 hours, known players, session starts per hour. |
+| `/players` | `player.summary` (`players.read`) | Online now, active and sessions in 24 hours, known players, session starts per hour. A known player is online or has a visit within the retention period. |
 | `/queues` | `queue.inspect`, `reservation.inspect` | Waiting players, oldest wait, rooms and matches (step 53). |
 | `/insights` | `insights.activity` (`insights.read`) | Player peaks and daily unique estimates, admitted waits, abandoned tickets, unresolved cases and support times. |
 | `/insights` | `insights.oversight` (`insights.oversight`) | Network outcomes and exceptions, without case material. |
@@ -427,6 +427,7 @@ minute or hour for long durations. A missing percentile means no samples.
 | `support.assign` | moderator, admin | Assigns and escalates conversations. |
 | `insights.read` | supporter, moderator, admin, duty.audit | Reads aggregate activity without opening case files. |
 | `insights.oversight` | admin, duty.audit | Reads aggregate decisions and exceptions. |
-| `players.read` | supporter, moderator and every duty | Reads the player summary. |
+| `players.read` | supporter, moderator and every duty | Reads the player summary, the list of known players with their name and last visit, who is online and where, and looks up a player by exact name. |
+| `players.sessions` | moderator | Reads when, how often and how long a player was here, and the exact session. |
 
 The owner holds every grant.

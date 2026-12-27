@@ -21,6 +21,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Game UUID, name, prior names, profile, search indexes, bot logins | `players.profiles`, `names`, `references` | Identify a player within a network | Current profile, prior names for `history` | `players` |
 | First-visit scene IDs | `arrival_scenes` in `players.profiles` | Play each arrival scene once across the network | Exported and erased with the profile | `players` |
 | Routes, connection times and epochs | `players.live`, `players.sessions`, proxy and server memory | Delivery, transfer and reconnect | Current route until disconnect or revocation, previous epoch for the current move on the same proxy, closed sessions for `history` | `players`, connection teardown |
+| Order of the player list: start of the last visit and its end | `players.recent`, `players.visits` | Show a page of players without reading everybody's sessions | As long as a session is kept, replaced at the next visit | `players` |
 | Verified external identities, including Discord and staff | `players.links`, `external`, `accounts`, `pending`, `linked_sessions`, `staff_codes`, `discord_codes` | Ownership and login | Links until unlink, offers, staff codes and assertions 5 minutes, Discord codes 10 minutes | `players`, legacy unverified links removed by migration |
 | Staff handles, names, roles, password hashes, session fingerprints and indexes | `auth.accounts`, `handles`, `passwords`, `bootstrap`, `directory`, `credentials`, `by_hash`, `inventory` | Sign-in, authorization and recovery | Account lifetime, interactive sessions expire after 30 minutes idle or 12 hours total | `accounts`, `delegations` |
 | Scoped automation credentials and last use | `auth.credentials`, `auth.inventory`, `auth.by_hash` | Act with an account's delegated authority | Credential deadline, revocation or account erasure | `delegations`, `accounts` |
@@ -56,7 +57,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Webhook creator, redacted event references and delivery outcomes | `webhooks.destinations`, `deliveries`, `pending`, cursor | Notify configured destinations, retry and investigate failures | Creator until erasure or destination removal. Terminal and abandoned inactive deliveries for `webhooks`. External copies belong to the recipient | `webhooks` |
 | Plans, approvals, job input, private event audiences and retry outputs | `ops.plans`, reviews, batches, consents, receipts, `ops.jobs*` | Confirmation, progress and retries | Plan deadline, staging up to one hour, terminal jobs and receipts for `history`. Keep up to 128 terminal jobs per principal plus unfinished work | `operations` |
 | Durable event stream | `__atoll.outbox` | Deliver changes in sequence | Store lifetime. Private events use an opaque event ID and a live receipt lookup. Upgrade removes old audience strings | `operations` and store migration |
-| Actor, scope, redacted target, grant failures, sensitive reads and outcomes | `auth.audit_rows`, head and pruning indexes | Accountability | `audit`, security or legal holds reviewed separately | `audit` |
+| Actor, scope, redacted target, grant failures, sensitive reads and outcomes | `auth.audit_rows`, head, change and pruning indexes | Accountability | `audit`, security or legal holds reviewed separately | `audit` |
 | Export sections, ZIP, job binding and access deadline | `privacy.files`, `blobs/private-exports/` | Resume and download an authenticated bundle | Job staging deadline, then `export_hours` or revocation. Collect unreachable bytes at sweep | `exports` |
 | Hold, reason, opaque record digest, review time and finite deadline | `privacy.holds` | Preserve required exceptions and remember deferred erasure | Through release or expiry and the owning handler's cleanup | Retention coordinator and named source |
 | Deferred erasure selectors and acknowledgements | `privacy.world_erasure`, `.atoll-privacy/` under managed instances | Survive an interrupted handoff | Until writer acknowledgement. Consumed markers lose their selector before collection | `world` |
@@ -80,7 +81,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | `privacy.download` | Original requester with current export authority in the same scope | Base64 ZIP and exclusive `expires_at` |
 | `privacy.retention.preview` | Global staff with `audit.retention`, without a selected scope | Policy, eligible counts and review queue |
 | `privacy.retention.change` | Global staff with `audit.retention` and human confirmation | Configure, renew or release |
-| `audit.query` | Global staff with `audit.read` | Filtered page of events |
+| `audit.query` | Global staff with `audit.read` | Filtered page of events. `changes: true` returns committed changes only, without looking at the reads between them |
 | `audit.export` | Global staff with `audit.export` | Machine-readable page with the same filters and continuation rules |
 
 A game connection alone has no management grants. Complete the verified
@@ -564,6 +565,9 @@ decision or an attempt to revive a released hold fails.
 Audit readers cannot change holds. Expired rows are hidden from ordinary
 audit inspection and export even while physical pruning is pending.
 The operation registry audits authorization failures and sensitive reads.
+When the same credential repeats a read of the same subject within five
+minutes, Atoll checks the rights again but adds no second row.
+Refusals and changes always get a row, and so does each call of an agent.
 REST and MCP record refusals before dispatch with the request ID and a
 trusted operation or endpoint name. To bound anonymous writes, each
 authenticator limits anonymous and rate-limit refusal events to bursts of
