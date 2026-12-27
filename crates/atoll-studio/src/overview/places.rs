@@ -125,6 +125,7 @@ async fn draw(
     let request = Request::new_with_str_and_init(&url, &init)?;
     let scope = serde_json::to_string(&Scope::Network(network)).map_err(|_| JsValue::NULL)?;
     request.headers().set("x-atoll-scope", &scope)?;
+    crate::live::wait_until_visible().await;
     let response: Response = JsFuture::from(window.fetch_with_request(&request))
         .await?
         .dyn_into()?;

@@ -195,6 +195,7 @@ async fn draw(pin: &Pin, id: &str, preset: &str, session: Session) -> Option<Str
     let request = Request::new_with_str_and_init(&url, &init).ok()?;
     let scope = serde_json::to_string(&atoll_types::Scope::Network(session.network?)).ok()?;
     request.headers().set("x-atoll-scope", &scope).ok()?;
+    crate::live::wait_until_visible().await;
     let response: Response = JsFuture::from(win.fetch_with_request(&request))
         .await
         .ok()?

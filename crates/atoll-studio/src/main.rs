@@ -352,7 +352,9 @@ fn origin_client() -> Option<Client> {
     #[cfg(target_arch = "wasm32")]
     {
         let origin = web_sys::window()?.location().origin().ok()?;
-        Client::new(&origin).ok()
+        Client::new(&origin)
+            .ok()
+            .map(|client| client.pause_reads_while(live::hidden))
     }
     #[cfg(all(test, not(target_arch = "wasm32")))]
     {

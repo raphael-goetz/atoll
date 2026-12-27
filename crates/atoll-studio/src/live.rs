@@ -178,14 +178,17 @@ pub(super) fn now() -> String {
     String::new()
 }
 
-/// A background tab should not spend this operator's request budget.
+#[cfg(target_arch = "wasm32")]
+pub(super) fn hidden() -> bool {
+    web_sys::window()
+        .and_then(|window| window.document())
+        .is_some_and(|document| document.hidden())
+}
+
 /// Check visibility again after the browser wakes a throttled timer.
 pub(super) async fn wait_until_visible() {
     #[cfg(target_arch = "wasm32")]
-    while web_sys::window()
-        .and_then(|window| window.document())
-        .is_some_and(|document| document.hidden())
-    {
+    while hidden() {
         wait(1_000).await;
     }
 }
