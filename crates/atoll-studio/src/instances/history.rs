@@ -1,10 +1,12 @@
-//! Group a single process start without combining retries, later rounds or
-//! simultaneous starts on different machines.
+//! Show lifecycle chains while keeping every controller step and copy link.
 use atoll_types::{InstanceId, NetworkId, Timestamp};
-use atoll_ui::{Button, ButtonVariant, format_quantity, page::CopyField};
+use atoll_ui::{
+    Button, ButtonVariant, format_quantity,
+    page::{Ago, CopyField},
+};
 use dioxus::prelude::*;
 
-use super::{Replica, Transition, groups::ServerLink, summary::GroupRow};
+use super::{Lifetime, Replica, Transition, groups::ServerLink, summary::GroupRow};
 use crate::{
     Route,
     control::Phase,
@@ -30,29 +32,58 @@ fn description(step: &Transition) -> &'static str {
 
 struct Event<'a> {
     copy: &'a Replica,
-    steps: &'a [Transition],
+    steps: Vec<(&'a Replica, &'a Transition)>,
     last: &'a Transition,
+    restart: bool,
 }
 
 impl Event<'_> {
-    fn summary(&self) -> String {
-        let first = &self.steps[0];
-        if matches!(first.phase, Phase::Pending | Phase::Assigned)
-            && matches!(self.last.phase, Phase::Ready | Phase::Allocated)
-            && let Some(duration) = self.last.at.duration_since(first.at)
-        {
-            let time = if duration.as_secs() == 0 {
-                "less than a second".into()
-            } else {
-                format_quantity(duration.as_secs() as usize, "second", "seconds")
-            };
-            return format!("started, took {time}.");
+    fn lifetime(&self) -> Lifetime {
+        Lifetime {
+            instance: self.copy.base.id,
+            generation: self.last.generation,
         }
-        description(self.last).into()
+    }
+
+    fn started(&self) -> bool {
+        matches!(
+            self.steps[0].1.phase,
+            Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting
+        ) && matches!(self.last.phase, Phase::Ready | Phase::Allocated)
+    }
+
+    fn summary(&self, row: &GroupRow) -> String {
+        let name = row.name(self.copy);
+        let first = self.steps[0].1;
+        let elapsed = self.last.at.duration_since(first.at).unwrap_or_default();
+        let time = if elapsed.as_secs() == 0 {
+            "less than a second".into()
+        } else {
+            format_quantity(elapsed.as_secs() as usize, "second", "seconds")
+        };
+        if self.restart {
+            let action = if name == row.group.name {
+                "Restarted".into()
+            } else {
+                format!("{name} restarted")
+            };
+            if self.last.phase == Phase::Stopped {
+                // In a surge the replacement was already serving before the old copy left.
+                return format!("{action} in {time}.");
+            }
+            return format!("{action}, back after {time}.");
+        }
+        if self.started() {
+            return format!("{name} started, took {time}.");
+        }
+        if self.last.phase == Phase::Stopped && self.steps.len() > 1 {
+            return format!("{name} stopped, took {time}.");
+        }
+        format!("{name} {}", description(self.last))
     }
 }
 
-fn events(row: &GroupRow, copy: Option<InstanceId>) -> Vec<Event<'_>> {
+fn chains(row: &GroupRow, copy: Option<InstanceId>) -> Vec<Event<'_>> {
     let mut result = Vec::new();
     for replica in row
         .replicas
@@ -61,35 +92,126 @@ fn events(row: &GroupRow, copy: Option<InstanceId>) -> Vec<Event<'_>> {
     {
         let mut rest = replica.transitions.as_slice();
         while let Some(first) = rest.first() {
-            let mut count = 1;
-            let mut last = first;
-            if matches!(first.phase, Phase::Pending | Phase::Assigned) {
-                for next in &rest[1..] {
-                    if next.generation != first.generation
-                        || next.node_id != first.node_id
-                        || next.phase <= last.phase
-                        || next.phase > Phase::Allocated
-                        || next.at < last.at
-                    {
-                        break;
-                    }
-                    last = next;
-                    count += 1;
+            let end = match first.phase {
+                Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting => {
+                    Phase::Allocated
                 }
+                Phase::Draining | Phase::Saving => Phase::Stopped,
+                other => other,
+            };
+            let mut last = first;
+            let mut count = 1;
+            for next in &rest[1..] {
+                let failed = next.phase == Phase::Failed
+                    && matches!(
+                        last.phase,
+                        Phase::Pending
+                            | Phase::Assigned
+                            | Phase::Preparing
+                            | Phase::Starting
+                            | Phase::Draining
+                            | Phase::Saving
+                    );
+                if next.generation != first.generation
+                    || next.node_id != first.node_id
+                    || next.phase <= last.phase
+                    || (next.phase > end && !failed)
+                    || next.at < last.at
+                    || (last.phase == Phase::Ready
+                        && next
+                            .at
+                            .duration_since(last.at)
+                            .is_some_and(|gap| gap.as_secs() > 5))
+                {
+                    break;
+                }
+                last = next;
+                count += 1;
             }
             let (steps, remaining) = rest.split_at(count);
             result.push(Event {
                 copy: replica,
-                steps,
+                steps: steps.iter().map(|step| (replica, step)).collect(),
                 last,
+                restart: false,
             });
             rest = remaining;
         }
     }
-    // Equal controller times are common for request and assignment.
-    result.reverse();
-    result.sort_by_key(|event| std::cmp::Reverse(event.last.at));
+    result.sort_by_key(|event| event.last.at);
     result
+}
+
+fn events(row: &GroupRow, copy: Option<InstanceId>) -> Vec<Event<'_>> {
+    use std::collections::BTreeMap;
+    let mut events = chains(row, copy);
+    let stops: BTreeMap<_, _> = events
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e.last.phase == Phase::Stopped)
+        .map(|(i, e)| (e.lifetime(), i))
+        .collect();
+    let replacements: BTreeMap<_, _> = row
+        .group
+        .rollout
+        .iter()
+        .flat_map(|r| &r.slots)
+        .filter_map(|slot| Some((slot.new?, slot.old)))
+        .filter(|(new, old)| new != old)
+        .collect();
+    let single = copy.is_none()
+        && matches!(
+            row.group.policy,
+            crate::control::Policy::Fixed { replicas: 1 }
+        )
+        && row.desired == 1
+        && row.running() <= 1;
+    for i in 0..events.len() {
+        let start = &events[i];
+        if start.steps.is_empty() || !start.started() {
+            continue;
+        }
+        let new = start.lifetime();
+        let previous = Lifetime {
+            generation: new.generation.saturating_sub(1),
+            ..new
+        };
+        // A rolling replacement can overlap the old lifetime. Without a recorded
+        // pair, only join adjacent stops and starts of one fixed server or the
+        // next generation of the very same copy. Never infer a scale change.
+        let stop = if let Some(old) = replacements.get(&new) {
+            stops.get(old).copied()
+        } else if let Some(&j) = stops.get(&previous) {
+            Some(j).filter(|_| events[j].last.at <= start.steps[0].1.at)
+        } else {
+            i.checked_sub(1).filter(|&j| {
+                let prior = &events[j];
+                single
+                    && prior.last.phase == Phase::Stopped
+                    && prior.steps.len() > 1
+                    && start.steps[0]
+                        .1
+                        .at
+                        .duration_since(prior.last.at)
+                        .is_some_and(|gap| gap.as_secs() <= 60)
+            })
+        };
+        let Some(j) = stop.filter(|&j| !events[j].steps.is_empty() && !events[j].restart) else {
+            continue;
+        };
+        let old_steps = std::mem::take(&mut events[j].steps);
+        let event = &mut events[i];
+        event.restart = true;
+        event.steps.extend(old_steps);
+        event.steps.sort_by_key(|(_, step)| step.at);
+        if let Some((_, last)) = event.steps.last() {
+            event.last = last;
+        }
+    }
+    events.retain(|e| !e.steps.is_empty());
+    events.reverse();
+    events.sort_by_key(|event| std::cmp::Reverse(event.last.at));
+    events
 }
 
 pub(super) fn clock(at: Timestamp) -> String {
@@ -107,9 +229,22 @@ pub(super) fn clock(at: Timestamp) -> String {
     at.into_jiff().strftime("%H:%M:%S").to_string()
 }
 
-fn when(at: Timestamp) -> Element {
+fn precise(at: Timestamp) -> Element {
     let text = clock(at);
-    rsx! { time { datetime:at.to_string(), "{text}" } }
+    rsx! { time { datetime:at.to_string(), title:at.to_string(), "{text}" } }
+}
+
+fn recent(now: Timestamp, at: Timestamp) -> bool {
+    now.duration_since(at)
+        .is_none_or(|age| age.as_secs() < 86_400)
+}
+
+fn when(now: Timestamp, at: Timestamp) -> Element {
+    if recent(now, at) {
+        rsx! { Ago { at:at.to_string() } }
+    } else {
+        precise(at)
+    }
 }
 
 #[component]
@@ -124,13 +259,17 @@ pub(super) fn History(
     if events.is_empty() {
         return rsx! {};
     }
-    let today = day(Timestamp::now());
+    let now = Timestamp::now();
     let mut days: Vec<(String, Vec<&Event<'_>>)> = Vec::new();
     for event in events
         .iter()
         .take(if all() { events.len() } else { RECENT })
     {
-        let date = day(event.last.at);
+        let date = if recent(now, event.last.at) {
+            String::new()
+        } else {
+            day(event.last.at)
+        };
         if let Some((previous, group)) = days.last_mut()
             && previous == &date
         {
@@ -143,32 +282,40 @@ pub(super) fn History(
         section { class:"servers-events", aria_label:"Server history, newest first",
             h2 { "What happened" }
             for (date, group) in days {
-                h3 { key:"{date}", "{label(&date, &today)}" }
+                if !date.is_empty() { h3 { {label(&date,"")} } }
                 ol { class:"servers-history",
                     for event in group {
                         li { key:"{event.copy.base.id}-{event.last.generation}-{event.last.phase:?}-{event.last.at}",
                             if event.steps.len() > 1 {
                                 details {
-                                    summary { "{row.name(event.copy)} {event.summary()}" {when(event.last.at)} }
+                                    summary { "{event.summary(&row)}" {when(now,event.last.at)} }
                                     ol {
-                                        for step in event.steps {
-                                            li { "{row.name(event.copy)} {description(step)}" {when(step.at)} }
+                                        for (replica,step) in &event.steps {
+                                            li {
+                                                if copy.is_none() && step.phase.terminal() {
+                                                    ServerLink { label:format!("{} {}",row.name(replica),description(step)),
+                                                        href:Route::instance(Some(network),row.group.id,replica.base.id,None,None,None).to_string() }
+                                                } else {
+                                                    "{row.name(replica)} {description(step)}"
+                                                }
+                                                {precise(step.at)}
+                                            }
                                         }
                                     }
                                 }
                             } else {
                                 if copy.is_none() && event.last.phase.terminal() {
                                     ServerLink {
-                                        label:format!("{} {}",row.name(event.copy),event.summary()),
+                                        label:event.summary(&row),
                                         href:Route::instance(Some(network),row.group.id,event.copy.base.id,None,None,None).to_string()
                                     }
                                 } else {
-                                    "{row.name(event.copy)} {event.summary()}"
+                                    "{event.summary(&row)}"
                                 }
-                                {when(event.last.at)}
-                                if event.last.phase == Phase::Failed {
-                                    p { "{event.last.reason.replace('_', \" \")}" }
-                                }
+                                {when(now,event.last.at)}
+                            }
+                            if event.last.phase == Phase::Failed {
+                                p { "{event.last.reason.replace('_', \" \")}" }
                             }
                         }
                     }
@@ -189,9 +336,9 @@ pub(super) fn diagnostics(row: &GroupRow, copy: Option<InstanceId>) -> Element {
         if !events.is_empty() {
             h3 { "Lifecycle records" }
             for event in events {
-                for step in event.steps.iter().rev() {
+                for (replica, step) in event.steps.iter().rev() {
                     div { class:"ui-stack",
-                        p { "{row.name(event.copy)} {description(step)} " {when(step.at)}
+                        p { "{row.name(replica)} {description(step)} " {precise(step.at)}
                             " · Generation {step.generation}. {step.reason.replace('_', \" \")}" }
                         CopyField { label:"Machine", value:step.node_id.to_string(), compact:true }
                     }
@@ -205,6 +352,119 @@ pub(super) fn diagnostics(row: &GroupRow, copy: Option<InstanceId>) -> Element {
 mod tests {
     use super::*;
     use std::time::Duration;
+
+    fn sequence(replica: &mut Replica, start: Timestamp, phases: &[Phase]) {
+        replica.transitions = phases
+            .iter()
+            .enumerate()
+            .map(|(i, &phase)| Transition {
+                phase,
+                at: start.checked_add(Duration::from_secs(i as u64)).unwrap(),
+                generation: replica.generation,
+                node_id: replica.node_id,
+                reason: "step".into(),
+            })
+            .collect();
+        replica.base.phase = *phases.last().unwrap();
+    }
+
+    #[test]
+    fn restart_keeps_both_copies_and_all_the_steps_under_one_time() {
+        let mut row = super::super::tests::row();
+        let start = Timestamp::now();
+        sequence(
+            &mut row.replicas[0],
+            start,
+            &[Phase::Draining, Phase::Saving, Phase::Stopped],
+        );
+        sequence(
+            &mut row.replicas[1],
+            start.checked_add(Duration::from_secs(6)).unwrap(),
+            &[
+                Phase::Pending,
+                Phase::Assigned,
+                Phase::Preparing,
+                Phase::Starting,
+                Phase::Ready,
+            ],
+        );
+        let old = row.replicas[0].base.id;
+        let new = row.replicas[1].base.id;
+        // A stop and an independent start on a multi-copy server are separate.
+        assert_eq!(events(&row, None).len(), 2);
+        row.group.rollout = Some(serde_json::from_value(serde_json::json!({
+            "strategy":"surge", "status":"complete", "from":2,"to":3,
+            "slots":[{"old":{"instance":old,"generation":2},"new":{"instance":new,"generation":2}}]
+        })).unwrap());
+        let list = events(&row, None);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].steps.len(), 8);
+        assert_eq!(list[0].summary(&row), "Restarted, back after 10 seconds.");
+        assert_eq!(events(&row, Some(old))[0].steps.len(), 3);
+        assert_eq!(events(&row, Some(new))[0].steps.len(), 5);
+        let network = NetworkId::generate();
+        let html =
+            dioxus::ssr::render_element(rsx! {History { network,row:row.clone(),copy:None }});
+        assert_eq!(html.matches("<summary").count(), 1);
+        assert!(html.contains(&old.to_string()) && html.contains("started saving the world"));
+        // A rolling update can start serving before its predecessor leaves.
+        sequence(
+            &mut row.replicas[0],
+            start.checked_add(Duration::from_secs(12)).unwrap(),
+            &[Phase::Draining, Phase::Saving, Phase::Stopped],
+        );
+        let list = events(&row, None);
+        assert_eq!(list[0].summary(&row), "Restarted in 8 seconds.");
+        assert!(
+            list[0]
+                .steps
+                .windows(2)
+                .all(|pair| pair[0].1.at <= pair[1].1.at)
+        );
+    }
+
+    #[test]
+    fn only_a_prompt_successful_return_of_one_fixed_server_implies_a_restart() {
+        let mut row = super::super::tests::row();
+        row.desired = 1;
+        row.group.policy = crate::control::Policy::Fixed { replicas: 1 };
+        let start = Timestamp::now();
+        sequence(
+            &mut row.replicas[0],
+            start,
+            &[Phase::Draining, Phase::Saving, Phase::Stopped],
+        );
+        sequence(
+            &mut row.replicas[1],
+            start.checked_add(Duration::from_secs(8)).unwrap(),
+            &[Phase::Pending, Phase::Assigned, Phase::Ready],
+        );
+        assert_eq!(
+            events(&row, None)[0].summary(&row),
+            "Restarted, back after 10 seconds."
+        );
+        sequence(
+            &mut row.replicas[1],
+            start.checked_add(Duration::from_secs(300)).unwrap(),
+            &[Phase::Pending, Phase::Assigned, Phase::Ready],
+        );
+        let separate = events(&row, None);
+        assert_eq!(separate.len(), 2);
+        assert!(
+            separate[1]
+                .summary(&row)
+                .contains("stopped, took 2 seconds.")
+        );
+        sequence(
+            &mut row.replicas[1],
+            start.checked_add(Duration::from_secs(8)).unwrap(),
+            &[Phase::Pending, Phase::Assigned, Phase::Failed],
+        );
+        let failed = events(&row, None);
+        assert_eq!(failed[0].last.phase, Phase::Failed);
+        assert_eq!(failed[0].steps.len(), 3);
+        assert!(!failed.iter().any(|e| e.restart));
+    }
 
     #[test]
     fn one_start_groups_six_steps_but_later_rounds_and_restarts_stay_separate() {
@@ -243,10 +503,10 @@ mod tests {
         assert_eq!(list[0].steps.len(), 2);
         assert_eq!(list[1].last.phase, Phase::Stopped);
         assert_eq!(list[4].steps.len(), 6);
-        assert_eq!(list[4].summary(), "started, took 4 seconds.");
+        assert_eq!(list[4].summary(&row), "Lobbies started, took 4 seconds.");
         let network = NetworkId::generate();
         let html = dioxus::ssr::render_element(rsx! { History { network, row, copy:None } });
-        assert!(html.contains("Today") && html.contains("What happened"));
+        assert!(!html.contains("Today") && html.contains("What happened"));
         assert!(!html.contains("Technical details") && !html.contains("Generation"));
     }
 }
