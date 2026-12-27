@@ -252,6 +252,7 @@ pub async fn io_read_work(
         let (t_send, mut t_recv) = tokio::sync::mpsc::channel(1000);
 
         let batch_len = batch.len();
+        let mut pending: super::HashSetType<_> = batch.iter().copied().collect();
         let level_clone = level.clone();
 
         let fetch_task = tokio::spawn(async move {
@@ -265,10 +266,16 @@ pub async fn io_read_work(
             let Some(data) = t_recv.recv().await else {
                 break;
             };
+            let pos = match &data {
+                Loaded(chunk) => ChunkPos::new(chunk.x, chunk.z),
+                LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => *pos,
+            };
+            if !pending.remove(&pos) {
+                continue;
+            }
 
             match data {
                 Loaded(chunk) => {
-                    let pos = ChunkPos::new(chunk.x, chunk.z);
                     let received = decode_chunk(&level, chunk).await;
                     if send.send((pos, received)).is_err() {
                         break;
@@ -305,7 +312,12 @@ pub async fn io_read_work(
                 }
             }
         }
+        drop(t_recv);
         let _ = fetch_task.await;
+        // A failed region task may close its stream without returning every slot.
+        for pos in pending {
+            let _ = send.send((pos, RecvChunk::Refused("Incomplete terrain read".into())));
+        }
     }
     debug!("io read thread stop");
 }
