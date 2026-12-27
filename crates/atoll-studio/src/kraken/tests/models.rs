@@ -46,7 +46,7 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
     open(
         &base,
         &route(entry("atoll.item")),
-        &["3D preview", "Preview model", "Entry key"],
+        &["3D preview", "ce-tools-trigger", "Entry key"],
     )
     .await;
     open(&base, &route(entry("atoll.block")), &["3D preview"]).await;
@@ -76,7 +76,7 @@ mod library {
         Route,
         kraken::View,
         library::{Phase, Source, change, list, send, upload_asset},
-        route_tests::{change as confirm, interact, open, serve_raw, settle},
+        route_tests::{change as confirm, interact, serve_raw, settle},
     };
 
     /// Drive the real state machine; render only what the file list shows.
@@ -207,17 +207,65 @@ mod library {
             dom.rebuild_in_place();
             dom
         };
-        open(
-            &base,
-            &entry.route(Some(n), "dev").to_string(),
-            &[
-                "File details",
-                "demo:models/lantern.bbmodel",
-                "Upload a new file",
-                "Matches the selected model",
-            ],
-        )
+        let mut dom = mount(&entry.route(Some(n), "dev").to_string());
+        let html = settle(&mut dom, "the bound model", |html| {
+            html.contains("ce-viewport") && html.contains("ce-tools-trigger")
+        })
         .await;
+        for extra in [
+            "View details",
+            "Model details",
+            "Matches the selected model",
+            "Preview model",
+            "Language preview",
+        ] {
+            assert!(!html.contains(extra), "{extra}");
+        }
+        assert!(html.contains("kr-add-trigger"));
+        assert!(!html.contains("Add durability") && !html.contains("File details"));
+        assert_eq!(html.matches(">More options<").count(), 1);
+        interact(&mut dom, "kr-format", None);
+        settle(&mut dom, "formatting for the item name", |html| {
+            html.contains("Name colors and formatting")
+        })
+        .await;
+        interact(
+            &mut dom,
+            "kr-value2f646973706c61795f6e616d652f30-options-trigger",
+            None,
+        );
+        settle(&mut dom, "color and style choices", |html| {
+            html.contains("Color") && html.contains("Bold")
+        })
+        .await;
+        interact(&mut dom, "kr-format", None);
+        interact(&mut dom, "ce-tools-trigger", None);
+        settle(&mut dom, "the picture menu", |html| {
+            [
+                "View details",
+                "Model details",
+                "Preview a file from this computer",
+                "Language preview",
+            ]
+            .iter()
+            .all(|text| html.contains(text))
+        })
+        .await;
+        interact(&mut dom, "ce-tools-menu-item-1", None);
+        settle(&mut dom, "the selected file and model", |html| {
+            html.contains("demo:models/lantern.bbmodel")
+                && html.contains("Matches the selected model")
+        })
+        .await;
+        interact(&mut dom, "ce-tools-trigger", None);
+        interact(&mut dom, "ce-tools-menu-item-2", None);
+        settle(&mut dom, "the local comparison", |html| {
+            html.contains("Preview model")
+                && html.contains("Choose a file to compare with")
+                && !html.contains("Matches the selected model")
+        })
+        .await;
+        drop(dom);
         let new = View::Entry {
             schema: "atoll.item".into(),
             version: 1,
@@ -228,14 +276,52 @@ mod library {
         let path = new.route(Some(n), "dev").to_string();
         let mut dom = mount(&path);
         let html = settle(&mut dom, "the new item form", |html| {
-            html.contains("Add model")
+            html.contains("kr-add-trigger")
         })
         .await;
         assert!(html.contains("uses the look of"));
         assert!(!html.contains("Choose a file"));
-        interact(&mut dom, "kr-value2f6d6f64656c-add", None);
+        interact(&mut dom, "kr-add-trigger", None);
+        settle(&mut dom, "the optional item fields", |html| {
+            [
+                "Model",
+                "Description",
+                "Durability",
+                "Stack limit",
+                "Rarity",
+            ]
+            .iter()
+            .all(|label| html.contains(label))
+        })
+        .await;
+        interact(&mut dom, "kr-add-menu-item-0", None);
         settle(&mut dom, "the asset picker", |html| {
             html.contains("Choose a file")
+        })
+        .await;
+        interact(&mut dom, "kr-value2f6d6f64656c-remove", None);
+        settle(&mut dom, "the plain item again", |html| {
+            html.contains("uses the look of") && !html.contains("Choose a file")
+        })
+        .await;
+        interact(&mut dom, "kr-add-trigger", None);
+        interact(&mut dom, "kr-add-menu-item-2", None);
+        settle(
+            &mut dom,
+            "the first property without a container step",
+            |html| html.contains("Remove durability") && !html.contains("Remove item properties"),
+        )
+        .await;
+        interact(&mut dom, "kr-edits-trigger", None);
+        interact(&mut dom, "kr-edits-menu-item-0", None);
+        settle(&mut dom, "undo the first property", |html| {
+            !html.contains("Remove durability")
+        })
+        .await;
+        interact(&mut dom, "kr-edits-trigger", None);
+        interact(&mut dom, "kr-edits-menu-item-1", None);
+        settle(&mut dom, "redo the first property", |html| {
+            html.contains("Remove durability")
         })
         .await;
         drop(dom);

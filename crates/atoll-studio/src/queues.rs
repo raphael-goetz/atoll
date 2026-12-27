@@ -13,7 +13,7 @@ use atoll_types::{
     ApiError, ErrorCode, GroupId, InstanceId, NetworkId, OperationDescriptor, Timestamp,
 };
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Glyph, ReadState, format_number, format_quantity,
+    Alert, AlertTone, Button, ButtonVariant, Glyph, format_number, format_quantity,
     page::{Ago, Details, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -308,31 +308,6 @@ async fn inspect(
     Ok(queues.snapshot(seats, names, settings))
 }
 
-#[derive(Default)]
-struct Feed {
-    snapshot: Option<Snapshot>,
-    failure: Option<&'static str>,
-}
-
-impl Feed {
-    fn fail(&mut self, code: ErrorCode) {
-        if matches!(
-            code,
-            ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
-        ) {
-            self.snapshot = None;
-        }
-        self.failure = Some(match code {
-            ErrorCode::Unauthorized | ErrorCode::Forbidden => {
-                "Ask an administrator for permission to read this network."
-            }
-            ErrorCode::NotFound => "Choose another network. This one is unavailable.",
-            ErrorCode::RateLimited => "Too many requests. Atoll will try again shortly.",
-            _ => "Check your connection. Atoll will try again shortly.",
-        });
-    }
-}
-
 #[component]
 fn Monitor(
     network: NetworkId,
@@ -344,35 +319,29 @@ fn Monitor(
     let Session {
         client, expired, ..
     } = use_context::<Session>();
-    let mut feed = use_signal(Feed::default);
+    let mut feed = use_signal(live::Kept::<Snapshot>::default);
     let mut open = use_signal(|| false);
     let mut polling = use_future(move || async move {
         loop {
             live::wait_until_visible().await;
             let current = names.peek().clone();
-            match inspect(&client(), network, current, settings).await {
-                Ok(snapshot) => feed.set(Feed {
-                    snapshot: Some(snapshot),
-                    failure: None,
-                }),
-                Err(error) => {
-                    feed.write().fail(error.code);
-                    if error.code == ErrorCode::Unauthorized {
-                        expired.call(());
-                        return;
-                    }
-                    if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) {
-                        open.set(false);
-                        return;
-                    }
+            let result = inspect(&client(), network, current, settings).await;
+            let denied = result.as_ref().err().map(|error| error.code);
+            feed.write().update(result);
+            if matches!(denied, Some(ErrorCode::Unauthorized | ErrorCode::Forbidden)) {
+                open.set(false);
+                if denied == Some(ErrorCode::Unauthorized) {
+                    expired.call(());
                 }
+                return;
             }
-            live::wait(5_000).await;
+            let busy = feed.peek().value.as_ref().is_some_and(|s| s.queued > 0);
+            live::wait(if busy { 5_000 } else { 15_000 }).await;
         }
     });
     let view = feed.read();
     let show = use_callback(move |()| open.set(true));
-    let can_open = settings && view.snapshot.is_some() && view.failure.is_none();
+    let can_open = settings && view.value.is_some() && view.error.is_none();
     use_actions(if can_open {
         vec![Action::callback(
             "Rules for waiting",
@@ -393,13 +362,12 @@ fn Monitor(
                     section.scroll_into_view();
                 }
             },
-            if let Some(message) = view.failure {
-                Trouble { title: "Couldn’t refresh waiting players", body: message, on_retry: move |_| polling.restart() }
-                if let Some(snapshot) = &view.snapshot {
-                    p { class: "ui-caption", "Showing the list from " Ago { at: snapshot.updated.to_string() } "." }
-                }
+            if let Some(at)=view.stale_since() {
+                live::RefreshNotice {last_success:at,on_retry:move |_|polling.restart()}
+            } else if let Some(error)=&view.error {
+                Trouble {title:"Couldn’t load waiting players",body:crate::instances::failure(error),on_retry:move |_|polling.restart()}
             }
-            if let Some(snapshot) = &view.snapshot {
+            if let Some(snapshot) = &view.value {
                 div { class: "servers-work",
                     div { class: "ui-stack",
                         div { class:"ui-row",
@@ -409,14 +377,14 @@ fn Monitor(
                                 Button { id:"queue-settings",label:"Rules for waiting",variant:ButtonVariant::Link,disabled:!can_open,on_press:show }
                             }
                         }
-                        if directory && snapshot.queued > 0 && view.failure.is_none() {
+                        if directory && snapshot.queued > 0 {
                             WaitingArea {}
                         }
                         {snapshot.render(network)}
                     }
                     if open() && let Some(data) = &snapshot.settings {
                         settings::Panel { network, settings: data.clone(), names: snapshot.names.clone(), busy: snapshot.busy.clone(), edit,
-                            stale: view.failure.is_some(), on_close: move |_| open.set(false),
+                            stale: view.error.is_some(), on_close: move |_| open.set(false),
                             on_applied: move |_| {
                                 open.set(false);
                                 polling.restart();
@@ -424,7 +392,7 @@ fn Monitor(
                         }
                     }
                 }
-            } else if view.failure.is_none() {
+            } else if view.error.is_none() {
                 Waiting { what: "waiting players" }
             }
         }
@@ -475,39 +443,20 @@ impl Directory {
 
 #[component]
 fn WaitingArea() -> Element {
-    let Session {
-        client, expired, ..
-    } = use_context::<Session>();
-    let mut directory = use_signal(|| ReadState::<Directory>::Loading);
-    let mut refresh = use_future(move || async move {
-        loop {
-            live::wait_until_visible().await;
+    let (directory, mut refresh) =
+        crate::instances::polling::use_poll(60_000, move |client| async move {
             let input = json!({"world":"atoll:holding","limit":500});
-            match read::<Directory>(&client(), "player.directory", &input).await {
-                Ok(players) => directory.set(ReadState::Ready(players)),
-                Err(error) if error.code == ErrorCode::Unauthorized => {
-                    directory.set(ReadState::Empty);
-                    expired.call(());
-                    return;
-                }
-                Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
-                    directory.set(ReadState::Empty);
-                    return;
-                }
-                Err(_) => directory.set(ReadState::Failed {
-                    message: "The list of places is still available.".into(),
-                }),
-            }
-            live::wait(5_000).await;
+            read::<Directory>(&client, "player.directory", &input).await
+        });
+    let directory = directory.read();
+    rsx! {
+        if let Some(at)=directory.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}}
+        match (&directory.value,&directory.error) {
+            (Some(list),_)=>list.render(),
+            (_,Some(error)) if matches!(error.code,ErrorCode::Forbidden|ErrorCode::Unauthorized)=>rsx!{},
+            (_,Some(_))=>rsx! { Trouble {title:"Couldn’t load player names",body:"The list of places is still available.",on_retry:move |_|refresh.restart()} },
+            _=>rsx! {Waiting {what:"players in the waiting area"}}
         }
-    });
-    match &*directory.read() {
-        ReadState::Loading => rsx! { Waiting { what: "players in the waiting area" } },
-        ReadState::Failed { message } => rsx! {
-            Trouble { title: "Couldn’t load player names", body: message.clone(), on_retry: move |_| refresh.restart() }
-        },
-        ReadState::Ready(list) => list.render(),
-        _ => rsx! {},
     }
 }
 

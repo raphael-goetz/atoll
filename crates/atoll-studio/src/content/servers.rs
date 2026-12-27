@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use atoll_types::{ApiError, GroupId, NetworkId};
-use dioxus::prelude::ReadableExt;
 use serde_json::{Value, json};
 
 use crate::{control, words, workspace::Session};
@@ -19,6 +18,7 @@ impl Directory {
         session: Session,
         network: NetworkId,
         followed_only: bool,
+        game_names: bool,
     ) -> Result<Self, ApiError> {
         let client = (session.client)();
         let scope = json!({"network_id":network});
@@ -32,12 +32,7 @@ impl Directory {
                 running: Vec::new(),
             });
         }
-        if session
-            .catalog
-            .read()
-            .iter()
-            .any(|op| op.name == "game.get")
-        {
+        if game_names {
             let names =
                 words::ServerNames::load(&client, groups.iter().filter_map(|g| g["name"].as_str()))
                     .await?;

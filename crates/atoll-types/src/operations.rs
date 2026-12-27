@@ -80,7 +80,7 @@ pub struct Plan {
 
 /// Machine-readable operation metadata. Schemas describe the wire types in
 /// their actual direction, including asymmetric serde attributes.
-#[derive(Debug, Clone, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OperationDescriptor<S = String> {
     /// Stable dotted name.
     pub name: S,

@@ -21,6 +21,7 @@ pub(super) struct Need {
     pub priority: Priority,
     pub icon: Glyph,
     pub title: String,
+    pub excerpt: Option<String>,
     pub detail: String,
     pub button: &'static str,
     pub command: String,
@@ -46,6 +47,7 @@ impl Need {
             priority,
             icon,
             title: title.into(),
+            excerpt: None,
             detail: detail.into(),
             button,
             command: command.unwrap_or_else(|| button.into()),
@@ -132,7 +134,14 @@ impl Home {
             let Some(since) = ticket.waiting_since else {
                 continue;
             };
-            let player = players.get(ticket.player.as_str()).copied();
+            let preview = data
+                .previews
+                .get(&ticket.id)
+                .filter(|p| access.reads.contains("support.get") && p.matches(ticket));
+            let player = players
+                .get(ticket.player.as_str())
+                .copied()
+                .or_else(|| preview.and_then(|p| p.name.as_deref()));
             let name = player.unwrap_or("A player");
             let reply = access.actions.contains("support.reply");
             let mut item = Need::new(
@@ -156,6 +165,11 @@ impl Home {
                     case: Some(ticket.id.to_string()),
                 },
             );
+            if let Some(preview) = preview {
+                item.title = name.to_owned();
+                item.detail.clear();
+                item.excerpt = Some(preview.body.clone());
+            }
             item.since = Some(since);
             self.needs.push(item);
         }

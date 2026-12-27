@@ -141,19 +141,28 @@ fn waiting_area_names_are_separate_from_private_game_positions() {
 
 #[test]
 fn stale_data_survives_temporary_errors_but_never_loss_of_access() {
-    for loss in [
-        ErrorCode::Unauthorized,
-        ErrorCode::Forbidden,
-        ErrorCode::NotFound,
-    ] {
-        let mut feed = Feed {
-            snapshot: Some(sample(GroupId::generate(), InstanceId::generate())),
-            failure: None,
-        };
-        feed.fail(ErrorCode::RateLimited);
-        assert!(feed.snapshot.is_some() && feed.failure.is_some());
-        feed.fail(loss);
-        assert!(feed.snapshot.is_none() && feed.failure.is_some());
+    for loss in [ErrorCode::Unauthorized, ErrorCode::Forbidden] {
+        let mut feed = live::Kept::default();
+        let group = GroupId::generate();
+        feed.update(Ok(sample(group, InstanceId::generate())));
+        let at = feed.last_success;
+        for error in [
+            ErrorCode::RateLimited,
+            ErrorCode::Unavailable,
+            ErrorCode::NotFound,
+        ] {
+            feed.update(Err(ApiError::new(error, "Offline")));
+            assert_eq!(feed.stale_since(), at);
+            assert!(
+                feed.value
+                    .as_ref()
+                    .unwrap()
+                    .rooms
+                    .contains_key(&Some(group))
+            );
+        }
+        feed.update(Err(ApiError::new(loss, "Access ended")));
+        assert!(feed.value.is_none() && feed.last_success.is_none());
     }
 }
 

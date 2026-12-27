@@ -151,7 +151,7 @@ pub(super) fn Preferences(
     let ids = data
         .entries
         .iter()
-        .filter(|row| f.includes(&row.pin.schema))
+        .filter(|row| f.includes(&row.pin.schema) && data.in_game(row, &f.game))
         .map(|r| r.author.as_str())
         .filter(|s| !s.is_empty())
         .collect::<BTreeSet<_>>();

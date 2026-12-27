@@ -102,10 +102,6 @@ fn history(game: &Game, drafts: &[Value], releases: &[Value]) -> History {
             history.in_review = row["status"] == "in_review";
         }
     }
-    history.next = match releases.first() {
-        Some(row) => row["generation"].as_u64().and_then(|n| n.checked_add(1)),
-        None => Some(1),
-    };
     for row in releases {
         let (Some(id), Some(number)) = (row["release_id"].as_str(), row["generation"].as_u64())
         else {
@@ -130,6 +126,14 @@ fn history(game: &Game, drafts: &[Value], releases: &[Value]) -> History {
             });
         }
     }
+    // Generations belong to the network. A first publication should never
+    // suggest that this game already has several versions.
+    if !history.versions.is_empty() {
+        history.next = releases
+            .first()
+            .and_then(|row| row["generation"].as_u64())
+            .and_then(|n| n.checked_add(1));
+    }
     history
 }
 
@@ -145,12 +149,17 @@ pub(super) fn use_history(
     changed: Signal<u64>,
 ) -> Resource<Result<History, ApiError>> {
     let session = use_context::<Session>();
+    let permitted = use_memo(move || {
+        allowed(session, "kraken.draft.list") && allowed(session, "kraken.release.history")
+    });
+    let mut keep = super::refresh::use_last("the version history");
     use_resource(use_reactive((game,), move |(game,)| async move {
         changed();
-        if allowed(session, "kraken.draft.list") && allowed(session, "kraken.release.history") {
-            load(&(session.client)(), &game).await
+        if permitted() {
+            let result = load(&(session.client)(), &game).await;
+            keep("history", result)
         } else {
-            Ok(History::default())
+            keep("hidden", Ok(History::default()))
         }
     }))
 }
@@ -173,9 +182,7 @@ fn PrivateCopy(place: Deployment) -> Element {
         div { class:"games-version",
             Link { to:Route::group(session.network,place.group_id), "Private server" }
             if !state.is_empty() { " · {state}" }
-            if let Some(host) = &place.host {
-                CopyField { label:"Test address", value:host.clone(), compact:false }
-            }
+            super::GameAddress { group:place.group_id,private:true }
         }
     }
 }
@@ -296,6 +303,16 @@ pub(super) fn Versions(
 mod tests {
     use super::*;
     use crate::games::model::tests::game;
+
+    #[test]
+    fn another_games_releases_do_not_number_a_first_publication() {
+        let mut game = game();
+        game.release_id = None;
+        game.live = None;
+        let releases = [json!({"generation":4,"release_id":"other"})];
+        assert_eq!(history(&game, &[], &releases).next, None);
+        assert_eq!(history(&game, &[], &[]).next, None);
+    }
 
     #[test]
     fn separate_games_with_a_shared_prefix_and_unrelated_versions_stay_separate() {

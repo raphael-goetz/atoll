@@ -5,10 +5,9 @@ use atoll_ui::{
     Button, ButtonVariant, ControlSize, KeyValue, format_number,
     page::{Ago, CopyField, Details, StateText, Trouble, Waiting},
 };
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use dioxus::prelude::*;
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::json;
 
 use super::{
     Replica, failure,
@@ -19,10 +18,7 @@ use super::{
     settings::{Placement, policy_line},
     summary::{GroupRow, kind, ticks},
 };
-use crate::{
-    Route, control, live,
-    workspace::{JoinAddress, Session},
-};
+use crate::{Route, control, live, workspace::Session};
 
 #[component]
 pub(super) fn Overview(
@@ -39,8 +35,6 @@ pub(super) fn Overview(
     let selected = row.replicas.iter().find(|r| Some(r.base.id) == copy);
     let group = &row.group;
     let revision = selected.map_or(group.revision, |r| r.revision);
-    let queues = can("queue.settings.get");
-    let routes = can("routing.policy.get");
     let active = row
         .replicas
         .iter()
@@ -50,22 +44,19 @@ pub(super) fn Overview(
         .rollout
         .as_ref()
         .is_some_and(|update| update.pending());
-    let join = session.live.read().join.clone();
-    let host = join
-        .as_ref()
-        .and_then(|j| j.for_group(group.id))
-        .and_then(|h| h.address.clone());
-    let directory = row
+    let host = server_join(session.live.read().join.as_ref(), group.id);
+    let mut directory = row
         .replicas
         .iter()
         .filter(|r| copy.is_none_or(|id| id == r.base.id) && !r.base.phase.terminal())
         .map(|r| r.base.id)
         .collect::<Vec<_>>();
+    directory.sort_unstable();
     rsx! {
         div { class: "servers-columns",
             div {
                 if !directory.is_empty() && can("player.directory") {
-                    Here { key: "{network}-{group.id}-{copy:?}", copies:directory }
+                    Here { key: "{network}-{group.id}-{copy:?}-{directory:?}", copies:directory.clone() }
                 }
                 if active > 1 && copy.is_none() {
                     Copies { network, row:row.clone(), copy, console:can("instance.logs"), technical:false }
@@ -79,17 +70,13 @@ pub(super) fn Overview(
                 }
             }
             div { class:"servers-aside",
-                if can("map.template.resolve") && can("tiles.thumbnail") && can("map.list") {
+                if can("map.template.resolve") && can("tiles.thumbnail") && can("tiles.status") && can("map.list") {
                     for version in [revision] {
                         Picture { key: "{group.template_id}-{version}", network, template:group.template_id, revision:version }
                     }
                 }
-                if let Some(address) = host {
-                    Join { address }
-                } else if join.is_none() && (queues || routes) {
-                    for id in [group.id] {
-                        Address { key:"{id}-{queues}-{routes}", network, group:id, queues, routes }
-                    }
+                if let Some((address,local_only)) = host {
+                    Join { address, local_only }
                 }
             }
         }
@@ -303,30 +290,25 @@ struct Player {
 #[component]
 fn Here(copies: Vec<InstanceId>) -> Element {
     let session = use_context::<Session>();
-    let mut list = use_signal(|| None::<Result<Directory, String>>);
-    let mut poll = use_future(use_reactive((&copies,), move |(copies,)| async move {
+    let server = match copies.as_slice() {
+        [server] => Some(*server),
+        _ => None,
+    };
+    let (list, mut poll) = super::polling::use_poll(60_000, move |client| async move {
         let mut input = json!({"limit":500});
-        if let [server] = copies.as_slice() {
+        if let Some(server) = server {
             input["server"] = json!(server);
         }
-        loop {
-            live::wait_until_visible().await;
-            let result = read::<Directory>(&(session.client)(), "player.directory", &input).await;
-            if matches!(&result,Err(error) if error.code == ErrorCode::Unauthorized) {
-                session.expired.call(());
-                return;
-            }
-            list.set(Some(result.map_err(|e| failure(&e))));
-            live::wait(10_000).await;
-        }
-    }));
+        read::<Directory>(&client, "player.directory", &input).await
+    });
     let data = list.read();
-    let directory = match data.as_ref() {
-        None => return rsx! { Waiting { what:"Players" } },
-        Some(Err(message)) => {
-            return rsx! { Trouble { title:"Couldn’t load players", body:message.clone(), on_retry:move |_| poll.restart() } };
-        }
-        Some(Ok(data)) => data,
+    let Some(directory) = &data.value else {
+        return match &data.error {
+            None => rsx! {Waiting {what:"Players"}},
+            Some(error) => {
+                rsx! { Trouble { title:"Couldn’t load players", body:failure(error),on_retry:move |_|poll.restart() } }
+            }
+        };
     };
     let mut here = directory
         .players
@@ -336,6 +318,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
     here.sort_by_key(|player| player.online_since);
     let partial = directory.players.len() < directory.total as usize;
     rsx! {
+        if let Some(at)=data.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|poll.restart()}}
         if !here.is_empty() || partial {
             section { class:"servers-players",
                 h2 { "Players here" }
@@ -361,12 +344,6 @@ struct Resolved {
     revision: String,
 }
 #[derive(Deserialize)]
-struct Thumbnail {
-    digest: String,
-    data_base64: String,
-}
-
-#[derive(Deserialize)]
 struct MapName {
     id: String,
     name: String,
@@ -374,30 +351,17 @@ struct MapName {
 
 struct Preview {
     name: String,
-    src: String,
+    map: String,
+    revision: String,
 }
 
-fn preview(
-    map: &Resolved,
-    image: Thumbnail,
-    names: Vec<MapName>,
-) -> Result<Option<Preview>, ApiError> {
-    let Some(name) = names.into_iter().find(|row| row.id == map.map) else {
-        return Ok(None);
-    };
-    if !STANDARD
-        .decode(&image.data_base64)
-        .is_ok_and(|bytes| blake3::hash(&bytes).to_hex().as_str() == image.digest)
-    {
-        return Err(ApiError::new(
-            ErrorCode::Unavailable,
-            "Couldn’t verify the map picture.",
-        ));
-    }
-    Ok(Some(Preview {
-        name: name.name,
-        src: format!("data:image/png;base64,{}", image.data_base64),
-    }))
+fn preview(resolved: Resolved, names: Vec<MapName>) -> Option<Preview> {
+    let name = names.into_iter().find(|row| row.id == resolved.map)?.name;
+    Some(Preview {
+        name,
+        map: resolved.map,
+        revision: resolved.revision,
+    })
 }
 
 async fn picture(
@@ -412,14 +376,8 @@ async fn picture(
         &json!({"network_id":network,"template_id":template,"revision":revision}),
     )
     .await?;
-    let image: Thumbnail = read(
-        client,
-        "tiles.thumbnail",
-        &json!({"map":map.map,"revision":map.revision,"preset":"overhead"}),
-    )
-    .await?;
     let names = control::list(client, "map.list", json!({"include_archived":true})).await?;
-    preview(&map, image, names)
+    Ok(preview(map, names))
 }
 
 #[component]
@@ -432,8 +390,8 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
     match result.as_ref() {
         Some(Ok(Some(preview))) => {
             rsx! {
-                figure { class:"servers-picture",
-                    img { src:preview.src.clone(), alt:"Overhead view of {preview.name}" }
+                figure { class:"servers-picture", aria_label:"Map of {preview.name}",
+                    crate::map_picture::MapPicture { map:preview.map.clone(),revision:preview.revision.clone() }
                     figcaption { strong { "{preview.name}" } span { class:"servers-note", "Map for new starts" } }
                 }
             }
@@ -445,88 +403,23 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
     }
 }
 
-fn join_host(settings: &Value, group: GroupId) -> Option<String> {
-    settings["policy"]["rooms"]
-        .as_array()?
-        .iter()
-        .find(|room| room["group"] == json!(group))
-        .and_then(|room| room["host"].as_str())
-        .map(str::to_owned)
-}
-
-fn route_host(publication: &Value, group: GroupId) -> Option<String> {
-    let rules = publication["policy"]["rules"].as_array()?;
-    // Only advertise an exact, unrestricted join rule. Do not infer a public
-    // hostname from Studio's own location or a machine's private port.
-    rules.iter().enumerate().find_map(|(i, rule)| {
-        let host = rule["when"]["host"].as_str()?;
-        if host.is_empty()
-            || host.contains('*')
-            || rule["group"] != json!(group)
-            || rule["selection"] == "deny"
-            || rule["when"]
-                .as_object()?
-                .iter()
-                .any(|(key, v)| match key.as_str() {
-                    "host" => false,
-                    "purpose" => !v.is_null() && v != "join",
-                    "permissions" => v.as_array().is_some_and(|p| !p.is_empty()),
-                    _ => !v.is_null(),
-                })
-            || rules[..i].iter().any(|prior| {
-                prior["when"]["host"]
-                    .as_str()
-                    .is_none_or(|h| h == host || h.contains('*'))
-            })
-        {
-            return None;
-        }
-        Some(host.to_owned())
-    })
+// The proxy supplies the complete address, including any non-default port.
+// The frame already shows the network address with its own local-only notice.
+fn server_join(join: Option<&live::JoinAddress>, group: GroupId) -> Option<(String, bool)> {
+    let join = join?;
+    let host = join.for_group(group)?;
+    let address = host
+        .address
+        .as_ref()
+        .filter(|value| !value.trim().is_empty() && Some(*value) != join.address.as_ref())?;
+    Some((address.clone(), host.local_only))
 }
 
 #[component]
-fn Join(address: String) -> Element {
-    let shared =
-        try_consume_context::<Signal<JoinAddress>>().and_then(|value| value.read().0.clone());
-    if shared.as_ref() == Some(&address) {
-        return rsx! {};
-    }
-    rsx! { CopyField { label:"Players join at",value:address,compact:false } }
-}
-
-#[component]
-fn Address(network: NetworkId, group: GroupId, queues: bool, routes: bool) -> Element {
-    let session = use_context::<Session>();
-    let mut address = use_resource(move || async move {
-        let input = json!({"network_id":network});
-        let client = (session.client)();
-        if queues {
-            match read(&client, "queue.settings.get", &input).await {
-                Ok(settings) => {
-                    if let Some(host) = join_host(&settings, group) {
-                        return Ok::<_, ApiError>(Some(host));
-                    }
-                }
-                Err(e) if matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => (),
-                Err(e) => return Err(e),
-            }
-        }
-        if routes {
-            let rules = read(&client, "routing.policy.get", &input).await?;
-            return Ok(route_host(&rules, group));
-        }
-        Ok(None)
-    });
-    let value = address.read();
-    match value.as_ref() {
-        Some(Ok(Some(host))) => {
-            rsx! { Join { address:host.clone() } }
-        }
-        Some(Err(e)) if !matches!(e.code, ErrorCode::NotFound | ErrorCode::Forbidden) => rsx! {
-            Trouble { title:"Couldn’t check the join address",body:failure(e),on_retry:move |_| address.restart() }
-        },
-        _ => rsx! {},
+fn Join(address: String, local_only: bool) -> Element {
+    rsx! {
+        CopyField { label:"Players join at",value:address,
+            hint:local_only.then(|| "Only from this computer.".to_string()) }
     }
 }
 
@@ -535,60 +428,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_uses_the_selected_map_name_and_rejects_an_unverified_picture() {
-        let map = Resolved {
+    fn preview_uses_the_resolved_revision_and_its_own_name() {
+        let map = || Resolved {
             map: "court".into(),
-            revision: "revision".into(),
+            revision: "pinned".into(),
         };
-        let names = || {
-            vec![
-                MapName {
-                    id: "other".into(),
-                    name: "Island".into(),
-                },
-                MapName {
-                    id: "court".into(),
-                    name: "Courtyard".into(),
-                },
-            ]
-        };
-        let thumbnail = |bytes: &[u8]| Thumbnail {
-            digest: blake3::hash(b"image").to_hex().to_string(),
-            data_base64: STANDARD.encode(bytes),
-        };
-        let shown = preview(&map, thumbnail(b"image"), names())
-            .unwrap()
-            .unwrap();
+        let names = vec![
+            MapName {
+                id: "other".into(),
+                name: "Island".into(),
+            },
+            MapName {
+                id: "court".into(),
+                name: "Courtyard".into(),
+            },
+        ];
+        let shown = preview(map(), names).unwrap();
         assert_eq!(shown.name, "Courtyard");
-        assert!(
-            preview(&map, thumbnail(b"image"), Vec::new())
-                .unwrap()
-                .is_none()
-        );
-        assert!(preview(&map, thumbnail(b"changed"), names()).is_err());
+        assert_eq!(shown.map, "court");
+        assert_eq!(shown.revision, "pinned");
+        assert!(preview(map(), Vec::new()).is_none());
     }
 
     #[test]
-    fn only_a_dedicated_unrestricted_address_is_advertised_for_this_server() {
+    fn only_the_proxys_dedicated_address_is_advertised_with_its_port_and_scope() {
         let group = GroupId::generate();
-        let when = json!({"host":"play.example.invalid","permissions":[],"purpose":"join"});
-        let route = json!({"when":when,"group":group,"selection":"lobby"});
-        let mut data = json!({"policy":{"rules":[route]}});
-        assert_eq!(
-            route_host(&data, group).as_deref(),
-            Some("play.example.invalid")
+        let mut join:live::JoinAddress=serde_json::from_value(json!({
+            "address":"localhost:25580", "local_only":true,
+            "hosts":[{"group_id":group,"address":"court.localhost:25580","local_only":true,"selection":"group","room":true}]
+        })).unwrap();
+        assert_eq!(server_join(None, group), None);
+        assert_eq!(server_join(Some(&join), GroupId::generate()), None);
+        let (address, local_only) = server_join(Some(&join), group).unwrap();
+        assert_eq!(address, "court.localhost:25580");
+        let html = dioxus::ssr::render_element(rsx! { Join {address, local_only} });
+        assert!(
+            html.contains("Only from this computer.") && html.contains("court.localhost:25580")
         );
-        assert_eq!(route_host(&data, GroupId::generate()), None);
-        data["policy"]["rules"][0]["when"]["permissions"] = json!(["team"]);
-        assert_eq!(route_host(&data, group), None);
-        data["policy"]["rules"] =
-            json!([{"when":{"host":"*.example.invalid"},"selection":"deny"},route]);
-        assert_eq!(route_host(&data, group), None);
-        let rooms = json!({"policy":{"rooms":[{"group":group,"host":"game.example.invalid"}]}});
-        assert_eq!(
-            join_host(&rooms, group).as_deref(),
-            Some("game.example.invalid")
-        );
-        assert_eq!(join_host(&rooms, GroupId::generate()), None);
+        join.hosts[0].local_only = false;
+        join.hosts[0].address = Some("court.example.invalid".into());
+        let (address, local_only) = server_join(Some(&join), group).unwrap();
+        let public = dioxus::ssr::render_element(rsx! {Join {address,local_only}});
+        assert!(!public.contains("Only from this computer."));
+        join.hosts[0].selection = "deny".into();
+        assert_eq!(server_join(Some(&join), group), None);
+        join.hosts[0].selection = "group".into();
+        join.hosts[0].address = join.address.clone();
+        assert_eq!(server_join(Some(&join), group), None);
+        join.hosts[0].address = None;
+        assert_eq!(server_join(Some(&join), group), None);
     }
 }

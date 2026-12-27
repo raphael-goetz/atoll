@@ -121,87 +121,136 @@ pub(super) fn action(name: &str) -> &'static str {
     }
 }
 
-async fn page(
-    client: &Client,
+/// The cursor, filter and permission always belong to the same installation.
+/// Remember an old server's rejection once, for the lifetime of this view.
+pub(super) struct Changes {
+    pub legacy: bool,
+    rows: Page<Change>,
+}
+
+fn request(
     network: Option<NetworkId>,
     cursor: Option<Cursor>,
-) -> Result<Page<Change>, ApiError> {
+    legacy: bool,
+    limit: u16,
+) -> CallRequest {
     let scope = network
         .map(|id| format!("network:{id}"))
         .unwrap_or_else(|| "local".into());
-    let mut request = CallRequest {
-        input: json!({"scope": scope, "outcome": "success", "limit": 50}),
+    let mut input = json!({"scope": scope, "outcome": "success", "limit": 50});
+    if !legacy {
+        input["changes"] = json!(true);
+        input["limit"] = json!(limit);
+    }
+    CallRequest {
+        input,
         cursor,
         ..Default::default()
-    };
-    let mut changes = vec![];
+    }
+}
+
+fn refused_filter(error: &ApiError, query: &CallRequest) -> bool {
+    // All other fields have known valid values on the first page. A bad
+    // continuation is never a reason to change filters under a cursor.
+    error.code == ErrorCode::InvalidInput
+        && query.cursor.is_none()
+        && query.input["changes"] == true
+}
+
+pub(super) async fn page(
+    client: &Client,
+    network: Option<NetworkId>,
+    cursor: Option<Cursor>,
+    mut legacy: bool,
+    limit: u16,
+) -> Result<Changes, ApiError> {
+    let mut query = request(network, cursor, legacy, limit);
+    let mut items = vec![];
     // Sparse searches have continuations even for empty pages. Bound the
-    // work on busy installations where automated calls dominate the audit.
+    // old server's scan to four pages, keeping its cursor for Older changes.
     for _ in 0..4 {
-        let page = client
-            .invoke::<Page<Change>>("audit.query", &request)
-            .await?;
-        changes.extend(page.output.items.into_iter().filter(Change::committed));
-        if page.next_cursor.is_some() && page.next_cursor == request.cursor {
+        let response = match client.invoke::<Page<Change>>("audit.query", &query).await {
+            Err(error) if refused_filter(&error, &query) => {
+                legacy = true;
+                query = request(network, None, true, limit);
+                client.invoke::<Page<Change>>("audit.query", &query).await?
+            }
+            result => result?,
+        };
+        items.extend(
+            response
+                .output
+                .items
+                .into_iter()
+                .filter(|row| !legacy || row.committed()),
+        );
+        if response.next_cursor.is_some() && response.next_cursor == query.cursor {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
                 "The list of changes stopped updating.",
             ));
         }
-        request.cursor = page.next_cursor;
-        if changes.len() >= 5 || request.cursor.is_none() {
+        query.cursor = response.next_cursor;
+        if items.len() >= 5 || query.cursor.is_none() {
             break;
         }
     }
-    Ok(Page {
-        items: changes,
-        next_cursor: request.cursor,
+    Ok(Changes {
+        legacy,
+        rows: Page {
+            items,
+            next_cursor: query.cursor,
+        },
     })
 }
 
-// The audit grant is installation-wide. Keep the network filter even when
-// the workspace automatically selects its only network.
-#[component]
-pub(super) fn History(can_name: bool) -> Element {
-    let mut open = use_signal(|| false);
-    let link_id = "home-all-changes";
+fn row(change: &Change, actors: &[Account]) -> Element {
     rsx! {
-        a { class: "ui-page-link", id: link_id, href: "#home-history",
+        div { class: "home-change",
+            span { {change.sentence(actors)} }
+            Ago { at: change.timestamp.to_string() }
+        }
+    }
+}
+
+pub(super) fn latest(changes: Option<&Changes>, actors: &[Account]) -> Element {
+    let items = changes.map_or(&[][..], |page| page.rows.items.as_slice());
+    let legacy = changes.is_some_and(|page| page.legacy);
+    rsx! {
+        section {
+            div { class: "home-steps-title",
+                if !items.is_empty() { h2 { "Latest changes" } }
+                History { actors: actors.to_vec(), legacy }
+            }
+            for change in items.iter().take(5) {
+                {row(change, actors)}
+            }
+        }
+    }
+}
+
+#[component]
+fn History(actors: Vec<Account>, legacy: bool) -> Element {
+    let mut open = use_signal(|| false);
+    rsx! {
+        a { class: "ui-page-link", id: "home-all-changes", href: "#home-history",
             aria_haspopup: "dialog", onclick: move |event| { event.prevent_default(); open.set(true); },
             "All changes"
         }
         if open() {
             Sheet { id: "home-history", title: "All changes", on_dismiss: move |_| open.set(false),
-                Pages { can_name }
+                Pages { actors, legacy }
             }
         }
     }
 }
 
 #[component]
-fn Pages(can_name: bool) -> Element {
+fn Pages(actors: Vec<Account>, legacy: bool) -> Element {
     let session = use_context::<crate::workspace::Session>();
     let installation = use_hook(crate::origin_client);
-    // Actor names are optional and have a separate permission. A failure
-    // here must not conceal the history or block paging through it.
-    let directory = installation.clone();
-    let accounts = use_resource(move || {
-        let client = directory.clone();
-        async move {
-            if can_name && let Some(client) = client {
-                crate::live::wait_until_visible().await;
-                match crate::control::list::<Account>(&client, "account.list", json!({})).await {
-                    Ok(names) => return names,
-                    Err(error) if error.code == ErrorCode::Unauthorized => session.expired.call(()),
-                    Err(_) => {}
-                }
-            }
-            Vec::new()
-        }
-    });
-    let names = accounts.read();
-    let actors = names.as_deref().unwrap_or_default();
     let mut history = use_signal(Vec::<Cursor>::new);
+    let mut compatibility = use_signal(|| legacy);
     let mut results = use_resource(move || {
         let client = installation.clone();
         async move {
@@ -209,7 +258,11 @@ fn Pages(can_name: bool) -> Element {
                 .ok_or_else(|| ApiError::new(ErrorCode::Unavailable, "Can’t reach Atoll."))?;
             let cursor = history.read().last().cloned();
             crate::live::wait_until_visible().await;
-            let result = page(&client, session.network, cursor).await;
+            let old_server = *compatibility.peek();
+            let result = page(&client, session.network, cursor, old_server, 50).await;
+            if let Ok(changes) = &result {
+                compatibility.set(changes.legacy);
+            }
             if matches!(&result, Err(error) if error.code == ErrorCode::Unauthorized) {
                 session.expired.call(());
             }
@@ -223,15 +276,12 @@ fn Pages(can_name: bool) -> Element {
             Waiting { what: "changes" }
         } else {
             match view.as_ref() {
-                Some(Ok(page)) => rsx! {
+                Some(Ok(Changes { rows: page, .. })) => rsx! {
                     if page.items.is_empty() {
                         p { "No changes in this part of the history." }
                     }
                     for change in &page.items {
-                        div { class: "home-change",
-                            span { {change.sentence(actors)} }
-                            Ago { at: change.timestamp.to_string() }
-                        }
+                        {row(change, &actors)}
                     }
                     div { class: "ui-page-actions",
                         if !history.read().is_empty() {
@@ -256,6 +306,38 @@ fn Pages(can_name: bool) -> Element {
 mod tests {
     use super::*;
     use atoll_types::AccountId;
+
+    #[test]
+    fn both_views_filter_on_the_server_and_only_retry_a_rejected_first_page() {
+        let network = NetworkId::generate();
+        let invalid = ApiError::new(ErrorCode::InvalidInput, "Unknown field");
+        for limit in [5, 50] {
+            let first = request(Some(network), None, false, limit);
+            assert_eq!(
+                first.input,
+                json!({
+                    "changes":true, "scope":format!("network:{network}"), "outcome":"success", "limit":limit
+                })
+            );
+            assert!(refused_filter(&invalid, &first));
+            for code in [
+                ErrorCode::Forbidden,
+                ErrorCode::Unauthorized,
+                ErrorCode::Unavailable,
+            ] {
+                assert!(!refused_filter(&ApiError::new(code, "No result"), &first));
+            }
+            let old = request(Some(network), None, true, limit);
+            assert_eq!(
+                old.input,
+                json!({"scope":format!("network:{network}"),"outcome":"success","limit":50})
+            );
+            assert!(!refused_filter(&invalid, &old));
+            let next = request(Some(network), Some(Cursor::new("next")), false, limit);
+            assert_eq!(next.input, first.input);
+            assert!(!refused_filter(&invalid, &next));
+        }
+    }
 
     #[test]
     fn only_a_successful_apply_can_describe_an_actors_change() {

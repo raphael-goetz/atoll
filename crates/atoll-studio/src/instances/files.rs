@@ -13,7 +13,7 @@ use atoll_ui::{
 use dioxus::prelude::*;
 
 use super::failure;
-use crate::Route;
+use crate::{Route, live};
 
 fn join(path: &str, name: &str) -> String {
     if path.is_empty() {
@@ -41,13 +41,28 @@ async fn call<T: serde::de::DeserializeOwned>(
     Ok(client.read::<T>(operation, input).await?.output)
 }
 
-fn state<T>(result: Option<Result<T, ApiError>>) -> ReadState<T> {
-    match result {
-        None => ReadState::Loading,
-        Some(Ok(data)) => ReadState::Ready(data),
-        Some(Err(error)) => ReadState::Failed {
-            message: failure(&error),
+fn state<T: Clone>(result: &live::Kept<T>) -> ReadState<T> {
+    match (&result.value, &result.error) {
+        (Some(data), _) => ReadState::Ready(data.clone()),
+        (_, Some(error)) => ReadState::Failed {
+            message: failure(error),
         },
+        _ => ReadState::Loading,
+    }
+}
+
+#[derive(Default)]
+struct Preview {
+    file: Option<String>,
+    data: live::Kept<FileContent>,
+}
+
+impl Preview {
+    fn select(&mut self, file: Option<String>) {
+        if self.file != file {
+            self.file = file;
+            self.data = live::Kept::default();
+        }
     }
 }
 
@@ -64,10 +79,7 @@ fn modified(at: Timestamp, now: Timestamp) -> TableCell {
             "{} ago",
             format_quantity((seconds / 3600) as usize, "hour", "hours")
         ),
-        _ => format!(
-            "{} ago",
-            format_quantity((seconds / 86400) as usize, "day", "days")
-        ),
+        _ => crate::staff::history::day(at),
     };
     TableCell::Number(at.into_jiff().as_second() as f64, label)
 }
@@ -122,36 +134,46 @@ fn FileRequests(
         path,
     };
     let directory = target(path.clone());
-    let mut listing = use_resource(move || {
+    let (listing, retry) = live::use_kept(move || {
         let directory = directory.clone();
         async move { call::<FileListing>(&client(), "instance.files.list", &directory).await }
     });
+    let lost_access = use_memo(move || {
+        listing
+            .read()
+            .error
+            .as_ref()
+            .is_some_and(|e| matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized))
+    });
+    let mut preview = use_signal(Preview::default);
     let mut content = use_resource(use_reactive((&file,), move |(file,)| async move {
-        let path = file.filter(|_| can_read)?;
-        let result =
-            call::<FileContent>(&client(), "instance.files.read", &target(path.clone())).await;
-        Some((path, result))
+        let file = file.filter(|_| can_read && !lost_access());
+        preview.write().select(file.clone());
+        if let Some(path) = file {
+            let result = call::<FileContent>(&client(), "instance.files.read", &target(path)).await;
+            preview.write().data.update(result);
+        }
     }));
-    let entries = listing.read().clone();
-    let lost_access = matches!(&entries, Some(Err(e)) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized));
-    // A previous response may still be cached while a different file loads.
-    // Never display that text under the next file’s name, or after a denial.
-    let preview = file
+    let entries = listing.read();
+    let selected = preview.read();
+    // Never display text or even its age under a different file's name.
+    let entry = file
         .as_ref()
-        .filter(|_| can_read && !lost_access)
+        .filter(|_| can_read && !lost_access())
         .map(|name| {
-            state(
-                content
-                    .read()
-                    .clone()
-                    .flatten()
-                    .and_then(|(path, result)| (path == *name).then_some(result)),
-            )
+            if selected.file.as_ref() == Some(name) {
+                state(&selected.data)
+            } else {
+                ReadState::Loading
+            }
         });
     rsx! {
-        FilePanel { network, group_id, instance_id, path, listing: state(entries), file,
-            content: preview, can_read,
-            on_retry: move |_| listing.restart(), on_read_again: move |_| content.restart() }
+        if let Some(at)=entries.stale_since(){live::RefreshNotice {last_success:at,on_retry:retry}}
+        if entry.is_some() && selected.file==file && let Some(at)=selected.data.stale_since(){
+            live::RefreshNotice {last_success:at,on_retry:move |_|content.restart()}
+        }
+        FilePanel { network, group_id, instance_id, path, listing:state(&entries), file,
+            content:entry, can_read, on_retry: retry, on_read_again: move |_| content.restart() }
     }
 }
 
@@ -247,14 +269,16 @@ pub(crate) fn FilePanel(
     };
     rsx! {
         div { class: "ui-stack server-files",
-            nav { class: "ui-row", aria_label: "Workspace path",
-                for (index, (name, link)) in crumbs.into_iter().enumerate() {
-                    if index == last {
-                        span { key: "{index}", aria_current: "page", strong { "{name}" } }
-                    } else {
-                        span { key: "{index}", class: "ui-row",
-                            Button { label: name, variant: ButtonVariant::Quiet, shell_link: true, href: link }
-                            span { aria_hidden: "true", "/" }
+            if last > 0 {
+                nav { class: "ui-row", aria_label: "Workspace path",
+                    for (index, (name, link)) in crumbs.into_iter().enumerate() {
+                        if index == last {
+                            span { key: "{index}", aria_current: "page", strong { "{name}" } }
+                        } else {
+                            span { key: "{index}", class: "ui-row",
+                                Button { label: name, variant: ButtonVariant::Quiet, shell_link: true, href: link }
+                                span { aria_hidden: "true", "/" }
+                            }
                         }
                     }
                 }
@@ -355,6 +379,27 @@ mod tests {
     }
 
     #[test]
+    fn only_a_retry_of_the_same_file_can_keep_its_last_preview() {
+        let mut preview = Preview::default();
+        preview.select(Some("notes.txt".into()));
+        preview.data.update(Ok(FileContent {
+            text: Some("saved text".into()),
+            ..Default::default()
+        }));
+        preview.select(Some("notes.txt".into()));
+        preview
+            .data
+            .update(Err(ApiError::new(ErrorCode::Unavailable, "Offline")));
+        assert!(preview.data.stale_since().is_some());
+        assert!(
+            matches!(state(&preview.data),ReadState::Ready(content) if content.text.as_deref()==Some("saved text"))
+        );
+        preview.select(Some("rules.txt".into()));
+        assert!(preview.data.stale_since().is_none());
+        assert!(matches!(state(&preview.data), ReadState::Loading));
+    }
+
+    #[test]
     fn modification_age_keeps_a_numeric_sort_key_across_units() {
         let now: Timestamp = "2026-12-20T12:00:00Z".parse().unwrap();
         let earlier = now
@@ -369,5 +414,9 @@ mod tests {
         assert!(a < b);
         assert_eq!(hours, "2 hours ago");
         assert_eq!(minute, "1 minute ago");
+        let yesterday = now
+            .checked_sub(std::time::Duration::from_secs(86_400))
+            .unwrap();
+        assert!(matches!(modified(yesterday,now),TableCell::Number(_,s) if s=="2026-12-19"));
     }
 }
