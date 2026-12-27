@@ -9,9 +9,7 @@ use serde_json::Value;
 
 use super::{GroupInfo, Versions, duplicate, failure, published, rollout};
 use crate::{
-    instances::{
-        Lifetime, Proposal, Review, ReviewPanel, Same, outcome, scaling, summary::GroupRow,
-    },
+    instances::{Lifetime, Proposal, Review, ReviewPanel, Same, outcome, summary::GroupRow},
     workspace::Session,
 };
 
@@ -83,7 +81,7 @@ fn covered(impact: &Impact, proposal: &Proposal, audience: &Audience, writable: 
     });
     impact.warnings.is_empty()
         && impact.approvals.is_empty()
-        && !scaling::blocked(impact)
+        && blocked(impact).is_none()
         && impact
             .affected_players
             .is_none_or(|n| Some(n) == audience.players)
@@ -98,6 +96,9 @@ fn covered(impact: &Impact, proposal: &Proposal, audience: &Audience, writable: 
         && changes.get("policy").is_none()
         && changes.get("content").is_none()
         && update["strategy"] == strategy
+        && update["settings"] == proposal.input["settings"]
+        && update["failure"].is_null()
+        && update["recovery"].is_null()
         && update["status"] == "running"
         && update["from"] == proposal.input["expected_revision"]
         && update["to"] == proposal.input["revision"]
@@ -323,4 +324,51 @@ fn Step(
             }
         }
     }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+#[test]
+fn the_initial_decision_covers_only_the_same_replacement_and_health_checks() {
+    use atoll_types::InstanceId;
+    use serde_json::json;
+
+    let group = crate::instances::tests::group(atoll_types::GroupId::generate());
+    let request = rollout(NetworkId::generate(), &group, 4, true, false);
+    let instance = InstanceId::generate();
+    let audience = Audience {
+        players: Some(3),
+        copies: BTreeSet::from([Lifetime {
+            instance,
+            generation: 1,
+        }]),
+    };
+    assert_eq!(
+        audience.explanation(&group, false)[1],
+        "The 3 players on it move over."
+    );
+    let impact = Impact {
+        changes: json!({
+            "rollout": {"from":group.revision, "to":4, "status":"running", "strategy":"surge",
+                "settings":request.input["settings"], "slots":[{"old":{"instance":instance,"generation":1}}]},
+            "plans":[{"group_id":group.id,"blocked":[], "incremental_monthly_cents":0}]
+        }),
+        ..Default::default()
+    };
+    let accepts = |plan: &Impact| covered(plan, &request, &audience, false);
+    assert!(accepts(&impact));
+    let mut changed = impact.clone();
+    changed.changes["rollout"]["settings"]["batch"] = json!(2);
+    assert!(!accepts(&changed));
+    let mut changed = impact.clone();
+    changed.changes["rollout"]["slots"][0]["old"]["generation"] = json!(2);
+    assert!(!accepts(&changed));
+    let mut changed = impact.clone();
+    changed.warnings.push("A player cannot move.".into());
+    assert!(!accepts(&changed));
+    let mut changed = impact.clone();
+    changed.affected_players = Some(4);
+    assert!(!accepts(&changed));
+    let mut changed = impact;
+    changed.approvals.push("ops.production".into());
+    assert!(!accepts(&changed));
 }
