@@ -164,6 +164,11 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     assert_eq!(place.round.as_deref(), Some("Round 4"));
     let html = dioxus::ssr::render_element(rsx! { OpenPlaces { items: page.open } });
     assert!(html.contains("Round 4") && html.contains("3 are playing, 1 waiting"));
+    assert!(html.contains("Isometric preview"));
+    assert_eq!(html.matches("<canvas").count(), 1);
+    // Native rendering has no bitmap. The shared canvas stays hidden until
+    // the browser has a complete picture, leaving only the fallback visible.
+    assert!(html.contains("home-game") && html.contains("hidden"));
     assert!(!html.contains("Only from this computer") && !html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
 }

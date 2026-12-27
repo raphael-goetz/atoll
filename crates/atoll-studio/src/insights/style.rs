@@ -76,8 +76,8 @@ r#"
 .home-place .ui-thing { --pad:var(--space-3); block-size:100%; gap:var(--space-1) }
 .home-place .ui-thing h3 { font-size:1.5rem; max-inline-size:100% }
 .home-picture { position:relative; inline-size:100%; block-size:100%; overflow:hidden }
-.home-picture > :is(svg,canvas) {
-  position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated
+.home-picture > :is(svg,.map-picture) {
+  position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated
 }
 .home-copy:empty { display:none }
 .home-copy code { user-select:all }
