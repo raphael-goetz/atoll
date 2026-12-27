@@ -1,5 +1,6 @@
 //! A case and the exact subject revision are required for every issue.
 //! Opening a case and issuing a sanction are separate, reviewed decisions.
+use crate::staff::history::When;
 use std::{collections::BTreeSet, time::Duration};
 
 use atoll_types::{
@@ -8,7 +9,7 @@ use atoll_types::{
     players::{PlayerRef, SessionEpoch},
     sanctions::SanctionPage,
 };
-use atoll_ui::{Button, ButtonVariant, Choice, Select, TextField, page::Ago};
+use atoll_ui::{Button, ButtonVariant, Choice, Select, TextField};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -352,7 +353,7 @@ pub(crate) fn SanctionForm(
             h4 { "Earlier sanctions" }
             if record.past.is_empty() { p { "No earlier sanctions." } }
             for past in record.past {
-                p { key: "{past.id}", strong { "{past.action}" } " · {past.status} · " Ago { at: past.at.to_string() }
+                p { key: "{past.id}", strong { "{past.action}" } " · {past.status} · " When { at: past.at.to_string() }
                     br {} "{past.reason}" }
             }
         }

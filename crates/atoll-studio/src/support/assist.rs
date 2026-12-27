@@ -3,8 +3,9 @@
 //! history, and the accept or dismiss review. Nothing here can sanction; every annotation is labeled
 //! advisory.
 
+use crate::staff::history::When;
 use atoll_types::{ApiError, ErrorCode};
-use atoll_ui::{Alert, AlertTone, Button, ButtonVariant, Checkbox, Spinner, page::Ago};
+use atoll_ui::{Alert, AlertTone, Button, ButtonVariant, Checkbox, Spinner};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -466,7 +467,7 @@ pub(crate) fn Panel(
     rsx! {
         aside { class: "players-advice", aria_label: "Advice from Tern",
             if let Some((title, text, at)) = progress {
-                p { role: "status", "{title} · " Ago { at: at.to_owned() } " {text}" }
+                p { role: "status", "{title} · " When { at: at.to_owned() } " {text}" }
             }
             if let Some(latest) = annotations.last() {
                 if let Some(assessment) = &latest.assessment {
@@ -492,11 +493,11 @@ pub(crate) fn Panel(
                             } else if a.number != latest.number {
                                 p { "Reading this advice needs the evidence grant." }
                             }
-                            p { class: "ui-caption", "{a.provider} · {a.model}, " Ago { at: a.at.clone() } }
+                            p { class: "ui-caption", "{a.provider} · {a.model}, " When { at: a.at.clone() } }
                             if let Some(review) = &a.review {
                                 p { class: "ui-caption",
                                     if review.accepted { "Accepted by staff" } else { "Dismissed by staff" }
-                                    " · " Ago { at: review.at.clone() }
+                                    " · " When { at: review.at.clone() }
                                 }
                             } else if a.assessment.is_some() {
                                 div { class: "ui-row",

@@ -17,12 +17,12 @@ use serde_json::json;
 
 use crate::{
     player::PlayerName,
-    staff::{Desk, Entry, Listing, Roster, Tab, history::day, listing},
+    staff::{Desk, Entry, Listing, Roster, Tab, history::When, listing},
     workspace::Session,
 };
 
 use activity::{Activity, Sort};
-use visits::{CachedVisits, visit_date};
+use visits::CachedVisits;
 pub(crate) use visits::{VisitInfo, cached_visit, lookup_visit};
 
 #[component]
@@ -333,7 +333,6 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
         }
     });
     let selected = roster.selected();
-    let today = day(Timestamp::now());
     let pages = cursors.read().len();
     let entries = roster.entries.read();
     let live = match &*entries {
@@ -381,7 +380,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                                     Row::Visit(player) if player.online => rsx! { td { "Online" } },
                                     Row::Visit(player) => rsx! { td { class: "players-muted",
                                         if let Some(at) = player.last_seen {
-                                            "Last here " {visit_date(at, &today)}
+                                            "Last here " When { at: at.to_string() }
                                         } else { "No visits retained" }
                                     } },
                                 }

@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 
 use atoll_types::{PlayerId, Timestamp, players::Session};
-use atoll_ui::{Button, ButtonVariant, page::Ago};
+use atoll_ui::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -68,6 +68,10 @@ pub(crate) fn label(day: &str, today: &str) -> String {
     {
         return "Yesterday".into();
     }
+    date(day, today)
+}
+
+fn date(day: &str, today: &str) -> String {
     format!("{day}T00:00:00Z").parse::<Timestamp>().map_or_else(
         |_| day.into(),
         |at| {
@@ -79,6 +83,44 @@ pub(crate) fn label(day: &str, today: &str) -> String {
             at.into_jiff().strftime(pattern).to_string()
         },
     )
+}
+
+#[derive(Clone, Copy)]
+struct Clock(Signal<Timestamp>);
+
+/// One local clock for the whole desk. Reading time never starts a request.
+pub(super) fn use_clock() {
+    let mut now = use_signal(Timestamp::now);
+    use_context_provider(|| Clock(now));
+    use_future(move || async move {
+        loop {
+            super::minute().await;
+            now.set(Timestamp::now());
+        }
+    });
+}
+
+fn elapsed(at: Timestamp, now: Timestamp) -> String {
+    let seconds = now.duration_since(at).map_or(0, |d| d.as_secs());
+    if seconds < 86_400 {
+        atoll_ui::page::relative_time(seconds as i64)
+    } else {
+        date(&day(at), &day(now))
+    }
+}
+
+#[component]
+pub(crate) fn When(at: String) -> Element {
+    let now = try_consume_context::<Clock>().map_or_else(Timestamp::now, |Clock(now)| now());
+    let text = at
+        .parse::<Timestamp>()
+        .map_or_else(|_| at.clone(), |value| elapsed(value, now));
+    #[cfg(target_arch = "wasm32")]
+    let full =
+        String::from(js_sys::Date::new(&js_sys::JsString::from(at.clone()).into()).to_string());
+    #[cfg(not(target_arch = "wasm32"))]
+    let full = at.clone();
+    rsx! { time { datetime: at, title: full.clone(), aria_label: "{text}, {full}", "{text}" } }
 }
 
 fn rounds(rows: &[ResultRow], player: PlayerId) -> Vec<(Timestamp, String)> {
@@ -173,7 +215,7 @@ pub(crate) fn History(
                         span { class: "players-muted", "{label(&date, &today)}" }
                         div {
                             for (at, text) in lines {
-                                p { "{text}" " " span { class: "ui-caption", Ago { at: at.to_string() } } }
+                                p { "{text}" " " span { class: "ui-caption", When { at: at.to_string() } } }
                             }
                         }
                     }
@@ -194,6 +236,20 @@ pub(crate) fn History(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recent_visits_use_elapsed_time_even_across_midnight() {
+        let now: Timestamp = "2026-12-27T00:05:00Z".parse().unwrap();
+        assert_eq!(
+            elapsed("2026-12-26T23:44:00Z".parse().unwrap(), now),
+            "21 minutes ago"
+        );
+        assert_eq!(
+            elapsed("2026-12-26T00:05:00Z".parse().unwrap(), now),
+            "26 December"
+        );
+        assert_eq!(elapsed(now, now), "just now");
+    }
 
     #[test]
     fn dates_use_local_days_and_unambiguous_month_names() {

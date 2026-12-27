@@ -1,27 +1,14 @@
 //! Shared profile summary. Reuse the current page before doing a lookup.
-use super::{KnownPlayer, Roster, day, visit_page};
+use super::{KnownPlayer, Roster, visit_page};
+use crate::staff::history::When;
 use atoll_client::Client;
-use atoll_types::{ApiError, ErrorCode, Page, Timestamp, players::PlayerRef};
-use atoll_ui::{format_number, page::Ago};
+use atoll_types::{ApiError, ErrorCode, Page, players::PlayerRef};
+use atoll_ui::format_number;
 use dioxus::prelude::*;
 use serde_json::json;
 
 #[derive(Clone, Copy)]
 pub(super) struct CachedVisits(pub Signal<Vec<KnownPlayer>>);
-
-pub(super) fn visit_date(at: Timestamp, today: &str) -> Element {
-    let text = crate::staff::history::label(&day(at), today);
-    let text = match text.as_str() {
-        "Today" | "Yesterday" => text.to_ascii_lowercase(),
-        _ => text,
-    };
-    #[cfg(target_arch = "wasm32")]
-    let full =
-        String::from(js_sys::Date::new(&js_sys::JsString::from(at.to_string()).into()).to_string());
-    #[cfg(not(target_arch = "wasm32"))]
-    let full = at.to_string();
-    rsx! { time { datetime: at.to_string(), title: full.clone(), aria_label: "{text}, {full}", "{text}" } }
-}
 
 fn duration(seconds: u64) -> String {
     if seconds < 3600 {
@@ -88,7 +75,6 @@ pub(crate) async fn lookup_visit(
 #[component]
 pub(crate) fn VisitInfo(reference: PlayerRef, row: Option<KnownPlayer>) -> Element {
     let roster = use_context::<Roster>();
-    let today = day(Timestamp::now());
     let live = roster.entry(reference);
     let has_sessions = crate::staff::use_allowed("player.sessions");
     let summary = row
@@ -96,11 +82,11 @@ pub(crate) fn VisitInfo(reference: PlayerRef, row: Option<KnownPlayer>) -> Eleme
         .and_then(|row| Some((row.first_seen?, row.visits?, row.seconds)));
     rsx! {
         if let Some(entry) = live.filter(|entry| entry.session.is_none()) {
-            p { class: "ui-caption", "Joined this server " Ago { at: entry.online_since.to_string() } }
+            p { class: "ui-caption", "Joined this server " When { at: entry.online_since.to_string() } }
         }
         if let Some((first, visits, seconds)) = summary {
             p { class: "ui-caption",
-                "First here " {visit_date(first, &today)} " in retained history. "
+                "First here " When { at: first.to_string() } " in retained history. "
                 "{format_number(visits)}"
                 if visits == 1 { " visit" } else { " visits" }
                 if let Some(seconds) = seconds.filter(|n| *n > 0) { ", {duration(seconds)} connected" }
@@ -115,7 +101,7 @@ mod tests {
     #[test]
     fn a_name_and_last_visit_do_not_require_session_history() {
         let reference = PlayerRef::generate();
-        let now = Timestamp::now();
+        let now = atoll_types::Timestamp::now();
         let row: KnownPlayer = serde_json::from_value(json!({
             "reference":reference,"name":"Diver","last_seen":now,"online":false
         }))

@@ -11,6 +11,7 @@ mod queue;
 mod reply;
 mod transcript;
 
+use crate::staff::history::When;
 use std::collections::BTreeMap;
 
 use super::{
@@ -23,7 +24,7 @@ use atoll_types::{ApiError, ErrorCode, OperationId, TicketId, Timestamp, players
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, ControlSize, DropdownMenu, Icon, MenuItem,
     Modal, ModalKind, Select, Spinner, TextArea,
-    page::{Ago, CopyField, Details, Trouble},
+    page::{CopyField, Details, Trouble},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -535,7 +536,7 @@ fn InboxRow(entry: queue::Entry, selected: bool) -> Element {
                 span { class: "players-inbox-kind ui-caption", title: entry.kind,
                     Icon { glyph: entry.icon, size: 16 }
                     if !entry.status.is_empty() { "{entry.status} · " }
-                    Ago { at: entry.waiting.unwrap_or(entry.updated).to_string() }
+                    When { at: entry.waiting.unwrap_or(entry.updated).to_string() }
                 }
                 if let queue::Target::Conversation(id) = target {
                     Snippet { id }
@@ -967,7 +968,7 @@ pub(crate) fn NotesPanel(
                 ul { class: "ui-stack", role: "list", aria_label: "Notes",
                     for note in notes {
                         li { key: "{note.id}",
-                            p { class: "ui-caption", "{accounts::name(&accounts, &note.by)} · " Ago { at: note.at.to_string() } }
+                            p { class: "ui-caption", "{accounts::name(&accounts, &note.by)} · " When { at: note.at.to_string() } }
                             p { "{note.body}" }
                         }
                     }

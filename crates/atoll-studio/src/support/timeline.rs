@@ -3,12 +3,13 @@
 mod decision;
 pub(crate) use decision::Decision;
 
+use crate::staff::history::When;
 use atoll_types::{
     ApiError, AppealId, CaseId, NetworkId, Timestamp, chat::CaseSnapshot, players::PlayerRef,
 };
 use atoll_ui::{
     Button, ButtonVariant, Choice, Select, TextField,
-    page::{Ago, CopyField, Details, Trouble, Waiting},
+    page::{CopyField, Details, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -278,7 +279,7 @@ fn event_line(event: &Event, staff: &[Account]) -> Element {
         Kind::AppealSettledByErasure { .. } => rsx! { "Appeal closed after data erasure" },
     };
     rsx! {
-        li { key: "{event.revision}", {text} span { class: "ui-caption", " " Ago { at: event.at.to_string() } } }
+        li { key: "{event.revision}", {text} span { class: "ui-caption", " " When { at: event.at.to_string() } } }
     }
 }
 
@@ -293,7 +294,7 @@ fn evidence(view: &View) -> Element {
                 if view.intact.get(i) == Some(&true) && snapshot.case_id == view.case.id {
                     blockquote { class: "players-evidence",
                         PlayerName { reference: snapshot.evidence.dispatch.record.sender }
-                        " · " Ago { at: snapshot.evidence.dispatch.record.at.to_string() }
+                        " · " When { at: snapshot.evidence.dispatch.record.at.to_string() }
                         for line in &snapshot.evidence.dispatch.displayed {
                             p { "{line.display.text}" }
                         }

@@ -139,7 +139,7 @@ async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page(
     .await;
     assert!(!first.contains("Sailor01"));
     assert!(!first.contains("First here"));
-    for label in ["Last here", "today", "player-directory"] {
+    for label in ["Last here", "just now", "player-directory"] {
         assert!(first.contains(label), "{label}");
     }
     interact(&mut dom, "players-next", None);

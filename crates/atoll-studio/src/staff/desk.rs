@@ -354,6 +354,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
         guidance: "Select a network to see its players.",
         action: rsx! { Button { label: "Choose network", on_press: workspace.switch_network } } } };
     };
+    super::history::use_clock();
     let workload = support::use_workload();
     let decisions = super::change::use_decisions();
     let (support, reports) = workload.counts();

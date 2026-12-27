@@ -1,5 +1,6 @@
 //! An inspector pinned to a network-local player reference. Resolve names
 //! through authorized reads only. Never fetch an external skin or persist names.
+use crate::staff::history::When;
 use std::collections::{BTreeMap, VecDeque};
 
 use atoll_client::Client;
@@ -9,7 +10,7 @@ use atoll_types::{
 };
 use atoll_ui::{
     Button, ButtonVariant,
-    page::{Ago, CopyField, Details, Mood, StateText, Waiting},
+    page::{CopyField, Details, Mood, StateText, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
@@ -425,13 +426,13 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     if let Some(row) = &entry {
                         StateText { mood: Mood::Good, text: roster.location(row) }
                     } else if let Some(end) = last.and_then(|s| s.ended_at) {
-                        span { class: "players-muted", "Last here " Ago { at: end.to_string() } }
+                        span { class: "players-muted", "Last here " When { at: end.to_string() } }
                     } else if let Some(live) = last {
-                        span { class: "players-muted", "Last confirmed on {roster.where_now(live.destination.backend)} " Ago { at: live.backend_confirmed_at.to_string() } }
+                        span { class: "players-muted", "Last confirmed on {roster.where_now(live.destination.backend)} " When { at: live.backend_confirmed_at.to_string() } }
                     } else if let Some(row) = &visit {
                         if row.online { span { class: "players-muted", "Online" } }
                         else if let Some(at) = row.last_seen {
-                            span { class: "players-muted", "Last here " Ago { at: at.to_string() } }
+                            span { class: "players-muted", "Last here " When { at: at.to_string() } }
                         } else { span { class: "players-muted", "No visits retained" } }
                     } else if data.is_none() {
                         Waiting { what: "sessions" }
@@ -496,7 +497,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     section { class: "ui-stack",
                         h3 { "Waiting for an answer" }
                         Snippet { id: ticket.id }
-                        span { class: "ui-caption", Ago { at: since.to_string() } }
+                        span { class: "ui-caption", When { at: since.to_string() } }
                         Link { class: "players-link", to: ticket_link(roster.network,ticket.id), "Open conversation" }
                     }
                 }
@@ -515,7 +516,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     if cases.iter().any(|row| row.case.notes().next().is_some()) { h3 { "Staff notes" } }
                     for row in cases {
                         for (at, by, text) in row.case.notes() {
-                            p { "{text}" br {} span { class: "ui-caption", "{accounts::name(&accounts, by)} · " Ago { at: at.to_string() } } }
+                            p { "{text}" br {} span { class: "ui-caption", "{accounts::name(&accounts, by)} · " When { at: at.to_string() } } }
                         }
                     }
                     NoteEditor { key: "{latest.case.id}", id: latest.case.id, revision: latest.case.revision, prefix: "profile" }
@@ -534,7 +535,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     section { class: "ui-stack",
                         h3 { "Linked accounts" }
                         for link in &person.links {
-                            p { "{link.account.provider} · " Ago { at: link.linked_at.to_string() }
+                            p { "{link.account.provider} · " When { at: link.linked_at.to_string() }
                                 if link.acts { " (staff character)" } }
                         }
                     }
@@ -559,9 +560,9 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         CopyField { label: "Proxy", value: session.destination.proxy.to_string() }
                         CopyField { label: "Server", value: session.destination.backend.to_string() }
                         CopyField { label: "World", value: session.destination.world.clone() }
-                        p { "Proxy confirmed " Ago { at: session.proxy_confirmed_at.to_string() } }
-                        p { "Server confirmed " Ago { at: session.backend_confirmed_at.to_string() } }
-                        p { "World confirmed " Ago { at: session.world_confirmed_at.to_string() } }
+                        p { "Proxy confirmed " When { at: session.proxy_confirmed_at.to_string() } }
+                        p { "Server confirmed " When { at: session.backend_confirmed_at.to_string() } }
+                        p { "World confirmed " When { at: session.world_confirmed_at.to_string() } }
                     } else if let Some(row) = entry {
                         CopyField { label: "Server", value: row.server.to_string() }
                     }
