@@ -672,7 +672,7 @@ async fn deferred_kit_and_move_pay_together_when_the_client_is_ready() -> Result
     f.game.tick(&f.world, owner);
     assert!(bot.player.inventory.get_stack(2).is_empty());
     assert_eq!(bot.player.position(), Vector3::new(4.5, 65., 4.5));
-    presentation.tick(&f.world);
+    presentation.begin_tick(1);
     // A newer kit supersedes the queued one, even after the handshake.
     assert!(f.game.equip(
         &f.world,

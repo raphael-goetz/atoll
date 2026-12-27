@@ -298,6 +298,10 @@ pub struct MatchActions<'tick> {
 }
 
 impl MatchActions<'_> {
+    pub(crate) fn begin_tick(&self, tick: u64) {
+        self.presentation.begin_tick(tick);
+    }
+
     /// Identity of this world. A successful reset always changes it.
     pub fn world(&self) -> Uuid {
         self.world.uuid
@@ -394,8 +398,7 @@ impl MatchActions<'_> {
         owner: Option<(u32, u32)>,
     ) -> (Vec<atoll_types::play::MatchInput>, BTreeMap<Uuid, i32>) {
         let captured = self.players.capture(&self.world, owner, true);
-        // Presentation pairs late viewers and closes this boundary's budget
-        // after any pending respawn equipment and teleports were delivered.
+        // Pair late viewers after pending equipment and moves have been charged.
         self.presentation.tick(&self.world);
         captured
     }
