@@ -132,9 +132,9 @@ pub fn game_passable(state: u16) -> bool {
         .is_some_and(|id| id.to_state().get_block_collision_shapes().next().is_none())
 }
 
-impl TickContext<'_> {
+impl<'tick> TickContext<'tick> {
     /// Access the current world and its game-owned state for this boundary.
-    pub fn game_actions(&self, id: MatchId) -> Option<crate::MatchActions<'_>> {
+    pub fn game_actions(&self, id: MatchId) -> Option<crate::MatchActions<'tick>> {
         if let Some((slot, actions)) = &self.pinned {
             return (*slot == id).then(|| actions.clone());
         }
