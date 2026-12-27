@@ -14,13 +14,23 @@ fn the_road_leads_to_the_same_estate() -> crate::Result<()> {
     assert_ne!(map.blocks, forecourt(0).blocks);
     let lobby = volume(seed, &map);
     let house = volume(seed, &crate::manor::generate(seed));
-    // The broken shingles, clock and tower are the ones in this match.
+    // The broken shingles, clock and tower are the ones in this match. Its
+    // locks and lights belong to the round, and the lobby has none of them.
+    let fixtures: BTreeSet<_> = house
+        .metadata
+        .objectives
+        .values()
+        .map(|o| position(&o.position))
+        .collect();
     for y in 74..=99 {
         for z in -18..=18 {
             for x in -24..=24 {
                 let p = [x, y, z];
                 let block = house.get(p);
-                if block != AIR && (x.abs() >= 22 || z.abs() >= 16 || y >= 89) {
+                if block != AIR
+                    && !fixtures.contains(&p)
+                    && (x.abs() >= 22 || z.abs() >= 16 || y >= 89)
+                {
                     assert_eq!(lobby.get(p), block, "different roof at {p:?}");
                 }
             }
