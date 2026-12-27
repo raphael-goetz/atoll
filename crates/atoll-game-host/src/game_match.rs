@@ -180,10 +180,9 @@ fn instantiate(
         .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
     // Load the original callback table for every build. The second export
     // is optional, even when an operator grants events to an older guest.
-    let raw = build
-        .pre
-        .instance_pre()
-        .instantiate(&mut *store)
+    let raw = build.pre.instance_pre().instantiate(&mut *store);
+    charge_fuel(store, fuel);
+    let raw = raw
         .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
     let instance = Game::new(&mut *store, &raw)
         .map_err(|error| MatchError::Instantiate(store.data().diagnostic(&format!("{error:#}"))))?;
@@ -198,7 +197,6 @@ fn instantiate(
             .map_err(|_| MatchError::Instantiate("events.on-input has the wrong type".into()))?;
         store.data_mut().input = Some(input);
     }
-    charge_fuel(store, fuel);
     run(store, &instance, "match-created", |game, store| {
         game.atoll_game_callbacks().call_match_created(store, info)
     })
@@ -1167,41 +1165,17 @@ impl GameMatch {
             })
             .collect();
         store.data_mut().data = data;
-        // A refusal can repeat guest text, which may name a player. The host
-        // logs this reason, so keep only what the host itself wrote.
-        let instance =
-            instantiate(&mut store, next, &info(self.id, self.seed, next)).map_err(|error| {
-                match error {
-                    MatchError::Ended(reason) => reason.to_string(),
-                    _ => "refused in match-created".to_owned(),
-                }
-            })?;
-        for player in &roster {
-            run(&mut store, &instance, "player-joined", |game, store| {
-                game.atoll_game_callbacks()
-                    .call_player_joined(store, player)
-            })
-            .map_err(|reason| reason.to_string())?;
-        }
-        let mut finished = None;
-        if restart {
-            let round = self.round.checked_add(1).ok_or("round limit reached")?;
-            store.data_mut().data.round_active = true;
-            run(&mut store, &instance, "round-started", |game, store| {
-                game.atoll_game_callbacks().call_round_started(store, round)
-            })
-            .map_err(|reason| reason.to_string())?;
-            // A guest may finish on start. Run that callback while the old
-            // guest, its outbox and the published build are still untouched.
-            finished = store.data_mut().data.finish.take();
-            if let Some(outcome) = finished {
-                store.data_mut().data.round_active = false;
-                run(&mut store, &instance, "round-ended", |game, store| {
-                    game.atoll_game_callbacks()
-                        .call_round_ended(store, round, outcome.into())
-                })
-                .map_err(|reason| reason.to_string())?;
-            }
+        let restart = if restart {
+            Some(self.round.checked_add(1).ok_or("round limit reached")?)
+        } else {
+            None
+        };
+        let replay = self.replay(&mut store, next, &roster, restart);
+        // Throw away failed candidates' effects, but never refund their
+        // execution time to another attempt at the same boundary.
+        self.data_mut().play.fuel_spent = store.data().data.play.fuel_spent;
+        let (instance, finished) = replay?;
+        if let Some(round) = restart {
             self.seal_round(RoundOutcome::Aborted);
             self.round = round;
         }
@@ -1223,6 +1197,50 @@ impl GameMatch {
             self.completed_effects = Some(self.data().effects.len());
         }
         Ok(())
+    }
+
+    fn replay(
+        &self,
+        store: &mut Store<MatchState>,
+        next: &GameBuild,
+        roster: &[Player],
+        restart: Option<u32>,
+    ) -> Result<(Game, Option<RoundOutcome>), String> {
+        // A refusal can repeat guest text, which may name a player. The host
+        // logs this reason, so keep only what the host itself wrote.
+        let instance = instantiate(store, next, &info(self.id, self.seed, next)).map_err(
+            |error| match error {
+                MatchError::Ended(reason) => reason.to_string(),
+                _ => "refused in match-created".to_owned(),
+            },
+        )?;
+        for player in roster {
+            run(store, &instance, "player-joined", |game, store| {
+                game.atoll_game_callbacks()
+                    .call_player_joined(store, player)
+            })
+            .map_err(|reason| reason.to_string())?;
+        }
+        let mut finished = None;
+        if let Some(round) = restart {
+            store.data_mut().data.round_active = true;
+            run(store, &instance, "round-started", |game, store| {
+                game.atoll_game_callbacks().call_round_started(store, round)
+            })
+            .map_err(|reason| reason.to_string())?;
+            // A guest may finish on start. Run that callback while the old
+            // guest, its outbox and the published build are still untouched.
+            finished = store.data_mut().data.finish.take();
+            if let Some(outcome) = finished {
+                store.data_mut().data.round_active = false;
+                run(store, &instance, "round-ended", |game, store| {
+                    game.atoll_game_callbacks()
+                        .call_round_ended(store, round, outcome.into())
+                })
+                .map_err(|reason| reason.to_string())?;
+            }
+        }
+        Ok((instance, finished))
     }
 
     /// Assign a build to this match, for example from the control plane. It
@@ -1420,6 +1438,38 @@ mod tests {
             })
             .collect();
         assert_eq!(kits, ["kit63"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_failed_reload_spends_fuel_without_publishing_changes()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("trial", "1"),
+            &std::fs::read(files.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "trial")?;
+        game.player_joined(Uuid::from_u128(1), "One");
+        assert!(game.start_round());
+        game.tick();
+        game.take_effects();
+        let (candidate, _) = host.activate(
+            GameManifest::new("trial", "2").with_setting("mode", "join-trap"),
+            &std::fs::read(files.next)?,
+        )?;
+        let mut left = available(game.store.data());
+        for _ in 0..2 {
+            assert!(game.switch(&candidate).is_err());
+            let remaining = available(game.store.data());
+            assert!(remaining < left);
+            left = remaining;
+            assert_eq!(game.build().manifest().version, "1");
+            assert!(game.take_effects().is_empty());
+        }
+        game.tick();
+        assert_eq!(available(game.store.data()), game.budget.step_fuel());
         Ok(())
     }
 
