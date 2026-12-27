@@ -117,7 +117,9 @@ impl CommandExecutor for FillBiomeExecutor {
                 local_count
             });
 
-            if let Some(count) = result && count > 0 {
+            if let Some(count) = result
+                && count > 0
+            {
                 changed_count += count;
                 // The upscaled biome palette also samples adjacent quart columns.
                 for x in chunk_pos.x - 1..=chunk_pos.x + 1 {
@@ -131,14 +133,24 @@ impl CommandExecutor for FillBiomeExecutor {
         // Let the normal batch path encode the current, revision-checked copy.
         // Never hold a chunk map guard while taking a player's sender lock.
         for pos in refresh {
-            if world.level.read_chunk_sync(&pos, |chunk| chunk.section.invalidate_packet()).is_none() {
+            if world
+                .level
+                .read_chunk_sync(&pos, |chunk| chunk.section.invalidate_packet())
+                .is_none()
+            {
                 continue;
             }
             for player in world.players.load().iter() {
-                let mut sender = player.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sender = player
+                    .chunk_sender
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
                 if player.client.java().is_some()
                     && std::ptr::eq(player.world().as_ref(), world.as_ref())
-                    && player.watched_section.load().is_within_distance(pos.x, pos.y)
+                    && player
+                        .watched_section
+                        .load()
+                        .is_within_distance(pos.x, pos.y)
                     && sender.is_chunk_sent(&pos)
                 {
                     sender.enqueue_chunk(pos);

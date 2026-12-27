@@ -1358,13 +1358,18 @@ mod tests {
     fn a_packet_between_the_palette_and_heightmap_writes_expires() {
         let chunk = super::ChunkData::empty(0, 0);
         let y = (64 - chunk.section.min_y) as usize;
-        chunk.section.set_block_no_heightmap_update(3, y, 7, Block::STONE.default_state.id);
+        chunk
+            .section
+            .set_block_no_heightmap_update(3, y, 7, Block::STONE.default_state.id);
         let encoded = chunk.section.packet_revision();
         chunk.update_heightmap(3, y, 7, Block::STONE.default_state);
         assert_ne!(chunk.section.packet_revision(), encoded);
         assert_eq!(
             chunk.heightmap.lock().unwrap().get(
-                super::ChunkHeightmapType::WorldSurface, 3, 7, chunk.section.min_y,
+                super::ChunkHeightmapType::WorldSurface,
+                3,
+                7,
+                chunk.section.min_y,
             ),
             64,
         );

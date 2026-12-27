@@ -703,10 +703,13 @@ impl ChunkSender {
             // Still under the sender lock. A later flood will see a sent
             // chunk, an earlier one leaves the position pending for re-encode.
             if chunk.frame.is_none()
-                && !batch.loaded_chunks.get(&chunk.position).is_some_and(|live| {
-                    live.section.packet_revision() == chunk.revision
-                        && chunk.chunk_ref.ptr_eq(&Arc::downgrade(live.value()))
-                })
+                && !batch
+                    .loaded_chunks
+                    .get(&chunk.position)
+                    .is_some_and(|live| {
+                        live.section.packet_revision() == chunk.revision
+                            && chunk.chunk_ref.ptr_eq(&Arc::downgrade(live.value()))
+                    })
             {
                 // At quota one a busy centre must yield the next batch to
                 // farther terrain. Keep the longer plugin backoff in order.
@@ -1020,10 +1023,18 @@ mod tests {
         sender.send_quota = 1.0;
         chunk.section.invalidate_packet();
         let client = ClientPlatform::simulated_player(false);
-        assert!(sender.commit_batch(&batch, &[encoded], &client, 0).sent.is_empty());
+        assert!(
+            sender
+                .commit_batch(&batch, &[encoded], &client, 0)
+                .sent
+                .is_empty()
+        );
         sender.batch_tick += 1;
         sender.release_parked();
-        assert_eq!(sender.pending_chunks.iter().copied().collect::<Vec<_>>(), [far]);
+        assert_eq!(
+            sender.pending_chunks.iter().copied().collect::<Vec<_>>(),
+            [far]
+        );
         sender.batch_tick += 1;
         sender.release_parked();
         assert!(sender.pending_chunks.contains(&centre));

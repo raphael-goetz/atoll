@@ -1845,7 +1845,10 @@ impl Player {
     /// player. Pass None to resume streaming around the character.
     pub fn set_view_center(self: &Arc<Self>, center: Option<Vector2<i32>>) {
         {
-            let _sender = self.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if self.view_center.swap(center) == center {
                 return;
             }
@@ -1858,9 +1861,14 @@ impl Player {
 
     /// Reserve a same-world destination before waiting for terrain or plugins.
     pub(crate) fn begin_destination(&self, world: &World) -> Option<u32> {
-        let _sender = self.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _sender = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         std::ptr::eq(self.world().as_ref(), world).then(|| {
-            self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+            self.chunk_send_epoch
+                .fetch_add(1, Ordering::Relaxed)
+                .wrapping_add(1)
         })
     }
 
@@ -1871,9 +1879,17 @@ impl Player {
     }
 
     pub(crate) fn position_destination(
-        &self, world: &World, epoch: u32, position: Vector3<f64>, yaw: f32, pitch: f32,
+        &self,
+        world: &World,
+        epoch: u32,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
     ) -> bool {
-        let _sender = self.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _sender = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if !self.owns_destination(world, epoch) {
             return false;
         }
@@ -1899,7 +1915,10 @@ impl Player {
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let epoch = self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+        let epoch = self
+            .chunk_send_epoch
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1);
         sender.reset();
         entity.world.store(new_world.clone());
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
@@ -4105,7 +4124,12 @@ impl Player {
                         // A `PacketSentEvent` handler can still cancel these on the writer.
                         let world = world.clone();
                         let uuid = self.gameprofile.id;
-                        let owner = client.player.load_full().as_ref().as_ref().map(Arc::downgrade);
+                        let owner = client
+                            .player
+                            .load_full()
+                            .as_ref()
+                            .as_ref()
+                            .map(Arc::downgrade);
                         self.spawn_task(async move {
                             let mut deliveries = Vec::new();
                             let mut dropped = Vec::new();
@@ -6521,7 +6545,12 @@ impl Player {
     }
 
     pub(crate) fn finish_destination(
-        &self, world: &World, epoch: u32, position: Vector3<f64>, yaw: f32, pitch: f32,
+        &self,
+        world: &World,
+        epoch: u32,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
     ) -> bool {
         // A plugin can itself teleport this player. Never call it with the sender locked.
         let Some((position, yaw, pitch)) =
@@ -6533,9 +6562,16 @@ impl Player {
     }
 
     fn commit_teleport(
-        &self, target: Option<(&World, u32)>, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>,
+        &self,
+        target: Option<(&World, u32)>,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
     ) -> bool {
-        let _sender = self.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _sender = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;
         }
@@ -6817,7 +6853,10 @@ impl Player {
     }
 
     pub(crate) fn kick_if_current(
-        &self, reason: DisconnectReason, message: &TextComponent, target: Option<(&World, u32)>,
+        &self,
+        reason: DisconnectReason,
+        message: &TextComponent,
+        target: Option<(&World, u32)>,
     ) -> bool {
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;
@@ -6844,7 +6883,9 @@ impl Player {
             }
         }
         let _sender = target.map(|_| {
-            self.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+            self.chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;

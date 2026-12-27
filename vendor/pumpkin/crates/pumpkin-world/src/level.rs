@@ -1387,7 +1387,9 @@ impl Level {
 
         let _ticket = FetchTicket { level: self, pos };
         // The scheduler drops listeners for chunks waiting on a plugin.
-        self.stop_fetches.run_until_cancelled(recv).await?
+        self.stop_fetches
+            .run_until_cancelled(recv)
+            .await?
             .ok()?
             .inspect_err(|err| {
                 error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
@@ -2038,7 +2040,8 @@ mod tests {
             folder.path().to_path_buf(),
             0,
             Dimension::OVERWORLD,
-        ).unwrap();
+        )
+        .unwrap();
         let pos = Vector2::new(12, 12);
         // Hold the read behind a pending write until after the player has left.
         level.io_lock.0.lock().unwrap().insert(pos, 1);
