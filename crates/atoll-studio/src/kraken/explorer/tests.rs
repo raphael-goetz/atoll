@@ -333,3 +333,55 @@ fn placements_lead_to_their_sound_and_builtin_events_share_the_sound_list() {
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].0.pin.id, "creak");
 }
+
+#[test]
+fn the_game_filter_follows_shared_content_and_keeps_the_kit_without_repeating_the_game() {
+    let mut data = Catalog::default();
+    for family in ["atoll.item", "atoll.kit", "atoll.game"] {
+        data.versions.insert(family.into(), BTreeSet::from([1]));
+    }
+    let edge = |id: &str, schema: &str| Edge {
+        id: id.into(),
+        schema: schema.into(),
+    };
+    for (id, kit_id) in [("manor", "escape"), ("haunt", "ghost")] {
+        let mut game = entry(id, &format!("games:{id}/game"), "");
+        game.pin.schema = "atoll.game".into();
+        game.pin.dependencies.push(edge(kit_id, "atoll.kit"));
+        game.pin.dependencies.push(edge("key", "atoll.item"));
+        let mut kit = entry(kit_id, &format!("games:{id}/kit/{kit_id}"), "");
+        kit.pin.schema = "atoll.kit".into();
+        let unique = format!("item-{id}");
+        kit.pin.dependencies.push(edge(&unique, "atoll.item"));
+        data.entries.extend([
+            game,
+            kit,
+            entry(&unique, &format!("items:{kit_id}_blade"), ""),
+        ]);
+    }
+    data.entries.push(entry("key", "items:yellow_key", ""));
+    data.entries.push(entry("staff", "items:staff", ""));
+    data.locate(&[
+        json!({"key":"manor","name":"Ghost House"}),
+        json!({"key":"haunt","name":"Ghost House with bots"}),
+        json!({"key":"other","name":"No content"}),
+    ]);
+    assert_eq!(data.games.len(), 2);
+    assert_eq!(counts(&data.kinds_for("haunt"))[1], 3);
+    let faces = Faces::new();
+    for (game, kit) in [("manor", "Escape kit"), ("haunt", "Ghost kit")] {
+        let filters = Filters {
+            game: game.into(),
+            ..Default::default()
+        };
+        let rows = data.visible("atoll.item", &filters, &faces);
+        assert_eq!(rows.len(), 2);
+        let shared = rows.iter().find(|row| row.1 == "Yellow key").unwrap().0;
+        assert_eq!(shared.detail(&data), "2 games");
+        assert_eq!(shared.detail_in(&data, game), None);
+        let unique = rows.iter().find(|row| row.1.ends_with("blade")).unwrap().0;
+        assert_eq!(unique.detail_in(&data, game).as_deref(), Some(kit));
+        let rules = data.visible("atoll.game", &filters, &faces);
+        assert_eq!(rules[0].1, data.games[game]);
+    }
+}

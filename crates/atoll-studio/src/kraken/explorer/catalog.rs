@@ -87,7 +87,13 @@ impl Entry {
         }
     }
 
-    pub(super) fn label(&self, faces: &Faces) -> String {
+    pub(super) fn label(&self, data: &Catalog, faces: &Faces) -> String {
+        if self.pin.schema == "atoll.game"
+            && let Some((key, "game")) = names::game_path(&self.pin.key)
+            && let Some(name) = data.games.get(key)
+        {
+            return name.clone();
+        }
         faces
             .get(&self.selection())
             .map_or_else(|| words(&self.pin.key), |f| f.name.clone())
@@ -128,20 +134,29 @@ impl Entry {
     }
 
     pub(super) fn detail(&self, data: &Catalog) -> String {
+        self.detail_in(data, "")
+            .unwrap_or_else(|| "Published".into())
+    }
+
+    pub(super) fn detail_in(&self, data: &Catalog, game: &str) -> Option<String> {
         if self.pin.tombstone {
-            return "Marked for removal".into();
+            return Some("Marked for removal".into());
         }
-        let place = data.used_by.get(&self.selection());
+        let place = if game.is_empty() {
+            data.used_by.get(&self.selection())
+        } else {
+            data.kits.get(&self.selection())
+        };
         match (self.draft.is_empty(), place) {
-            (true, Some(place)) => place.clone(),
-            (true, None) => "Published".into(),
-            (false, Some(place)) => format!("{place} · Changed, not published"),
-            (false, None) => "Changed, not published".into(),
+            (true, _) => place.cloned(),
+            (false, Some(place)) => Some(format!("{place} · Changed, not published")),
+            (false, None) => Some("Changed, not published".into()),
         }
     }
 
     fn matches(&self, filters: &Filters, label: &str, term: &str, data: &Catalog) -> bool {
-        (filters.status.is_empty() || self.status == filters.status)
+        data.in_game(self, &filters.game)
+            && (filters.status.is_empty() || self.status == filters.status)
             && (filters.author.is_empty() || self.author == filters.author)
             && ([
                 label,
@@ -158,6 +173,13 @@ impl Entry {
                     .is_some_and(|place| place.to_lowercase().contains(term))
                 || data.placements.get(&self.pin.id).is_some_and(|places| {
                     places.iter().any(|name| name.to_lowercase().contains(term))
+                })
+                || data.owners.get(&self.pin.id).is_some_and(|games| {
+                    games.iter().any(|key| {
+                        data.games
+                            .get(key)
+                            .is_some_and(|name| name.to_lowercase().contains(term))
+                    })
                 })
                 || self.pin.dependencies.iter().any(|edge| {
                     edge.id.to_lowercase().contains(term)
@@ -211,6 +233,9 @@ pub(super) struct Catalog {
     pub generation: u64,
     pub pending: usize,
     pub(super) used_by: BTreeMap<String, String>,
+    pub(super) games: BTreeMap<String, String>,
+    pub(super) owners: BTreeMap<String, BTreeSet<String>>,
+    pub(super) kits: BTreeMap<String, String>,
     /// Still addressable in the editor, technical record and copy picker.
     pub(super) nested: BTreeSet<String>,
     pub(super) placements: BTreeMap<String, Vec<String>>,
@@ -476,6 +501,37 @@ impl Catalog {
             .iter()
             .filter_map(|row| Some((row["key"].as_str()?, row["name"].as_str()?)))
             .collect();
+        // The same asset can serve several games. Follow every saved and
+        // published use of an identity, without changing its pinned version.
+        let mut edges = BTreeMap::<&str, Vec<&str>>::new();
+        let mut pending = Vec::new();
+        for row in &self.entries {
+            if let Some((game, _)) = names::game_path(&row.pin.key) {
+                self.games.entry(game.to_owned()).or_insert_with(|| {
+                    titles
+                        .get(game)
+                        .map_or_else(|| words(game), |title| (*title).to_owned())
+                });
+                pending.push((game, row.pin.id.as_str()));
+            }
+            if !row.pin.tombstone {
+                edges
+                    .entry(&row.pin.id)
+                    .or_default()
+                    .extend(row.pin.dependencies.iter().map(|edge| edge.id.as_str()));
+            }
+        }
+        while let Some((game, id)) = pending.pop() {
+            if self
+                .owners
+                .entry(id.to_owned())
+                .or_default()
+                .insert(game.to_owned())
+                && let Some(children) = edges.get(id)
+            {
+                pending.extend(children.iter().map(|&child| (game, child)));
+            }
+        }
         // Keep proposals separate. Prefer an actual kit edge over a game
         // reference, regardless of iteration order in the manifest.
         let mut parents = BTreeMap::new();
@@ -518,17 +574,21 @@ impl Catalog {
             {
                 self.nested.insert(row.selection());
             }
-            let game = parent
-                .and_then(|pin| names::game_path(&pin.key))
-                .or_else(|| names::game_path(&row.pin.key))
-                .map(|(key, _)| {
-                    titles
-                        .get(key)
-                        .map_or_else(|| words(key), |title| (*title).to_owned())
-                });
+            if row.pin.schema == "atoll.game" && names::game_path(&row.pin.key).is_some() {
+                continue;
+            }
+            let game = self.owners.get(id).and_then(|keys| {
+                if keys.len() > 1 {
+                    Some(format!("{} games", keys.len()))
+                } else {
+                    keys.first().and_then(|key| self.games.get(key)).cloned()
+                }
+            });
             let place = match (parent, game) {
                 (Some(kit), Some(name)) if kit.schema == "atoll.kit" => {
-                    format!("{} of {name}", words(&kit.key))
+                    let kit = words(&kit.key);
+                    self.kits.insert(row.selection(), kit.clone());
+                    format!("{kit} of {name}")
                 }
                 (_, Some(name)) => name,
                 (Some(owner), None) => words(&owner.key),
@@ -539,11 +599,23 @@ impl Catalog {
     }
 
     pub(super) fn kinds(&self) -> Vec<Kind> {
+        self.kinds_for("")
+    }
+
+    pub(super) fn in_game(&self, row: &Entry, game: &str) -> bool {
+        game.is_empty()
+            || self
+                .owners
+                .get(&row.pin.id)
+                .is_some_and(|ids| ids.contains(game))
+    }
+
+    pub(super) fn kinds_for(&self, game: &str) -> Vec<Kind> {
         let mut counts = BTreeMap::<&str, BTreeSet<&str>>::new();
         for row in self
             .entries
             .iter()
-            .filter(|row| !self.nested.contains(&row.selection()))
+            .filter(|row| self.in_game(row, game) && !self.nested.contains(&row.selection()))
         {
             counts
                 .entry(row.shelf(self))
@@ -626,7 +698,7 @@ impl Catalog {
         // draft.list returns newest proposals first. Filtering comes before
         // grouping, so Published can still open the deployed version.
         for row in self.entries.iter().filter(|r| r.shelf(self) == schema) {
-            let label = row.label(faces);
+            let label = row.label(self, faces);
             if !self.nested.contains(&row.selection())
                 && row.matches(filters, &label, &term, self)
                 && seen.insert(&row.pin.id)

@@ -57,6 +57,7 @@ pub(super) fn SoundSources(id: String) -> Element {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Filters {
     search: String,
+    game: String,
     group: usize,
     schema: String,
     status: String,
@@ -317,6 +318,9 @@ fn Library(
     let totals = counts(&kinds);
     let mut filters = use_signal(|| {
         let mut f = remembered.peek().clone();
+        if data.games.len() < 2 || !data.games.contains_key(&f.game) || requested {
+            f.game.clear();
+        }
         if requested {
             if f.schema != kind.schema {
                 f.clear();
@@ -355,6 +359,36 @@ fn Library(
         ..kind.clone()
     });
     let f = filters();
+    let (kinds, totals) = if f.game.is_empty() {
+        (kinds, totals)
+    } else {
+        let scoped = data.kinds_for(&f.game);
+        let counts = counts(&scoped);
+        (scoped, counts)
+    };
+    let mut games = data
+        .games
+        .iter()
+        .map(|(key, name)| Choice::new(key, name))
+        .collect::<Vec<_>>();
+    games.sort_by_cached_key(|game| game.label.to_lowercase());
+    games.insert(0, Choice::new("", "All games"));
+    let directory = data.clone();
+    let select_game = move |key: String| {
+        let kinds = directory.kinds_for(&key);
+        let mut f = filters.write();
+        f.game = key;
+        if counts(&kinds)[f.group] == 0 {
+            f.group = 0;
+        }
+        if !kinds
+            .iter()
+            .any(|kind| kind.schema == f.schema && kind.count > 0)
+        {
+            f.schema.clear();
+        }
+        f.remember();
+    };
     let default_kind = kinds
         .iter()
         .filter(|k| k.schema != "atoll.map")
@@ -438,6 +472,9 @@ fn Library(
                     if !data.entries.is_empty() {
                         SearchField { id:"kr-find",label:"Find content",placeholder:"Find content",value:f.search,
                             on_edit:move |v|filters.write().search=v }
+                    }
+                    if games.len()>2 {
+                        Select { id:"kr-game",label:"Game",value:f.game,options:games,on_select:select_game }
                     }
                     if data.pending>0 { {new(ButtonVariant::Neutral)} }
                     Button { id:"kr-filter",label:if has_filters { "Filter (on)" } else { "Filter" },
@@ -612,7 +649,7 @@ fn Results(
         rows.truncate(per_kind);
         let places = rows
             .iter()
-            .any(|(r, _)| !r.draft.is_empty() || data.used_by.contains_key(&r.selection()));
+            .any(|(r, _)| r.detail_in(&data, &f.game).is_some());
         sections.push((kind, rows, places));
     }
     let edit = |row: &Entry| {
@@ -625,10 +662,7 @@ fn Results(
         }
         view.route(Some(cms.network), cms.env)
     };
-    let detail = |row: &Entry| {
-        (!row.draft.is_empty() || data.used_by.contains_key(&row.selection()))
-            .then(|| row.detail(&data))
-    };
+    let detail = |row: &Entry| row.detail_in(&data, &f.game);
     rsx! {
         if f.changed && matches!(order.as_ref(),Some(Err(_))) {
             div {class:"ui-row",role:"status",

@@ -166,7 +166,7 @@ pub(super) fn New(
         [] => {}
         [only] => methods.push(Choice::new(
             "copy",
-            format!("Copy of {}", only.label(&faces.read())),
+            format!("Copy of {}", only.label(&data, &faces.read())),
         )),
         _ => methods.push(Choice::new("copy", "Copy of…")),
     }
@@ -185,7 +185,7 @@ pub(super) fn New(
                 if id == selected {
                     original = Some(*row);
                 }
-                let label = row.label(&faces.read());
+                let label = row.label(&data, &faces.read());
                 let from = if row.name == label || row.name.is_empty() {
                     row.detail(&data)
                 } else {
@@ -201,7 +201,7 @@ pub(super) fn New(
     };
     let suggested = name().unwrap_or_else(|| {
         original
-            .map(|row| format!("Copy of {}", row.label(&faces.read())))
+            .map(|row| format!("Copy of {}", row.label(&data, &faces.read())))
             .unwrap_or_default()
     });
     let missing_source = chosen == "copy" && original.is_none();

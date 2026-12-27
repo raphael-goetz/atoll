@@ -518,3 +518,54 @@ async fn a_sound_links_to_its_unpublished_placement_in_the_same_environment() {
     .await;
     server.abort();
 }
+
+#[tokio::test]
+async fn choosing_a_game_next_to_search_hides_other_items_and_repeated_place_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    change(&staff, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Tools"}),
+    )
+    .await;
+    for (expected, game, name) in [(0, "harbor", "Brass compass"), (1, "manor", "Silver key")] {
+        change(
+            &staff,
+            "kraken.draft.add",
+            json!({"draft_id":draft["draft_id"],"expected":expected,
+                "key":format!("games:{game}/tool"),"schema":"atoll.item","version":1,
+                "payload":{"display_name":[{"text":name}],"material":"minecraft:paper"}
+            }),
+        )
+        .await;
+    }
+    let route = Route::kraken(Some(network)).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&route));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client);
+    dom.rebuild_in_place();
+    let all = settle(&mut dom, "the game choice beside both items", |html| {
+        html.contains("All games") && html.contains("Brass compass") && html.contains("Silver key")
+    })
+    .await;
+    assert!(!all.contains("Sorted by name"));
+    select(&mut dom, "kr-game", "harbor");
+    let one = settle(&mut dom, "the chosen game only", |html| {
+        html.contains("Brass compass") && !html.contains("Silver key")
+    })
+    .await;
+    assert!(one.contains("Changed, not published"));
+    assert!(!one.contains("Harbor · Changed"));
+    select(&mut dom, "kr-game", "");
+    settle(&mut dom, "both games again", |html| {
+        html.contains("Silver key") && html.contains("Brass compass")
+    })
+    .await;
+    server.abort();
+}
