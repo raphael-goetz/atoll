@@ -271,15 +271,19 @@ mod tests {
 
     #[test]
     fn only_the_page_names_its_work_and_the_address_appears_above_settings() {
-        let html = dioxus::ssr::render_element(rsx! {
-            StudioFrame { title: "Home", home: "/overview", location: "/overview", current: "/overview",
-                network: rsx! { "Island" }, tools: rsx! { "Account" },
-                links: vec![Destination { name: "Home".into(), href: "/overview".into(), count: None, icon: Glyph::Overview }],
-                settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
-                address: "play.example.org", commands: vec![], on_command: |_| {},
-                PageHead { title: "All servers are running" }
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioFrame { title: "Home", home: "/overview", location: "/overview", current: "/overview",
+                    network: rsx! { "Island" }, tools: rsx! { "Account" },
+                    links: vec![Destination { name: "Home".into(), href: "/overview".into(), count: None, icon: Glyph::Overview }],
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    address: "play.example.org", commands: vec![], on_command: |_| {},
+                    PageHead { title: "All servers are running" }
+                }
             }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         assert_eq!(html.matches("<h1").count(), 1);
         assert!(html.contains("Atoll home") && html.contains("Island"));
         assert!(!html.contains("Breadcrumbs") && !html.contains("Connected"));
