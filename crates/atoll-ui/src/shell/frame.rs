@@ -35,6 +35,7 @@ fn Places(
     current: String,
     settings: Destination,
     address: Option<String>,
+    local_only: bool,
     on_follow: EventHandler<()>,
 ) -> Element {
     rsx! {
@@ -46,7 +47,8 @@ fn Places(
             }
             div { class: "ui-settings",
                 if let Some(value) = address.filter(|s| !s.trim().is_empty()) {
-                    CopyField { label: "Players join at", value, compact: true }
+                    CopyField { label: "Players join at", value, compact: true,
+                        hint: local_only.then(|| "Only from this computer.".to_string()) }
                 }
                 NavLink { link: settings, current, on_follow }
             }
@@ -106,6 +108,7 @@ pub fn StudioFrame(
     links: Vec<Destination>,
     settings: Destination,
     address: Option<String>,
+    #[props(default)] local_only: bool,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
     #[props(default)] on_shortcuts: EventHandler<()>,
@@ -155,7 +158,7 @@ pub fn StudioFrame(
                 on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
             div { class: "ui-permanent",
                 Places { links: links.clone(), current: current.clone(), settings: settings.clone(),
-                    address: address.clone(), on_follow: |_| {} }
+                    address: address.clone(), local_only, on_follow: |_| {} }
             }
             div { class: "ui-workspace",
                 main { class: "ui-main", id: "ui-page-title", tabindex: "-1", aria_label: title,
@@ -164,7 +167,7 @@ pub fn StudioFrame(
             if menu() {
                 Drawer { id: "ui-places-drawer", kind: DrawerKind::Navigation, title: "Navigation",
                     on_dismiss: move |_| menu.set(false),
-                    Places { links, current, settings, address, on_follow: move |_| menu.set(false) }
+                    Places { links, current, settings, address, local_only, on_follow: move |_| menu.set(false) }
                 }
             }
             if palette() {
@@ -195,6 +198,7 @@ pub(crate) const CSS: &str = r#"
 .ui-studio-network .ui-popover-root { display:flex }
 .ui-studio-network .ui-btn { max-inline-size:100% }
 .ui-studio-tools { gap:var(--space-1); justify-content:end }
+.ui-studio-tools > #studio-account { flex:none; inline-size:var(--ui-target) }
 .ui-studio-tools > .ui-btn,.ui-studio-tools .ui-popover-root > .ui-btn { padding-inline:.5rem; min-inline-size:var(--ui-target) }
 .ui-studio-tools #studio-account-trigger { color:light-dark(var(--on-action),var(--text)); background:var(--game-accent);
   min-block-size:var(--ui-target); inline-size:var(--ui-target); padding:0; justify-content:center }
@@ -235,18 +239,27 @@ pub(crate) const CSS: &str = r#"
   .ui-find span,.ui-find kbd { display:none }
 }
 @media (width < 768px) {
-  .ui-studio-row { padding-inline:.5rem; gap:.25rem }
-  .ui-studio-brand { gap:.25rem }
+  /* The popover wrapper can shrink to zero even though its trigger cannot.
+     Reserve the controls first and give only the brand the leftover room. */
+  .ui-studio-row { --header-target:max(44px,var(--ui-target)); display:flex; padding-inline:.5rem; gap:.25rem }
+  .ui-studio-brand { flex:1 1 0; gap:.25rem }
+  .ui-studio-row > .ui-find,.ui-studio-tools > #studio-account,.ui-studio-tools > #studio-assistant-open,
+  .ui-studio-brand > .ui-mobile-toggle,.ui-studio-brand > .ui-studio-network {
+    flex:none; inline-size:var(--header-target); min-inline-size:var(--header-target) }
+  .ui-studio-tools #studio-account-trigger,.ui-studio-tools > #studio-assistant-open,
+  .ui-studio-row > .ui-find,.ui-studio-brand > .ui-mobile-toggle {
+    min-block-size:var(--header-target); padding:0 }
+  .ui-studio-tools #studio-account-trigger { inline-size:100% }
   .ui-studio-brand .ui-wordmark { display:none }
   .ui-studio-tools #studio-assistant-open .ui-btn-text,.ui-studio-network .ui-popover-root > button .ui-btn-text {
     position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
   .ui-studio-network:not(:has(.ui-popover-root)) { display:none }
   .ui-studio-brand .ui-studio-network { padding:0; border:0 }
-  .ui-studio-network .ui-popover-root > button { padding:0; inline-size:var(--ui-target); justify-content:center }
-  .ui-studio-tools { gap:0 }
+  .ui-studio-network .ui-popover-root > button { padding:0; inline-size:var(--header-target); justify-content:center }
+  .ui-studio-tools { flex:none; gap:.25rem }
   .ui-studio .ui-main { padding-block-start:var(--space-5) }
 }
-@media (width < 370px) { .ui-studio-brand > a { display:none } }
+@media (width < 340px) { .ui-studio-brand > a { display:none } }
 @media (height < 440px) { .ui-places .ui-copy-field { display:none } }
 "#;
 
@@ -254,6 +267,27 @@ pub(crate) const CSS: &str = r#"
 mod tests {
     use super::*;
     use crate::page::PageHead;
+
+    #[test]
+    fn narrow_headers_reserve_the_account_wrapper_as_well_as_its_trigger() {
+        let phone = CSS.split_once("@media (width < 768px)").unwrap().1;
+        assert!(phone.contains(".ui-studio-brand { flex:1 1 0;"));
+        assert!(phone.contains(".ui-studio-tools { flex:none;"));
+        let controls = phone
+            .split_once("flex:none; inline-size:var(--header-target)")
+            .unwrap()
+            .0;
+        for id in [
+            "#studio-account,",
+            "#studio-assistant-open,",
+            ".ui-find,",
+            ".ui-mobile-toggle,",
+            ".ui-studio-network {",
+        ] {
+            assert!(controls.contains(id), "Missing reserved space for {id}");
+        }
+        assert!(phone.contains("#studio-account-trigger { inline-size:100% }"));
+    }
 
     #[test]
     fn recently_used_commands_must_still_be_available() {
@@ -298,5 +332,23 @@ mod tests {
         assert!(!html.contains("Breadcrumbs") && !html.contains("Connected"));
         assert!(html.find("play.example.org").unwrap() < html.find("href=\"/settings\"").unwrap());
         assert!(html.contains("Copy Players join at"));
+        assert!(!html.contains("Only from this computer."));
+    }
+
+    #[test]
+    fn the_local_join_warning_belongs_to_the_address_and_never_to_the_clipboard_value() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                Places { links: vec![], current: "/overview",
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    address: "127.0.0.1:25566", local_only: true, on_follow: |_| {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("<code>127.0.0.1:25566</code>"));
+        let warning = html.find("Only from this computer.").unwrap();
+        assert!(html.find("</code>").unwrap() < warning);
+        assert!(warning < html.find("href=\"/settings\"").unwrap());
     }
 }

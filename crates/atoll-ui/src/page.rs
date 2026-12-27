@@ -167,7 +167,12 @@ pub fn Figure(value: String, label: String, #[props(default)] trend: Vec<f64>) -
 
 /// The value stays selectable when the browser denies clipboard access.
 #[component]
-pub fn CopyField(label: String, value: String, #[props(default)] compact: bool) -> Element {
+pub fn CopyField(
+    label: String,
+    value: String,
+    #[props(default)] compact: bool,
+    hint: Option<String>,
+) -> Element {
     let (copy, feedback) = crate::panes::use_copy(value.clone());
     rsx! {
         div { class: "ui-copy-field", "data-compact": "{compact}",
@@ -178,6 +183,7 @@ pub fn CopyField(label: String, value: String, #[props(default)] compact: bool) 
                     disabled: value.is_empty(), icon: if feedback() == "Copied" { Glyph::Check } else { Glyph::Copy },
                     on_press: copy }
             }
+            if let Some(hint) = hint { span { class: "ui-page-detail", "{hint}" } }
             span { role: "status", class: "ui-page-detail", "{feedback}" }
         }
     }
