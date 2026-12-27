@@ -1898,6 +1898,45 @@ mod tests {
     use std::time::Duration;
     use tokio::{sync::Notify, time::timeout};
 
+    #[derive(Default)]
+    struct PauseFirstChunk {
+        paused: AtomicBool,
+        encoded: Notify,
+        release: Notify,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for PauseFirstChunk {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION)
+                    && !self.paused.swap(true, Ordering::Relaxed)
+                {
+                    self.encoded.notify_one();
+                    self.release.notified().await;
+                }
+            })
+        }
+    }
+
+    async fn through_marker(
+        client: &JavaClient,
+        peer: tokio::io::DuplexStream,
+    ) -> Result<Vec<pumpkin_protocol::RawPacket>, Box<dyn std::error::Error>> {
+        let marker = 4321;
+        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        crate::entity::ai::test_support::read_java_packets_through_marker(
+            &mut decoder,
+            CURRENT_MC_VERSION,
+            marker,
+        )
+        .await
+    }
+
     #[cfg(feature = "dynamic-light")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn centre_replays_light_changed_between_encoding_and_delivery()
@@ -1906,39 +1945,10 @@ mod tests {
         use pumpkin_util::math::position::BlockPos;
         use pumpkin_world::chunk::format::LightContainer;
 
-        #[derive(Default)]
-        struct PauseFirstChunk {
-            packets: std::sync::Mutex<Vec<Bytes>>,
-            encoded: Notify,
-            release: Notify,
-        }
-
-        impl EventRwHandler<PacketSentEvent> for PauseFirstChunk {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut PacketSentEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION) {
-                        let first = {
-                            let mut packets = self.packets.lock().unwrap();
-                            packets.push(event.payload.clone());
-                            packets.len() == 1
-                        };
-                        if first {
-                            self.encoded.notify_one();
-                            self.release.notified().await;
-                        }
-                    }
-                })
-            }
-        }
-
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = java_sound_recipient(&server, &world, "CentreLight")?;
+        let (player, peer) = java_sound_recipient(&server, &world, "CentreLight")?;
         let client = player.client.java().ok_or("Expected Java client")?;
         client.version.store(CURRENT_MC_VERSION);
         let centre = player.get_entity().chunk_pos.load();
@@ -1963,7 +1973,7 @@ mod tests {
             .register_blocking(handler.clone(), EventPriority::Normal, None);
         let switch = async {
             handler.encoded.notified().await;
-            assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&centre));
+            assert!(!player.lock_chunk_sender().is_chunk_sent(&centre));
             // Only the adjacent chunk's block changes. The centre needs a
             // fresh packet solely because the flood crossed the boundary.
             let mut lamp = RedstoneOreLikeProperties::default(&Block::REDSTONE_LAMP);
@@ -1984,17 +1994,20 @@ mod tests {
         })
         .await?;
         assert_eq!(sent, crate::world::CenterSend::Current);
-        assert!(player.chunk_sender.lock().unwrap().is_chunk_ready(&centre));
+        assert!(player.lock_chunk_sender().is_chunk_ready(&centre));
         let biomes = chunk_data::section_biomes(&chunk, &world.level);
         let mut current = Vec::new();
         CChunkData::new(&chunk, &biomes, true)
             .write_packet_data(&mut current, &CURRENT_MC_VERSION)?;
-        {
-            let packets = handler.packets.lock().unwrap();
-            assert_eq!(packets.len(), 2);
-            assert_ne!(packets[0], packets[1]);
-            assert_eq!(packets[1].as_ref(), current.as_slice());
-        }
+        let chunks: Vec<_> = through_marker(client, peer)
+            .await?
+            .into_iter()
+            .filter(|packet| packet.id == CChunkData::to_id(CURRENT_MC_VERSION))
+            .map(|packet| packet.payload)
+            .collect();
+        assert_eq!(chunks.len(), 2);
+        assert_ne!(chunks[0], chunks[1]);
+        assert_eq!(chunks[1].as_ref(), current.as_slice());
         server.shutdown().await;
         Ok(())
     }
@@ -2004,23 +2017,6 @@ mod tests {
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::world::CenterSend;
         use pumpkin_util::math::vector3::Vector3;
-
-        #[derive(Default)]
-        struct PauseCentre(Notify, Notify);
-        impl EventRwHandler<PacketSentEvent> for PauseCentre {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut PacketSentEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION) {
-                        self.0.notify_one();
-                        self.1.notified().await;
-                    }
-                })
-            }
-        }
 
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
@@ -2033,7 +2029,7 @@ mod tests {
             .level
             .loaded_chunks
             .insert(centre, ChunkData::empty_sync(centre.x, centre.y));
-        let pause = Arc::new(PauseCentre::default());
+        let pause = Arc::new(PauseFirstChunk::default());
         server
             .plugin_manager
             .register_blocking(pause.clone(), EventPriority::Normal, None);
@@ -2041,9 +2037,9 @@ mod tests {
         let epoch = player.begin_destination(&world).unwrap();
         let new = Vector3::new(old.x + 32.0, old.y, old.z);
         let overtake = async {
-            pause.0.notified().await;
+            pause.encoded.notified().await;
             player.request_teleport(new, 0.0, 0.0);
-            pause.1.notify_one();
+            pause.release.notify_one();
         };
         let (result, ()) = timeout(Duration::from_secs(10), async {
             tokio::join!(world.send_center_chunk(&player, epoch), overtake)
@@ -2058,16 +2054,8 @@ mod tests {
         ));
         assert_eq!(player.position(), new);
         assert!(!client.is_closed());
-        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&centre));
-        let marker = 4321;
-        assert!(client.try_send_packet(&CKeepAlive::new(marker)));
-        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        let packets = crate::entity::ai::test_support::read_java_packets_through_marker(
-            &mut decoder,
-            CURRENT_MC_VERSION,
-            marker,
-        )
-        .await?;
+        assert!(!player.lock_chunk_sender().is_chunk_sent(&centre));
+        let packets = through_marker(client, peer).await?;
         let ids: Vec<_> = packets.iter().map(|packet| packet.id).collect();
         assert_eq!(
             ids,
@@ -2078,7 +2066,7 @@ mod tests {
                 pumpkin_protocol::java::client::play::CPlayerPosition::to_id(CURRENT_MC_VERSION),
             ]
         );
-        assert_eq!(player.chunk_sender.lock().unwrap().in_flight_batches, 1);
+        assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
         let epoch = player.begin_destination(&world).unwrap();
         player.set_view_center(Some(centre));
         assert_eq!(
