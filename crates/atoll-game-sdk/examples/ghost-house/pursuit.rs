@@ -156,8 +156,8 @@ fn touch(ctx: &Ctx, r: &mut Round, gear: &Gear, player: PlayerId, from: Vec3, fa
         ctx.send(
             player,
             &format!(
-                "It’s gone for {}s. Go for the lock or exit!",
-                tuning.gone_seconds
+                "It’s gone for {}s · {:.0} health left",
+                tuning.gone_seconds, health
             ),
         ),
     );

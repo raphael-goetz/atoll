@@ -169,12 +169,14 @@ pub(super) struct Seat {
     visited: u8,
     key_index: usize,
     pub(super) opening: Option<Opening>,
+    pub(super) missed_until: u64,
     pub(super) next_knock: u64,
     pub(super) looking_down: Option<u64>,
     pub(super) kills: u32,
     pub(super) bow_uses: u32,
     pub(super) survived: u64,
     pub(super) equipped: bool,
+    pub(super) introduced: bool,
 }
 
 impl Seat {
@@ -201,7 +203,12 @@ impl Seat {
     }
 
     pub(super) fn start_opening(&mut self, now: u64, duration: u64, look: Vec3) {
-        if self.active() && self.has_key() && self.aiming(look) && self.opening.is_none() {
+        if self.active() && self.has_key() && self.opening.is_none() {
+            if !self.aiming(look) {
+                self.missed_until = now + 2 * SECOND;
+                return;
+            }
+            self.missed_until = 0;
             let duration = if self.kind == Some(Kind::Locksmith) {
                 duration.div_ceil(2)
             } else {
@@ -224,6 +231,7 @@ impl Seat {
             || !look.is_some_and(|v| self.aiming(v))
         {
             self.opening = None;
+            self.missed_until = now + 2 * SECOND;
             return false;
         }
         if now < attempt.due {
@@ -331,6 +339,7 @@ impl Round {
         };
         let haunted = n - ghosts;
         let turns = super::route::turns(settings.turns, haunted);
+        let target = (haunted * turns * settings.quota).div_ceil(100);
         let mut rng = ctx.rng();
         let mut keys = manor.keys.clone();
         let mut locks = manor.locks.clone();
@@ -385,19 +394,22 @@ impl Round {
                     key_at: keys[number % keys.len()],
                     key_index: number % keys.len(),
                     completed: 0,
-                    turns,
+                    // A solo route ends exactly when the public counter fills.
+                    turns: if n == 1 { target } else { turns },
                     visited: 0,
                     lock_at: locks[colour],
                     found: !ghost && settings.carried,
                     picked_at: None,
                     opened: false,
                     opening: None,
+                    missed_until: 0,
                     next_knock: 0,
                     looking_down: None,
                     kills: 0,
                     bow_uses: 0,
                     survived: 0,
                     equipped: false,
+                    introduced: false,
                 }
             })
             .collect();
@@ -418,7 +430,7 @@ impl Round {
             result_shown: false,
             lights: false,
             rng,
-            target: (haunted * turns * settings.quota).div_ceil(100),
+            target,
             route: Route {
                 keys,
                 locks,

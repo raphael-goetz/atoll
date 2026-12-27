@@ -1,6 +1,7 @@
 //! Drive the public callbacks with a virtual clock. No tests mutate a round
 //! behind the game's back. Positions, hands and damage come from the mock.
 
+mod arrival;
 mod balance;
 mod body;
 
@@ -336,10 +337,11 @@ fn simultaneous_final_keys_are_both_counted_before_lights_on() {
     assert_eq!(
         calls
             .iter()
-            .filter(|a| matches!(a,Action::Title(None,Some(t)) if t.text=="Lights on"))
+            .filter(|a| matches!(a,Action::Message(None,text) if text.starts_with("Lights on")))
             .count(),
         1
     );
+    assert!(!calls.iter().any(|a| matches!(a, Action::Title(..))));
     assert!(calls.contains(&Action::AllowDamage(2, 1, true)));
     assert_eq!(
         calls

@@ -110,15 +110,16 @@ fn setup(ctx: &Ctx, r: &mut Round, gear: &Gear) -> bool {
 fn observe(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     for s in &mut r.seats {
         if !s.ghost && s.kind.is_none() && ctx.tick() >= r.choice_end {
-            let kind = abilities::Kind::random(&mut r.rng);
+            // A first visit should still have a way to find the plate if
+            // the player spent the choice window reading or exploring.
+            let kind = if s.alone {
+                abilities::Kind::Locksmith
+            } else {
+                abilities::Kind::random(&mut r.rng)
+            };
             s.kind = Some(kind);
             if s.active() {
                 s.equipped = gear.equip(ctx, s, r.phase);
-                // If choice ends with hiding, reserve the hunt transition
-                // for visibility (39 pairs), 13 kits and 10 public effects.
-                if ctx.tick() < r.deadline {
-                    check(ctx, ctx.send(s.id, kind.name()));
-                }
             }
         }
         if !s.active() {
@@ -150,6 +151,11 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear) {
     match r.phase {
         Phase::Hiding => {}
         Phase::Hunt => {
+            // The door still slams at zero on a vanilla-only deployment.
+            let mut slam = atoll_game_sdk::Sound::new(assets::SLAM);
+            slam.pitch = 0.62;
+            slam.volume = 0.75;
+            check(ctx, ctx.sound(None, slam));
             for s in r.seats.iter().filter(|s| s.ghost && s.active()) {
                 check(ctx, ctx.hold(s.id, false));
                 check(ctx, ctx.effect(s.id, Status::Blindness, 0, 1));
@@ -218,7 +224,7 @@ impl Game for House {
                 let line = if self.settings.house == 0 {
                     "Waiting for a second player to be the ghost."
                 } else {
-                    "Waiting up to 3 seconds for others. Then the house hunts."
+                    "Waiting up to 3 seconds for others."
                 };
                 check(ctx, ctx.send(id, line));
             }

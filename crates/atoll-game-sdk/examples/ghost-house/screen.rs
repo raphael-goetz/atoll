@@ -7,7 +7,7 @@ use super::{
 use atoll_game_sdk::{Bar, BarColor, Ctx, TitleCard};
 
 pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
-    if phase == Phase::Hiding {
+    if phase == Phase::Hiding && s.resume_at == 0 {
         let (text, subtitle) = if s.alone {
             ("You are alone".into(), "The house is not")
         } else if s.ghost {
@@ -65,13 +65,20 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
         } else {
             "Find the glint and right-click the floor to take your key."
         };
-        check(
-            ctx,
-            ctx.send(
-                s.id,
-                &format!("You are haunted. {colour} is your colour. {task}"),
-            ),
-        );
+        let intro = if s.alone && phase == Phase::Hiding {
+            let goal = match s.turns {
+                1 => "Turn one key",
+                2 => "Turn two keys",
+                3 => "Turn three keys",
+                _ => "Turn four keys",
+            };
+            let first = if s.found { "lock" } else { "key" };
+            let colour = colour.to_ascii_lowercase();
+            format!("You are haunted. {goal}, then escape. Start with the {colour} {first}.")
+        } else {
+            format!("You are haunted. {colour} is your colour. {task}")
+        };
+        check(ctx, ctx.send(s.id, &intro));
         if s.kind.is_none() {
             check(
                 ctx,
@@ -85,55 +92,52 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
 }
 
 pub(super) fn turn(ctx: &Ctx, round: &Round) {
-    let (text, subtitle) = match round.phase {
-        // The private role cards arrive with the kits in the next few ticks.
-        Phase::Hiding => return clock(ctx, round),
-        Phase::Hunt if round.hunter.is_some() => (
-            "The hunt begins",
-            "Sneak out of sight. A knock means it’s in the wall.",
-        ),
-        Phase::Hunt if round.seats.iter().any(Seat::has_key) => {
-            ("The hunt begins", "The ghosts are loose. Watch the locks.")
-        }
-        Phase::Hunt => (
-            "The hunt begins",
-            "Find your key. Turn it in the matching lock.",
-        ),
-        Phase::Escape if round.hunter.is_some() => (
-            "Lights on",
-            "Run for an exit. Hit the shape or shoot through it!",
-        ),
-        Phase::Escape => ("Lights on", "Run for the garden gate or the cellar tunnel!"),
-        Phase::End => {
-            let Some(v) = round.verdict else {
-                return;
+    match round.phase {
+        // Private role cards arrive with the kits in the next few ticks.
+        Phase::Hiding => {}
+        Phase::Hunt => {
+            let line = if let Some(hunter) = &round.hunter {
+                format!(
+                    "The hunt begins · {}s before the house wakes.",
+                    hunter.tuning.grace_seconds
+                )
+            } else {
+                "The hunt begins · The ghosts are loose.".into()
             };
-            (
-                if v.ghost_won() && round.hunter.is_some() {
-                    "The house wins"
-                } else if v.ghost_won() {
-                    "The ghosts win"
-                } else {
-                    "The haunted win"
-                },
-                v.reason(),
-            )
+            check(ctx, ctx.broadcast(&line));
         }
-    };
-    check(
-        ctx,
-        ctx.title(
-            None,
-            Some(TitleCard {
-                text: text.into(),
-                subtitle: subtitle.into(),
-                fade_in: 6,
-                stay: if round.phase == Phase::End { 100 } else { 45 },
-                fade_out: 12,
-            }),
-        ),
-    );
-    check(ctx, ctx.broadcast(&format!("{text} · {subtitle}")));
+        Phase::Escape => {
+            let line = if round.hunter.is_some() {
+                "Lights on · Sprint for an exit. A hit or an arrow drives it away."
+            } else {
+                "Lights on · Run for an exit or fight the ghosts."
+            };
+            check(ctx, ctx.broadcast(line));
+        }
+        Phase::End => {
+            let Some(v) = round.verdict else { return };
+            let text = if v.ghost_won() && round.hunter.is_some() {
+                "The house wins"
+            } else if v.ghost_won() {
+                "The ghosts win"
+            } else {
+                "The haunted win"
+            };
+            check(
+                ctx,
+                ctx.title(
+                    None,
+                    Some(TitleCard {
+                        text: text.into(),
+                        subtitle: v.reason().into(),
+                        fade_in: 6,
+                        stay: 100,
+                        fade_out: 12,
+                    }),
+                ),
+            );
+        }
+    }
     clock(ctx, round);
 }
 
@@ -165,6 +169,67 @@ pub(super) fn clock(ctx: &Ctx, round: &Round) {
     );
 }
 
+// Space the first visit's hints over the quiet part of hiding. Use the
+// remaining time so that a shorter round still ends on the right control.
+fn hiding(s: &Seat, round: &Round, now: u64) -> String {
+    let elapsed = now.saturating_sub(round.started);
+    if (6 * SECOND..10 * SECOND).contains(&elapsed) {
+        return "Type /pictures off to skip the scare picture and lightning".into();
+    }
+    if s.ghost {
+        return "Held until the hunt · Listen for the door slam".into();
+    }
+    let Some(kind) = s.kind else {
+        let choice = if s.alone {
+            "Right-click a gift · 4 shows the way"
+        } else {
+            "Right-click 1–6 to choose a gift"
+        };
+        return format!(
+            "{choice} · {}s",
+            round.choice_end.saturating_sub(now).div_ceil(SECOND)
+        );
+    };
+    if elapsed < 6 * SECOND {
+        return format!("{} · Your gift moved to slot 1", kind.name());
+    }
+    let colour = COLOURS[s.colour].0;
+    let goal = if s.found { "lock" } else { "key" };
+    if s.alone {
+        let left = round.deadline.saturating_sub(now).div_ceil(SECOND);
+        match left {
+            0..=5 => return format!("{colour} {goal} · Look for the glint at zero"),
+            6..=10 => return "Break its line of sight, then sneak away".into(),
+            11..=15 => return "Scratching means it’s inside the wall".into(),
+            16..=20 if s.found => return "Look for copper plates on the walls".into(),
+            16..=20 => return "Hidden keys glint just above the floor".into(),
+            21..=25 => return format!("Scout for the {colour} {goal} · {}", floor(s)),
+            _ => {}
+        }
+    }
+    let task = if kind == abilities::Kind::Locksmith {
+        "Right-click 1 for a trail during the hunt"
+    } else {
+        "Right-click 1 to use your gift during the hunt"
+    };
+    format!("{} · {task}", kind.name())
+}
+
+fn floor(s: &Seat) -> &'static str {
+    let y = if s.found {
+        s.lock_at.y - 1.5
+    } else {
+        s.key_at.y
+    };
+    if y > s.pos.y + 2.0 {
+        "Go up"
+    } else if y < s.pos.y - 2.0 {
+        "Go down"
+    } else {
+        "Search this floor"
+    }
+}
+
 pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
     let now = ctx.tick();
     let text = if let Some(lock) = s.opening {
@@ -175,41 +240,23 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
         "Key nearby · Right-click the floor under the glint".into()
     } else if round.phase == Phase::Hunt && s.has_key() && ctx.look(s.id).is_ok_and(|v| s.aiming(v))
     {
-        "Lock in reach · Right-click slot 9 and keep aiming".into()
+        "Lock in reach · Right-click with slot 9 and keep aiming".into()
+    } else if round.phase == Phase::Hunt && now < s.missed_until {
+        format!(
+            "Face the {} glint within 3 blocks · Keep still while turning",
+            COLOURS[s.colour].0
+        )
     } else if round.phase == Phase::Hiding {
-        if (6 * SECOND..10 * SECOND).contains(&now.saturating_sub(round.started)) {
-            "Type /pictures off to skip the scare picture and lightning".into()
-        } else if s.ghost {
-            "Hunt at zero · Strike with 1 · Right-click 2–5 for powers".into()
-        } else if let Some(kind) = s.kind {
-            let task = if kind == abilities::Kind::Locksmith {
-                "Right-click 1 for a trail at zero"
-            } else {
-                "Hide until zero"
-            };
-            format!(
-                "{} · {task} · {} {}",
-                kind.name(),
-                COLOURS[s.colour].0,
-                if s.found { "lock" } else { "key" }
-            )
+        hiding(s, round, now)
+    } else if round.lights && !s.ghost {
+        let exits = "Run to the garden gate or cellar tunnel";
+        if s.kind == Some(abilities::Kind::Locksmith) {
+            exits.into()
         } else {
-            let choice = if s.alone {
-                "Right-click a gift · 4 shows the way"
-            } else {
-                "Right-click 1–6 to choose a gift"
-            };
-            format!(
-                "{choice} · {}s",
-                round.choice_end.saturating_sub(now).div_ceil(SECOND)
-            )
+            format!("{} · {exits}", abilities::status(s, now))
         }
-    } else if s.kind == Some(abilities::Kind::Locksmith) && (round.lights || s.opened) {
-        if round.lights {
-            "Run to the garden gate or the cellar tunnel".into()
-        } else {
-            "Lock open · Help the others".into()
-        }
+    } else if s.kind == Some(abilities::Kind::Locksmith) && s.opened {
+        "Lock open · Help the others".into()
     } else {
         let mut line = abilities::status(s, now);
         if !s.ghost && round.phase != Phase::Escape {
@@ -222,20 +269,8 @@ pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
             };
             line.push_str(&format!(" · {} {goal}", COLOURS[s.colour].0));
             if s.alone && !s.opened {
-                // A lone player has nobody to call out a glint on another
-                // storey. The Locksmith's trail still gives the direction.
-                let y = if s.found {
-                    s.lock_at.y - 1.5
-                } else {
-                    s.key_at.y
-                };
-                line.push_str(if y > s.pos.y + 2.0 {
-                    " · Go up"
-                } else if y < s.pos.y - 2.0 {
-                    " · Go down"
-                } else {
-                    " · Search this floor"
-                });
+                line.push_str(" · ");
+                line.push_str(floor(s));
             }
         }
         line

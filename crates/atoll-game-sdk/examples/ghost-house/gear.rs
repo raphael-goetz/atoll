@@ -209,6 +209,9 @@ impl Gear {
         if s.equipped && s.ghost && self.released() {
             check(ctx, ctx.effect(s.id, Status::Invisibility, 72_000, 1));
         }
-        screen::role(ctx, s, phase);
+        if s.equipped && !s.introduced {
+            s.introduced = true;
+            screen::role(ctx, s, phase);
+        }
     }
 }

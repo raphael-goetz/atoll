@@ -60,7 +60,6 @@ pub(super) fn use_item(
         {
             s.kind = Some(kind);
             s.equipped = gear.equip(ctx, s, round.phase);
-            check(ctx, ctx.send(s.id, kind.name()));
         }
         return;
     }
