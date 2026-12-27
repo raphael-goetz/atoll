@@ -210,7 +210,7 @@ pub(super) struct Token {
     pub revoked_at: Option<Timestamp>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 pub(super) struct Account {
     pub id: AccountId,
     pub display_name: String,
@@ -218,7 +218,7 @@ pub(super) struct Account {
     pub assignments: Vec<Assignment>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 pub(super) struct Assignment {
     pub scope: Option<Scope>,
 }

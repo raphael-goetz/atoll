@@ -130,6 +130,12 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
     let store = Store::open(tmp.path()).unwrap();
     let (client, server) = serve(&store, Limits::default()).await;
     let network = sample_network(&client, &store).await;
+    change(
+        &client.clone().with_scope(Scope::Network(network)),
+        "template.create",
+        json!({"network_id":network,"name":"standby"}),
+    )
+    .await;
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
         "/overview?network={network}"
     )));
@@ -157,5 +163,12 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
             && !html.contains("Control uptime")
             && !html.contains("Authorized operations")
     );
+    assert!(html.contains("added a server template") && html.contains("All changes"));
+    interact(&mut dom, "home-all-changes", None);
+    let history = settle(&mut dom, "the network’s change history", |html| {
+        html.matches("added a server template").count() == 2
+    })
+    .await;
+    assert!(history.contains("home-history"));
     server.abort();
 }

@@ -11,7 +11,7 @@ mod tests;
 
 use atoll_types::Timestamp;
 use atoll_ui::{
-    Button, ButtonVariant, Icon, ReadState, format_number, format_quantity,
+    Button, Icon, ReadState, format_number, format_quantity,
     page::{Ago, Figure, PageHead, PageTab, PageTabs, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -282,8 +282,7 @@ fn latest(facts: &Facts, snapshot: &Snapshot) -> Element {
                 div { class: "home-change", span { "{action}" } Ago { at: at.to_string() } }
             }
             if audit {
-                Button { label: "All changes", variant: ButtonVariant::Quiet, shell_link: true,
-                    href: Route::operations(None, "audit.query".into()).to_string() }
+                changes::History { accounts: accounts.to_vec() }
             } else if items.len() > 5 {
                 details { class: "ui-page-details",
                     summary { "All changes" }
