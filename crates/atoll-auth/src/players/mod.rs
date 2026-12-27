@@ -156,6 +156,10 @@ impl atoll_ops::social::Directory for crate::Service {
     ) -> Result<bool, ApiError> {
         Ok(tx.get(REFERENCES, &(network, player))?.is_some())
     }
+
+    fn visibility_changed(tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+        console::changed(tx, network)
+    }
 }
 
 impl atoll_ops::social::PlayerReferences for crate::Authenticator {
@@ -376,7 +380,11 @@ fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result
     if matches!(
         operation,
         "player.login" | "player.transfer" | "player.disconnect"
-    ) {
+    ) && let Some(row) = tx.get(PROFILES, &subject)?
+        && row.value.visible(tx, subject.network)?
+    {
+        // An event about a concealed person would tell every reader of the
+        // directory that somebody came, moved or left whom they cannot see.
         console::changed(tx, subject.network)?;
     }
     Ok(())

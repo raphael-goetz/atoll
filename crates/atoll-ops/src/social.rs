@@ -34,6 +34,10 @@ pub trait Directory: Send + Sync + 'static {
         network: NetworkId,
         player: PlayerRef,
     ) -> Result<bool, ApiError>;
+
+    /// Announce in the same commit that somebody left the staff directory or
+    /// returned to it. The announcement must not say who.
+    fn visibility_changed(tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError>;
 }
 
 /// Player references a network knows, for input checks of staff operations.
@@ -211,7 +215,17 @@ impl<D: Directory, I: Proposal> Mutation for Write<D, I> {
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<SocialReceipt, ApiError> {
         let change = input.change();
         let (network, subject) = authorize::<D>(tx, &ctx.principal, &change)?;
-        domain::commit(tx, network, subject, &change, Timestamp::now())
+        let concealed = match &change {
+            Change::Hide(_) => Some(domain::concealed(tx, network, subject)?),
+            _ => None,
+        };
+        let receipt = domain::commit(tx, network, subject, &change, Timestamp::now())?;
+        if let (Some(before), Change::Hide(input)) = (concealed, &change)
+            && before != input.hidden
+        {
+            D::visibility_changed(tx, network)?;
+        }
+        Ok(receipt)
     }
 }
 

@@ -13,7 +13,7 @@ use atoll_auth::{
 };
 use atoll_moderation::observe::{Effect, GameMode, Outcome, Signal, Snapshot, Stage};
 use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
-use atoll_store::{EventStream, Storage, Store};
+use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTransaction};
 use atoll_types::{
     ApiError, ErrorCode, InstanceId, NetworkId, OperationId,
     players::{Destination, PlayerRef, Profile},
@@ -982,4 +982,60 @@ async fn erasing_a_staff_character_ends_only_its_own_observation() {
         stage(second.staff),
         Some(Stage::Closed { restored: true, .. })
     ));
+}
+
+#[tokio::test]
+async fn a_hidden_person_causes_one_event_when_hidden_or_shown_and_none_in_between() {
+    let f = fixture().await;
+    let login = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let owner = f.host.staff(&login);
+    let reference = f
+        .host
+        .read(&owner, "player.lookup", json!({"name":"WardenAlt"}))
+        .await
+        .unwrap();
+    let hide = async |hidden: bool| {
+        let input = json!({"target":reference, "hidden":hidden});
+        f.host.change(&owner, "social.hide", input).await.unwrap();
+    };
+    let mut events = f.host.store.subscribe_from(0);
+    let mut seen = 0;
+    // Count directory events up to the present. The marker ends each wait.
+    let mut count = async || {
+        let tail = f
+            .host
+            .store
+            .write(|tx| {
+                tx.append("test.marker", json!({}))?;
+                Ok(())
+            })
+            .map(|()| f.host.store.read(ReadTransaction::outbox_tail).unwrap())
+            .unwrap();
+        let before = seen;
+        loop {
+            let event = events.recv().await.unwrap().unwrap();
+            seen += usize::from(event.topic == DIRECTORY_TOPIC);
+            if event.seq == tail {
+                return seen - before;
+            }
+        }
+    };
+    count().await;
+    hide(true).await;
+    assert_eq!(count().await, 1);
+    hide(true).await;
+    assert_eq!(count().await, 0);
+    let moved = f.host.transfer(&f.staff, f.arena);
+    f.host
+        .auth
+        .player_disconnect(moved.subject(), moved.session().epoch)
+        .unwrap();
+    let back = f
+        .host
+        .login("WardenAlt", &moved.subject().player.to_string(), f.lobby);
+    assert_eq!(count().await, 0);
+    hide(false).await;
+    assert_eq!(count().await, 1);
+    f.host.transfer(&back, f.arena);
+    assert_eq!(count().await, 1);
 }

@@ -37,7 +37,8 @@ use crate::{
     Authenticator, Service, conflict, credentials::privacy::StaffSession, denied, forbidden,
 };
 
-/// Outbox topic written on every login, transfer and disconnect. Carries the
+/// Outbox topic written on every login, transfer and disconnect of a person the
+/// directory shows, and when staff conceal somebody or end that. Carries the
 /// network only, never a player, so a subscriber learns just "refresh".
 pub const DIRECTORY_TOPIC: &str = "player.directory.changed";
 /// Operation name of the directory, also its live subscription.
