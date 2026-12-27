@@ -21,6 +21,19 @@ fn routes_round_trip_without_carrying_a_draft_across_networks() {
     let n = atoll_types::NetworkId::generate();
     for view in [
         View::Explorer,
+        View::Types,
+        View::Kind {
+            schema: "atoll.item".into(),
+            version: 1,
+        },
+        View::New {
+            schema: "atoll.item".into(),
+            version: 1,
+        },
+        View::History {
+            id: "entry".into(),
+            draft: "draft".into(),
+        },
         View::Packs,
         View::Models,
         View::Designer {
@@ -78,7 +91,12 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     let route = |view: View, env: &str| view.route(Some(n), env).to_string();
     let explorer = route(View::Explorer, "dev");
     open(&base, "/operations/kraken", &["Choose a network"]).await;
-    open(&base, &explorer, &["Content explorer", "No schemas yet"]).await;
+    open(
+        &base,
+        &explorer,
+        &["Add types to start", "Install built-in types", "Own types"],
+    )
+    .await;
     open(
         &base,
         &route(
@@ -89,13 +107,11 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "dev",
         ),
         &[
-            "Schema ID",
+            "New type",
+            "Type key",
             "Check compatibility",
-            "Add field",
-            "Schema definition",
-            "Copy",
-            "class=\"ui-fieldset\"",
-            "id=\"kr-definition-tab-inspect\"",
+            "Technical details",
+            "Type fields",
         ],
     )
     .await;
@@ -110,13 +126,12 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &base,
         &explorer,
         &[
-            "atoll.message",
-            "Create entry",
-            "role=\"tree\"",
-            "aria-label=\"Content workflow\"",
-            "aria-label=\"Explorer actions\"",
-            "class=\"ui-game-face\"",
-            "aria-label=\"Entries rows\"",
+            "New item",
+            "More kinds",
+            "Fonts and texts",
+            "Resource pack",
+            "Versions",
+            "Own types",
         ],
     )
     .await;
@@ -130,13 +145,13 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &base,
         &route(entry(String::new(), String::new()), "dev"),
         &[
-            "New entry",
+            "New text",
             "Entry key",
-            "Entry key · Use a lowercase namespace",
             "Save draft",
-            "Release details",
-            "aria-label=\"Entry fields\"",
-            "aria-label=\"Release checks and actions\"",
+            "Technical details",
+            "Undo",
+            "Redo",
+            "Entry fields",
         ],
     )
     .await;
@@ -161,7 +176,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(entry(id.clone(), draft.clone()), "dev"),
-        &["hub:arrival", "Welcome aboard", "Compare and review"],
+        &["hub:arrival", "Welcome aboard", "Publish"],
     )
     .await;
     open(
@@ -169,11 +184,10 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &explorer,
         &[
             "Arrival",
-            "hub:arrival",
-            "Draft",
-            "scope=\"row\"",
-            "name=\"kr-entries-selection\"",
-            "hub:arrival · Arrival",
+            "New text",
+            "Changed, not published",
+            "Publish 1 change",
+            "Find text",
         ],
     )
     .await;
@@ -193,8 +207,8 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "Checks passed",
             "Welcome aboard",
             "Willkommen",
-            "Request review",
-            "Discussion",
+            "Prepare to publish",
+            "What players will see",
         ],
     )
     .await;
@@ -227,11 +241,10 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         &base,
         &board,
         &[
-            "Review release",
-            "Approved drafts",
-            "Consumer delivery",
-            "aria-label=\"Publication\"",
-            "aria-current=\"step\"",
+            "What changed",
+            "Approved",
+            "What players will see",
+            "Publish to Development",
         ],
     )
     .await;
@@ -311,12 +324,12 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "dev",
         ),
         &[
-            "Promote or restore",
-            "Review promotion",
+            "Version 1",
+            "Published by Owner",
+            "Send to…",
             "Unsupported binding",
             "edge-test",
-            "aria-label=\"Promotion\"",
-            "aria-label=\"Consumers at desired generation\"",
+            "Servers using this version",
         ],
     )
     .await;
@@ -358,8 +371,13 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     assert!(compared.is_empty());
     open(
         &base,
-        &route(queue(""), "dev"),
-        &["Compare releases", "No changes between these snapshots."],
+        &route(
+            View::Release {
+                draft: String::new(),
+            },
+            "dev",
+        ),
+        &["Compare versions", "No changes between these snapshots."],
     )
     .await;
     assert_eq!(
@@ -374,7 +392,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
     open(
         &base,
         &route(View::Explorer, "staging"),
-        &["hub:arrival", "Published"],
+        &["Arrival", "Published", "Staging"],
     )
     .await;
     server.abort();
@@ -428,7 +446,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &route,
-        &["Resource packs", "No releases or drafts here"],
+        &["Resource pack", "Save something in Content"],
     )
     .await;
     let created = change(
@@ -452,7 +470,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     assert!(broken["summary"].is_null());
     assert_eq!(broken["diagnostics"][0]["entry"], id, "{broken}");
     let (rendered, link) = super::packs::render_draft(&broken, draft).unwrap();
-    assert!(rendered.contains("Fix draft entry"));
+    assert!(rendered.contains("Fix this in Content"));
     let fix = View::Entry {
         schema: "atoll.font".into(),
         version: 1,
@@ -480,7 +498,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         .output;
     assert!(checked["summary"]["bytes"].as_u64().unwrap() > 0);
     let (rendered, link) = super::packs::render_draft(&checked, draft).unwrap();
-    assert!(link.is_none() && rendered.contains("Verified preview"));
+    assert!(link.is_none() && rendered.contains("Ready to build"));
     assert_eq!(checked["edit_version"], 2);
     assert_eq!(checked["pinned"], false);
     assert_eq!(checked["profile"]["playable"], true);
@@ -496,7 +514,12 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
     open(
         &base,
         &route,
-        &["Resource packs", "Check pack", "Java 26.4.1", "Board font"],
+        &[
+            "Resource pack",
+            "Java 26.4.1",
+            "Board font",
+            "Ready to build",
+        ],
     )
     .await;
     let request = change(
@@ -524,6 +547,7 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
             .code,
         ErrorCode::NotFound
     );
+    open(&base, &route, &["Built privately", "Send to players"]).await;
     let live = change(&staff, "pack.publish", args.clone()).await;
     assert_eq!(live["manifest"], staged["manifest"]);
     let report = staff
@@ -542,10 +566,10 @@ async fn pack_check_follows_draft_diagnostics_then_stages_and_publishes_only_in_
         &base,
         &route,
         &[
-            "Published downloads",
-            "Inspect published pack",
-            "Session applications",
-            "No proxy observer",
+            "Ready for players",
+            "Player downloads",
+            "No player reports are available",
+            "Download link",
         ],
     )
     .await;
