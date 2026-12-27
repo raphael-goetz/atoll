@@ -441,44 +441,13 @@ fn Machines(network: Option<String>) -> Element {
 
 #[component]
 fn Settings(network: Option<String>) -> Element {
-    let pages = [
-        (
-            "Appearance",
-            Route::AppearanceSettings {
-                network: network.clone(),
-            },
-        ),
-        (
-            "Team and rights",
-            Route::TeamSettings {
-                network: network.clone(),
-            },
-        ),
-        (
-            atoll_ui::ASSISTANT_NAME,
-            Route::TernSettings {
-                network: network.clone(),
-            },
-        ),
-        (
-            "Discord and webhooks",
-            Route::IntegrationSettings {
-                network: network.clone(),
-            },
-        ),
-        ("Data retention", retention::route()),
-        (
-            "Networks",
-            Route::NetworkSettings {
-                network: network.clone(),
-            },
-        ),
-        ("Developer console", Route::Operations { network }),
-    ];
+    let session = use_context::<workspace::Session>();
+    let pages = workspace::settings_pages(session.network, &session.catalog.read());
     rsx! {
+        atoll_ui::page::PageHead { title: "Settings" }
         nav { aria_label: "Settings",
-            for (name, route) in pages {
-                atoll_ui::page::Row { title: name, href: route.to_string() }
+            for page in pages {
+                atoll_ui::page::Row { title: page.name, href: page.href }
             }
         }
     }
