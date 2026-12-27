@@ -117,14 +117,15 @@ pub(super) fn Threads(
                     for item in list {
                         div {key:"{item.id}",class:"ui-stack",
                             Divider {decorative:true}
-                            p { "Thread {item.id} · {item.dimension} · {item.position:?}" }
+                            p { "{item.dimension} · {item.position:?}" }
                             for note in &item.notes {
                                 div {
                                     p { "{note.text}" }
                                     p { class:"ui-caption", "Posted " Ago { at:note.at.to_string() } }
                                 }
                             }
-                            Details { label:"Technical details",
+                            Details { label:"People in this thread",
+                                CopyField { label:"Thread", value:item.id.to_string(), compact:true }
                                 for (i,note) in item.notes.iter().enumerate() {
                                     CopyField { label:"Author of comment {i+1}", value:note.author.clone(), compact:true }
                                 }

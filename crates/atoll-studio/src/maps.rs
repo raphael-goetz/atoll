@@ -433,19 +433,23 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         section { class:"ui-stack map-page", aria_label:"Map revision",
             atoll_ui::page::PageHead { title:page_data.record.name.clone(),
                 back:atoll_ui::page::BackLink { label:"Maps".into(), href:Route::maps(session.network).to_string() },
-                summary:rsx! {
-                    "{selection.branch}"
-                    if page_data.record.archived { " · Archived" }
-                },
+                summary:(page_data.record.branches.len()>1 || page_data.record.archived).then(||rsx! {
+                    if page_data.record.branches.len()>1 { "{selection.branch}" }
+                    if page_data.record.archived { " Archived" }
+                }),
                 actions:rsx! {
-                    Button { id:"map-open-versions", label:"Versions and playtest", expanded:versions(), controls:"map-versions",
-                        on_press:move |_| versions.toggle() }
+                    atoll_ui::DropdownMenu { id:"map-options", label:"⋯", subject:page_data.record.name.clone(),
+                        items:vec![atoll_ui::MenuItem::new("versions","Versions and playtest").checked(versions())],
+                        on_select:move |_|versions.toggle() }
                 }
             }
             if !current {
                 Banner { title:"The branch has moved.", body:"This historical preview is read only. Current markers are hidden." }
             }
             section { id:"map-versions", hidden:!versions(), class:"ui-stack",
+                if versions() {
+                    Button { label:"Close versions", icon:Glyph::Close, icon_only:true, on_press:move |_|versions.set(false) }
+                }
                 if versions() { gallery::Facts { selection:selection.clone(), page:page_data.clone() } }
                 if versions() && allowed(session,"map.release.list") {
                     versions::Versions { selection:selection.clone(), record:page_data.record.clone(), editable }

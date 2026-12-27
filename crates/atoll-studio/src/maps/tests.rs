@@ -19,7 +19,7 @@ use reqwest::{StatusCode, header};
 use serde_json::json;
 
 use super::{Report, Selection};
-use crate::route_tests::{change, open, serve_raw};
+use crate::route_tests::{change, interact, open, serve_raw, settle};
 
 const WORLD: &str = "minecraft:overworld";
 
@@ -157,8 +157,7 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             "The picture is being made",
             "aria-label=\"Terrain preview\"",
             "aria-label=\"Map inspector\"",
-            "Bridge deck",
-            "Add spawn",
+            "map-tool-markers",
         ],
     )
     .await;
@@ -220,13 +219,34 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
             "Fit map",
             "Clipped above Y 67",
             "Pick center",
-            "Edit marker bridge",
             "Compare revisions",
             "Comments",
             "Camera link",
         ],
     )
     .await;
+    {
+        use dioxus::prelude::VirtualDom;
+        use dioxus_history::{History, MemoryHistory};
+        use std::rc::Rc;
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&link));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        dom.rebuild_in_place();
+        let view = settle(&mut dom, "the map camera", |html| {
+            html.contains("map-canvas")
+        })
+        .await;
+        assert!(view.contains("Clipped above Y 67"));
+        assert!(!view.contains("class=\"map-overlay\"") && !view.contains("Edit marker bridge"));
+        interact(&mut dom, "map-tool-markers", None);
+        let marked = dioxus::ssr::render(&dom);
+        assert!(marked.contains("Edit marker bridge") && marked.contains("Add spawn"));
+        assert!(marked.contains("class=\"map-overlay\""));
+        interact(&mut dom, "map-tool-markers", None);
+        assert!(!dioxus::ssr::render(&dom).contains("class=\"map-overlay\""));
+    }
     let network = NetworkId::generate();
     open(
         &client,
