@@ -1,6 +1,6 @@
 //! Installation facts are loaded on demand in Settings.
 
-use atoll_types::{ErrorCode, OperationDescriptor, Timestamp};
+use atoll_types::{OperationDescriptor, Timestamp};
 use atoll_ui::{
     Reading, format_number,
     page::{Ago, Details, Trouble, Waiting},
@@ -26,19 +26,12 @@ struct Info {
 #[component]
 pub(crate) fn AboutInstallation() -> Element {
     let Session {
-        catalog,
-        client,
-        expired,
-        ..
+        catalog, client, ..
     } = use_context::<Session>();
     // The parent gates this component on system.info. Replacing the list
     // of operations must not restart the information request.
     let (mut information, since) = use_kept(move || async move {
-        let result = read::<Info>(&client(), "system.info", &serde_json::json!({})).await;
-        if matches!(&result, Err(error) if error.code == ErrorCode::Unauthorized) {
-            expired.call(());
-        }
-        result
+        read::<Info>(&client(), "system.info", &serde_json::json!({})).await
     });
     let view = information.read();
     rsx! {

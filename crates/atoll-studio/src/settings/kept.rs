@@ -44,6 +44,7 @@ pub(crate) type Stale = Signal<Option<Timestamp>>;
 pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError>> + 'static>(
     mut fetch: impl FnMut() -> F + 'static,
 ) -> (Resource<Result<T, ApiError>>, Stale) {
+    let session = try_consume_context::<crate::workspace::Session>();
     let mut last = use_signal(|| Last {
         answer: None,
         since: None,
@@ -54,6 +55,11 @@ pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError
         async move {
             crate::live::wait_until_visible().await;
             let response = response.await;
+            if let Some(session) = session
+                && matches!(&response,Err(e) if e.code==ErrorCode::Unauthorized)
+            {
+                session.expired.call(());
+            }
             let mut last = last.write();
             let result = last.update(response);
             stale.set(last.since);
