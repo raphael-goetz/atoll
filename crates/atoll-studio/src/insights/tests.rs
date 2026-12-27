@@ -73,6 +73,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
     };
     let html = render_activity(&data, PERIODS[1], true);
     for label in [
+        "<h2>When do people play?</h2>",
         "When do people play? · Daily for 7 days · players",
         "When do people play? by time in UTC",
         "02 Feb UTC · Peak players 47 players · Unique players (estimate) 88 players",
@@ -136,6 +137,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
     data.first_reply = Timing::default();
     let html = render_activity(&data, PERIODS[0], true);
     assert!(html.contains("No player activity in this period"));
+    assert!(html.contains("<h2>When do people play?</h2>"));
     assert!(html.contains("7 left while waiting"));
     assert!(!html.contains("role=\"slider\"") && !html.contains("<table"));
     assert!(!html.contains("How quickly does support help?"));

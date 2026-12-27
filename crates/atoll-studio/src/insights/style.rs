@@ -5,7 +5,8 @@ r#"
 #insights-group-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
 #insights-group-trigger > svg:last-child { display:none }
 .studio-insights .ui-chart { border:0; background:transparent; padding:0 }
-.studio-insights .ui-chart-head .ui-data-caption,
+/* Trends supplies a level-two heading, including when there are no samples. */
+.studio-insights .ui-chart-head,
 .studio-insights .ui-plot-guide,
 .studio-insights .ui-legend-item:only-child svg,
 .studio-insights [data-solo-line=true] .ui-plot:not(:hover,:focus-within) .ui-plot-dot { display:none }
@@ -24,7 +25,7 @@ r#"
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,25rem),1fr));
   gap:var(--space-6) var(--space-8); align-items:start
 }
-.trends-columns h3 { font:var(--type-body); font-weight:700; letter-spacing:normal }
+.trends-columns h2 { font:var(--type-body); font-weight:700; letter-spacing:normal }
 .trends-columns p { margin-block-start:var(--space-2) }
 .trends-measure { gap:var(--space-1); container:trends-measure / inline-size }
 .trends-bar {

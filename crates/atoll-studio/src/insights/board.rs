@@ -118,7 +118,6 @@ fn players(data: &Activity, period: Period, numbers: bool) -> Element {
         .any(|n| *n > 0.0)
     {
         return rsx! {
-            h3 { "When do people play?" }
             p { "No player activity in this period. Try a longer range or another server." }
         };
     }
@@ -286,7 +285,7 @@ pub(super) fn team(
         Details { label: "How the team is doing", remember: "trends-staff",
             p { class: "ui-caption", "Entire network · {period.label}" }
             if let Some(data) = support {
-                h3 { "How quickly does support help?" }
+                h2 { "How quickly does support help?" }
                 for (name, times) in [("First reply", data.first_reply), ("Conversation closed", data.resolution)] {
                     if times.samples > 0 {
                         p { strong { "{name}. " } "{timing_summary(times)}" }
@@ -310,7 +309,7 @@ fn decisions(data: &Oversight) -> Element {
     rsx! {
         div { class: "trends-columns",
             div {
-                h3 { "Reports and actions" }
+                h2 { "Reports and actions" }
                 dl { class: "trends-values",
                     {row("Repeat reports", data.repeat_reports)}
                     {row("Sanctions reversed", data.reversals)}
@@ -323,7 +322,7 @@ fn decisions(data: &Oversight) -> Element {
                 }
             }
             div {
-                h3 { "Appeal outcomes" }
+                h2 { "Appeal outcomes" }
                 dl { class: "trends-values",
                     {row("Sanctions upheld", data.upheld)}
                     {row("Sanctions reduced", data.reduced)}
