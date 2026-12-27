@@ -119,6 +119,9 @@ same way as every other session call. The relay needs no broker, no new
 service and no new dependency. In `atoll up` and other single-proxy networks
 the authority reports no peers, and the listener relays nothing.
 
+The authority holds the shared session lock during storage writes and
+cleanup, so slow storage can delay session changes on every listener.
+
 1. **Origin.** The sender's proxy runs the full pipeline: sanctions, rate
    limits and filters. Only an approved message reaches the relay, through
    `Pipeline::dispatch_relaying`. A rejected, filtered or held attempt is

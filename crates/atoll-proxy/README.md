@@ -391,7 +391,9 @@ for [network sanctions](#network-sanctions).
    generation, occupancy and lease. Advance the directory revision on every
    policy or replica change.
 2. On a blocking worker, call
-   `sanctions::cluster_authority(store, network, bindings, seats, directory)`.
+   `sanctions::cluster_authority(auth.clone(), store, network, bindings, seats, directory)`.
+   Use the API's `Authenticator` so the listener that owns a player can
+   receive the menu clicks that the node delivers to `node.live`.
    Mount the returned router at the control root, replacing the plain
    sanctions router. Hold onto its `ClusterHandle`. Enroll a separate
    network-scoped server credential per listener as described above.
@@ -416,8 +418,17 @@ verified routing permissions and matchmaking facts. The host resolves
 candidate identity and capacity in its own directory, applies its current
 policy and checks managed sanctions and session ownership at the writer.
 
+Upgrade the authority and its listeners together. Before registering a
+login, the listener obtains an attempt ID from the authority. Only that
+listener can retry the registration or cancel it by ID if the answer is
+lost. The ID becomes the first session epoch. It cannot cancel a later
+visit or a move to a server. A lost migration answer is cancelled because
+its cookie can only be used once.
+
 Each listener normally reports confirmed inventory once per second in
-batches of 64. Admission stops locally after a failed authority exchange.
+batches of 64. An idle listener sends an empty inventory so that the
+authority can reconcile the seat ledger after a storage failure.
+Admission stops locally after a failed authority exchange.
 After 12 seconds without renewal the authority fences new commitments
 network-wide, retaining established sockets and their seats. An initial
 configuration can take up to 150 seconds before its first confirmed report.
