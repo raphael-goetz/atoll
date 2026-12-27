@@ -42,7 +42,7 @@ struct Role {
 
 fn role_words(role: &str) -> String {
     match role {
-        "owner" => "Owner · full installation access",
+        "owner" => "Owner · controls all settings within this scope",
         "admin" => "Administrator · manages servers, content and staff",
         "viewer" => "Viewer · checks network and server status",
         "supporter" => "Support · answers players and writes notes",
@@ -54,6 +54,7 @@ fn role_words(role: &str) -> String {
         "duty.identity" => "Identity reviewer · checks player identities",
         "duty.links" => "Account reviewer · checks linked players",
         "duty.social" => "Social moderator · reviews social interactions",
+        "integration.discord" => "Retired Discord integration",
         other => return other.replace(['_', '.'], " "),
     }
     .into()
@@ -110,9 +111,10 @@ fn assign(person: &Account, assignment: &Assignment, where_: String, remove: boo
         op: "role.assign",
         action: action.into(),
         summary: format!(
-            "{} · {} · {where_}",
-            person.display_name,
-            role_words(&assignment.role)
+            "{} {} for {} in {where_}.",
+            if remove { "Remove" } else { "Grant" },
+            role_words(&assignment.role),
+            person.display_name
         ),
         input: json!({"account_id":person.id,"role":assignment.role,"scope":assignment.scope,"remove":remove}),
         destructive: remove,
@@ -186,7 +188,7 @@ fn People(client: Signal<Client>) -> Element {
             }
             if active.is_empty() { p { "Invite somebody to give them a local sign-in." } }
             for account in active.iter() {
-                Person { key:"{account.id}", person:(*account).clone(), roles:options.clone(), request }
+                Person { key:"{account.id}-{account.assignments.len()}", person:(*account).clone(), roles:options.clone(), request }
             }
             if items.len() > active.len() {
                 Details { label:"Disabled sign-ins",
@@ -215,11 +217,12 @@ fn Person(person: Account, roles: Vec<Role>, mut request: Signal<Option<Change>>
     options.extend(
         roles
             .iter()
+            .filter(|role| role.name != "integration.discord")
             .map(|r| Choice::new(&r.name, role_words(&r.name))),
     );
     let id = person.id;
     let label = person.display_name.clone();
-    let ready = session.connected() && request.peek().is_none();
+    let ready = session.connected() && request.read().is_none();
     let grant = roles
         .iter()
         .find(|role| role.name == selected())
@@ -257,7 +260,15 @@ fn Person(person: Account, roles: Vec<Role>, mut request: Signal<Option<Change>>
                     if let Some(role) = roles.iter().find(|r| r.name==selected()) {
                         Details { label:"Technical details", p { {role.capabilities.join(", ")} } }
                     }
-                    if !selected.read().is_empty() { p { role:"status", "This role hasn’t been granted." } }
+                    if !selected.read().is_empty() {
+                        if boundary(&target()).is_none() {
+                            p { role:"status", "Choose where this role should apply." }
+                        } else if grant.is_none() {
+                            p { role:"status", "This person already has that role here." }
+                        } else {
+                            p { role:"status", "This role hasn’t been granted." }
+                        }
+                    }
                     Button { label:"Give role", disabled:!ready || grant.is_none(), on_press:move |_|request.set(grant.clone()) }
                 }
                 Button { label:"Disable sign-in", variant:ButtonVariant::Destructive, disabled:!ready,
