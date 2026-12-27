@@ -51,7 +51,7 @@ Options (defaults in brackets):
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
-  <name|all> use-on X Y Z | sneak on|off
+  <name|all> face X Y Z | use-on X Y Z | sneak on|off
   <name|all> attack ENTITY | interact ENTITY | answer NUMBER | respawn | leave | join
   <name|all> chat-mode enabled|commands|hidden
   wait SECS
@@ -576,6 +576,7 @@ impl Live {
             Action::Command(text) => self.bot.command(text).await?,
             Action::ChatMode(mode) => self.bot.set_chat_mode(*mode).await?,
             Action::Look(yaw, pitch) => self.turn(*yaw, *pitch).await?,
+            Action::Face(block) => self.face(block.map(|v| f64::from(v) + 0.5)).await?,
             Action::Walk(dx, dz) => self.walk(*dx, *dz).await?,
             Action::Jump => self.jump().await?,
             Action::Click(slot, button, mode) => {

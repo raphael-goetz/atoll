@@ -23,6 +23,7 @@ pub(crate) enum Action {
     Command(String),
     ChatMode(ChatMode),
     Look(f32, f32),
+    Face([i32; 3]),
     Walk(f64, f64),
     Jump,
     Click(i16, i8, ClickMode),
@@ -58,6 +59,14 @@ fn finite(text: Option<&str>, what: &str) -> Result<f64, String> {
         .is_finite()
         .then_some(value)
         .ok_or_else(|| format!("{what} is not finite"))
+}
+
+fn block(words: &mut std::str::SplitWhitespace<'_>) -> Result<[i32; 3], String> {
+    let mut at = [0; 3];
+    for (axis, name) in at.iter_mut().zip(["x", "y", "z"]) {
+        *axis = number(words.next(), name)?;
+    }
+    Ok(at)
 }
 
 /// Read a chat visibility, for the option and the command.
@@ -142,13 +151,8 @@ pub(crate) fn parse(line: &str) -> Result<Option<Line>, String> {
                 "jump" => Action::Jump,
                 "close" => Action::Close,
                 "use" => Action::Use,
-                "use-on" => {
-                    let mut block = [0; 3];
-                    for (axis, name) in block.iter_mut().zip(["x", "y", "z"]) {
-                        *axis = number(words.next(), name)?;
-                    }
-                    Action::UseOn(block)
-                }
+                "use-on" => Action::UseOn(block(&mut words)?),
+                "face" => Action::Face(block(&mut words)?),
                 "sneak" => Action::Sneak(match words.next() {
                     Some("on") => true,
                     Some("off") => false,
@@ -249,6 +253,7 @@ mod tests {
             bot("A", Action::Command("link 12".into()))
         );
         assert_eq!(parse("A walk 2 -1.5"), bot("A", Action::Walk(2.0, -1.5)));
+        assert_eq!(parse("A face -3 65 4"), bot("A", Action::Face([-3, 65, 4])));
         assert_eq!(
             parse("A click 4 shift"),
             bot("A", Action::Click(4, 0, ClickMode::QuickMove))
@@ -276,6 +281,8 @@ mod tests {
             "A say",
             "A look 1",
             "A look 0 91",
+            "A face 0 64",
+            "A face 0 64.5 0",
             "A walk NaN 1",
             "A walk 300 0",
             "A click x",
