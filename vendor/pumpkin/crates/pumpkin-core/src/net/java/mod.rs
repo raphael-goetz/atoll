@@ -1211,14 +1211,16 @@ impl JavaClient {
 
     /// Queue the respawn in world-change order, but wait for the writer
     /// only after releasing the player's transfer lock.
-    pub(crate) fn queue_world_change(&self, data: Bytes) -> impl Future<Output = ()> + '_ {
+    pub(crate) fn queue_world_change(&self, data: Bytes) -> impl Future<Output = bool> + '_ {
         let reentrant = self.writer_in_transform.load(Ordering::Acquire);
         let queued = self.try_enqueue_tracked(data, None, None, true);
         async move {
-            if let Enqueued::Tracked(written) = queued
-                && wait_for_write(reentrant, written).await.is_err()
-            {
-                self.close();
+            match queued {
+                Enqueued::Dropped => false,
+                Enqueued::Queued => true,
+                Enqueued::Tracked(written) => {
+                    wait_for_write(reentrant, written).await.unwrap_or(false)
+                }
             }
         }
     }

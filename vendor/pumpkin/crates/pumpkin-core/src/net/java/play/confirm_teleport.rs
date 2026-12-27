@@ -1086,11 +1086,15 @@ mod view_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_respawn_cannot_register_the_player_back_in_the_middle_world() -> TestResult<()>
     {
+        late_respawn(false).await?;
+        late_respawn(true).await
+    }
+
+    async fn late_respawn(cancel: bool) -> TestResult<()> {
         use crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent;
         use tokio::sync::Notify;
 
-        #[derive(Default)]
-        struct PauseRespawn(Notify, Notify);
+        struct PauseRespawn(Notify, Notify, bool);
         impl EventRwHandler<PacketSentEvent> for PauseRespawn {
             fn handle<'a>(
                 &'a self,
@@ -1103,6 +1107,7 @@ mod view_tests {
                     {
                         self.0.notify_one();
                         self.1.notified().await;
+                        event.cancelled = self.2;
                     }
                 })
             }
@@ -1125,7 +1130,7 @@ mod view_tests {
                 .loaded_chunks
                 .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         }
-        let pause = Arc::new(PauseRespawn::default());
+        let pause = Arc::new(PauseRespawn(Notify::new(), Notify::new(), cancel));
         server
             .plugin_manager
             .register_blocking(pause.clone(), EventPriority::Normal, None);
@@ -1161,12 +1166,49 @@ mod view_tests {
             );
         }
         assert_eq!(changes.load(Ordering::Relaxed), 1);
+        assert!(!java.is_closed());
         let positions = received_teleports(&player, peer).await?;
         assert_eq!(positions.len(), 1);
         assert_eq!(positions[0].1, target);
         confirm(&player, positions[0].0, target)?;
         assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
         java.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_current_respawn_ends_the_transfer_with_a_reason() -> TestResult<()> {
+        use pumpkin_protocol::java::client::play::CPlayDisconnect;
+
+        let (_dir, server, first, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        first.add_arriving_player(&player);
+        let next = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        next.level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        listen::<PacketSentEvent>(&server, |event| {
+            if event.packet_id == CRespawn::to_id(CURRENT_MC_VERSION) {
+                event.cancelled = true;
+            }
+        });
+        player
+            .teleport_world(next, Vector3::new(0.5, 72.0, 0.5), None, None)
+            .await;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let disconnect = CPlayDisconnect::to_id(CURRENT_MC_VERSION);
+        let reason = b"Could not send the change of world.";
+        assert!(
+            packets_through(&mut decoder, disconnect)
+                .await?
+                .iter()
+                .any(|(id, data)| {
+                    *id == disconnect && data.windows(reason.len()).any(|part| part == reason)
+                })
+        );
+        assert!(java.is_closed());
         server.shutdown().await;
         Ok(())
     }

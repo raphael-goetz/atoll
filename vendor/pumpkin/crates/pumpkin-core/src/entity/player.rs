@@ -6470,14 +6470,22 @@ impl Player {
                 }
 
                 drop(turn);
-                if let Some(writing) = writing {
-                    writing.await;
-                }
+                let delivered = match writing {
+                    Some(writing) => writing.await,
+                    None => self.client.java().is_none(),
+                };
                 // A later transfer can finish while the respawn writer is
                 // paused. It owns registration, world info and confirmation.
                 let Some(turn) = self.transfer_turn(request, &new_world).await else {
                     return false;
                 };
+                if !delivered {
+                    self.client.try_kick(
+                        DisconnectReason::Kicked,
+                        &TextComponent::text("Could not send the change of world."),
+                    );
+                    return false;
+                }
                 self.send_permission_lvl_update();
 
                 let (epoch, position, yaw, pitch) =
