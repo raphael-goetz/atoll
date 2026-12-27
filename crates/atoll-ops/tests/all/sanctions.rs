@@ -333,3 +333,125 @@ async fn confirmed_actions_reach_the_edge_and_changed_policy_invalidates_a_plan(
     };
     assert!(!edge.check(&live, Timestamp::now()).unwrap().policy.allowed);
 }
+
+impl Host {
+    async fn confirm(&self, op: &str, input: Value, reviewer: &Context) -> Result<Value, ApiError> {
+        let (plan, call) = self.proposal(&self.issuer, op, input).await?;
+        self.commit(op, &plan, call, reviewer).await
+    }
+
+    async fn commit(
+        &self,
+        op: &str,
+        plan: &Plan,
+        call: Call,
+        reviewer: &Context,
+    ) -> Result<Value, ApiError> {
+        let ctx = self.issuer.fresh().with_approval(plan, &reviewer.principal);
+        self.registry.dispatch(&ctx, op, call).await
+    }
+}
+
+fn lasting(host: &Host, player: PlayerRef, revision: u64, seconds: Value) -> Value {
+    let mut input = issue(host, player, revision, json!("ban"));
+    input.as_object_mut().unwrap().remove("starts_at");
+    input["duration_seconds"] = seconds;
+    input
+}
+
+fn time(value: &Value) -> Timestamp {
+    serde_json::from_value(value.clone()).unwrap()
+}
+
+#[tokio::test]
+async fn a_length_counts_from_the_confirmation_and_not_from_the_plan() {
+    let host = Host::new();
+    let player = PlayerRef::generate();
+    let name = "sanction.issue";
+    let input = lasting(&host, player, 0, json!(600));
+    let (plan, call) = host
+        .proposal(&host.issuer, name, input.clone())
+        .await
+        .unwrap();
+    assert_eq!(plan.impact.changes["proposal"]["duration_seconds"], 600);
+    assert!(plan.impact.changes["proposal"]["starts_at"].is_null());
+
+    let confirmed = Timestamp::now();
+    let receipt = host.commit(name, &plan, call, &host.issuer).await.unwrap();
+    let explain = json!({"id":receipt["id"]});
+    let record = host.read("sanction.explain", explain.clone()).await;
+    let original = &record["sanction"]["original"];
+    let start = time(&original["starts_at"]);
+    assert!(start >= confirmed);
+    assert_eq!(
+        time(&original["expires_at"]),
+        start.checked_add(Duration::from_secs(600)).unwrap()
+    );
+
+    let context = CheckContext::new(player, Check::Fallback);
+    for (seconds, allowed) in [(30, false), (700, true)] {
+        let later = json!({"context":context, "duration_seconds":seconds});
+        assert_eq!(
+            host.read("sanction.preview", later).await["allowed"],
+            allowed
+        );
+    }
+
+    let shorter = json!({"subject":player, "expected_revision":1, "id":receipt["id"],
+        "reason":"Review", "duration_seconds":60});
+    let before = Timestamp::now();
+    host.confirm("sanction.reduce", shorter, &host.reviewer)
+        .await
+        .unwrap();
+    let current = &host.read("sanction.explain", explain).await["current"];
+    let left = time(&current["expires_at"]).duration_since(before).unwrap();
+    assert!((60..90).contains(&left.as_secs()), "{left:?}");
+}
+
+#[tokio::test]
+async fn a_length_is_explicit_and_never_mixed_with_fixed_times() {
+    let host = Host::new();
+    let player = PlayerRef::generate();
+    let permanent = lasting(&host, player, 0, json!(null));
+    let receipt = host
+        .confirm("sanction.issue", permanent, &host.issuer)
+        .await
+        .unwrap();
+    let record = host
+        .read("sanction.explain", json!({"id":receipt["id"]}))
+        .await;
+    assert!(record["sanction"]["original"]["expires_at"].is_null());
+
+    let now = Timestamp::now();
+    let mut forgotten = lasting(&host, player, 1, json!(1));
+    forgotten
+        .as_object_mut()
+        .unwrap()
+        .remove("duration_seconds");
+    let mut both = lasting(&host, player, 1, json!(600));
+    both["starts_at"] = json!(now);
+    let mut end_only = forgotten.clone();
+    end_only["expires_at"] = json!(now.checked_add(Duration::from_secs(60)).unwrap());
+    let zero = lasting(&host, player, 1, json!(0));
+    for input in [forgotten, both, end_only, zero] {
+        let error = host
+            .proposal(&host.issuer, "sanction.issue", input)
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+    }
+    let unclear = json!({"subject":player, "expected_revision":1, "id":receipt["id"],
+        "reason":"Review"});
+    let error = host
+        .proposal(&host.issuer, "sanction.reduce", unclear)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    // A warning happens once and has no length to forget.
+    let mut warning = issue(&host, player, 1, json!("warn"));
+    warning.as_object_mut().unwrap().remove("starts_at");
+    host.confirm("sanction.issue", warning, &host.issuer)
+        .await
+        .unwrap();
+}
