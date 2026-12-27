@@ -239,6 +239,10 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         })
         .await;
         assert!(view.contains("Clipped above Y 67"));
+        assert!(!view.contains("Practice"));
+        interact(&mut dom, "map-open-versions", None);
+        assert!(dioxus::ssr::render(&dom).contains("Practice"));
+        interact(&mut dom, "map-open-versions", None);
         assert!(!view.contains("class=\"map-overlay\"") && !view.contains("Edit marker bridge"));
         interact(&mut dom, "map-tool-markers", None);
         let marked = dioxus::ssr::render(&dom);

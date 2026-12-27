@@ -390,6 +390,48 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     let mut refreshing = use_signal(|| false);
     let mut refresh_error = use_signal(|| None::<String>);
     let mut versions = use_signal(|| false);
+    let show_versions = use_callback(move |()| versions.set(true));
+    let refresh = use_callback({
+        let selection = selection.clone();
+        move |()| {
+            if *refreshing.peek() {
+                return;
+            }
+            let Some(Ok(data)) = page.peek().clone() else {
+                return;
+            };
+            refreshing.set(true);
+            refresh_error.set(None);
+            let client = (session.client)();
+            let selection = selection.clone();
+            spawn(async move {
+                crate::live::wait_until_visible().await;
+                match data.with_preview(&client, &selection).await {
+                    Ok(updated) => page.set(Some(Ok(updated))),
+                    Err(err) => refresh_error.set(Some(failure(session, err))),
+                }
+                refreshing.set(false);
+            });
+        }
+    });
+    crate::actions::use_actions(if matches!(&*page.read(), Some(Ok(_))) {
+        vec![
+            crate::actions::Action::callback(
+                "Versions and playtest",
+                "map branches category size edits",
+                Glyph::Map,
+                show_versions,
+            ),
+            crate::actions::Action::callback(
+                "Refresh preview",
+                "map picture",
+                Glyph::Retry,
+                refresh,
+            ),
+        ]
+    } else {
+        Vec::new()
+    });
     if !allowed(session, "map.metadata") || !allowed(session, "tiles.status") {
         return rsx! { Alert { title:"This revision is unavailable.", tone: AlertTone::Danger,
         body:"Ask an administrator for access to maps." } };
@@ -408,27 +450,6 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
     };
     let current = page_data.metadata.is_some();
     let editable = current && !page_data.record.archived;
-    let refresh = {
-        let selection = selection.clone();
-        let data = page_data.clone();
-        move |_| {
-            if *refreshing.peek() {
-                return;
-            }
-            refreshing.set(true);
-            refresh_error.set(None);
-            let client = (session.client)();
-            let selection = selection.clone();
-            let data = data.clone();
-            spawn(async move {
-                match data.with_preview(&client, &selection).await {
-                    Ok(updated) => page.set(Some(Ok(updated))),
-                    Err(err) => refresh_error.set(Some(failure(session, err))),
-                }
-                refreshing.set(false);
-            });
-        }
-    };
     rsx! {
         section { class:"ui-stack map-page", aria_label:"Map revision",
             atoll_ui::page::PageHead { title:page_data.record.name.clone(),
@@ -438,9 +459,9 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                     if page_data.record.archived { " Archived" }
                 }),
                 actions:rsx! {
-                    atoll_ui::DropdownMenu { id:"map-options", label:"⋯", subject:page_data.record.name.clone(),
-                        items:vec![atoll_ui::MenuItem::new("versions","Versions and playtest").checked(versions())],
-                        on_select:move |_|versions.toggle() }
+                    Button { id:"map-open-versions", label:"Versions and playtest",
+                        icon:Glyph::More, icon_only:true, expanded:versions(), controls:"map-versions",
+                        on_press:move |_|versions.toggle() }
                 }
             }
             if !current {
@@ -448,20 +469,21 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
             }
             section { id:"map-versions", hidden:!versions(), class:"ui-stack",
                 if versions() {
-                    Button { label:"Close versions", icon:Glyph::Close, icon_only:true, on_press:move |_|versions.set(false) }
+                    h2 { "Versions and playtest" }
+                    gallery::Facts { selection:selection.clone(), page:page_data.clone() }
                 }
-                if versions() { gallery::Facts { selection:selection.clone(), page:page_data.clone() } }
                 if versions() && allowed(session,"map.release.list") {
                     versions::Versions { selection:selection.clone(), record:page_data.record.clone(), editable }
                 }
                 if page_data.report.is_some() {
                     render::Status { selection:selection.clone(), report:page_data.report.clone(),
                         picture:page_data.picture, writable:editable && allowed(session,"map.render"),
-                        on_refresh:refresh.clone() }
+                        on_refresh:refresh }
                 }
             }
             if let Some(message) = refresh_error() {
                 Alert { title:"Preview refresh failed.", tone:AlertTone::Danger, body:message }
+                Button { label:"Try again", on_press:refresh, disabled:refreshing() }
             }
             viewport::Viewer { selection, link, page:page_data.clone(),
                 writable:editable && allowed(session, markers::OPERATION), on_refresh:refresh }

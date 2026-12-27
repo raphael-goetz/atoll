@@ -59,7 +59,7 @@ async fn network_settings_show_the_four_destinations_and_load_installation_contr
     open(
         &owner,
         &format!("/settings/networks?network={id}"),
-        &["New network", "Atoll version", "Backups"],
+        &["New network", "Atoll version", "Backups", "Updates"],
     )
     .await;
     server.abort();
