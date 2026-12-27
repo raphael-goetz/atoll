@@ -496,6 +496,34 @@ impl Form {
         control(&found)
     }
 
+    /// Validate converted clocks before the server would report a range
+    /// in storage units such as ticks.
+    pub(super) fn rules_input(&self, template: &Template) -> Result<Value, Vec<Problem>> {
+        let input = self.input()?;
+        let mut errors = Vec::new();
+        for rule in &template.numbers {
+            let path = format!("/values/numbers/{}", rule.name);
+            if let Some(unit) = Unit::at(&path)
+                && let Some(number) = input.pointer(&path)
+                && !number
+                    .as_i64()
+                    .is_some_and(|n| (rule.min..=rule.max).contains(&n))
+            {
+                let min = unit.display(rule.min);
+                let max = unit.display(rule.max);
+                errors.push(Problem::new(
+                    &path,
+                    &format!("Choose a time from {min} to {max}."),
+                ));
+            }
+        }
+        if errors.is_empty() {
+            Ok(input)
+        } else {
+            Err(errors)
+        }
+    }
+
     /// Build the input. Text that is no number is a problem of its field.
     pub(super) fn input(&self) -> Result<Value, Vec<Problem>> {
         let mut values = self.values.clone();
@@ -633,6 +661,13 @@ mod tests {
         assert_eq!(form.input().unwrap().pointer(path), Some(&json!(12001)));
         form.set(path, "4 min 10 s".into());
         assert_eq!(form.input().unwrap().pointer(path), Some(&json!(5000)));
+        form.set(path, "1:01:00".into());
+        assert_eq!(form.rules_input(&template).unwrap_err()[0].path, path);
+        form.set(path, "61 min".into());
+        assert_eq!(
+            form.rules_input(&template).unwrap_err()[0].message,
+            "Choose a time from 0 min 10 s to 60 min 0 s."
+        );
         form.set(path, "2:".into());
         assert_eq!(form.input().unwrap_err()[0].path, path);
         assert_eq!(form.text(path), "2:");

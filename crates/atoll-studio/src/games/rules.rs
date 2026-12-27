@@ -285,13 +285,14 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
     } else {
         "Always bright"
     };
+    let limits = template.clone();
     let save = move |_| {
         if actions.busy() {
             return;
         }
         actions.clear();
         let draft = edit.read();
-        match draft.form.input() {
+        match draft.form.rules_input(&limits) {
             Ok(input) => actions.start.call(Change::Save {
                 input,
                 base: Box::new(draft.base.clone()),
