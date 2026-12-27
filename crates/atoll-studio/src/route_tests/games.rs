@@ -269,7 +269,10 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     })
     .await;
     assert!(!html.contains("Unsaved changes"));
+    // Ghost House already uses the map's light. Re-selecting it isn't an edit.
     interact(&mut editor, "game-light-kind", Some("map"));
+    assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
+    interact(&mut editor, "game-light-kind", Some("bright"));
     assert!(dioxus::ssr::render(&editor).contains("Unsaved changes"));
     interact(&mut editor, "game-reset", None);
     assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
