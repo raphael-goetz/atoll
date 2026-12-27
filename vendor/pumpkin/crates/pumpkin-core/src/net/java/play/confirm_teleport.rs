@@ -918,6 +918,45 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_unavailable_replacement_destination_ends_login_with_a_reason() -> TestResult<()> {
+        use crate::plugin::api::events::world::chunk_send::ChunkSend;
+        use pumpkin_protocol::java::client::play::CPlayDisconnect;
+
+        let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        let spawn = world.get_spawn_location().0.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(spawn, ChunkData::empty_sync(spawn.x, spawn.y));
+        let moving = Arc::downgrade(&player);
+        listen::<ChunkSend>(&server, move |event| {
+            // The original chunk is valid, but no fetch can supply the new one.
+            event.world.level.stop_fetches.cancel();
+            if let Some(player) = moving.upgrade() {
+                player.request_teleport(Vector3::new(4096.5, 72.0, 0.5), 0.0, 0.0);
+            }
+        });
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let disconnect = CPlayDisconnect::to_id(CURRENT_MC_VERSION);
+        let ((), packets) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                world.spawn_java_player(&server.basic_config, &player, &server),
+                packets_through(&mut decoder, disconnect)
+            )
+        })
+        .await?;
+        let reason = b"Could not load the destination chunk.";
+        assert!(packets?.iter().any(|(id, data)| {
+            *id == disconnect && data.windows(reason.len()).any(|part| part == reason)
+        }));
+        assert!(java.is_closed());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn respawn_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
         use crate::plugin::api::events::player::player_respawn::PlayerRespawnEvent;
 

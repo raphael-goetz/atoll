@@ -6445,7 +6445,9 @@ impl Player {
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
                 player.commit_teleport(Some((&new_world, epoch)), position, event_yaw, event_pitch);
-                crate::world::chunker::update_position(&player);
+                if !player.follow_arrival(Some((&new_world, position))).await {
+                    return false;
+                }
 
                 if let Some(vehicle_id) = mount_vehicle_id {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);
@@ -6966,6 +6968,50 @@ impl Player {
             port,
             outcome,
         })
+    }
+
+    /// A synchronous teleport can replace the centre while it is being
+    /// written. Follow its view and check any destination we did not load.
+    pub(crate) async fn follow_arrival(
+        self: &Arc<Self>,
+        checked: Option<(&World, Vector3<f64>)>,
+    ) -> bool {
+        loop {
+            let (world, epoch, position) = {
+                let _sender = self.lock_chunk_sender();
+                (
+                    self.world(),
+                    self.chunk_send_epoch.load(Ordering::Relaxed),
+                    self.position(),
+                )
+            };
+            crate::world::chunker::update_position(self);
+            let Some(java) = self.client.java() else {
+                return true;
+            };
+            if java.is_closed() {
+                return false;
+            }
+            if !self.owns_destination(&world, epoch) {
+                continue;
+            }
+            if checked
+                .is_some_and(|(source, at)| std::ptr::eq(source, world.as_ref()) && at == position)
+            {
+                return true;
+            }
+            let loaded = tokio::select! {
+                () = java.await_close_interrupt() => return false,
+                loaded = world.can_enter_chunk(self, position) => loaded,
+            };
+            if loaded && self.owns_destination(&world, epoch) {
+                return true;
+            }
+            if !loaded && self.fail_destination(&world, epoch) {
+                return false;
+            }
+            // Only a newer movement can invalidate this result.
+        }
     }
 
     /// Terrain failure after the client entered play is terminal. A plugin

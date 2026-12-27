@@ -5438,19 +5438,22 @@ impl World {
         };
 
         // Load chunks around the real spawn position before teleporting the client there.
-        if player.position_destination(self, epoch, position, yaw, pitch) {
+        let checked = if player.position_destination(self, epoch, position, yaw, pitch) {
             chunker::update_position(player);
-            if self.send_center_chunk(player, epoch).await == CenterSend::Unavailable {
+            let centre = self.send_center_chunk(player, epoch).await;
+            if centre == CenterSend::Unavailable {
                 return;
             }
             player.finish_destination(self, epoch, position, yaw, pitch);
-        }
-        if client.is_closed() {
+            (centre == CenterSend::Current).then_some((self, position))
+        } else {
+            None
+        };
+        if !player.follow_arrival(checked).await {
             return;
         }
         // Only the old terrain and position became obsolete. Registration and
         // the join event belong to the connection, wherever it ended up.
-        chunker::update_position(player);
         let world = player.world();
         world.finish_java_login(player, server, client).await;
     }
@@ -6301,7 +6304,9 @@ impl World {
         }
 
         player.finish_destination(&target_world, epoch, position, yaw, pitch);
-        chunker::update_position(player);
+        if !player.follow_arrival(Some((&target_world, position))).await {
+            return;
+        }
         player.world().refresh_java_player_for_bedrock(player).await;
     }
 
