@@ -9,7 +9,7 @@ use std::rc::Rc;
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
-    Button, ButtonVariant, ControlSize, Divider, Glyph, Tag, TagSize, TagTone, TextField, TextKind,
+    Button, ButtonVariant, ControlSize, Glyph, Tag, TagSize, TagTone, TextField, TextKind,
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -90,20 +90,31 @@ fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
 #[component]
 fn EntryList(
     layers: Signal<Layers>,
+    selected: Option<(String, [i32; 3])>,
     writable: bool,
     on_edit: EventHandler<Draft>,
     on_delete: EventHandler<(Kind, String)>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
 ) -> Element {
-    let items = entries(&layers.read());
+    let data = layers.read();
+    let mut items = entries(&data)
+        .into_iter()
+        .map(|(kind, id, summary, editable)| {
+            let hit = selected
+                .as_ref()
+                .is_some_and(|(dimension, block)| data.at_block(kind, &id, dimension, *block));
+            (kind, id, summary, editable, hit)
+        })
+        .collect::<Vec<_>>();
+    items.sort_by_key(|item| !item.4);
     rsx! {
         if items.is_empty() {
             p { class: "ui-pane-meta", "No markers, spawns or regions in this revision." }
         } else {
             ul { class: "ui-stack map-entries", aria_label: "Map markers, spawns and regions",
-                for (kind, id, summary, editable) in items {
-                    li { key: "{kind.label()}-{id}", class: "ui-stack",
-                        Divider { decorative: true }
+                for (kind, id, summary, editable, hit) in items {
+                    li { key: "{kind.label()}-{id}", class: "ui-stack", "data-picked": hit.then_some("true"),
+                        if hit { strong { "At this block" } }
                         div { class: "ui-row",
                             Tag { label: kind.label(), size: TagSize::Small, tone: tone(kind) }
                             code { "{id}" }
@@ -476,7 +487,7 @@ pub(super) fn Inspector(
             }
             if let Some(initial) = editing().filter(|_| writable) {
                 Editor {
-                    initial, source: source.clone(), dimension, picked, layers,
+                    initial, source: source.clone(), dimension:dimension.clone(), picked, layers,
                     on_stage: move |_| preview.call("Edit staged."),
                     on_cancel: move |_| editing.set(None),
                 }
@@ -522,7 +533,8 @@ pub(super) fn Inspector(
                     }
                 }
             }
-            EntryList { layers, writable: writable && !locked && editing.read().is_none(), on_locate,
+            EntryList { layers, selected:picked.map(|block|(dimension.clone(),block)),
+                writable: writable && !locked && editing.read().is_none(), on_locate,
                 on_edit: move |item| editing.set(Some(item)),
                 on_delete: move |(kind, id): (Kind, String)| {
                     if let Some(target) = reference(&metadata, &layers.read(), kind, &id) {

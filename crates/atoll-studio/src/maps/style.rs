@@ -29,6 +29,7 @@ r#"
 .map-camera-settings .ui-row { align-items:end }
 .map-camera-settings ul,.map-entries { padding:0; list-style:none; margin:0 }
 .map-entries > li { gap:var(--space-2); padding-block:var(--space-3); border-block-start:1px solid var(--border) }
+.map-entries > li[data-picked=true] { border-inline-start:3px solid var(--series-1); padding-inline-start:var(--space-3) }
 .map-inspector { position:relative; padding:var(--space-4); border-inline-start:1px solid var(--border); background:var(--canvas-band);
   max-block-size:var(--map-height); overflow:auto; scrollbar-gutter:stable }
 .map-inspector-head { justify-content:space-between; margin-block-end:var(--space-4) }

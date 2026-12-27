@@ -113,6 +113,42 @@ impl Kind {
 }
 
 impl Layers {
+    /// Hit testing mirrors the editor's placement rules. The selected
+    /// terrain block supports the feet of a spawn one block above it.
+    pub(super) fn at_block(&self, kind: Kind, id: &str, dimension: &str, block: [i32; 3]) -> bool {
+        let matches = |position: &Position, above: f64| {
+            let [x, y, z] = block.map(f64::from);
+            position.dimension == dimension && position.xyz.map(f64::floor) == [x, y + above, z]
+        };
+        match kind {
+            Kind::Marker => self
+                .markers
+                .get(id)
+                .is_some_and(|item| matches(&item.position, 0.)),
+            Kind::Spawn => self
+                .spawns
+                .get(id)
+                .is_some_and(|item| matches(&item.position, 1.)),
+            Kind::Region => self.regions.get(id).is_some_and(|region| {
+                if region.dimension != dimension {
+                    return false;
+                }
+                match &region.shape {
+                    Shape::Cuboid { bounds } => (0..3)
+                        .all(|axis| (bounds.min[axis]..=bounds.max[axis]).contains(&block[axis])),
+                    Shape::Polygon {
+                        vertices,
+                        min_y,
+                        max_y,
+                    } => {
+                        (*min_y..=*max_y).contains(&block[1])
+                            && covers_center(vertices, block[0], block[2])
+                    }
+                }
+            }),
+        }
+    }
+
     pub(super) fn location(&self, kind: Kind, id: &str) -> Option<(String, [f64; 3])> {
         let point = match kind {
             Kind::Marker => &self.markers.get(id)?.position,
@@ -188,6 +224,28 @@ impl Layers {
         draft.xyz = point.xyz.map(|n| n.to_string());
         Some(draft)
     }
+}
+
+// Count ray crossings at the block center, including a center on an edge.
+// Doubling coordinates keeps half blocks exact, even on a diagonal.
+fn covers_center(vertices: &[[i32; 2]], x: i32, z: i32) -> bool {
+    let x = 2 * i128::from(x) + 1;
+    let z = 2 * i128::from(z) + 1;
+    let mut inside = false;
+    for (a, b) in vertices.iter().zip(vertices.iter().cycle().skip(1)) {
+        let [ax, az] = a.map(|v| 2 * i128::from(v));
+        let [bx, bz] = b.map(|v| 2 * i128::from(v));
+        if (az > z) != (bz > z) {
+            let side = (bx - ax) * (z - az) - (bz - az) * (x - ax);
+            if side == 0 {
+                return true;
+            }
+            if (side > 0) == (bz > az) {
+                inside = !inside;
+            }
+        }
+    }
+    inside
 }
 
 #[derive(Clone, Debug, PartialEq)]
