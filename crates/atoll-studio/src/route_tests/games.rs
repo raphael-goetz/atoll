@@ -247,12 +247,23 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         }
         .to_string()
     };
-    open(
-        &client,
-        &path_for("map"),
-        &["Open map", "No spawn or marker problems reported"],
-    )
-    .await;
+    for (tab, ready) in [
+        ("map", "Open map"),
+        ("rounds", "Finished rounds will appear"),
+        ("versions", "For players"),
+    ] {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for(tab)));
+        let mut page = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        page.rebuild_in_place();
+        let html = settle(&mut page, ready, |html| html.contains(ready)).await;
+        assert!(html.contains("Night Watch") && html.contains("Change rules"));
+        assert!(!html.contains("Tested by bots"), "{tab}");
+        if tab == "map" {
+            assert!(html.contains("No spawn or marker problems reported"));
+        }
+    }
     open(
         &client,
         &path,
@@ -269,6 +280,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     })
     .await;
     assert!(!html.contains("Unsaved changes"));
+    assert!(!html.contains("Tested by bots"));
     // Ghost House already uses the map's light. Re-selecting it isn't an edit.
     interact(&mut editor, "game-light-kind", Some("map"));
     assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));

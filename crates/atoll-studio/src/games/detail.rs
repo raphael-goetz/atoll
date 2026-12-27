@@ -235,9 +235,13 @@ fn GamePage(
                 Link { to:Route::games(session.network,None),"Choose another game" }
             }
         }
-        Stations { game:game.clone(), history:versions, counts,
-            editable:template.is_some(), primary:tab!="rules" }
+        if tab=="overview" {
+            Stations { game:game.clone(), history:versions, counts, editable:template.is_some() }
+        }
         PageTabs { label:"Game",current,tabs:available }
+        if tab!="overview" && actions.job.read().is_some() {
+            TestProgress { game_key:game.key.clone() }
+        }
         Feedback {}
         if !game.problems.is_empty() && tab!="map" {
             Problems { game:game.clone(),only_map:false }
@@ -311,22 +315,12 @@ fn next(game: &Game) -> Next {
 }
 
 #[component]
-fn Stations(
-    game: Game,
-    history: History,
-    counts: Counts,
-    editable: bool,
-    primary: bool,
-) -> Element {
+fn Stations(game: Game, history: History, counts: Counts, editable: bool) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let next = next(&game);
     let disabled = actions.busy();
-    let variant = if primary {
-        ButtonVariant::Game
-    } else {
-        ButtonVariant::Secondary
-    };
+    let variant = ButtonVariant::Game;
     let report = game.current_report();
     let publish = history
         .next
