@@ -48,14 +48,28 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
             )
             .await;
         }
-        for path in ["/operations", "/operations/system.info"] {
-            open(
-                &client,
-                &format!("{path}{query}"),
-                &["Developer console", "No input required.", "Run query"],
-            )
-            .await;
-        }
+        // The catalog can open without a preselected operation. A direct
+        // operation link must still open its input and action in this scope.
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+            "/operations{query}"
+        )));
+        let mut catalog = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        catalog.rebuild_in_place();
+        settle(&mut catalog, "the scoped operation search", |html| {
+            html.contains("Developer console")
+                && html.contains("lagoon")
+                && (html.contains("Find an operation") || html.contains("Filter operations"))
+        })
+        .await;
+        drop(catalog);
+        open(
+            &client,
+            &format!("/operations/system.info{query}"),
+            &["Developer console", "No input required.", "Run query"],
+        )
+        .await;
         open(
             &client,
             &format!("/operations/player.lookup{query}"),
