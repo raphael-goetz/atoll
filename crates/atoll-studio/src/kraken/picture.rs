@@ -38,6 +38,22 @@ pub(super) fn available(schema: &str, payload: &Value) -> bool {
     visual(schema, payload).is_some()
 }
 
+/// Cards need only their visible file, texture bindings and transform. Do
+/// not keep entire fonts, behavior lists or translated text for every result.
+pub(super) fn card(schema: &str, mut payload: Value) -> Option<Value> {
+    let file = visual(schema, &payload)?;
+    if schema == "atoll.font" {
+        return Some(serde_json::json!({"glyphs":{"sample":{"kind":"bitmap","source":file}}}));
+    }
+    payload.as_object_mut()?.retain(|key, _| {
+        matches!(
+            key.as_str(),
+            "model" | "shape" | "textures" | "rotation" | "icon"
+        )
+    });
+    Some(payload)
+}
+
 // Keep a bitmap's aspect ratio and use whole pixel steps on small sprites.
 fn bitmap(image: Image) -> Option<Frame> {
     let w = image.width as usize;
@@ -163,32 +179,20 @@ pub(super) fn Picture(schema: String, payload: Value) -> Element {
 #[component]
 fn Pixels(frame: Shared<Frame>) -> Element {
     let id = format!("kr-picture-{}", dioxus::core::current_scope_id().0);
+    let drawn = use_signal(|| true);
     #[cfg(target_arch = "wasm32")]
     {
         let id = id.clone();
+        let mut drawn = drawn;
         use_effect(use_reactive((&frame,), move |(frame,)| {
-            use web_sys::wasm_bindgen::{Clamped, JsCast};
-            let canvas = web_sys::window()
-                .and_then(|w| w.document())
-                .and_then(|d| d.get_element_by_id(&id))
-                .and_then(|el| el.dyn_into::<web_sys::HtmlCanvasElement>().ok());
-            let Some(context) = canvas
-                .and_then(|c| c.get_context("2d").ok().flatten())
-                .and_then(|ctx| ctx.dyn_into::<web_sys::CanvasRenderingContext2d>().ok())
-            else {
-                return;
-            };
-            if let Ok(data) = web_sys::ImageData::new_with_u8_clamped_array_and_sh(
-                Clamped(&frame.0.rgba),
-                SIZE as u32,
-                SIZE as u32,
-            ) {
-                let _ = context.put_image_data(&data, 0., 0.);
-            }
+            drawn.set(content::viewport::paint(&id, &frame.0));
         }));
     }
     rsx! {
-        canvas { id, width: "{frame.0.width}", height: "{frame.0.height}", class: "ui-pixelated", aria_hidden: "true" }
+        canvas { id, width: "{frame.0.width}", height: "{frame.0.height}", class: "ui-pixelated", aria_hidden: "true", hidden:!drawn() }
+        if !drawn() {
+            span { class: "ui-field-help", "Picture unavailable" }
+        }
     }
 }
 
@@ -202,6 +206,9 @@ mod tests {
         let font = json!({"glyphs":{"gap":{"kind":"space","advance":3},
             "star":{"kind":"bitmap", "source":{"hash":"a".repeat(64)}}}});
         assert!(available("atoll.font", &font));
+        let sample = card("atoll.font", font.clone()).unwrap();
+        assert_eq!(visual("atoll.font", &sample), visual("atoll.font", &font));
+        assert_eq!(sample["glyphs"].as_object().unwrap().len(), 1);
         assert!(!available(
             "atoll.item",
             &json!({"material":"minecraft:paper"})

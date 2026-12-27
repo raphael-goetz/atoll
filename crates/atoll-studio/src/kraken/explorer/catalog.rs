@@ -375,8 +375,7 @@ impl Face {
             }
         }
         let family = row["schema"].as_str().unwrap_or_default().to_owned();
-        let picture =
-            picture::available(&family, &row["payload"]).then(|| (family, row["payload"].take()));
+        let picture = picture::card(&family, row["payload"].take()).map(|file| (family, file));
         Ok(Self { name, picture })
     }
 }
