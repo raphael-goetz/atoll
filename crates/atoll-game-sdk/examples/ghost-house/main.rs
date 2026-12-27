@@ -52,8 +52,11 @@ fn check(ctx: &Ctx, result: Result<(), HostError>) {
 impl Seat {
     fn sample_position(&mut self, ctx: &Ctx) -> bool {
         let Ok(at) = ctx.position(self.id) else {
+            self.sampled_at = None;
+            self.opening = None;
             return false;
         };
+        self.sampled_at = Some(ctx.tick());
         self.pos = at;
         true
     }

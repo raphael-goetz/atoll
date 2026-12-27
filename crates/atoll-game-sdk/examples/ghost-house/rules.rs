@@ -159,6 +159,7 @@ pub(super) struct Seat {
     pub(super) power: Power,
     pub(super) pos: Vec3,
     pub(super) previous: Vec3,
+    pub(super) sampled_at: Option<u64>,
     pub(super) swings: Option<u32>,
     pub(super) scratch_after: u64,
     pub(super) dark_until: u64,
@@ -403,6 +404,7 @@ impl Round {
                     power: Power::default(),
                     pos,
                     previous: pos,
+                    sampled_at: None,
                     swings: None,
                     scratch_after: 0,
                     dark_until: 0,
@@ -501,6 +503,7 @@ impl Round {
         self.seats[i].pending_body = false;
         self.seats[i].resume_at = now + 1;
         self.seats[i].previous = self.seats[i].pos;
+        self.seats[i].sampled_at = None;
         self.seats[i].swings = None;
         Some(i)
     }

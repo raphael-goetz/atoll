@@ -2097,3 +2097,22 @@ fn the_hunt_retries_a_refused_release_but_never_targets_a_departed_handle() {
         assert!(!g.mock().take().contains(&Action::Hold(ghost.id, false)));
     }
 }
+
+#[test]
+fn a_missing_position_cannot_finish_a_turn_from_the_last_known_tile() {
+    let mut g = with_options(2, &[]);
+    begin_hunt(&mut g);
+    aim(&mut g, 1);
+    g.tick(901);
+    turn_key(&mut g, 1);
+    let seat = state(&g).seats[1].clone();
+    g.mock().positions.remove(&seat.id);
+    g.tick(961);
+    assert_eq!(state(&g).locks(), (0, 1));
+    assert!(state(&g).seats[1].opening.is_none());
+    aim(&mut g, 1);
+    g.tick(962);
+    turn_key(&mut g, 1);
+    g.tick(1022);
+    assert_eq!(state(&g).phase, Phase::Escape);
+}

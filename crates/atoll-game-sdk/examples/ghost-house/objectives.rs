@@ -13,6 +13,9 @@ use atoll_game_sdk::{Ctx, Dust, ItemUse, Vec3};
 // Test the exposed surface, never the centre of a solid block. The same
 // ray governs hints, pickup, the first click and every tick of a turn.
 fn visible(ctx: &Ctx, s: &Seat) -> Option<Vec3> {
+    if s.sampled_at != Some(ctx.tick()) {
+        return None;
+    }
     let eye = Vec3 {
         y: s.pos.y + 1.62,
         ..s.pos
@@ -179,6 +182,7 @@ pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
                 round.route.advance(s, manor);
                 changed |= 1 << i;
             }
+            Phase::Escape if s.sampled_at != Some(ctx.tick()) => {}
             Phase::Escape if !manor.at_exit(s.pos) => s.gate = Gate::Outside,
             Phase::Escape if s.gate != Gate::Outside => {
                 if s.gate == Gate::AlreadyInside
