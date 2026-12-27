@@ -359,6 +359,33 @@ async fn queued_matches_get_another_arena_when_the_runtime_has_fewer_slots() {
 }
 
 #[tokio::test]
+async fn placement_drops_demand_that_expired_between_selection_and_the_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    cold(&host, &f).await;
+    let expires_at = Timestamp::now();
+    let selected_at = expires_at.checked_sub(Duration::from_millis(1)).unwrap();
+    demand(
+        &host,
+        &f,
+        BTreeMap::from([(
+            ReservationId::generate(),
+            DemandTicket {
+                unit: "players".into(),
+                units: 20,
+                stage: DemandStage::Reserved,
+                expires_at,
+            },
+        )]),
+    );
+    // The pass began with enough demand for one replica. By the time the
+    // writer runs, the ticket is no longer a reason to start one.
+    tick(&host, selected_at);
+    assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
+}
+
+#[tokio::test]
 async fn reserved_party_wakes_an_empty_group_then_drains_after_continuous_idle() {
     let dir = tempfile::tempdir().unwrap();
     let host = Host::open(&dir);

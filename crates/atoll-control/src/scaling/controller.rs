@@ -288,6 +288,10 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
     })?;
     for (network, id, maps) in groups {
         let result = store.write(|tx| {
+            // Map preparation and earlier groups may outlast a lease. A new
+            // heartbeat can also have arrived while we waited for the writer.
+            // Keep an explicitly advanced controller clock as a lower bound.
+            let now = Timestamp::now().max(now);
             let mut s = Snapshot::load(tx, network)?;
             s.maps = maps;
             let prepared = plan_group(s, tx, store, id, now, super::Mode::Automatic)?;
