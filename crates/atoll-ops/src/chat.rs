@@ -249,10 +249,10 @@ fn private_history(ctx: &Context, network: NetworkId) -> Result<&History, ApiErr
 }
 
 // A disable, erasure or expiry can race with the first snapshot. Check the
-// current listener and message again under the audit writer before release.
+// current listener and message again before release.
 fn current_private<'a>(
     ctx: &'a Context,
-    tx: &WriteTx,
+    tx: &impl ReadTransaction,
 ) -> Result<(NetworkId, &'a History), ApiError> {
     let network = network(ctx)?;
     let history = ctx.service::<History>()?;

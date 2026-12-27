@@ -868,13 +868,12 @@ async fn browser_login_sets_an_httponly_cookie_and_binds_the_csrf_proof() {
 #[tokio::test]
 async fn audit_continuations_are_bound_to_unchanged_filters() {
     let host = Host::new(Limits::default()).await;
+    // A repeated read has one row, a refusal has one each time.
     for _ in 0..3 {
-        host.owner
-            .read::<Value>("system.info", &json!({}))
-            .await
-            .unwrap();
+        let refused = host.owner.read::<Value>("player.list", &json!({})).await;
+        assert_eq!(refused.err().unwrap().code, ErrorCode::Forbidden);
     }
-    let input = json!({"limit":1,"operation":"system.info"});
+    let input = json!({"limit":1,"operation":"player.list"});
     let first = host
         .owner
         .read::<Value>("audit.query", &input)

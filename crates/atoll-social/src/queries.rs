@@ -231,6 +231,16 @@ pub fn audience(
     allows(tx, network, (sender, &from), (recipient, &to), action, now)
 }
 
+/// Whether staff concealed this person. Someone without a social record is not
+/// concealed. Lists of people leave concealed ones out.
+pub fn concealed(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    player: PlayerRef,
+) -> Result<bool, ApiError> {
+    Ok(person(tx, network, player)?.hidden)
+}
+
 /// Resolve a directory-verified reference. Only authorized staff may supply
 /// `None` as viewer. Even staff never receive a concealed identity here.
 pub fn lookup(

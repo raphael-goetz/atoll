@@ -10,7 +10,7 @@
 //!
 //! | Operation | Grant | Input |
 //! |---|---|---|
-//! | `player.list` | `players.read` | Optional name `prefix`, `limit` and `cursor` for retained visits |
+//! | `player.list` | `players.read` | Optional name `prefix`, `limit` and `cursor` for retained visits, or one `reference` |
 //! | `player.lookup` | `players.read` | Current `name`, returns only a [PlayerRef] |
 //! | `player.resolve` | `players.identity` | One of `name`, `reference` or `player` (UUID) |
 //! | `player.history` | `players.identity` | `reference` |
@@ -50,6 +50,7 @@ pub mod menus;
 mod operations;
 pub mod privacy;
 mod sessions;
+pub(crate) mod visits;
 
 use atoll_ops::{
     Context, Mode, Principal, PrincipalKind, Risk,
@@ -132,6 +133,9 @@ player_tables! {
     REFERENCES: (NetworkId, PlayerRef) => PlayerId = "references";
     LIVE: Subject => LiveSession = "live";
     SESSIONS: Subject => Vec<Session> = "sessions";
+    // Everybody with a retained visit, newest first, and where each one is.
+    RECENT: (NetworkId, visits::Slot) => visits::Recent = "recent";
+    VISITS: Subject => visits::Slot = "visits";
     LINKS: Subject => Vec<AccountLink> = "links";
     EXTERNAL: (NetworkId, ExternalAccount) => PlayerId = "external";
     STAFF_LINKS: AccountId => (Subject, LinkId) = "accounts";
@@ -156,6 +160,10 @@ impl atoll_ops::social::Directory for crate::Service {
     ) -> Result<bool, ApiError> {
         Ok(tx.get(REFERENCES, &(network, player))?.is_some())
     }
+
+    fn visibility_changed(tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
+        console::changed(tx, network)
+    }
 }
 
 impl atoll_ops::social::PlayerReferences for crate::Authenticator {
@@ -163,6 +171,25 @@ impl atoll_ops::social::PlayerReferences for crate::Authenticator {
         Ok(self
             .store
             .read(|tx| Ok(tx.get(REFERENCES, &(network, player))?.is_some()))?)
+    }
+
+    fn live_session(
+        &self,
+        network: NetworkId,
+        player: PlayerRef,
+        epoch: atoll_types::players::SessionEpoch,
+    ) -> Result<Option<atoll_types::players::SessionEpoch>, ApiError> {
+        Ok(self.store.read(|tx| {
+            let Some(row) = tx.get(REFERENCES, &(network, player))? else {
+                return Ok(None);
+            };
+            let player = row.value;
+            Ok(tx
+                .get(LIVE, &Subject { network, player })?
+                .map(|row| row.value)
+                .filter(|live| live.session.epoch == epoch || live.transferred_from == Some(epoch))
+                .map(|live| live.session.epoch))
+        })?)
     }
 
     fn names(
@@ -203,15 +230,11 @@ fn resolve(
 }
 
 impl PlayerRecord {
-    // Staff may see offline players, but a concealed social identity stays
-    // hidden in the live directory, name search and retained visit counts.
-    fn visible(
-        &self,
-        tx: &impl ReadTransaction,
-        network: NetworkId,
-        now: Timestamp,
-    ) -> Result<bool, ApiError> {
-        Ok(atoll_social::lookup(tx, network, None, self.reference, now)?.is_some())
+    // Staff may see offline players, but a concealed person stays out of the
+    // live directory, the list, their counts and their live events. An exact
+    // name still answers staff who have to act, see `operations::Lookup`.
+    fn visible(&self, tx: &impl ReadTransaction, network: NetworkId) -> Result<bool, ApiError> {
+        Ok(!atoll_social::concealed(tx, network, self.reference)?)
     }
 
     /// Every retained name, including the current one.
@@ -380,7 +403,11 @@ fn record(tx: &mut WriteTx, subject: Subject, operation: &'static str) -> Result
     if matches!(
         operation,
         "player.login" | "player.transfer" | "player.disconnect"
-    ) {
+    ) && let Some(row) = tx.get(PROFILES, &subject)?
+        && row.value.visible(tx, subject.network)?
+    {
+        // An event about a concealed person would tell every reader of the
+        // directory that somebody came, moved or left whom they cannot see.
         console::changed(tx, subject.network)?;
     }
     Ok(())

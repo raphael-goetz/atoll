@@ -19,12 +19,12 @@ mod roles;
 use std::sync::{Arc, OnceLock};
 
 use atoll_ops::{
-    AuditEvent, AuditSink, Context, Principal, PrincipalKind, RegistrationError, Registry, Risk,
-    WriteServices,
+    AuditEvent, AuditSink, Context, Principal, PrincipalKind, RecentReads, RegistrationError,
+    Registry, Risk, WriteServices,
     audit::{AuditExport, AuditMetadata, AuditQuery, AuditRow, Outcome},
     auth::{self, Contract, Login, Query},
 };
-use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
+use atoll_store::{Storage, Store, StoreMigration, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page, Timestamp};
 use serde_json::Value;
 
@@ -32,6 +32,22 @@ pub use atoll_ops::auth::{
     Account, AccountState, Assignment, Issued, Role, Scope, TokenInfo, TokenKind,
 };
 pub use credentials::looks_like_agent_token;
+
+const OPERATIONS: usize = atoll_ops::STORE_MIGRATIONS.len();
+const PLAN: [StoreMigration; OPERATIONS + 1] = {
+    let mut plan = [players::visits::FILL; OPERATIONS + 1];
+    let mut index = 0;
+    while index < OPERATIONS {
+        plan[index] = atoll_ops::STORE_MIGRATIONS[index];
+        index += 1;
+    }
+    plan
+};
+
+/// Every store-wide migration of this release, in order: those of the
+/// operations, then those of the identity tables. Hosts run them when they
+/// open the store.
+pub const STORE_MIGRATIONS: &[StoreMigration] = &PLAN;
 
 /// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {
@@ -72,7 +88,7 @@ pub trait SecondFactor: Send + Sync + 'static {
 }
 
 /// Control-process identity service. Clones share storage,
-/// login quotas and the menu clicks in progress.
+/// login quotas, the menu clicks in progress and which reads are on record.
 #[derive(Clone)]
 pub struct Authenticator {
     store: Store,
@@ -83,6 +99,7 @@ pub struct Authenticator {
     external_verifier: Option<Arc<dyn players::ExternalVerifier>>,
     local_node: Arc<OnceLock<credentials::LocalNode>>,
     clicks: Arc<players::menus::Clicks>,
+    reads: Arc<RecentReads>,
 }
 
 struct Source(String);
@@ -104,6 +121,7 @@ impl Authenticator {
             external_verifier: None,
             local_node: Arc::default(),
             clicks: Arc::default(),
+            reads: Arc::default(),
         }
     }
 
@@ -123,7 +141,10 @@ impl Authenticator {
             .with_service(
                 Arc::new(self.clone()) as Arc<dyn atoll_ops::moderation_staff::StaffAccounts>
             )
-            .with_service(WriteServices::new(self.store.clone(), AuditLog))
+            .with_service(
+                WriteServices::new(self.store.clone(), AuditLog)
+                    .with_recent_reads(self.reads.clone()),
+            )
     }
 
     /// Construct a login-only request. Source is a trusted transport identifier.

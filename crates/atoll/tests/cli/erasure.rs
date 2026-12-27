@@ -255,7 +255,7 @@ fn named(dir: &Path, name: &str) -> Result<usize> {
 
 async fn seed(data: &Path, repository: &Path, key_file: &Path) -> Result<Fixture> {
     let store = Store::open(data)?;
-    store.run_migrations(atoll_ops::STORE_MIGRATIONS)?;
+    store.run_migrations(atoll_auth::STORE_MIGRATIONS)?;
     let auth = Authenticator::new(store.clone());
     let registry = atoll_auth::registry()?;
     let password = OperationId::generate().to_string();

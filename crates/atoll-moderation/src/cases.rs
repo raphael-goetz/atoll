@@ -6,7 +6,7 @@
 use std::{collections::BTreeSet, time::Duration};
 
 use atoll_store::{
-    ReadTransaction, Table, WriteTransaction,
+    ReadTransaction, Reversibility, StoreMigration, Table, WriteTransaction,
     insights::{self, Fact},
 };
 use atoll_types::{
@@ -652,20 +652,60 @@ pub fn get(tx: &impl ReadTransaction, network: NetworkId, id: CaseId) -> Result<
     Ok(tx.get(CASES, &(network, id))?.ok_or_else(missing)?.value)
 }
 
-/// Visit every case of a network, in storage order.
+/// Visit every case of a network, in storage order. This decodes all closed
+/// cases too. Use [`visit_unresolved`] for the others.
 pub fn visit(
     tx: &impl ReadTransaction,
     network: NetworkId,
     mut f: impl FnMut(&Case),
 ) -> Result<(), ApiError> {
-    tx.visit(CASES, |(owner, _), row| {
-        if owner == network {
-            f(&row.value);
-        }
+    tx.visit_group(CASES, &network, |_, row| {
+        f(&row.value);
         Ok(())
     })?;
     Ok(())
 }
+
+/// Visit the open and claimed cases of a network, oldest first. The cost does
+/// not grow with the closed ones.
+pub fn visit_unresolved(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    mut f: impl FnMut(&Case),
+) -> Result<(), ApiError> {
+    for id in insights::open_cases(tx, network)? {
+        if let Some(row) = tx.get(CASES, &(network, id))?
+            && row.value.status != Status::Resolved
+        {
+            f(&row.value);
+        }
+    }
+    Ok(())
+}
+
+/// Every case change maintains the index of unresolved cases. A case that has
+/// not changed since that index exists is not in it, so add those once.
+pub const INDEX_UNRESOLVED: StoreMigration = StoreMigration {
+    id: "moderation.unresolved-cases-v1",
+    summary: "List open and claimed cases that have not changed for long",
+    reversibility: Reversibility::Rollback,
+    batch: |tx, _| {
+        let mut missing = Vec::new();
+        tx.visit(CASES, |(network, id), row| {
+            let case = row.value;
+            if case.status != Status::Resolved {
+                missing.push((network, id, case.revision, case.created_at));
+            }
+            Ok(())
+        })?;
+        let now = Timestamp::now();
+        for (network, id, revision, created) in missing {
+            // Does nothing for a case that the index already follows.
+            insights::case(tx, network, id, revision, created, true, now)?;
+        }
+        Ok(None)
+    },
+};
 
 /// Newest cases first, optionally in one state. `limit` is 1 to 100.
 pub fn list(
@@ -678,12 +718,15 @@ pub fn list(
         return Err(invalid("Supply a limit from 1 to 100"));
     }
     let mut cases = Vec::new();
-    tx.visit(CASES, |(owner, _), row| {
-        if owner == network && status.is_none_or(|s| s == row.value.status) {
-            cases.push(row.value);
+    let mut select = |case: &Case| {
+        if status.is_none_or(|status| status == case.status) {
+            cases.push(case.clone());
         }
-        Ok(())
-    })?;
+    };
+    match status {
+        Some(Status::Open | Status::Claimed) => visit_unresolved(tx, network, &mut select)?,
+        Some(Status::Resolved) | None => visit(tx, network, &mut select)?,
+    }
     cases.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
     cases.truncate(usize::from(limit));
     Ok(cases)
@@ -891,4 +934,68 @@ pub(crate) fn close(
         tx.delete(OPEN, &key, Some(row.version))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use atoll_store::{Storage, Store};
+
+    use super::*;
+
+    #[test]
+    fn a_case_from_before_the_index_joins_the_open_list_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let now = Timestamp::now();
+        let open = |tx: &mut atoll_store::WriteTx| {
+            let subject = PlayerRef::generate();
+            let filed = open(
+                tx,
+                network,
+                AccountId::generate(),
+                subject,
+                "Chat".into(),
+                &[],
+                now,
+            )?;
+            get(tx, network, filed.case_id)
+        };
+        let (known, old, closed) = store
+            .write(|tx| {
+                let known = open(tx)?;
+                // Rows as an older version left them, without the index.
+                let mut old = known.clone();
+                old.id = CaseId::generate();
+                let mut closed = old.clone();
+                closed.id = CaseId::generate();
+                closed.status = Status::Resolved;
+                for case in [&old, &closed] {
+                    tx.put(CASES, &(network, case.id), case, None)?;
+                }
+                Ok((known.id, old.id, closed.id))
+            })
+            .unwrap();
+        let listed = || {
+            let mut ids = Vec::new();
+            store
+                .read(|tx| Ok(visit_unresolved(tx, network, |case| ids.push(case.id))?))
+                .unwrap();
+            ids.sort();
+            ids
+        };
+        assert_eq!(listed(), [known]);
+        let ran = store.run_migrations(&[INDEX_UNRESOLVED]).unwrap();
+        assert_eq!(ran.len(), 1);
+        let mut expected = vec![known, old];
+        expected.sort();
+        assert_eq!(listed(), expected);
+        assert!(!listed().contains(&closed));
+        assert!(
+            store
+                .run_migrations(&[INDEX_UNRESOLVED])
+                .unwrap()
+                .is_empty()
+        );
+    }
 }
