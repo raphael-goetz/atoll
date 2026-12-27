@@ -25,6 +25,10 @@ impl Fixture {
     /// Keep the lobby stopped. Launch must find its environment without any
     /// live servers, and a sleeping arena can roll forward without a node.
     async fn lobby(&self, environment: &str) {
+        self.lobby_with_pack(environment, None).await;
+    }
+
+    async fn lobby_with_pack(&self, environment: &str, pack: Option<BlobId>) {
         let network = self.network();
         if environment == "prod" {
             self.change(
@@ -46,7 +50,7 @@ impl Fixture {
                 "manifest":{
                     "runtime_digest": self.lab.runtime, "protocol": atoll_control::JAVA_PROTOCOL,
                     "configuration": self.store.blobs().put(b"lobby").unwrap(),
-                    "distro":"lobby", "capacity":{"players":16},
+                    "distro":"lobby", "capacity":{"players":16}, "pack":pack,
                     "resources":{
                         "steady":{"cpu_millis":200,"memory_mib":256},
                         "startup":{"cpu_millis":300,"memory_mib":512}
@@ -415,7 +419,8 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
     const SCAFFOLD: &str = "lobby.scaffold";
     let f = Fixture::new().await;
     f.servers(false).await;
-    f.lobby("dev").await;
+    let template_pack = f.store.blobs().put(b"template pack").unwrap();
+    f.lobby_with_pack("dev", Some(template_pack)).await;
     let network = f.network();
     let lobby = &f.groups().await[0];
     let input = json!({"template":"ghost-house","key":"manor"});

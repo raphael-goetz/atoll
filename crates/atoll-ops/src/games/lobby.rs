@@ -165,10 +165,9 @@ fn target(
     }
     let mut profile = ValidationProfile::vanilla(serving.runtime_digest);
     profile.seed = seed;
-    profile.target.dependencies.pack = serving.pack;
-    if let Some(id) = serving.content_release {
-        profile.target.dependencies.registry = cms.release(id)?.artifacts.get("registry").copied();
-    }
+    // A dev draft publishes library files, not its predecessor's raw registry
+    // or pack pins. The follower does keep a pack owned by the template.
+    profile.target.dependencies.pack = serving.independent_pack(&cms);
     let previous_draft = tx
         .get(DRAFTS, &(network_id, lobby.template_id))?
         .map(|row| row.value);
@@ -201,15 +200,26 @@ struct Staged {
     entries: Vec<Entry>,
 }
 
-fn stage(input: &LobbyInput, target: Target) -> Result<Staged, ApiError> {
+fn stage(store: &Store, input: &LobbyInput, target: Target) -> Result<Staged, ApiError> {
     let scratch = tempfile::tempdir()
         .map_err(|_| ApiError::new(ErrorCode::Unavailable, "Cannot prepare the lobby map"))?;
-    let maps = MapStore::new(Store::open(scratch.path())?);
+    let staging = Store::open(scratch.path())?;
+    let maps = MapStore::new(staging.clone());
     let platform = match input.template {
         LobbyTemplate::GhostHouse => manor::forecourt(target.profile.seed),
     };
     target.profile.check_metadata(&platform.metadata)?;
-    let world = maps.portable(&maps.stage_lobby(&platform)?)?;
+    let mut world = maps.stage_lobby(&platform)?;
+    let dependencies = &target.profile.target.dependencies;
+    if let Some(pack) = dependencies.pack {
+        let bytes = store.blobs().get(pack).map_err(atoll_store::Error::from)?;
+        staging
+            .blobs()
+            .put(&bytes)
+            .map_err(atoll_store::Error::from)?;
+        world = maps.stage_dependencies(world.id(), dependencies.clone())?;
+    }
+    let world = maps.portable(&world)?;
     let time = match platform.metadata.fields.get("lobby_time") {
         Some(GameField::Integer(ticks)) => Some(*ticks),
         _ => None,
@@ -308,7 +318,7 @@ impl Mutation for Scaffold {
         });
         let staged = resolved
             .map_err(ApiError::from)
-            .and_then(|t| stage(input, t))
+            .and_then(|t| stage(store, input, t))
             .map(Arc::new);
         Ok(ctx.clone().with_service(Preparation(staged)))
     }
@@ -328,7 +338,7 @@ impl Mutation for Scaffold {
             }
             staged
         } else {
-            fresh = stage(input, resolved)?;
+            fresh = stage(&ctx.service::<WriteServices>()?.store, input, resolved)?;
             &fresh
         };
         let cms = kraken::service(ctx)?;

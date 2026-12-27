@@ -628,23 +628,26 @@ fn same_content(cms: &Kraken, serving: ReleaseId, release: ReleaseId) -> bool {
             if a.digest == b.digest && a.environment == b.environment)
 }
 
-// Pin the release and the pack it declares. A pack that only the previous
-// release declared leaves with it; any other template pack stays.
+impl Manifest {
+    /// The template's own pack survives a content change. A pack declared by
+    /// the current release leaves with that release unless the next pins it.
+    pub fn independent_pack(&self, cms: &Kraken) -> Option<atoll_store::BlobId> {
+        let current = self
+            .content_release
+            .and_then(|id| cms.release(id).ok())
+            .and_then(|r| r.artifacts.get("pack").copied());
+        self.pack.filter(|&pin| Some(pin) != current)
+    }
+}
+
 fn follow(cms: &Kraken, serving: &Manifest, release: ReleaseId) -> Result<Manifest, ApiError> {
     let mut manifest = serving.clone();
     let next = cms.release(release)?;
-    let previous = match serving.content_release {
-        Some(id) => cms
-            .release(id)
-            .ok()
-            .and_then(|r| r.artifacts.get("pack").copied()),
-        None => None,
-    };
-    manifest.pack = match next.artifacts.get("pack") {
-        Some(pack) => Some(*pack),
-        None if previous.is_some() && previous == serving.pack => None,
-        None => serving.pack,
-    };
+    manifest.pack = next
+        .artifacts
+        .get("pack")
+        .copied()
+        .or_else(|| serving.independent_pack(cms));
     manifest.content_release = Some(release);
     Ok(manifest)
 }
