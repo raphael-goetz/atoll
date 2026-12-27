@@ -280,7 +280,7 @@ mod library {
         })
         .await;
         assert!(html.contains("uses the look of"));
-        assert!(!html.contains("Choose a file"));
+        assert!(!html.contains("Choose a model or add one."));
         interact(&mut dom, "kr-add-trigger", None);
         settle(&mut dom, "the optional item fields", |html| {
             [
@@ -296,12 +296,12 @@ mod library {
         .await;
         interact(&mut dom, "kr-add-menu-item-0", None);
         settle(&mut dom, "the asset picker", |html| {
-            html.contains("Choose a file")
+            html.contains("Choose a model or add one.")
         })
         .await;
         interact(&mut dom, "kr-value2f6d6f64656c-remove", None);
         settle(&mut dom, "the plain item again", |html| {
-            html.contains("uses the look of") && !html.contains("Choose a file")
+            html.contains("uses the look of") && !html.contains("Choose a model or add one.")
         })
         .await;
         interact(&mut dom, "kr-add-trigger", None);

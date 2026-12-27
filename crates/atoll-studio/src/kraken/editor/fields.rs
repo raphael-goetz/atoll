@@ -17,6 +17,19 @@ pub(super) struct Body {
     pub payload: Value,
     pub tick: u64,
     pub undo: undo::Stack,
+    // Empty controls stay in the form until the author supplies a value.
+    // Remember only Add actions, never infer an omission from stored data.
+    pub(super) empty: BTreeMap<String, Value>,
+}
+
+fn needs_input(value: &Value) -> bool {
+    match value {
+        Value::Null => true,
+        Value::String(s) => s.is_empty(),
+        Value::Array(values) => values.iter().any(needs_input),
+        Value::Object(fields) => fields.values().any(needs_input),
+        _ => false,
+    }
 }
 
 impl Body {
@@ -25,6 +38,7 @@ impl Body {
             payload,
             tick: 0,
             undo: undo::Stack::default(),
+            empty: BTreeMap::new(),
         }
     }
 
@@ -52,8 +66,56 @@ impl Body {
         self.tick += 1;
     }
 
+    // Use this same document for validation, dirty state, preview and save.
+    // An untouched picker must not hold up an unrelated change.
+    pub(super) fn document(&self) -> Value {
+        let mut doc = self.payload.clone();
+        let mut arrays = BTreeMap::<&str, Vec<usize>>::new();
+        for (path, initial) in &self.empty {
+            if self.payload.pointer(path) != Some(initial) {
+                continue;
+            }
+            let Some((parent, name)) = path.rsplit_once('/') else {
+                continue;
+            };
+            match doc.pointer_mut(parent) {
+                Some(Value::Object(map)) => {
+                    map.remove(&name.replace("~1", "/").replace("~0", "~"));
+                    if parent == "/components"
+                        && map.is_empty()
+                        && let Some(root) = doc.as_object_mut()
+                    {
+                        root.remove("components");
+                    }
+                }
+                Some(Value::Array(_)) => {
+                    if let Ok(index) = name.parse() {
+                        arrays.entry(parent).or_default().push(index);
+                    }
+                }
+                _ => {}
+            }
+        }
+        for (parent, mut indices) in arrays.into_iter().rev() {
+            if let Some(Value::Array(items)) = doc.pointer_mut(parent) {
+                indices.sort_unstable();
+                for index in indices.into_iter().rev() {
+                    items.remove(index);
+                }
+            }
+        }
+        doc
+    }
+
+    fn remember_empty(&mut self, path: &str, value: &Value) {
+        if needs_input(value) {
+            self.empty.insert(path.to_owned(), value.clone());
+        }
+    }
+
     // The first item property creates its container in the same undo step.
-    fn add(&mut self, path: &str, value: Value) {
+    pub(super) fn add(&mut self, path: &str, value: Value) {
+        self.remember_empty(path, &value);
         if let Some(name) = path.strip_prefix("/components/")
             && !name.contains('/')
             && self.payload["components"].is_null()
@@ -545,7 +607,7 @@ fn MapAdd(form: Form, path: String, id: String, node: Value) -> Element {
                 Button { label: if locale { "Add translation" } else { "Add key" }, size: ControlSize::Small,
                     disabled: name().trim().is_empty() || duplicate, on_press: move |_| {
                         let value = seed(&form.def.schema["json_schema"], &node);
-                        body.write().set(&child(&path, &name()), value);
+                        body.write().add(&child(&path, &name()), value);
                         name.set(String::new());
                     }
                 }
@@ -858,6 +920,9 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: boo
                     _ => rsx! {
                         section { class:"ce-section k-stack",
                             h3 { "{title}" }
+                            if item && group==Group::Looks && path.is_empty() {
+                                super::picture::Choices { body:form.body }
+                            }
                             {controls}
                         }
                     },
@@ -970,8 +1035,10 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
                 Button { label: "Add item", size: ControlSize::Small,
                     on_press: move |_| {
                         let mut list = items.clone();
+                        let mut body = body.write();
+                        body.remember_empty(&format!("{path}/{}", list.len()), &next);
                         list.push(next.clone());
-                        body.write().set(&path,Value::Array(list));
+                        body.set(&path,Value::Array(list));
                     }
                 }
             }
@@ -1073,7 +1140,8 @@ pub(super) fn Node(
         .as_str()
         .map(str::to_owned)
         .or_else(|| guidance(&path))
-        .or_else(|| node["description"].as_str().and_then(author_help));
+        .or_else(|| node["description"].as_str().and_then(author_help))
+        .filter(|text| !text.to_lowercase().contains("schema"));
     let set = {
         let path = path.clone();
         move |value| body.write().set(&path, value)
@@ -1096,9 +1164,12 @@ pub(super) fn Node(
             && let Some(text_path) = literal(&path, &value)
         {
             let problem = form.errors.get(text_path).cloned().or(error);
+            let empty =
+                path == "/lore" && body.read().payload.pointer(text_path) == Some(&json!(""));
             return rsx! {
                 TextField { id, label:if path=="/lore" { "Description" } else { "Name" },
                     value:body.read().payload.pointer(text_path).map(text).unwrap_or_default(), required, error:problem,
+                    hint:empty.then(|| "Enter a description.".to_owned()),
                     on_edit: move |name| body.write().set(text_path,Value::String(name)) }
             };
         }
@@ -1236,6 +1307,11 @@ pub(super) fn Node(
         on_edit: { let mut set = set; move |s| set(Value::String(s)) } } };
     }
     let numeric = matches!(kind(node), "integer" | "number");
+    let help = if value == "" && error.is_none() {
+        Some(format!("Enter a value for {}.", label.to_lowercase()))
+    } else {
+        help
+    };
     rsx! {
         TextField { id, label, value:display(&value), error, hint:help, required,
             kind: if numeric { TextKind::Number } else { TextKind::Text },
@@ -1253,6 +1329,32 @@ pub(super) fn Node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn empty_additions_wait_while_other_edits_save_and_undo() {
+        let saved = json!({"name":"Coin","notes":[],"author":""});
+        let mut body = Body::new(saved.clone());
+        let picker = json!({"path":"","hash":""});
+        body.add("/model", picker.clone());
+        body.add("/components/food", json!({"target":""}));
+        body.add("/friend", json!(""));
+        body.remember_empty("/notes/0", &json!(""));
+        body.set("/notes", json!([""]));
+        assert_eq!(body.document(), saved);
+        assert_eq!(body.payload["model"], picker);
+        body.set("/name", json!("Lucky coin"));
+        let renamed = body.document();
+        assert_eq!(renamed, json!({"name":"Lucky coin","notes":[],"author":""}));
+        body.set(
+            "/model",
+            json!({"path":"demo:coin.json","hash":"a".repeat(64)}),
+        );
+        assert!(body.document().get("model").is_some());
+        body.step(false);
+        assert_eq!(body.document(), renamed);
+        body.step(true);
+        assert_eq!(body.document()["model"]["path"], "demo:coin.json");
+    }
 
     #[test]
     fn one_undo_removes_the_first_item_property_and_preserves_a_styled_name() {

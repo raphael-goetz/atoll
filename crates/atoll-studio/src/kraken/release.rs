@@ -270,7 +270,7 @@ pub(super) fn More(on_refresh: EventHandler<()>, #[props(default)] versions: boo
         )
     };
     rsx! {
-        ContextMenu { id: "kr-publish-options", label: "More actions", subject: if versions { "Versions" } else { "Publish" },
+        ContextMenu { id: "kr-publish-options", label: "More actions", icon:atoll_ui::Glyph::More, subject: if versions { "Versions" } else { "Publish" },
             items: vec![
                 MenuItem::new("other", page),
                 MenuItem::new("refresh", if versions { "Refresh" } else { "Refresh and run checks again" }),

@@ -551,7 +551,16 @@ async fn gather(
     Ok(page.items)
 }
 
+pub(crate) fn is_item_picture(path: &str) -> bool {
+    path.strip_prefix("studio:models/item/picture_")
+        .and_then(|file| file.strip_suffix(".json"))
+        .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 fn file_name(path: &str) -> &str {
+    if is_item_picture(path) {
+        return "Item picture";
+    }
     path.rsplit(['/', ':']).next().unwrap_or(path)
 }
 
@@ -618,7 +627,16 @@ pub(crate) fn AssetField(
     let mut choices = rows
         .into_iter()
         .flatten()
-        .map(|a| Choice::new(a.path.clone(), a.path.clone()))
+        .map(|a| {
+            Choice::new(
+                a.path.clone(),
+                if is_item_picture(&a.path) {
+                    "Item picture".to_owned()
+                } else {
+                    a.path.clone()
+                },
+            )
+        })
         .collect::<Vec<_>>();
     // A library path must have a namespace. This action cannot mask a file.
     const UPLOAD: &str = ":upload";
@@ -638,6 +656,8 @@ pub(crate) fn AssetField(
     };
     let hint = if outdated {
         Some("This file changed in the library. Choose it again to use the new copy.".to_owned())
+    } else if item_model && hash.is_empty() {
+        Some("Choose a model or add one.".to_owned())
     } else if hash.is_empty() {
         Some("Choose a file from the library.".to_owned())
     } else {

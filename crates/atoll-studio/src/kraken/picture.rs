@@ -116,7 +116,7 @@ fn still(schema: &str, payload: &Value, loaded: &Loaded) -> Option<Frame> {
     ))
 }
 
-async fn load(client: &Client, schema: &str, payload: &Value) -> Option<Frame> {
+pub(super) async fn load(client: &Client, schema: &str, payload: &Value) -> Option<Frame> {
     let file = visual(schema, payload)?;
     let bytes = client.asset_bytes(file["hash"].as_str()?).await.ok()?;
     if matches!(schema, "atoll.font" | "atoll.server_list") {
