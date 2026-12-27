@@ -323,7 +323,10 @@ fn Locales(draft: String, id: String, entry: Value, signature: Signature) -> Ele
     compare.insert(0, Choice::new("", "One locale"));
     rsx! {
         div { class: "k-stack",
-            div { class: "ui-row", strong { "{key}" } Badge { label: text(&entry, "schema") } }
+            div { class: "ui-row",
+                strong { {crate::kraken::title(key, payload)} }
+                span { class: "kr-subtle", {crate::kraken::kind_name(text(&entry, "schema"))} }
+            }
             if !signature.is_empty() { SampleEditor { signature, applied: samples } }
             div { class: "k-grid",
                 Select { id: "kr-locale", label: "Language", options, value: selected.clone(), on_select: move |v| first.set(v) }
@@ -393,13 +396,16 @@ pub(in crate::kraken) fn Preview(draft: String, id: String) -> Element {
                 rsx! { Locales { draft, id, entry: entry.clone(), signature: signature.clone() } }
             }
             _ => rsx! {
-                StructuredView { id: "kr-preview-payload", label: text(entry, "key"),
-                    value: entry["payload"].clone(), initially_expanded: true }
+                details { class: "ui-disclosure",
+                    summary { "Technical details" }
+                    StructuredView { id: "kr-preview-payload", label: text(entry, "key"),
+                        value: entry["payload"].clone(), initially_expanded: true }
+                }
             },
         },
         Some(Err(message)) => rsx! {
             p { class: "ui-field-error", role: "alert", "{message}" }
-            Button { label: "Retry entry", on_press: move |_| result.restart() }
+            Button { label: "Retry preview", on_press: move |_| result.restart() }
         },
         None => rsx! { p { role: "status", "Loading saved preview…" } },
     }

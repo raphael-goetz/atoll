@@ -87,32 +87,29 @@ fn promotion_binds_scope_exact_snapshot_head_and_settings() {
     assert!(!review.current(&review.request, 2));
 }
 
+fn dialog(request: &Request, plan: &Plan) -> String {
+    dioxus::ssr::render_element(rsx! {
+        PlanDialog { plan: plan.clone(), action: request.action.label(&request.target.name),
+            scope: request.scope("Coral".into(), plan), sentences: request.effects(plan),
+            on_confirm: |_| {}, on_cancel: |_| {} }
+    })
+}
+
 #[test]
 fn confirmation_displays_exact_scope_pins_policy_and_effect_before_submission() {
-    let mut dom = VirtualDom::new(|| {
-        let review = promotion();
-        let label = review.request.action.label(&review.request.target.name);
-        rsx! {
-            Modal { id: "confirmation", title: "{label}?", kind: ModalKind::Confirmation,
-                on_dismiss: |_| {},
-                {review.request.effects(&review.plan)}
-            }
-        }
-    });
-    dom.rebuild_in_place();
-    let html = dioxus::ssr::render(&dom);
+    let review = promotion();
+    let html = dialog(&review.request, &review.plan);
     for text in [
         "Cancel",
-        "coral",
-        "staging",
-        "Submit promotion to production",
+        "Coral",
+        "Staging",
+        "Prepare for Live",
         "pinned-release",
         "pinned-digest",
         "previous",
         "1 independent approval",
         "ops.production",
-        "confirmation-digest",
-        "locked draft",
+        "Players keep the current version",
         "3 added",
     ] {
         assert!(html.contains(text), "{text} missing from {html}");
@@ -193,16 +190,14 @@ fn guarded_release_displays_the_exact_candidate_and_automatic_recovery_scope() {
         "publish":plan.impact.changes["proposal"]
     });
     assert!(req.matches(&plan));
+    let html = dialog(&req, &plan);
     plan.impact.changes["candidate"] = json!("new-digest");
     assert!(!req.matches(&plan));
-    let mut dom = VirtualDom::new(|| request().action.description());
-    dom.rebuild_in_place();
-    let html = dioxus::ssr::render(&dom);
     for expected in [
         "candidate-digest",
         "candidate-draft",
         "early-access",
-        "rejection threshold 3",
+        "after 3 rejections",
     ] {
         assert!(html.contains(expected), "{expected} missing from {html}");
     }
@@ -233,7 +228,10 @@ fn an_expired_guard_is_dropped_only_by_a_labelled_decision() {
     );
     let dropped = publish(&["draft"]);
     assert_eq!(dropped.input("dev")["drop_guard"], true);
-    assert_eq!(dropped.label("dev"), "Publish without guard to dev");
+    assert_eq!(
+        dropped.label("dev"),
+        "Publish to Development without a trial"
+    );
 }
 
 #[test]
@@ -253,9 +251,12 @@ fn a_finish_sends_the_effect_of_its_button() {
         action.input("dev"),
         json!({"environment":"dev","generation":2,"effect":"withdraw"})
     );
-    let mut dom = VirtualDom::new_with_props(|action: Action| action.description(), action);
-    dom.rebuild_in_place();
-    assert!(dioxus::ssr::render(&dom).contains("withdraws it"));
+    assert!(
+        action
+            .description()
+            .join(" ")
+            .contains("withdraws the scheduled version")
+    );
 }
 
 #[test]

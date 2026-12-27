@@ -4,27 +4,29 @@
 mod confirm;
 mod consumers;
 mod transfer;
+mod versions;
 
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use atoll_ui::{
-    Badge, Button, ButtonVariant, Card, Choice, Glyph, Progress, ProgressVariant, Select, Status,
-    StatusPill, Tag, TagTone, TextField, TextKind,
+    Button, ButtonVariant, Choice, Glyph, Progress, ProgressVariant, Select, Status, StatusPill,
+    TextField, TextKind,
+    page::{Ago, CopyField, Details, PageHead},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use super::{Cms, View};
+use super::{Cms, View, back, environment_label, review};
 use atoll_ui::Switch;
 use confirm::{Action, Confirm};
 pub(super) use consumers::Consumers;
-use transfer::Transfer;
+pub(super) use versions::staff_names;
 
 fn decode<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value).map_err(|_| {
         ApiError::new(
             ErrorCode::Internal,
-            "Kraken returned incomplete release data.",
+            "The version details are incomplete. Refresh to try again.",
         )
     })
 }
@@ -54,7 +56,7 @@ struct Policy {
 impl Policy {
     fn text(&self) -> String {
         match (self.required_approvals, self.exclude_author) {
-            (0, _) => "No votes required for staff drafts".into(),
+            (0, _) => "Staff can publish their own changes".into(),
             (1, true) => "1 independent approval".into(),
             (1, false) => "1 approval".into(),
             (n, true) => format!("{n} independent approvals"),
@@ -87,17 +89,17 @@ impl Environment {
         rsx! {
             div { class: "ui-stack",
                 div { class: "ui-row",
-                    strong { "{self.name}" }
-                    Badge { label: "Settings v{self.settings_version}" }
+                    strong { {environment_label(&self.name)} }
+                    span { class: "kr-subtle", "Settings v{self.settings_version}" }
                 }
                 if let Some(head) = &self.active {
-                    p { "Generation {self.generation} · " code { "{head}" } }
+                    CopyField { label: "Version {self.generation}", value: head.clone(), compact: true }
                 } else {
-                    p { "No release yet" }
+                    p { "Nothing published yet" }
                 }
                 p { "Runtime " code { "{self.settings.target}" } }
                 p { "Capabilities · {capabilities}" }
-                p { "Review policy · " {self.settings.review.text()} }
+                p { "Reviews · " {self.settings.review.text()} }
             }
         }
     }
@@ -110,7 +112,7 @@ pub(super) fn EffectiveSettings(environment: String) -> Element {
         Environment::load(cms, &name).await
     }));
     rsx! {
-        Card { title: "Effective settings", compact: true,
+        div { class: "kr-stack",
             match result.read().as_ref() {
                 Some(Ok(env)) if env.name == environment => env.summary(),
                 Some(Err(error)) => rsx! {
@@ -124,16 +126,10 @@ pub(super) fn EffectiveSettings(environment: String) -> Element {
 }
 
 #[derive(Clone, Deserialize, PartialEq)]
-struct Approved {
-    draft_id: String,
-    name: String,
-    candidate: String,
-}
-
-#[derive(Clone, Deserialize, PartialEq)]
 struct Deployment {
     release_id: String,
     generation: u64,
+    parent: Option<String>,
     digest: String,
     entries: usize,
     artifacts: usize,
@@ -172,22 +168,18 @@ struct Completed {
 }
 
 impl Completed {
-    fn text(&self) -> String {
-        let reason = match self.reason.as_str() {
-            "accepted" => "the canary runs the release and nobody rejected it, so everyone gets it",
-            "rejected" => "consumers rejected the release, so the previous one is back",
-            "not_tried" => "no canary activated the release, so the previous one is back",
+    fn text(&self) -> &str {
+        match self.reason.as_str() {
+            "accepted" => "The trial passed. Everyone can use this version.",
+            "rejected" => "The trial failed. Atoll brought the previous version back.",
+            "not_tried" => "Nobody tried this version. Atoll brought the previous version back.",
             "no_consumer" => {
-                "no server or proxy follows this environment, so the previous release is back"
+                "No server or app was listening. Atoll brought the previous version back."
             }
-            "not_published" => "the approved candidate was not published in time",
-            "cancelled" => "the release was withdrawn before its start",
-            other => other,
-        };
-        format!(
-            "The guard on generation {} ended at {}: {reason}.",
-            self.generation, self.at
-        )
+            "not_published" => "These changes were not published in time.",
+            "cancelled" => "The trial was cancelled before it started.",
+            _ => "Check the current version before publishing again.",
+        }
     }
 }
 
@@ -202,224 +194,272 @@ struct Schedule {
 impl Schedule {
     fn audience(&self) -> String {
         let groups = if self.groups.is_empty() {
-            "All consumers".into()
+            "All servers and proxies".into()
         } else {
-            format!("Groups · {}", self.groups.join(", "))
+            format!("Servers · {}", self.groups.join(", "))
         };
-        let start = self
-            .start_at
-            .map_or_else(|| "after publication".into(), |at| at.to_string());
+        let start = self.start_at.map_or_else(
+            || "after publication".into(),
+            |at| {
+                let seconds = Timestamp::now().into_jiff().as_second() - at.into_jiff().as_second();
+                atoll_ui::page::relative_time(seconds)
+            },
+        );
+        let noun = if self.reject_at == 1 {
+            "rejection"
+        } else {
+            "rejections"
+        };
         format!(
-            "{groups} · {start} · rejection threshold {}",
+            "{groups} · {start} · Bring the previous version back after {} {noun}",
             self.reject_at
         )
     }
 }
 
-struct Board {
-    environment: Environment,
-    gate: Gate,
-    approved: Vec<Approved>,
-    published: Option<String>,
-    history: Vec<Deployment>,
+#[component]
+pub(super) fn DestinationPicker(versions: bool) -> Element {
+    let cms = use_context::<Cms>();
+    rsx! {
+        if cms.envs.len() > 1 {
+            Select { id: "kraken-destination", label: if versions { "Published in" } else { "Changes for" },
+                value: cms.environment(),
+                options: cms.envs.iter().map(|&name| Choice::new(name, environment_label(name))).collect(),
+                on_select: move |name: String| {
+                    let view = if versions { View::Release { draft:String::new() } } else { View::Review { draft:String::new() } };
+                    if name != cms.env { cms.go_in(name, view); }
+                }
+            }
+        }
+    }
 }
 
-impl Board {
-    async fn load(cms: Cms, selected: String) -> Result<Self, ApiError> {
-        let name = cms.environment();
-        let input = json!({"environment": name});
-        let environment = Environment::load(cms, &name).await?;
-        let gate: Gate = decode(cms.read("rollout.get", input.clone()).await?)?;
-        let drafts = cms.pages("draft.list", input.clone()).await?;
-        let published = drafts
-            .iter()
-            .find(|row| row["draft_id"] == selected)
-            .and_then(|row| row["status"]["published"].as_str())
-            .map(str::to_owned);
-        let approved = drafts
-            .into_iter()
-            .filter(|item| item["status"] == "approved" && item["environment"] == name)
-            .map(decode)
-            .collect::<Result<_, _>>()?;
+#[component]
+pub(super) fn Release(draft: String) -> Element {
+    if draft.is_empty() {
+        rsx! { Versions {} }
+    } else {
+        rsx! { review::Review { draft } }
+    }
+}
+
+#[component]
+fn Versions() -> Element {
+    let cms = use_context::<Cms>();
+    let mut refresh = use_signal(|| 0u64);
+    let mut notice = use_signal(String::new);
+    rsx! {
+        div { class: "kr-publication",
+            PageHead { title: "Versions", back: back(cms),
+                actions: rsx! { Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| refresh += 1 } }
+            }
+            DestinationPicker { versions: true }
+            if !notice.read().is_empty() {
+                p { role: "status", "{notice}" }
+            }
+            for round in [refresh()] {
+                Workspace { key: "{round}", on_change: move |message| {
+                    notice.set(message);
+                    refresh += 1;
+                } }
+            }
+        }
+    }
+}
+
+async fn gate(cms: Cms, env: &Environment) -> Result<Gate, ApiError> {
+    let current: Gate = decode(
+        cms.read("rollout.get", json!({"environment":env.name}))
+            .await?,
+    )?;
+    if current.generation != env.generation {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "Someone published a new version. Refresh before continuing.",
+        ));
+    }
+    Ok(current)
+}
+
+#[component]
+fn Workspace(on_change: EventHandler<String>) -> Element {
+    let cms = use_context::<Cms>();
+    let serial = use_signal(|| 0u64);
+    use_context_provider(|| confirm::Sequence(serial));
+    let mut result = use_resource(move || async move {
+        let env = Environment::load(cms, cms.env).await?;
         let history: Vec<Deployment> = cms
-            .pages("release.history", input)
+            .pages("release.history", json!({"environment":cms.env}))
             .await?
             .into_iter()
             .map(decode)
             .collect::<Result<_, _>>()?;
-        if gate.generation != environment.generation
-            || history.first().map(|d| &d.release_id) != environment.active.as_ref()
-        {
+        if history.first().map(|d| &d.release_id) != env.active.as_ref() {
             return Err(ApiError::new(
                 ErrorCode::Conflict,
-                "A new release arrived. Refresh to inspect it.",
+                "A new version arrived. Refresh before continuing.",
             ));
         }
-        Ok(Self {
-            environment,
-            gate,
-            approved,
-            published,
-            history,
-        })
-    }
-}
-
-#[component]
-pub(super) fn Release(draft: String) -> Element {
-    let cms = use_context::<Cms>();
-    let mut notice = use_signal(String::new);
-    let mut refresh = use_signal(|| 0u64);
-    let environment = cms.environment();
-    rsx! {
-        div { class: "k-stack",
-            div { class: "ui-row k-heading",
-                h2 { "Releases · {environment}" }
-                Button { label: "Refresh releases", icon: Glyph::Retry, on_press: move |_| refresh += 1 }
-            }
-            if !notice.read().is_empty() {
-                p { role: "status", "{notice}" }
-            }
-            for draft in [draft] {
-                Workspace {
-                    key: "{environment}-{refresh}", draft,
-                    on_change: move |message| {
-                        notice.set(message);
-                        refresh += 1;
-                    }
-                }
-            }
-            for name in [environment] {
-                Consumers { key: "{name}-consumers-{refresh}", environment: name }
-            }
-        }
-    }
-}
-
-#[component]
-fn Workspace(draft: String, on_change: EventHandler<String>) -> Element {
-    let cms = use_context::<Cms>();
-    let serial = use_signal(|| 0u64);
-    use_context_provider(|| confirm::Sequence(serial));
-    let selected_id = draft.clone();
-    let mut result = use_resource(move || Board::load(cms, selected_id.clone()));
+        Ok((env, history))
+    });
     let state = result.read();
-    let board = match state.as_ref() {
+    let (env, history) = match state.as_ref() {
         Some(Ok(board)) => board,
         Some(Err(error)) => {
             return rsx! {
                 p { class: "ui-field-error", role: "alert", "{error.message}" }
-                Button { label: "Retry releases", on_press: move |_| result.restart() }
+                Button { label: "Try again", on_press: move |_| result.restart() }
             };
         }
-        None => return rsx! { p { role: "status", "Loading release history…" } },
+        None => return rsx! { p { role: "status", "Loading versions…" } },
     };
-    let env = &board.environment;
-    let selected = if draft.is_empty() {
-        board.approved.first()
-    } else {
-        board.approved.iter().find(|row| row.draft_id == draft)
-    };
-    let options = board
-        .approved
-        .iter()
-        .map(|row| Choice::new(&row.draft_id, format!("{} · {}", row.name, row.draft_id)))
-        .collect::<Vec<_>>();
     rsx! {
-        div { class: "k-split",
-            Card { title: "Approved drafts",
-                div { class: "k-stack",
-                    if !board.approved.is_empty() {
-                        Select {
-                            id: "kraken-approved", label: "Release candidate",
-                            value: selected.map_or_else(String::new, |row| row.draft_id.clone()),
-                            options: if selected.is_none() {
-                                std::iter::once(Choice::new("", "Select an approved draft")).chain(options).collect()
-                            } else { options },
-                            on_select: move |id: String| { cms.go(View::Release { draft: id }); }
-                        }
-                    }
-                    if let Some(item) = selected {
-                        Publish { key: "{item.draft_id}", item: item.clone(), env: env.clone(),
-                            gate: board.gate.clone(), on_change }
-                    } else if let Some(release) = &board.published {
-                        p { "Published as " code { "{release}" } }
-                    } else if draft.is_empty() {
-                        p { class: "ui-field-help", "Submit a draft for review to prepare the next release." }
-                        Button { label: "Open explorer", on_press: move |_| { cms.go(View::Explorer); } }
-                    } else {
-                        p { role: "status", "This draft is no longer available for publication in {env.name}." }
-                    }
-                }
-            }
-            Card { title: "Current release",
-                tag: rsx! { Tag { label: "Generation {env.generation}", tone: if env.active.is_some() { TagTone::Green } else { TagTone::Neutral } } },
-                div { class: "k-stack",
-                    {env.summary()}
-                    GateDetails { env: env.clone(), gate: board.gate.clone(), on_change }
-                    if cms.can("environment.configure") {
-                        PolicyForm { key: "{env.settings_version}", env: env.clone(), on_change }
-                    }
-                }
+        if history.is_empty() {
+            p { "Your first published version will appear here." }
+            Link { to: View::Review { draft: String::new() }.route(Some(cms.network), cms.env), "See changes to publish" }
+        } else {
+            versions::History { env: env.clone(), history: history.clone() }
+            Consumers { environment: cms.environment() }
+            Details { label: "Compare versions", remember: "content.versions.comparison",
+                review::Comparison { draft: String::new(), baseline: String::new(), changes: vec![] }
             }
         }
-        Card { title: "Promote or restore",
-            tag: rsx! { Tag { label: "Release history", tone: TagTone::Blue } },
-            if board.history.is_empty() {
-                p { class: "ui-field-help", "The first published release will appear here." }
-            } else {
-                Transfer { env: env.clone(), history: board.history.clone() }
+        DeliveryOptions { env: env.clone(), on_change }
+        Details { label: "Technical details", remember: "content.versions.settings",
+            {env.summary()}
+            if cms.can("environment.configure") {
+                PolicyForm { key: "{env.settings_version}", env: env.clone(), on_change }
             }
         }
     }
 }
 
 #[component]
-fn Publish(
-    item: Approved,
-    env: Environment,
-    gate: Gate,
-    on_change: EventHandler<String>,
+fn DeliveryOptions(env: Environment, on_change: EventHandler<String>) -> Element {
+    let cms = use_context::<Cms>();
+    let target = env.clone();
+    let mut result = use_resource(move || {
+        let target = target.clone();
+        async move { gate(cms, &target).await }
+    });
+    match result.read().as_ref() {
+        Some(Ok(current)) => rsx! { GateDetails { env, gate: current.clone(), on_change } },
+        Some(Err(error)) => rsx! {
+            p { role: "alert", class: "ui-field-error", "{error.message}" }
+            Button { label: "Retry delivery settings", on_press: move |_| result.restart() }
+        },
+        None => rsx! { p { role: "status", "Checking delivery settings…" } },
+    }
+}
+
+#[component]
+pub(super) fn Publication(
+    draft: String,
+    candidate: String,
+    on_reload: EventHandler<()>,
+    on_publish: EventHandler<Value>,
 ) -> Element {
     let cms = use_context::<Cms>();
-    let id = item.draft_id.clone();
-    let reserved = !gate.halted
-        && gate
-            .candidate
-            .as_ref()
-            .is_some_and(|c| c != &item.candidate);
-    let action = Action::Publish {
-        draft: item.draft_id,
-        candidate: item.candidate.clone(),
-        gate: gate.clone(),
-    };
-    rsx! {
-        div { class: "ui-row",
-            StatusPill { status: Status::Healthy, label: "Approved" }
-            Button { label: "Inspect changes", on_press: move |_| { cms.go(View::Review { draft: id.clone() }); } }
+    let serial = use_signal(|| 0u64);
+    use_context_provider(|| confirm::Sequence(serial));
+    let mut result = use_resource(move || async move {
+        let env = Environment::load(cms, cms.env).await?;
+        let current = gate(cms, &env).await?;
+        Ok::<_, ApiError>((env, current))
+    });
+    let state = result.read();
+    let (env, current) = match state.as_ref() {
+        Some(Ok(data)) => data,
+        Some(Err(error)) => {
+            return rsx! {
+                p { class: "ui-field-error", role: "alert", "{error.message}" }
+                Button { label: "Retry publication", on_press: move |_| result.restart() }
+            };
         }
-        p { "Candidate " code { "{item.candidate}" } }
+        None => return rsx! { p { role: "status", "Checking who will receive this version…" } },
+    };
+    let reserved = !current.halted && current.candidate.as_ref().is_some_and(|c| c != &candidate);
+    let action = Action::Publish {
+        draft,
+        candidate: candidate.clone(),
+        gate: current.clone(),
+    };
+    let destination = environment_label(cms.env);
+    rsx! {
+        if current.plan.is_some() {
+            GateDetails { env: env.clone(), gate: current.clone(), on_change: move |_| on_reload.call(()) }
+        }
         if reserved {
-            p { class: "ui-field-help", "Finish the guarded rollout before publishing another candidate." }
+            p { "Finish the current delivery before publishing another version." }
         } else {
-            if gate.plan.is_none() && env.active.is_some() && cms.can("rollout.schedule") {
-                GuardForm { env: env.clone(), candidate: item.candidate, on_change }
-            } else if env.active.is_none() {
-                p { class: "ui-field-help", "Guarded rollout becomes available after the first publication." }
+            if current.plan.is_none() && env.active.is_some() && cms.can("rollout.schedule") {
+                GuardForm { env: env.clone(), candidate, on_change: move |_| on_reload.call(()) }
             }
-            Confirm { action, target: env, primary: true,
-                on_done: move |receipt: Value| {
-                    let id = receipt["release_id"].as_str().unwrap_or_default();
-                    let generation = &receipt["generation"];
-                    on_change.call(format!("Published generation {generation} · {id}. Track activation below."));
-                }
+            if env.active.is_some() {
+                p { class: "kr-subtle", "You can bring the previous version back from Versions." }
             }
+            if !cms.can("release.publish") {
+                p { "Ask someone with publishing access to publish these changes to {destination}." }
+            } else {
+                Confirm { action, target: env.clone(), primary: true, on_done: on_publish }
+            }
+        }
+    }
+}
+
+/// Keep promotion on the same page and bind it to the receipt. A second
+/// publication can already have replaced this version by the next read.
+#[component]
+pub(super) fn Published(receipt: Value) -> Element {
+    let cms = use_context::<Cms>();
+    let serial = use_signal(|| 0u64);
+    use_context_provider(|| confirm::Sequence(serial));
+    let selected = receipt.clone();
+    let mut result = use_resource(move || {
+        let selected = selected.clone();
+        async move {
+            let env = Environment::load(cms, cms.env).await?;
+            let raw = cms
+                .read("release.get", json!({"release_id":selected["release_id"]}))
+                .await?;
+            if raw["release"] != selected["release_id"]
+                || raw["digest"] != selected["digest"]
+                || raw["generation"] != selected["generation"]
+                || raw["environment"] != cms.env
+            {
+                return Err(ApiError::new(
+                    ErrorCode::Conflict,
+                    "The published version could not be verified.",
+                ));
+            }
+            let manifest = decode::<transfer::Manifest>(raw)?;
+            Ok((env, std::rc::Rc::new(manifest)))
+        }
+    });
+    rsx! {
+        section { class: "k-stack",
+            h2 { role: "status", "Published version " {receipt["generation"].to_string()} " to " {environment_label(cms.env)} }
+            Consumers { environment: cms.environment() }
+            match result.read().as_ref() {
+                Some(Ok((env, manifest))) => rsx! {
+                    if env.active.as_deref() != Some(manifest.release.as_str()) {
+                        p { "Someone has published a newer version since then." }
+                    }
+                    transfer::Transfer { env: env.clone(), release: manifest.deployment(), manifest: manifest.clone() }
+                },
+                Some(Err(error)) => rsx! {
+                    p { class: "ui-field-error", role: "alert", "{error.message}" }
+                    Button { label: "Retry version details", on_press: move |_| result.restart() }
+                },
+                None => rsx! { p { role: "status", "Loading version details…" } },
+            }
+            Link { to: View::Release { draft: String::new() }.route(Some(cms.network), cms.env), "See all versions" }
         }
     }
 }
 
 /// How a guard ends without a decision by a person.
-const GUARD_TIMES: &str = "After 30 minutes without a decision, everyone receives the release only if at least one consumer of these groups activated it and none rejected it. Otherwise Kraken withdraws it. If no proxy or other content consumer ever connected to this environment, Kraken withdraws it after 30 seconds. Servers of groups that follow it do not count.";
+const GUARD_TIMES: &str = "After 30 minutes Atoll sends this version to everyone only if at least one participant used it and nobody rejected it. Otherwise the previous version comes back. If no app or proxy has ever connected here, the trial ends after 30 seconds even if servers are waiting.";
 
 #[component]
 fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String>) -> Element {
@@ -447,28 +487,31 @@ fn GuardForm(env: Environment, candidate: String, on_change: EventHandler<String
                 .any(|g| g.len() > 128 || g.contains(char::is_whitespace)));
     rsx! {
         details { class: "ui-disclosure",
-            summary { "Set up guarded rollout" }
+            summary { "Try this version on a few servers first" }
             div { class: "k-stack",
-                p { "Schedule before publishing. Kraken will restore the previous release as a new generation if enough distinct consumers reject this candidate." }
+                p { "Set up the trial before publishing. If enough different servers or apps reject this version, Atoll publishes the previous one again." }
                 p { {GUARD_TIMES} }
-                TextField { id: "kraken-guard-groups", label: "Consumer groups", value: groups(),
-                    hint: "Separate groups with commas. Leave blank for everyone.",
-                    error: invalid_groups.then(|| "Use up to 100 group IDs without spaces.".to_owned()),
+                TextField { id: "kraken-guard-groups", label: "Servers to try it on", value: groups(),
+                    hint: "Separate names with commas. Leave blank for everyone.",
+                    error: invalid_groups.then(|| "Use up to 100 names without spaces.".to_owned()),
                     on_edit: move |value| groups.set(value) }
-                TextField { id: "kraken-guard-rejections", label: "Rejections before recovery",
+                TextField { id: "kraken-guard-rejections", label: "Rejections before going back",
                     value: threshold(), kind: TextKind::Number, required: true,
                     error: reject_at.is_none().then(|| "Enter a positive whole number.".to_owned()),
                     on_edit: move |value| threshold.set(value) }
-                TextField { id: "kraken-guard-start", label: "Earliest delivery (UTC)",
+                TextField { id: "kraken-guard-start", label: "Earliest delivery",
                     hint: "Use 2030-01-01T12:00:00Z or leave blank for delivery after publication.",
-                    error: invalid_time.then(|| "Use a date and time with a UTC offset.".to_owned()),
+                    error: invalid_time.then(|| "Include the time zone, for example +01:00.".to_owned()),
                     value: start(), on_edit: move |value| start.set(value) }
+                if let Some(at) = start_at {
+                    p { "Scheduled for " Ago { at: at.to_string() } }
+                }
                 if let Some(reject_at) = reject_at.filter(|_| !invalid_time && !invalid_groups) {
                     Confirm { target: env.clone(),
                         action: Action::Schedule { candidate, schedule: Schedule {
                             generation: env.generation.saturating_add(1), groups: groups_list, reject_at, start_at
                         } },
-                        on_done: move |_| on_change.call("Guard scheduled. Publish the approved candidate to begin delivery.".into())
+                        on_done: move |_| on_change.call("Trial scheduled. Publish the approved changes to start it.".into())
                     }
                 }
             }
@@ -512,8 +555,11 @@ fn PolicyForm(env: Environment, on_change: EventHandler<String>) -> Element {
 fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) -> Element {
     let Some(plan) = &gate.plan else {
         return rsx! {
-            p { class: "ui-field-help", "No rollout guard" }
-            if let Some(end) = &gate.completed { p { class: "ui-field-help", {end.text()} } }
+            if let Some(end) = &gate.completed {
+                p { class: "ui-field-help",
+                    "The trial for version {end.generation} ended " Ago { at: end.at.to_string() } ". " {end.text()}
+                }
+            }
         };
     };
     let pending = plan.generation > env.generation;
@@ -523,33 +569,43 @@ fn GateDetails(env: Environment, gate: Gate, on_change: EventHandler<String>) ->
         .as_ref()
         .is_some_and(|at| *at > Timestamp::now());
     let (action, effect) = if pending {
-        ("Cancel guard", "cancel")
+        ("Cancel trial", "cancel")
     } else if gate.halted {
         ("Resume delivery", "deliver")
     } else if early {
-        ("Withdraw release", "withdraw")
+        ("Withdraw version", "withdraw")
     } else {
-        ("Expand rollout", "deliver")
+        ("Send to everyone", "deliver")
     };
     rsx! {
         div { class: "ui-stack",
             StatusPill {
                 status: if blocked { Status::Blocked } else if gate.halted { Status::Degraded } else { Status::Syncing },
-                label: if blocked { "Rollout halted" } else if gate.halted { "Awaiting recovery check" }
-                    else if pending { "Guard scheduled" } else { "Guarded rollout" }
+                label: if blocked { "Delivery stopped" } else if gate.halted { "Checking the previous version" }
+                    else if pending { "Trial scheduled" } else { "Trial in progress" }
             }
-            p { "Generation {plan.generation} · {gate.rejections} rejections" }
+            p { "Version {plan.generation} · {gate.rejections} rejections" }
             p { {plan.audience()} }
             if let Some(at) = &gate.completes_at {
-                p { class: "ui-field-help", "Ends by itself at {at} without a decision." }
+                p { class: "ui-field-help", "The trial ends automatically " Ago { at: at.to_string() } "." }
             }
-            if let Some(baseline) = &gate.baseline { p { "Baseline " code { "{baseline}" } } }
-            if let Some(restored) = &gate.restored { p { "Recovered to " code { "{restored}" } } }
+            if gate.baseline.is_some() || gate.restored.is_some() || plan.start_at.is_some() {
+                details { class: "ui-disclosure",
+                    summary { "Technical details" }
+                    if let Some(at) = &plan.start_at { p { "Start time · " Ago { at: at.to_string() } } }
+                    if let Some(baseline) = &gate.baseline {
+                        CopyField { label: "Previous version", value: baseline.clone(), compact: true }
+                    }
+                    if let Some(restored) = &gate.restored {
+                        CopyField { label: "Restored version", value: restored.clone(), compact: true }
+                    }
+                }
+            }
             if blocked {
                 p { "Publish a verified replacement before resuming delivery." }
             } else {
                 Confirm { action: Action::Finish { generation: plan.generation, label: action, effect, gate: gate.clone() }, target: env,
-                    on_done: move |_| on_change.call("Rollout guard removed.".into()) }
+                    on_done: move |_| on_change.call("Trial ended.".into()) }
             }
         }
     }
