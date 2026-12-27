@@ -354,10 +354,14 @@ mod tests {
     use super::*;
     #[test]
     fn graphics_failure_offers_the_matching_overhead_preview_and_a_retry() {
-        let html = dioxus::ssr::render_element(rsx! {
-            FlatPreview { selection:Selection { map:"test-map".into(), branch:"main".into(), revision:"test".into() },
-                error:"No adapter", on_retry: |_| {} }
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                FlatPreview { selection:Selection { map:"test-map".into(), branch:"main".into(), revision:"test".into() },
+                    error:"No adapter", on_retry: |_| {} }
+            }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         for text in [
             "from above",
             "map-thumb-test-map",
