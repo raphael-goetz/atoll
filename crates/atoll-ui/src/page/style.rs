@@ -42,6 +42,8 @@ pub(crate) const CSS: &str = r#"
 .ui-copy-field[data-compact=true] > div { padding:0; border:0 }
 .ui-copy-field[data-compact=true] code { font-size:.8125rem }
 .ui-page-details { border-block-start:1px solid var(--border); padding-block:var(--space-2) }
+/* A list row already ends with a line. */
+.ui-page-row + .ui-page-details { border-block-start:0 }
 .ui-page-details > summary { color:var(--muted); font-weight:400; padding-block:.375rem }
 .ui-page-details > summary:hover { color:var(--text) }
 .ui .ui-steps { inline-size:min(53.75rem,100% - var(--space-8)); padding:clamp(1rem,3vw,2rem); margin-block-start:min(8dvh,4.5rem) }
