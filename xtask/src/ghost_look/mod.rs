@@ -31,12 +31,12 @@ const TOOLS: &[(&str, &str, &str)] = &[
     ("sickle", "Sickle", "iron_hoe"),
 ];
 const ICONS: &[(&str, &str)] = &[
-    ("runner", "Runner"),
-    ("shade", "Shade"),
-    ("medium", "Medium"),
-    ("locksmith", "Locksmith"),
-    ("medic", "Medic"),
-    ("trapper", "Trapper"),
+    ("runner", "Runner · Dash"),
+    ("shade", "Shade · Vanish"),
+    ("medium", "Medium · Sense"),
+    ("locksmith", "Locksmith · Trail"),
+    ("medic", "Medic · Mend"),
+    ("trapper", "Trapper · Snare"),
     ("shriek", "Shriek"),
     ("soul_sight", "Soul sight"),
     ("frenzy", "Frenzy"),

@@ -910,6 +910,8 @@ fn each_side_gets_instructions_and_a_catch_finishes_before_the_verdict() {
             .any(|a| matches!(a, Action::Message(Some(id), text)
         if *id == haunted && text.contains("At zero") && text.contains("slot 9")))
     );
+    assert!(start.iter().any(|a| matches!(a, Action::Message(Some(id), text)
+        if *id == haunted && text == "1 Runner · Dash   2 Shade · Vanish   3 Medium · Sense   4 Locksmith · Trail   5 Medic · Mend   6 Trapper · Snare")));
     g.tick(120);
     g.tick(121);
     let hints = g.mock().take();
@@ -1285,7 +1287,7 @@ fn solo_starts_within_five_seconds_with_one_real_seat_and_three_turns() {
         calls
             .iter()
             .any(|a| matches!(a, Action::BossBar(None, _, Some(bar))
-        if bar.text.contains("Turns 0/3")))
+        if bar.text == "Hunt starts in 0:45 · Turns 0/3"))
     );
     g.tick(80);
     assert!(

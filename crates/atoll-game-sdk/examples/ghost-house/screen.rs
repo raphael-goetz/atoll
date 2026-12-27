@@ -80,13 +80,13 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
         };
         check(ctx, ctx.send(s.id, &intro));
         if s.kind.is_none() {
-            check(
-                ctx,
-                ctx.send(
-                    s.id,
-                    "1 Dash · 2 Vanish · 3 Sense · 4 Trail · 5 Mend · 6 Snare",
-                ),
-            );
+            let gifts = abilities::Kind::ALL
+                .iter()
+                .enumerate()
+                .map(|(i, kind)| format!("{} {}", i + 1, kind.label()))
+                .collect::<Vec<_>>()
+                .join("   ");
+            check(ctx, ctx.send(s.id, &gifts));
         }
     }
 }
@@ -147,13 +147,13 @@ pub(super) fn turn(ctx: &Ctx, round: &Round) -> bool {
 pub(super) fn clock(ctx: &Ctx, round: &Round) {
     let (label, color) = match round.phase {
         Phase::Hiding => ("Hunt starts in", BarColor::Purple),
-        Phase::Hunt => ("Hunt", BarColor::Red),
-        Phase::Escape => ("Escape", BarColor::Yellow),
-        Phase::End => ("Return", BarColor::White),
+        Phase::Hunt => ("Hunt ·", BarColor::Red),
+        Phase::Escape => ("Escape ·", BarColor::Yellow),
+        Phase::End => ("Return ·", BarColor::White),
     };
     let ticks = round.deadline.saturating_sub(ctx.tick());
     let seconds = ticks.div_ceil(SECOND);
-    let mut text = format!("{label} · {}:{:02}", seconds / 60, seconds % 60);
+    let mut text = format!("{label} {}:{:02}", seconds / 60, seconds % 60);
     if round.phase == Phase::Hunt || (round.phase == Phase::Hiding && round.hunter.is_some()) {
         let (open, required) = round.locks();
         text.push_str(&format!(" · Turns {open}/{required}"));
