@@ -170,9 +170,17 @@ pub(crate) fn click(dom: &mut VirtualDom, mount: &dioxus::dioxus_core::Mutations
     dom.render_immediate(&mut NoOpMutations);
 }
 
+/// Existing deep-link fixtures inspect full detail, including identifiers.
+/// The default page audit mounts App separately with the switch off.
+#[component]
+pub(crate) fn DetailedApp() -> Element {
+    use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
+    rsx! { Studio {} }
+}
+
 pub(crate) async fn open(client: &Client, path: &str, expected: &[&str]) {
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
-    let mut dom = VirtualDom::new(App)
+    let mut dom = VirtualDom::new(DetailedApp)
         .with_root_context(history)
         .with_root_context(client.clone());
     dom.rebuild_in_place();

@@ -25,7 +25,13 @@ use super::{
 use crate::Route;
 
 fn render(element: Element) -> String {
-    dioxus::ssr::render_element(element)
+    dioxus::ssr::render_element(rsx! { Inspect { {element} } })
+}
+
+#[component]
+fn Inspect(children: Element) -> Element {
+    use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
+    children
 }
 
 pub(super) fn group(id: GroupId) -> GroupInfo {
