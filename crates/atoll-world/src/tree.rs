@@ -23,6 +23,8 @@ use crate::{
 const OVERWORLD: &str = "minecraft:overworld";
 /// Where the engine looks for the generator of the missing terrain.
 pub(crate) const GENERATOR_SETTINGS: &str = "data/minecraft/world_gen_settings.dat";
+const OVERWORLD_SETTINGS: &str =
+    "dimensions/minecraft/overworld/data/minecraft/world_gen_settings.dat";
 // Independent from the archive and on-disk budgets. Process a chunk at a time.
 const MAX_EXPANDED_WORLD: u64 = 8 << 30;
 
@@ -483,31 +485,7 @@ impl MapStore {
             })?;
         let blobs = self.store.blobs();
         let mut files = BTreeMap::from([("level.dat".into(), blobs.put(&bytes)?)]);
-        // Paper keeps the same file with the overworld.
-        let settled = [
-            GENERATOR_SETTINGS.to_owned(),
-            format!("dimensions/minecraft/overworld/{GENERATOR_SETTINGS}"),
-        ]
-        .iter()
-        .any(|path| tree.files.contains_key(path));
-        if foreign && !settled {
-            let settings = chunk::generator_settings(&level, data_version).map_err(|source| {
-                WorldError::Nbt {
-                    path: "level.dat".into(),
-                    source,
-                }
-            })?;
-            let bytes = match settings {
-                Some(nbt) => {
-                    let bytes = gzip(&nbt)?;
-                    own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?
-                }
-                // Nobody knows what belongs around these chunks. Without the
-                // file the engine would grow a normal landscape there.
-                None => platform::void_settings()?,
-            };
-            files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
-        }
+        let mut settled = false;
         let mut dimensions = base.map(|m| m.dimensions.clone()).unwrap_or_default();
         let mut regions = base.map(|m| m.regions.clone()).unwrap_or_default();
         let mut sidecars: BTreeSet<_> = tree
@@ -537,11 +515,25 @@ impl MapStore {
         let mut terrain = Vec::new();
         for (path, &length) in &tree.files {
             if world_data(path) {
-                let (bytes, nbt) = read_nbt(root, path, &mut remaining)?;
-                chunk::validate_nbt(&nbt).map_err(|source| WorldError::Nbt {
+                let (mut bytes, mut nbt) = read_nbt(root, path, &mut remaining)?;
+                let error = |source| WorldError::Nbt {
                     path: path.clone(),
                     source,
-                })?;
+                };
+                // In file order the root settings precede Paper's overworld
+                // copy. Like the engine, use the first one with a seed.
+                if foreign
+                    && !settled
+                    && matches!(path.as_str(), GENERATOR_SETTINGS | OVERWORLD_SETTINGS)
+                {
+                    let before = nbt.len();
+                    settled = chunk::complete_generator(&mut nbt).map_err(error)?;
+                    if settled && (nbt.len() != before || !bytes.starts_with(&[0x1f, 0x8b])) {
+                        bytes = gzip(&nbt)?;
+                    }
+                } else {
+                    chunk::validate_nbt(&nbt).map_err(error)?;
+                }
                 if path == GENERATOR_SETTINGS {
                     void = chunk::void_dimensions(&nbt).unwrap_or_default();
                 }
@@ -604,6 +596,24 @@ impl MapStore {
                     terrain.push((name, index, contents.vacant));
                 }
             }
+        }
+        if foreign && !settled {
+            let settings = chunk::generator_settings(&level, data_version).map_err(|source| {
+                WorldError::Nbt {
+                    path: "level.dat".into(),
+                    source,
+                }
+            })?;
+            let bytes = match settings {
+                Some(nbt) => {
+                    let bytes = gzip(&nbt)?;
+                    own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?
+                }
+                // No file or seed. Without settings the engine would grow a
+                // normal landscape around these chunks.
+                None => platform::void_settings()?,
+            };
+            files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
         }
         terrain.retain(|(_, index, _)| void.contains(&index.dimension));
         for (name, index) in without_distant_void(terrain)? {

@@ -154,16 +154,14 @@ pub fn level_version(nbt: &[u8]) -> Result<(i32, Option<String>)> {
 
 /// Before Minecraft 26, `level.dat` held the generator of each dimension. The
 /// engine reads it from a file of its own and takes a normal world without one.
-/// Returns the document of that file, or `None` if the level names no generator.
+/// Returns the document of that file, or `None` if the level has no seed.
 pub(crate) fn generator_settings(level: &[u8], version: i32) -> Result<Option<Vec<u8>>> {
     let root = nbt::root(level)?;
     let data = root.child("Data")?.unwrap_or(&root);
     let Some(Tag::Compound(settings)) = data.get("WorldGenSettings") else {
         return Ok(None);
     };
-    let named =
-        matches!(settings.get("dimensions"), Some(Tag::Compound(all)) if !all.fields.is_empty());
-    if !named || !matches!(settings.get("seed"), Some(Tag::Integral(_))) {
+    if !has_seed(settings) {
         return Ok(None);
     }
     let mut out = b"\x0a\0\0\x03\0\x0bDataVersion".to_vec();
@@ -172,7 +170,54 @@ pub(crate) fn generator_settings(level: &[u8], version: i32) -> Result<Option<Ve
     // The span ends with the end tag of the compound.
     out.extend(&level[settings.span.clone()]);
     out.push(0);
+    complete_generator(&mut out)?;
     Ok(Some(out))
+}
+
+// The parser uses Integral for both bytes and longs. Pumpkin requires a long.
+fn has_seed(data: &Compound<'_>) -> bool {
+    data.fields
+        .get(b"seed".as_slice())
+        .is_some_and(|field| matches!(field.value, Tag::Integral(_)) && field.span.len() == 8)
+}
+
+// Follow the engine's world_gen_settings_payload through Java and Paper wrappers.
+fn settings_payload<'a, 'nbt>(mut data: &'a Compound<'nbt>) -> Option<&'a Compound<'nbt>> {
+    loop {
+        if has_seed(data) {
+            return Some(data);
+        }
+        data = data
+            .child("data")
+            .ok()
+            .flatten()
+            .or_else(|| data.child("Data").ok().flatten())?;
+    }
+}
+
+/// Whether the engine will use this file. Supply only the missing part of the
+/// overworld generator, keeping the seed, other dimensions and unknown tags.
+pub(crate) fn complete_generator(nbt: &mut Vec<u8>) -> Result<bool> {
+    let root = nbt::root(nbt)?;
+    let Some(settings) = settings_payload(&root) else {
+        return Ok(false);
+    };
+    let (parent, tag) = match settings.child("dimensions")? {
+        None => (settings, crate::platform::void_dimensions()),
+        Some(all) => match all.child("minecraft:overworld")? {
+            None => (all, crate::platform::void_overworld()),
+            Some(world) if world.child("generator")?.is_none() => {
+                (world, crate::platform::void_generator())
+            }
+            Some(_) => return Ok(true),
+        },
+    };
+    // Insert before this compound's end tag. Check the enlarged document
+    // against the same size, depth and tag limits as the original.
+    let end = parent.span.end - 1;
+    nbt.splice(end..end, tag);
+    validate_nbt(nbt)?;
+    Ok(true)
 }
 
 const VOID: &str = "minecraft:the_void";
@@ -206,7 +251,9 @@ pub(crate) fn void_dimensions(settings: &[u8]) -> Result<BTreeSet<String>> {
         }
     }
     let root = nbt::root(settings)?;
-    let data = root.child("data")?.unwrap_or(&root);
+    let Some(data) = settings_payload(&root) else {
+        return Ok(BTreeSet::new());
+    };
     let Some(dimensions) = data.child("dimensions")? else {
         return Ok(BTreeSet::new());
     };
