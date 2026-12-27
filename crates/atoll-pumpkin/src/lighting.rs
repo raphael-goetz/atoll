@@ -26,8 +26,9 @@ use crate::{EngineError, RunningEngine, setup_error};
 
 /// Read only the native location tables, under the match's snapshot lease.
 /// The immutable revision index used by deployment is not needed at runtime.
-pub(crate) fn match_terrain(root: &Path) -> Result<atoll_types::play::LitMap, EngineError> {
+pub(crate) fn match_terrain(root: &Path) -> Result<Vec<(ChunkPos, bool)>, EngineError> {
     let mut map = atoll_types::play::LitMap::default();
+    let mut stored = std::collections::BTreeSet::new();
     let regions = Level::dimension_folder(root, &Dimension::OVERWORLD).join("region");
     if regions.try_exists()? {
         for entry in fs::read_dir(regions)? {
@@ -39,12 +40,17 @@ pub(crate) fn match_terrain(root: &Path) -> Result<atoll_types::play::LitMap, En
             };
             let file = PumpFile::open_read_only(&entry.path(), region).map_err(setup_error)?;
             for slot in (0..CHUNK_COUNT).filter(|&slot| file.has_chunk(slot)) {
-                map.include([region.x, region.y], slot)
-                    .map_err(setup_error)?;
+                stored.insert(
+                    map.include([region.x, region.y], slot)
+                        .map_err(setup_error)?,
+                );
             }
         }
     }
-    Ok(map)
+    Ok(map
+        .pinned_chunks()
+        .map(|[x, z]| (ChunkPos::new(x, z), stored.contains(&[x, z])))
+        .collect())
 }
 
 /// Which part of the overworld a snapshot stores.

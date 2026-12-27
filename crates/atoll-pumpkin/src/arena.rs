@@ -592,7 +592,7 @@ async fn open(
     apply_match_rules(&world);
     let mut area = spawn_area(&world, radius);
     if let Some(terrain) = &terrain {
-        area.extend(terrain.pinned_chunks().map(|[x, z]| ChunkPos::new(x, z)));
+        area.extend(terrain.iter().map(|&(pos, _)| pos));
         area.sort_unstable_by_key(|pos| (pos.x, pos.y));
         area.dedup();
     }
@@ -615,6 +615,15 @@ async fn open(
             return Err(ArenaError::NotReady(timeout));
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
+    }
+    // All block inputs are pinned and no game can write here yet. The initial
+    // flood runs to completion on the compute pool, outside the tick budget.
+    #[cfg(feature = "dynamic-light")]
+    if let Some(terrain) = terrain
+        && let Err(error) = world.level.prepare_match_light(terrain).await
+    {
+        discard(server, &world).await;
+        return Err(ArenaError::World(error.to_string()));
     }
     Ok(world)
 }

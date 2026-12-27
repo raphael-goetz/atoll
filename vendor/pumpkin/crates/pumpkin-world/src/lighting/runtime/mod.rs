@@ -67,7 +67,7 @@ pub struct DynamicLightEngine {
     sky_increase: SegQueue<(BlockPos, Increase)>,
     /// Positions whose light has to be re-derived. Vanilla `LightEngine.blockNodesToCheck`
     nodes_to_check: SegQueue<BlockPos>,
-    /// Serialises the flood with publication of repaired chunks. Two concurrent drains
+    /// Serialises the flood, and only the flood: two concurrent [`Self::drain_queued`]
     /// would ping-pong between the decrease and the increase loop and never settle.
     /// Holds [`Self::check_pending_nodes`]' set of seen positions, kept between drains so a
     /// drain does not allocate one.
@@ -100,16 +100,6 @@ impl DynamicLightEngine {
     /// (see [`Self::propagate_lock`]). Flood is [`Self::drain_queued`].
     pub fn update_lighting_at(&self, pos: BlockPos) {
         self.nodes_to_check.push(pos);
-    }
-
-    /// A border edit must either be in the private snapshot or propagate into
-    /// the published chunk. Never wait for I/O or notify listeners in here.
-    pub(crate) fn with_publication<R>(&self, publish: impl FnOnce() -> R) -> R {
-        let _guard = self
-            .propagate_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        publish()
     }
 
     /// Re-derives the light at every position queued since the last drain, each one once.

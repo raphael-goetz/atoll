@@ -23,13 +23,8 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::time::{Duration, Instant};
 use tracing::{debug, error, warn};
 
-#[cfg(feature = "dynamic-light")]
-mod stored_light;
-
 pub enum RecvChunk {
     IO(Chunk),
-    #[cfg(feature = "dynamic-light")]
-    MatchLight(Arc<ChunkData>, Box<stored_light::Prepared>),
     MissingCustomBiome(Box<str>),
     Generation(Cache),
     NoiseFailed(
@@ -142,33 +137,9 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
-#[cfg(feature = "dynamic-light")]
-async fn prepare_match_light(level: &Arc<Level>, chunk: Arc<ChunkData>, stored: bool) -> RecvChunk {
-    let pos = ChunkPos::new(chunk.x, chunk.z);
-    let rim = match stored_light::neighbours(level, pos).await {
-        Ok(rim) => rim,
-        Err(error) => return RecvChunk::Refused(error),
-    };
-    let worker_level = level.clone();
-    let work = move || {
-        if stored {
-            refresh_heightmaps(&chunk);
-        }
-        let prepared = stored_light::Prepared::new(worker_level, &chunk, rim, stored);
-        RecvChunk::MatchLight(chunk, Box::new(prepared))
-    };
-    run_cpu(&level.executors, work)
-        .await
-        .unwrap_or_else(|err| RecvChunk::Refused(err.to_string().into()))
-}
-
-async fn decode_chunk(level: &Arc<Level>, chunk: Arc<ChunkData>) -> RecvChunk {
+async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -> RecvChunk {
     if level.missing_chunks != MissingChunkPolicy::Generate && chunk.status != ChunkStatus::Full {
         return RecvChunk::Refused("Stored chunk requires terrain generation".into());
-    }
-    #[cfg(feature = "dynamic-light")]
-    if level.keeps_match_light() && chunk.status == ChunkStatus::Full {
-        return prepare_match_light(level, chunk, true).await;
     }
     let pos = ChunkPos::new(chunk.x, chunk.z);
     let worker_level = level.clone();
@@ -189,7 +160,7 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<ChunkData>) -> RecvChunk {
     }
 }
 
-async fn missing_chunk(level: &Arc<Level>, pos: ChunkPos) -> RecvChunk {
+fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
     match level.missing_chunks {
         #[cfg(not(feature = "worldgen"))]
         MissingChunkPolicy::Generate => RecvChunk::Refused("Terrain generation is disabled".into()),
@@ -217,31 +188,11 @@ async fn missing_chunk(level: &Arc<Level>, pos: ChunkPos) -> RecvChunk {
                 light_populated: std::sync::atomic::AtomicBool::new(true),
                 ..ChunkData::empty(pos.x, pos.y)
             };
-            drop(generator);
-            #[cfg(feature = "dynamic-light")]
-            if level.keeps_match_light() {
-                return prepare_match_light(level, Arc::new(chunk), false).await;
-            }
             RecvChunk::IO(Chunk::Level(Arc::new(chunk)))
         }
         MissingChunkPolicy::Reject => {
             RecvChunk::Refused("Missing chunk rejected by level policy".into())
         }
-    }
-}
-
-async fn wait_for_write(lock: &IOLock, pos: &ChunkPos) {
-    loop {
-        let notified = lock.1.notified();
-        if !lock
-            .0
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(pos)
-        {
-            return;
-        }
-        notified.await;
     }
 }
 
@@ -263,7 +214,19 @@ pub async fn io_read_work(
             break;
         };
         for pos in &batch {
-            wait_for_write(&lock, pos).await;
+            // Lock handling
+            loop {
+                let notified = lock.1.notified();
+                if !lock
+                    .0
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .contains_key(pos)
+                {
+                    break;
+                }
+                notified.await;
+            }
         }
 
         if level.keep_changes {
@@ -336,7 +299,7 @@ pub async fn io_read_work(
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send.send((pos, missing_chunk(&level, pos).await)).is_err() {
+                    if send.send((pos, missing_chunk(&level, pos))).is_err() {
                         break;
                     }
                 }
@@ -542,129 +505,6 @@ mod tests {
         )
         .expect("open test level");
         (level, dir)
-    }
-
-    #[cfg(feature = "dynamic-light")]
-    #[tokio::test]
-    async fn a_border_edit_after_repair_wins_before_publication() {
-        use crate::chunk_system::HashMapType;
-        use pumpkin_data::Block;
-        use pumpkin_util::math::position::BlockPos;
-
-        let (level, _dir) = overworld_level();
-        let west = ChunkData::empty_sync(-1, 0);
-        let pos = ChunkPos::new(-1, 0);
-        west.set_block_absolute_y(15, 64, 8, Block::GLOWSTONE.default_state.id);
-        {
-            let mut light = west.light_engine.lock().unwrap();
-            light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
-            light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
-            light.block_light[8].set(15, 0, 8, 15);
-        }
-        level.loaded_chunks.insert(pos, west.clone());
-        let center = ChunkData::empty_sync(0, 0);
-        let sample = || center.light_engine.lock().unwrap().block_light[8].get(0, 0, 8);
-        let mut rim = HashMapType::default();
-        rim.insert(pos, west.clone());
-        let prepared = stored_light::Prepared::new(level.clone(), &center, rim, true);
-        assert_eq!(sample(), 14);
-
-        // The worker has handed back its result. Complete the removal flood
-        // before letting the scheduler publish it, while the centre is absent.
-        west.set_block_absolute_y(15, 64, 8, BlockStateId::AIR);
-        level.light_engine.update_lighting_at(BlockPos::new(-1, 64, 8));
-        let changes = level.light_engine.drain_queued(&level);
-        assert!(changes.contains_key(&pos));
-        let origin = ChunkPos::new(0, 0);
-        assert!(!level.is_chunk_loaded(&origin));
-        prepared.publish(&center, || {
-            assert_eq!(sample(), 0);
-            level.loaded_chunks.insert(origin, center.clone());
-        });
-        assert!(level.is_chunk_loaded(&origin));
-    }
-
-    #[cfg(feature = "dynamic-light")]
-    #[tokio::test]
-    async fn a_new_neighbour_cannot_edit_during_the_final_light_check() {
-        use crate::level::{LevelOptions, SubsystemCapabilities};
-        use pumpkin_data::Block;
-        use std::sync::TryLockError;
-
-        let dir = tempfile::TempDir::new().expect("temp dir");
-        let level = Level::from_root_folder_with_options(
-            &pumpkin_config::world::LevelConfig::default(),
-            dir.path().to_path_buf(),
-            42,
-            pumpkin_data::dimension::Dimension::OVERWORLD,
-            &LevelOptions {
-                capabilities: SubsystemCapabilities {
-                    chunk_saving: false,
-                    dynamic_light: true,
-                    ..Default::default()
-                },
-                missing_chunks: MissingChunkPolicy::Empty,
-                keep_changes: true,
-                ..Default::default()
-            },
-        )
-        .expect("open match");
-        let center = ChunkData::empty_sync(0, 0);
-        {
-            let mut light = center.light_engine.lock().unwrap();
-            light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
-            light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
-        }
-        center.light_populated.store(true, Relaxed);
-        let prepared = stored_light::Prepared::new(level.clone(), &center, Default::default(), true);
-
-        // The west chunk was absent when the worker accepted the saved bake.
-        // Its first edit must reach the centre even before the runtime flood.
-        let west = ChunkPos::new(-1, 0);
-        level.loaded_chunks.insert(west, ChunkData::empty_sync(-1, 0));
-        let old = level.edit_chunk_sync(&west, |chunk| {
-            assert!(matches!(
-                level.match_light_edits.try_write(),
-                Err(TryLockError::WouldBlock)
-            ));
-            chunk.set_block_absolute_y(15, 64, 8, Block::GLOWSTONE.default_state.id)
-        });
-        assert_eq!(old, Some(BlockStateId::AIR));
-        prepared.publish(&center, || {
-            assert!(matches!(
-                level.match_light_edits.try_read(),
-                Err(TryLockError::WouldBlock)
-            ));
-            let light = center.light_engine.lock().unwrap();
-            assert_eq!(light.block_light[8].get(0, 0, 8), 14);
-        });
-    }
-
-    #[cfg(feature = "dynamic-light")]
-    #[tokio::test]
-    async fn private_light_reads_wait_for_the_kept_override() {
-        let (level, _dir) = overworld_level();
-        let pos = ChunkPos::new(-1, -1);
-        let kept = ChunkData::empty_sync(pos.x, pos.y);
-        for x in -1..=1 {
-            for z in -1..=1 {
-                if (x, z) != (-1, -1) && (x, z) != (0, 0) {
-                    level.loaded_chunks.insert(ChunkPos::new(x, z), ChunkData::empty_sync(x, z));
-                }
-            }
-        }
-        level.io_lock.0.lock().unwrap().insert(pos, 1);
-        let read = stored_light::neighbours(&level, ChunkPos::new(0, 0));
-        tokio::pin!(read);
-        tokio::select! {
-            biased;
-            _ = &mut read => panic!("read crossed an unfinished unload"),
-            () = std::future::ready(()) => {}
-        }
-        level.keep_chunk(pos, kept.clone());
-        release_chunk_writes(&level.io_lock, [pos]);
-        let rim = read.await.unwrap();
-        assert!(Arc::ptr_eq(&rim[&pos], &kept));
     }
 
     /// A stone roof over empty air, saved with heightmaps that put every column top below

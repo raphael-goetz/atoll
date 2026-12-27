@@ -1067,17 +1067,6 @@ impl GenerationSchedule {
                 continue;
             }
 
-            if holder.public
-                && level.keeps_match_light()
-                && !level.shut_down_chunk_system.load(Relaxed)
-            {
-                // A light change can cross the border in either direction
-                // while this chunk has no viewers. Keep the same live copy.
-                self.chunk_map.insert(pos, holder);
-                level.work.light_retentions.fetch_add(1, Relaxed);
-                continue;
-            }
-
             // Keep the reservation check and unpublication atomic without
             // changing the order of task cleanup and the unload notification.
             let finishing = holder.public.then(|| {
@@ -1349,74 +1338,59 @@ impl GenerationSchedule {
         }
     }
 
-    fn receive_io(
-        &mut self,
-        pos: ChunkPos,
-        chunk: Chunk,
-        publish: impl FnOnce(&Self, &SyncChunk) -> Option<SyncChunk>,
-    ) {
-        let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
-        if holder.chunk.is_some() {
-            warn!(
-                "receive_chunk(IO): holder already has chunk at {:?}; replacing",
-                pos
-            );
-        }
-        debug_assert_eq!(holder.current_stage, StagedChunkEnum::None);
-
-        let stage = StagedChunkEnum::from(chunk.get_stage_id());
-        self.drop_satisfied_tasks(&mut holder, stage);
-        holder.current_stage = stage;
-        debug_assert!(self.graph.nodes.contains_key(holder.occupied));
-        self.drop_node(holder.occupied);
-        holder.occupied = NodeKey::null();
-
-        match &chunk {
-            Chunk::Level(data) => {
-                self.apply_lighting_override(data);
-                let result = publish(self, data);
-                if result.is_some() {
-                    warn!(
-                        "receive_chunk(IO): replacing existing public chunk at {:?}",
-                        pos
-                    );
-                }
-                holder.public = true;
-                trace!(
-                    "Notifying players: chunk {:?} loaded from disk (Full status)",
-                    pos
-                );
-                self.listener.process_new_chunk(pos, data);
-            }
-            Chunk::Proto(_) => {
-                if holder.public {
-                    debug!(
-                        "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
-                        pos
-                    );
-                    self.unpublish_chunk(pos);
-                    holder.public = false;
-                }
-            }
-        }
-        holder.chunk = Some(chunk);
-        self.chunk_map.insert(pos, holder);
-
-        // A new chunk arrived — unblock any waiting generation tasks
-        self.check_waiting_tasks();
-    }
-
     #[expect(clippy::too_many_lines)]
     fn receive_chunk(&mut self, pos: ChunkPos, data: RecvChunk) {
         match data {
-            RecvChunk::IO(chunk) => self.receive_io(pos, chunk, |schedule, data| {
-                schedule.publish_chunk(pos, data.clone())
-            }),
-            #[cfg(feature = "dynamic-light")]
-            RecvChunk::MatchLight(chunk, prepared) => {
-                self.receive_io(pos, Chunk::Level(chunk), |schedule, data| {
-                    prepared.publish(data, || schedule.publish_chunk(pos, data.clone()))
-                });
+            RecvChunk::IO(chunk) => {
+                let mut holder = self.chunk_map.remove(&pos).expect("holder exists");
+                if holder.chunk.is_some() {
+                    warn!(
+                        "receive_chunk(IO): holder already has chunk at {:?}; replacing",
+                        pos
+                    );
+                }
+                debug_assert_eq!(holder.current_stage, StagedChunkEnum::None);
+
+                let stage = StagedChunkEnum::from(chunk.get_stage_id());
+                self.drop_satisfied_tasks(&mut holder, stage);
+                holder.current_stage = stage;
+                debug_assert!(self.graph.nodes.contains_key(holder.occupied));
+                self.drop_node(holder.occupied);
+                holder.occupied = NodeKey::null();
+
+                match &chunk {
+                    Chunk::Level(data) => {
+                        self.apply_lighting_override(data);
+                        let result = self.publish_chunk(pos, data.clone());
+                        if result.is_some() {
+                            warn!(
+                                "receive_chunk(IO): replacing existing public chunk at {:?}",
+                                pos
+                            );
+                        }
+                        holder.public = true;
+                        trace!(
+                            "Notifying players: chunk {:?} loaded from disk (Full status)",
+                            pos
+                        );
+                        self.listener.process_new_chunk(pos, data);
+                    }
+                    Chunk::Proto(_) => {
+                        if holder.public {
+                            debug!(
+                                "Chunk {:?} downgraded to Proto for relighting, marking as non-public",
+                                pos
+                            );
+                            self.unpublish_chunk(pos);
+                            holder.public = false;
+                        }
+                    }
+                }
+                holder.chunk = Some(chunk);
+                self.chunk_map.insert(pos, holder);
+
+                // A new chunk arrived — unblock any waiting generation tasks
+                self.check_waiting_tasks();
             }
             RecvChunk::MissingCustomBiome(name) => {
                 warn!("Chunk {pos:?} is waiting for custom biome {name}");
