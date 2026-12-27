@@ -173,9 +173,7 @@ fn PrivateCopy(place: Deployment) -> Element {
         div { class:"games-version",
             Link { to:Route::group(session.network,place.group_id), "Private server" }
             if !state.is_empty() { " · {state}" }
-            if let Some(host) = &place.host {
-                CopyField { label:"Test address", value:host.clone(), compact:false }
-            }
+            super::GameAddress { group:place.group_id,private:true }
         }
     }
 }

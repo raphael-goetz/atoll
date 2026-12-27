@@ -252,11 +252,8 @@ fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -
             }
             aside { class:"games-entry",
                 GameMap { game:game.clone(),focus_map }
-                if let Some(host)=game.host() {
-                    atoll_ui::page::CopyField { label:"Players join at",value:host.to_string(),compact:false }
-                    if host.ends_with(".localhost") {
-                        p { class:"games-note", "On the host computer only. Elsewhere, use a lobby gate if available." }
-                    }
+                if let Some(live)=game.live.as_ref().filter(|room| room.host.is_some()) {
+                    super::GameAddress { group:live.group_id,private:false }
                 }
             }
         }

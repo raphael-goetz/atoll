@@ -124,9 +124,10 @@ impl Review {
             Change::Publish => vec!["Publish the tested changes, or send them for review if approval is needed. Opening the game to players is a separate step.".into()],
             Change::Launch {release,..} => {
                 let room = &changes["room"];
+                let version = if release.is_some() { "the selected published version" } else { "the latest published version" };
                 let mut lines = vec![
-                    format!("Open {} at {}.", if release.is_some() { "the selected published version" } else { "the latest published version" },
-                        room["host"].as_str().unwrap_or("the room address")),
+                    room["host"].as_str().map_or_else(|| format!("Open {version} to players."),
+                        |host| format!("Open {version} using the waiting room named {host}.")),
                     format!("Players needed to start: {}. Places per round: {}.",room["minimum"],room["capacity"]),
                     "Games in progress finish on their current server. Unpublished changes stay private.".into(),
                 ];
@@ -139,7 +140,7 @@ impl Review {
                 lines
             }
             Change::Close {host,..} => vec![
-                format!("Close the waiting room at {host}. No new players can join."),
+                format!("Close the waiting room named {host}. No new players can join."),
                 "No one will be disconnected. The room can close only after the queue clears and rounds finish.".into(),
                 "The server stays available. Check the address and room settings when you reopen.".into(),
             ],
@@ -150,7 +151,7 @@ impl Review {
                     "Replace the build on your team’s private server.".into()
                 }, "These rounds stay separate from player results and pay no rewards.".into()];
                 if let Some(host) = changes["add_room"]["host"].as_str() {
-                    lines.push(format!("The test address will be {host}. Share it only with your team."));
+                    lines.push(format!("The private room will be named {host}. Its join address will appear in Versions."));
                 }
                 lines
             }

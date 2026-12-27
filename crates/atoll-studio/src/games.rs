@@ -15,7 +15,7 @@ mod versions;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use atoll_types::{ApiError, ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor};
 use atoll_ui::{
     Button, ButtonVariant, EmptyKind, EmptyState, Glyph,
     page::{Mood, PageHead, StateText, ThingCard, Trouble, Waiting},
@@ -38,6 +38,31 @@ pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
 
 fn allowed(session: Session, name: &str) -> bool {
     session.catalog.read().iter().any(|op| op.name == name)
+}
+
+// A waiting room's configured hostname identifies the policy entry. Only the
+// proxy knows which address, including a non-default port, players can use.
+#[component]
+fn GameAddress(group: GroupId, private: bool) -> Element {
+    let session = use_context::<Session>();
+    let current = session.live.read();
+    join_field(current.join.as_ref(), group, private)
+}
+
+fn join_field(join: Option<&live::JoinAddress>, group: GroupId, private: bool) -> Element {
+    let Some(host) = join.and_then(|join| join.for_group(group)) else {
+        return rsx! {};
+    };
+    let Some(address) = host.address.as_deref().filter(|a| !a.is_empty()) else {
+        return rsx! {};
+    };
+    rsx! {
+        atoll_ui::page::CopyField { label:if private { "Test address" } else { "Players join at" },
+            value:address.to_string(),compact:false }
+        if host.local_only {
+            p { class:"games-note", "Only from this computer." }
+        }
+    }
 }
 
 impl Route {
