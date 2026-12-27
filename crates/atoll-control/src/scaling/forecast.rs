@@ -366,10 +366,19 @@ fn assess(
     limits.target = f.target(group, now)?;
     if dev && !limits.retire.is_empty() {
         let expired = limits.retire.len() as u32;
-        limits.target = limits.target.min(serving.saturating_sub(expired));
-        f.reasons.push(format!(
-            "{expired} development sessions idle for {idle_seconds} seconds. Drain them and release their capacity on exit"
-        ));
+        // A zero-warm buffer already drops idle sessions. Cutting its target
+        // again would drain a server still needed by a waiting ticket.
+        if matches!(group.policy, Policy::Fixed { .. })
+            || group.manual.is_some_and(|m| m.expires_at > now)
+        {
+            limits.target = limits.target.min(serving.saturating_sub(expired));
+        }
+        if limits.target < serving {
+            let draining = expired.min(serving - limits.target);
+            f.reasons.push(format!(
+                "{draining} development sessions idle for {idle_seconds} seconds. Drain them and release their capacity on exit"
+            ));
+        }
     }
     Ok(Assessment {
         forecast: f,

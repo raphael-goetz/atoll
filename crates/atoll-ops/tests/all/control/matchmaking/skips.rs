@@ -14,12 +14,15 @@ async fn two_party_leaders_cannot_lock_their_partners_out_of_a_two_seat_game() {
         .seats
         .queue_positions(&leaders.map(|key| (key, true)))
         .unwrap();
-    assert!(
-        positions
-            .positions
-            .iter()
-            .all(|p| p.as_ref().unwrap().remaining == Some(0))
-    );
+    let queues = room.seats.inspect_queues().unwrap();
+    assert_eq!(queues.rooms.values().next().unwrap().locked.len(), 2);
+    for position in positions.positions {
+        let position = position.unwrap();
+        assert_eq!(
+            (position.deferred, position.remaining),
+            (Some(Deferred::Capacity), None)
+        );
+    }
 
     // Both partners may wait even while the two leaders form a frozen,
     // incomplete roster. Their arrival never adds to that selection.

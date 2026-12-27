@@ -94,14 +94,25 @@ development groups refuse them.
 Each replica has its own timer. A spectator, a player, or a reservation
 keeps the session open. An empty test match may keep ticking after the last
 player leaves. It can expire too. A gap in health reports restarts the timer.
-When the timer expires, the controller requests a graceful drain and lowers
-the fixed count and any active manual target in the same transaction. The
-node frees the port and process budget after exit. The usual checkpoint
-rules apply to writable worlds.
+When the timer expires, the controller requests a graceful drain and updates
+the target in the same transaction. The node frees the port and process
+budget after exit. The usual checkpoint rules apply to writable worlds.
+
+If a room in `queue.settings.get` names this group and has `matchmaking`
+configured, idle expiry turns a positive fixed count into a ready buffer.
+It keeps zero servers warm and uses the previous count as its maximum.
+An empty room stays asleep across controller restarts. A ready ticket wakes
+a server, and the group can sleep again when demand clears. Without a
+managed room the controller lowers the fixed count as sessions expire.
+
+Expiry also lowers any active manual target. The adjusted target takes
+precedence until its deadline. A fixed count of zero keeps the game closed,
+even with waiting players. To allow visits again without keeping a server warm,
+use `group.scaling.set` with `"policy":{"ready_buffer":{"ready":0,"max":1}}`.
 
 `group.get` and `group.list` show the timeout and current policy.
 `group.scaling.plan` reports pending drains and counts idle expirations in
-`events.dev_expirations`. To start another session with the default policy,
+`events.dev_expirations`. To start a session in a group with a fixed count,
 use `group.scale` with `replicas` set to 1.
 
 ## Demand handoff
