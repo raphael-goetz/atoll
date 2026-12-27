@@ -26,6 +26,7 @@ mod route_tests;
 mod staff;
 mod support;
 mod theme;
+pub mod words;
 mod workspace;
 
 use assistant::settings::TernSettings;
