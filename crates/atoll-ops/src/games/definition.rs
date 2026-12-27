@@ -11,6 +11,7 @@ use atoll_kraken::{
         SettingValue,
         validation::{self, Target, Targets},
     },
+    distribution::ReleaseTrial,
 };
 use atoll_store::{BlobId, ReadTransaction, Storage, Store, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, NetworkId};
@@ -775,7 +776,12 @@ pub(crate) fn note_publication(
     for (key, id, mut record) in released(tx, network, &release.content)? {
         let rows = collect(store, cms, id, &release.content)?;
         let definition = definition_digest(&rows)?;
-        if record.published.first().map(|p| p.definition) == Some(definition) {
+        // A fresh publication can carry the same game as a withdrawn trial.
+        // Keep its new identity so automatic launch can use it again.
+        if let Some(last) = record.published.first()
+            && last.definition == definition
+            && cms.release_trial(tx, last.release_id)? != ReleaseTrial::Withdrawn
+        {
             continue;
         }
         let Some(Ok(game)) = rows.get(&id).map(decode::<Game>) else {
