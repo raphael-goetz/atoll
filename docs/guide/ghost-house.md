@@ -80,7 +80,11 @@ At least one key must turn.
 
 When the clock strikes, run to the garden gate or cellar tunnel. Everyone
 on your side wins if at least one of you gets out by the end. Against human
-ghosts, you can also win if all ghosts fall or leave.
+ghosts, you can also win if all ghosts fall or their seats expire.
+
+Disconnecting reserves your seat for 30 seconds by default. You can return
+during that time. The hunt or escape deadline ends outstanding reservations
+before the game decides who won.
 
 ## When the house hunts
 
@@ -119,8 +123,8 @@ lights come on. Allies never hurt one another.
 | 5 | Phantom step | Move up to 8 blocks forward. Walls stop you. | 35 s |
 
 Win by running out the hunt clock or by keeping everyone from escaping.
-When the last haunted player dies or leaves without anyone getting out, you
-win immediately.
+If nobody got out, you win when the last haunted player dies or their
+reservation expires.
 
 If you die or escape, you watch. A lost soul on the haunted side can look
 straight down for one second to knock and flicker a candle. Look up before
