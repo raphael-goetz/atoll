@@ -122,6 +122,16 @@ async fn pressure_concurrent_scans_and_restart_publish_once() {
             })
             .collect();
         assert_eq!(jobs.len(), 1);
+        // Pressure can begin after admission. The host should checkpoint a
+        // yield, leaving the same job for the next process to finish.
+        registry.render_service().set_pressure(true);
+        assert!(
+            registry
+                .run_job_step(&store, |_| panic!("unexpected staff job"))
+                .unwrap()
+        );
+        assert!(store.read(|tx| tx.get(BUILDS, &key)).unwrap().is_none());
+        assert!(store.read(|tx| Ok(active(tx, jobs[0].job_id)?)).unwrap());
         (key, jobs[0])
     };
     let store = Store::open(dir.path()).unwrap();
@@ -150,6 +160,39 @@ async fn pressure_concurrent_scans_and_restart_publish_once() {
             .await
             .unwrap()
             .is_none()
+    );
+}
+
+#[tokio::test]
+async fn a_refused_audit_write_rolls_back_both_job_and_attempt() {
+    struct Reject;
+    impl AuditSink for Reject {
+        fn record(&self, _: &mut WriteTx, _: &AuditEvent<'_>) -> Result<(), ApiError> {
+            Err(ApiError::new(ErrorCode::Unavailable, "Audit unavailable"))
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let target = world(&store, "local", 1);
+    let mut registry = host();
+    registry.enable_webhook_worker(Reject);
+    let mut cache = HashSet::new();
+    assert!(registry.queue_preview(&store, &mut cache).await.is_err());
+    assert!(
+        store
+            .read(|tx| tx.get(ATTEMPTS, &target))
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(candidate(&store, &mut cache).unwrap(), Some(target));
+    registry.enable_webhook_worker(Audit);
+    assert!(
+        registry
+            .queue_preview(&store, &mut cache)
+            .await
+            .unwrap()
+            .is_some()
     );
 }
 
