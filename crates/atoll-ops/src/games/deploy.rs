@@ -191,6 +191,17 @@ impl Mutation for Deploy {
         }
         let group = dev_group(ctx, tx, &known)?;
         let mut warnings = Vec::new();
+        // Dev always lights matches. Older Arena deployments opt in per game.
+        if now.dynamic_light || group.as_ref().is_none_or(|g| g.kind == GroupKind::Dev) {
+            atoll_control::check_lit_match(
+                &ctx.service::<WriteServices>()?.store,
+                now.candidate.world,
+            )?;
+            let side = atoll_types::play::LIT_MAP_SIDE;
+            warnings.push(format!(
+                "Map lighting loads the whole overworld before play. Stored terrain must fit within {side} by {side} chunks."
+            ));
+        }
         if group.is_some() {
             warnings.push(
                 "The new server starts beside the old one and needs a free port and memory.".into(),

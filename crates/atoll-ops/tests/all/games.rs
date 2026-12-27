@@ -438,6 +438,7 @@ async fn deployment_pins_the_light_of_the_tested_game_definition() {
     f.test("hill").await;
     let plan = f.call("game.deploy", Mode::DryRun, &hill).await.unwrap();
     assert_eq!(plan["changes"]["dynamic_light"], true);
+    assert!(plan["warnings"].to_string().contains("24 by 24 chunks"));
     f.change("game.deploy", hill.clone()).await;
     let game = f.read("game.get", hill.clone()).await;
     f.stop(node, &game["group_id"]).await;
