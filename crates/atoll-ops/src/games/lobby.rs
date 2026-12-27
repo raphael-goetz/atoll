@@ -19,10 +19,10 @@ use atoll_kraken::{
         InstallPackSchemas,
     },
 };
-use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{BlobId, ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ContentId, ErrorCode, GroupId, NetworkId, ReleaseId, TemplateId};
 use atoll_world::{
-    MapAction, MapId, MapRelease, MapReleaseId, MapSelector, MapStore, PortableWorld,
+    MapAction, MapId, MapRelease, MapReleaseId, MapSelector, MapSource, MapStore, PortableWorld,
     ValidationProfile, manor,
 };
 use schemars::JsonSchema;
@@ -38,6 +38,10 @@ use crate::{
     control::boundary,
     kraken::{self, EDIT, READ},
 };
+
+// A map belongs to the network. A different destination, draft or lobby
+// template needs its own review, but can use the same immutable publication.
+const WORLDS: Table<(NetworkId, BlobId), MapSource> = Table::new("ops.lobby_worlds", 1);
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "kebab-case")]
@@ -215,6 +219,7 @@ fn target(
 struct Staged {
     target: Target,
     world: PortableWorld,
+    publication: BlobId,
     time: Option<u32>,
     settings: ContentId,
     links: Links,
@@ -242,7 +247,9 @@ fn stage(store: &Store, input: &LobbyInput, target: Target) -> Result<Staged, Ap
     }
     let world = maps.portable(&world)?;
     let time = atoll_world::lobby_time(&platform.metadata.fields)?;
-    let (settings, route, entries) = content::entries(&target, world.id(), &platform.metadata)?;
+    let publication = hash(&(world.id(), &target.profile))?;
+    let (settings, route, entries) =
+        content::entries(&target, world.id(), publication, &platform.metadata)?;
     let links = Links {
         route,
         destination: target.destination,
@@ -251,6 +258,7 @@ fn stage(store: &Store, input: &LobbyInput, target: Target) -> Result<Staged, Ap
     Ok(Staged {
         target,
         world,
+        publication,
         time,
         settings,
         links,
@@ -278,8 +286,15 @@ impl Staged {
         settings: &RevisionMetadata,
     ) -> Result<Option<MapRelease>, ApiError> {
         let t = &self.target;
-        let Some(source) = lobby_map(tx, t.network, t.template, settings)? else {
-            return Ok(None);
+        let source = match tx.get(WORLDS, &(t.network, self.publication))? {
+            Some(record) => record.value,
+            None => {
+                // Approvals created before the world index still count.
+                let Some(source) = lobby_map(tx, t.network, t.template, settings)? else {
+                    return Ok(None);
+                };
+                source
+            }
         };
         let principal = &ctx.principal;
         source.authorize(
@@ -293,6 +308,12 @@ impl Staged {
             return Err(conflict("Select an immutable lobby map"));
         };
         let approved = maps.map_release(tx, &principal.scope, &principal.id, source.map, id)?;
+        if maps.is_archived(tx, &principal.scope, source.map)? {
+            return Err(conflict(format!(
+                "Lobby map {} is archived. Restore it with map.archive before using it again.",
+                source.map
+            )));
+        }
         if approved.candidate.revision != self.world.id() || approved.profile.profile != t.profile {
             return Err(conflict("The approved map does not match this lobby"));
         }
@@ -479,6 +500,14 @@ impl Mutation for Scaffold {
             let world = maps.keep(tx, &staged.world)?;
             operations::publish_world(tx, &maps, ctx, None, "Manor forecourt", &world, &t.profile)?
         };
+        let key = (t.network, staged.publication);
+        if tx.get(WORLDS, &key)?.is_none() {
+            let source = MapSource {
+                map: release.candidate.map,
+                selector: MapSelector::Release(release.id),
+            };
+            tx.put(WORLDS, &key, &source, Some(0))?;
+        }
         bind_lobby_map(
             tx,
             t.network,

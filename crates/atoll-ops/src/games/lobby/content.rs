@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::{
-    super::{Template, bundle, definition::content_id, hash},
+    super::{Template, bundle, definition::content_id},
     Target,
 };
 
@@ -108,6 +108,7 @@ fn dialogue(words: &Words, network: ContentId, route: &str) -> Vec<Value> {
 pub(super) fn entries(
     target: &Target,
     world: BlobId,
+    publication: BlobId,
     map: &MapMetadata,
 ) -> Result<(ContentId, String, Vec<Entry>), ApiError> {
     let words: Words = bundle::data(Template::GhostHouse, "lobby.json")?;
@@ -123,7 +124,7 @@ pub(super) fn entries(
 
     // A changed seed or runtime needs a different reviewed map. Keep that
     // distinction in the route even if both maps lead to the same group.
-    let pin = hash(&(world, &target.profile))?.to_string();
+    let pin = publication.to_string();
     let route = format!("gate_{}", &pin[..32]);
     let settings = Entry::new(
         target,

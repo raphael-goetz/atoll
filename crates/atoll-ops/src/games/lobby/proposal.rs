@@ -5,7 +5,6 @@
 use std::collections::BTreeSet;
 
 use atoll_kraken::canonical_json;
-use atoll_store::BlobId;
 
 use super::*;
 
@@ -13,9 +12,9 @@ const DRAFTS: Table<(NetworkId, TemplateId), Saved> = Table::new("ops.lobby_draf
 
 #[derive(Clone, Eq, PartialEq, Serialize, Deserialize)]
 pub(super) struct Links {
-    pub route: String,
-    pub destination: GroupId,
-    pub world: BlobId,
+    pub(super) route: String,
+    pub(super) destination: GroupId,
+    pub(super) world: BlobId,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -34,7 +33,7 @@ enum Saved {
 #[derive(Default, Eq, PartialEq, Serialize)]
 pub(super) struct History {
     previous: Option<DraftId>,
-    pub editing: Option<DraftId>,
+    pub(super) editing: Option<DraftId>,
     published: Option<Links>,
     generated: Option<Links>,
 }
@@ -85,11 +84,11 @@ impl History {
 
 pub(super) struct Proposal {
     // Always just the generated route, even when the owner has added others.
-    pub gate: RevisionMetadata,
-    pub edited_gate: bool,
-    pub changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
-    pub previous: BTreeMap<String, (u64, BlobId)>,
-    pub differences: BTreeMap<String, BTreeSet<String>>,
+    pub(super) gate: RevisionMetadata,
+    pub(super) edited_gate: bool,
+    pub(super) changes: BTreeMap<ContentId, (RevisionMetadata, Value)>,
+    pub(super) previous: BTreeMap<String, (u64, BlobId)>,
+    pub(super) differences: BTreeMap<String, BTreeSet<String>>,
 }
 
 fn normalized(value: &Value) -> Result<Value, ApiError> {

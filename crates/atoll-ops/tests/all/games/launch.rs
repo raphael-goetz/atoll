@@ -1133,6 +1133,96 @@ async fn ghost_lobby_keeps_edits_and_accepts_extra_routes_but_checks_the_gate() 
 }
 
 #[tokio::test]
+async fn ghost_lobby_reuses_one_publication_after_discard_and_a_new_destination() {
+    let (f, _) = opened_lobby().await;
+    let first = f
+        .change(
+            "lobby.scaffold",
+            json!({"template":"ghost-house","key":"manor"}),
+        )
+        .await;
+    let map = &first["map"];
+    let release = &first["map_release"];
+    f.change(
+        "kraken.draft.discard",
+        json!({
+            "draft_id": first["draft_id"], "expected": first["edit_version"]
+        }),
+    )
+    .await;
+    let publication = json!({"map":map,"release":release});
+    let retained = f.read("map.release.get", publication.clone()).await;
+    assert_eq!(retained["id"], *release);
+
+    // The second game has a different room but the same seed and runtime.
+    f.change(
+        "game.scaffold",
+        json!({
+            "template":"ghost-house", "key":"tower", "name":"Tower", "seed":17
+        }),
+    )
+    .await;
+    assert_eq!(f.test("tower").await["passed"], true);
+    let published = f.change("game.publish", json!({"key":"tower"})).await;
+    let pack = json!({"release":published["release_id"]});
+    f.change("pack.build", pack.clone()).await;
+    f.change("pack.publish", pack).await;
+    let opened = f.change(LAUNCH, json!({"key":"tower","replicas":0})).await;
+    assert_ne!(opened["group_id"], first["destination"]);
+    let input = json!({"template":"ghost-house","key":"tower"});
+    let before = f.read("map.list", json!({})).await;
+    let plan = f
+        .call("lobby.scaffold", Mode::DryRun, &input)
+        .await
+        .unwrap();
+    assert_eq!(plan["changes"]["map_release"]["reuse"], *release);
+
+    // The same scope does not confer rights to a protected release. Refuse
+    // reuse rather than creating a second copy for an unauthorized caller.
+    f.change("map.access.set", json!({
+        "map":map, "version":0,
+        "policy":{"world":{(f.ctx.principal.id.clone()):["admin","read","edit","release"]},"regions":{}}
+    })).await;
+    assert_eq!(
+        f.agent()
+            .call("lobby.scaffold", Mode::DryRun, &input)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Forbidden
+    );
+    f.change("map.archive", json!({"map":map,"archived":true}))
+        .await;
+    let visible = f.read("map.list", json!({})).await;
+    assert!(
+        !visible
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| &entry["id"] == map)
+    );
+    let archived = f.read("map.list", json!({"include_archived":true})).await;
+    assert!(
+        archived
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| &entry["id"] == map && entry["archived"] == true)
+    );
+    assert_eq!(f.read("map.release.get", publication).await, retained);
+    let error = f.refused("lobby.scaffold", input.clone()).await;
+    assert!(error.message.contains("archived"), "{error:?}");
+    f.change("map.archive", json!({"map":map,"archived":false}))
+        .await;
+    let second = f.change("lobby.scaffold", input).await;
+    assert_eq!(second["map"], *map);
+    assert_eq!(second["map_release"], *release);
+    assert_ne!(second["draft_id"], first["draft_id"]);
+    assert_eq!(second["destination"], opened["group_id"]);
+    assert_eq!(f.read("map.list", json!({})).await, before);
+}
+
+#[tokio::test]
 async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
     let (f, lobby) = opened_lobby().await;
     let input = json!({"template":"ghost-house","key":"manor"});

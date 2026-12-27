@@ -46,7 +46,7 @@ const OTHER: &str = "
     kraken.schemas kraken.search_version
     packs.archives packs.builds packs.index packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
-    ops.games ops.lobby_drafts ops.map_builds ops.map_render_roots uploads.staged_worlds
+    ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_render_roots uploads.staged_worlds
     world.active_instances world.by_scope world.closing world.collection_epoch
     world.instance_pins world.maps world.retained world.scopes
     world.upload_batches world.upload_checks world.uploads world.writers
