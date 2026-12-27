@@ -11,7 +11,7 @@ use crate::{
     Intent, Manifest, Network, Node, Override, Phase, Policy, PortRange, Prepared, Reconciliation,
     Resources, Revision, RuntimeOutcome, RuntimePhase, Template, Transition, WorldPolicy, child_id,
     conflict, forbidden, invalid, missing,
-    planner::simulate,
+    planner::{check_reservations, simulate},
     repository::{NETWORKS, Snapshot},
 };
 
@@ -114,6 +114,50 @@ impl Change for CreateNetwork {
                 }),
             ),
         ))
+    }
+}
+
+/// Change the aggregate process budget without moving any servers.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNetworkResources {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Network-wide ceiling, including headroom.
+    pub budget: Resources,
+    /// Reserved control and other service capacity.
+    pub headroom: Resources,
+}
+
+impl Change for SetNetworkResources {
+    type Output = Network;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Network>, ApiError> {
+        scope.network(self.network_id)?;
+        limits(self.budget, self.headroom)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        check_reservations(&s.desired, &s.observed, None, self.budget, self.headroom)?;
+        let network = &mut s.desired.network;
+        let effects = impact(
+            self.network_id,
+            json!({
+                "before": {"budget": network.budget, "headroom": network.headroom},
+                "after": {"budget": self.budget, "headroom": self.headroom},
+            }),
+        );
+        if network.budget != self.budget || network.headroom != self.headroom {
+            network.budget = self.budget;
+            network.headroom = self.headroom;
+            s.reindex_network(tx)?;
+        }
+        let output = s.desired.network.clone();
+        Ok(s.prepare(output, effects))
     }
 }
 
@@ -323,6 +367,60 @@ impl Change for CordonNode {
         );
         s.dirty = node.cordoned != self.cordoned;
         node.cordoned = self.cordoned;
+        let output = node.clone();
+        Ok(s.prepare(output, effects))
+    }
+}
+
+/// Change a host's scheduling limits without moving any servers.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetNodeResources {
+    /// Owning network.
+    pub network_id: NetworkId,
+    /// Target host.
+    pub node_id: NodeId,
+    /// Total host capacity, including headroom.
+    pub capacity: Resources,
+    /// Reserved host resources.
+    pub headroom: Resources,
+}
+
+impl Change for SetNodeResources {
+    type Output = Node;
+
+    fn preview(
+        &self,
+        tx: &impl ReadTransaction,
+        _: &Store,
+        scope: Boundary,
+        _: Timestamp,
+    ) -> Result<Prepared<Node>, ApiError> {
+        scope.network(self.network_id)?;
+        limits(self.capacity, self.headroom)?;
+        let mut s = Snapshot::load(tx, self.network_id)?;
+        check_reservations(
+            &s.desired,
+            &s.observed,
+            Some(self.node_id),
+            self.capacity,
+            self.headroom,
+        )?;
+        let node = s
+            .desired
+            .nodes
+            .get_mut(&self.node_id)
+            .ok_or_else(|| missing("Unknown node"))?;
+        let effects = impact(
+            self.node_id,
+            json!({
+                "before": {"capacity": node.capacity, "headroom": node.headroom},
+                "after": {"capacity": self.capacity, "headroom": self.headroom},
+            }),
+        );
+        s.dirty = node.capacity != self.capacity || node.headroom != self.headroom;
+        node.capacity = self.capacity;
+        node.headroom = self.headroom;
         let output = node.clone();
         Ok(s.prepare(output, effects))
     }

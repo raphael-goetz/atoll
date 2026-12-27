@@ -265,7 +265,9 @@ impl<T: Clone> Prepared<T> {
                 .get(NETWORKS, &())?
                 .map(|row| row.value)
                 .unwrap_or_default();
-            atoll_store::insights::start(tx, network.id, Timestamp::now())?;
+            if s.desired_version == 0 {
+                atoll_store::insights::start(tx, network.id, Timestamp::now())?;
+            }
             index.insert(network.id, network.clone());
             tx.put(NETWORKS, &(), &index, Some(version))?;
         }
@@ -390,6 +392,18 @@ impl Snapshot {
             return Err(forbidden());
         }
         Ok(state)
+    }
+
+    // ListNetworks reads a copy of the budget. Update it atomically with
+    // desired state and bind the plan to the index revision we read.
+    pub(crate) fn reindex_network(&mut self, tx: &impl ReadTransaction) -> Result<(), ApiError> {
+        let index = tx
+            .get(NETWORKS, &())?
+            .filter(|row| row.value.contains_key(&self.desired.network.id))
+            .ok_or_else(|| missing("Unknown network"))?;
+        self.index_version = Some(index.version);
+        self.dirty = true;
+        Ok(())
     }
 
     pub(crate) fn generation(&self) -> Result<u64, ApiError> {

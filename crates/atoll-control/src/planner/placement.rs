@@ -7,7 +7,7 @@ use std::{
 };
 
 use atoll_store::ReadTransaction;
-use atoll_types::{ApiError, InstanceId, NodeId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, InstanceId, NodeId, Timestamp};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -115,6 +115,57 @@ impl Used {
             None
         }
     }
+}
+
+// A reservation survives a stop request until the node confirms exit. Always
+// use this generation's pinned revision, including during a rolling upgrade.
+fn held(
+    desired: &Desired,
+    observed: &Observed,
+    a: &Assignment,
+) -> Result<Option<Resources>, ApiError> {
+    let phase = a.phase(observed);
+    if phase.terminal() {
+        return Ok(None);
+    }
+    let profile = desired.manifest(a.template_id, a.revision)?.resources;
+    Ok(Some(match phase {
+        Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting => profile.startup,
+        _ => profile.steady,
+    }))
+}
+
+pub(crate) fn check_reservations(
+    desired: &Desired,
+    observed: &Observed,
+    node: Option<NodeId>,
+    total: Resources,
+    headroom: Resources,
+) -> Result<(), ApiError> {
+    let mut used = Used::default();
+    used.reserve(headroom);
+    for a in desired.assignments.values() {
+        if node.is_none_or(|id| id == a.node_id)
+            && let Some(resources) = held(desired, observed, a)?
+        {
+            used.reserve(resources);
+        }
+    }
+    if used.cpu > u64::from(total.cpu_millis) || used.memory > u64::from(total.memory_mib) {
+        let target = if node.is_some() {
+            "node capacity"
+        } else {
+            "network budget"
+        };
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            format!(
+                "Current reservations and headroom require a {target} of at least {} thousandths of a CPU and {} MiB of memory.",
+                used.cpu, used.memory
+            ),
+        ));
+    }
+    Ok(())
 }
 
 #[derive(Default)]
@@ -277,23 +328,18 @@ impl<'a> Reservations<'a> {
         let mut domains = BTreeSet::new();
         let mut unknown_domain = false;
         for a in desired.assignments.values() {
-            let phase = a.phase(observed);
             // A retry is planned in the exit transaction, while an in-place
             // upgrade follows a confirmed exit. In both cases the next
             // generation reacquires its entire reservation below.
-            if phase.terminal() || Some(a.id) == restart {
+            if Some(a.id) == restart {
                 continue;
             }
+            let Some(reserved) = held(desired, observed, a)? else {
+                continue;
+            };
             let host = nodes
                 .get_mut(&a.node_id)
                 .ok_or_else(|| missing("Unknown assigned node"))?;
-            let profile = desired.manifest(a.template_id, a.revision)?.resources;
-            let reserved = match phase {
-                Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting => {
-                    profile.startup
-                }
-                _ => profile.steady,
-            };
             network.reserve(reserved);
             host.used.reserve(reserved);
             host.ports.insert(a.port);

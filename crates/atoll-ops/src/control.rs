@@ -434,6 +434,8 @@ contracts! {
         domain::Poll => NODE_ASSIGNMENTS, NODE_ASSIGNMENTS, Read, "Poll the enrolled node's current assignments";
     }
     Write, register_mutation, Change, idempotent = true {
+        domain::SetNetworkResources => "network.resources.set", "network.write", Write, "Set the network's CPU and memory budget and headroom while keeping all server reservations";
+        domain::SetNodeResources => "node.resources.set", "network.write", Write, "Set a node's CPU and memory capacity and headroom while keeping all server reservations";
         domain::PublishRoutingPolicy => "routing.policy.publish", "network.write", Write, "Publish validated routing rules if the active revision still matches";
         domain::queues::SetQueueSettings => "queue.settings.set", "network.write", Write, "Publish admission priority rules and waiting rooms at the reviewed revision";
         domain::SetContentPolicy => "group.content.set", "network.write", Write, "Follow the current release of a Kraken environment, or clear the policy to keep each revision's own pin";
