@@ -158,20 +158,6 @@ pub(crate) fn weight(files: &Files, include_lazy: bool) -> usize {
         .sum()
 }
 
-/// Include navigation, labels, terminal output, collapsed answers and the footer.
-/// Standalone punctuation (for example the shell prompt) is not a word.
-pub(crate) fn words(files: &Files) -> usize {
-    text(files, "index.html")
-        .and_then(|html| html.split_once("<body"))
-        .map_or(0, |(_, body)| {
-            body.split('<')
-                .filter_map(|chunk| chunk.split_once('>').map(|(_, copy)| copy))
-                .flat_map(str::split_whitespace)
-                .filter(|word| word.contains(char::is_alphanumeric))
-                .count()
-        })
-}
-
 pub(crate) fn inspect(files: &Files, publish: Option<&Publish>, issues: &mut Vec<String>) {
     for (name, bytes) in files {
         if name.ends_with(".woff2") || name.ends_with(".webp") || name.ends_with(".png") {
