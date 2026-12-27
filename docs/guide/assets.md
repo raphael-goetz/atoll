@@ -47,6 +47,8 @@ the review request and the publication list such files.
   import runs as a job; the new map appears in the catalog when it finishes.
   A world that brings its generator settings goes on with its own terrain; one
   without them gets nothing around its chunks.
+  Atoll refuses chunks that contain blocks and specify an unknown generation
+  stage or retrogen target because regenerating them could overwrite builds.
 
 An upload shows its real progress and size, and says **Uploaded** only after
 the host has confirmed it. If an upload fails, the control shows the reason,
