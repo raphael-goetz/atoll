@@ -3,6 +3,7 @@
 mod about;
 mod appearance;
 pub(crate) mod change;
+mod directory;
 
 use atoll_client::Client;
 use atoll_types::{NetworkId, OperationDescriptor};
@@ -160,7 +161,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                     } else if active == Section::Team {
                         Button { label:"Manage roles", href:Route::operations(session.network, "role.list".into()).to_string(), shell_link:true }
                     } else if active == Section::Networks {
-                        Button { label:"Choose a network", on_press:session.switch_network }
+                        directory::Networks { client, create: offers(global, "network.create") }
                     } else if active == Section::About {
                         about::Installation { client, system: offers(global,"system.info"), backups: offers(global,"backup.status"),
                             create: offers(global,"backup.create") }
