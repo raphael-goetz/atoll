@@ -20,7 +20,7 @@ use futures_util::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{reports, support};
+use super::{changes, reports, support};
 use crate::{control, instances::read, kraken, workspace::Session};
 
 #[derive(Default)]
@@ -41,7 +41,7 @@ pub(super) struct Facts {
     pub accounts: Option<Vec<Account>>,
     pub tokens: Option<Vec<Token>>,
     pub can_audit: bool,
-    pub can_name_actors: bool,
+    pub changes: Option<changes::Changes>,
     pub blocked: BTreeSet<GroupId>,
     pub visited: bool,
     pub can_configure: bool,
@@ -558,8 +558,11 @@ async fn installation_reads(
         data.can_configure = access.actions.contains("backup.configure");
         data.can_invite = access.actions.contains("account.create");
         data.can_audit = access.reads.contains("audit.query");
-        data.can_name_actors = access.reads.contains("account.list");
-        if !data.can_name_actors || !setup {
+        if !data.can_audit {
+            data.changes = None;
+            data.failures.remove("changes");
+        }
+        if !access.reads.contains("account.list") || !(setup || data.can_audit) {
             data.accounts = None;
             data.failures.remove("team");
         }
@@ -574,7 +577,14 @@ async fn installation_reads(
     }
     let empty = json!({});
     let mut batch = Batch::new(facts, access);
-    if setup {
+    let legacy = facts.peek().changes.as_ref().is_some_and(|c| c.legacy);
+    batch.add(
+        "audit.query",
+        "changes",
+        changes::page(&client, network, None, legacy, 5),
+        |s| &mut s.changes,
+    );
+    if setup || access.reads.contains("audit.query") {
         batch.add(
             "account.list",
             "team",

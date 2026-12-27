@@ -362,9 +362,10 @@ fn Needs(items: Vec<Need>) -> Element {
 
 fn latest(facts: &Facts, snapshot: &Snapshot) -> Element {
     if facts.can_audit {
-        return rsx! {
-            changes::History { key: "{facts.can_name_actors}", can_name: facts.can_name_actors }
-        };
+        return changes::latest(
+            facts.changes.as_ref(),
+            facts.accounts.as_deref().unwrap_or_default(),
+        );
     }
     let items = snapshot.events.iter().rev().filter_map(|(cursor, name)| {
         Some((changes::action(name), *snapshot.occurred.get(cursor)?))

@@ -135,6 +135,38 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
         json!({"network_id":network,"name":"standby"}),
     )
     .await;
+    // A quiet dashboard can produce more than 200 successful reads between
+    // two visits. Older hosts have only the bounded client-side fallback.
+    use atoll_ops::{
+        AuditSink, PrincipalKind,
+        audit::{AuditQuery, AuditRow, Outcome},
+    };
+    if serde_json::from_value::<AuditQuery>(json!({"changes": true})).is_ok() {
+        store
+            .write(|tx| {
+                for _ in 0..220 {
+                    atoll_auth::AuditLog
+                        .access(
+                            tx,
+                            AuditRow {
+                                actor: "local".into(),
+                                kind: PrincipalKind::Local,
+                                delegation: None,
+                                operation: "instance.list".into(),
+                                scope: format!("network:{network}"),
+                                target: "instances".into(),
+                                request_id: OperationId::generate(),
+                                timestamp: atoll_types::Timestamp::now(),
+                                outcome: Outcome::Success,
+                                metadata: Default::default(),
+                            },
+                        )
+                        .unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
         "/overview?network={network}"
     )));
@@ -150,7 +182,7 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
     assert!(html.contains("Give someone else access") && !html.contains("players online"));
     interact(&mut dom, "home-dismiss-steps", None);
     let html = settle(&mut dom, "Home readings", |html| {
-        html.contains("players online")
+        html.contains("players online") && html.contains("added a server template")
     })
     .await;
     assert!(
@@ -164,10 +196,10 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
             && !html.contains("Control uptime")
             && !html.contains("Authorized operations")
     );
-    assert!(!html.contains("added a server template") && html.contains("All changes"));
+    assert!(html.contains("Latest changes") && html.contains("All changes"));
     interact(&mut dom, "home-all-changes", None);
     let history = settle(&mut dom, "the network’s change history", |html| {
-        html.contains("added a server template")
+        html.matches("added a server template").count() == 2
     })
     .await;
     assert!(history.contains("home-history"));
