@@ -145,7 +145,6 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
     let target = selection.clone();
     rsx! {
         div { class:"ui-stack map-versions",
-            h2 { "Versions and playtest" }
             div { class:"ui-row",
                 for (branch, revision) in &record.branches {
                     if branch == &selection.branch && revision == &selection.revision {
