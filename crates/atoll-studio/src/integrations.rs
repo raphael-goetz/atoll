@@ -4,6 +4,8 @@
 //! Nothing here is secret. Reads show only scheme and host of a webhook, and
 //! the application's public key is public.
 
+#[path = "settings/mod.rs"]
+pub(crate) mod settings;
 use atoll_types::{NetworkId, OperationDescriptor, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Card, CodeBlock, DataTable, Destination, EmptyKind,
@@ -237,6 +239,11 @@ async fn load(client: &atoll_client::Client) -> Result<Deliveries, atoll_types::
 /// Studio route component.
 #[component]
 pub(crate) fn IntegrationSettings(network: Option<String>) -> Element {
+    rsx! { settings::Layout {section:settings::Section::Integrations, IntegrationContent {} } }
+}
+
+#[component]
+fn IntegrationContent() -> Element {
     let session = use_context::<Session>();
     if session.network.is_none() {
         return rsx! {

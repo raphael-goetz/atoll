@@ -163,6 +163,12 @@ pub(crate) fn summary(changes: &Value) -> Element {
 
 #[component]
 pub(crate) fn RetentionSettings(network: Option<String>) -> Element {
+    use crate::integrations::settings::{Layout, Section};
+    rsx! { Layout { section:Section::Retention, Access {} } }
+}
+
+#[component]
+fn Access() -> Element {
     let session = use_context::<Session>();
     if session.network.is_some() {
         return rsx! {

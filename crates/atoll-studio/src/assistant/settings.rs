@@ -251,6 +251,12 @@ const KINDS: [(&str, &str); 2] = [
 /// Studio route component.
 #[component]
 pub(crate) fn TernSettings(network: Option<String>) -> Element {
+    use crate::integrations::settings::{Layout, Section};
+    rsx! { Layout { section:Section::Tern, SettingsContent {} } }
+}
+
+#[component]
+fn SettingsContent() -> Element {
     let session = use_context::<Session>();
     if session.network.is_none() {
         return rsx! {
@@ -259,6 +265,14 @@ pub(crate) fn TernSettings(network: Option<String>) -> Element {
         };
     }
     if !can_manage(&session.catalog.read()) {
+        if session
+            .catalog
+            .read()
+            .iter()
+            .any(|op| op.name == "moderation.assist.configure")
+        {
+            return rsx! { super::moderation::Helper {provider:None} };
+        }
         return rsx! {
             EmptyState { title: "{ASSISTANT_NAME} settings", kind: EmptyKind::MissingAccess,
                 guidance: "Ask an admin of this network to set up {ASSISTANT_NAME}." }
