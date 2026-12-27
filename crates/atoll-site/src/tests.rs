@@ -122,6 +122,15 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         }
     }
     let press = fs::read_to_string(path.join("press.html"))?;
+    assert!(press.contains("href=\"index.html#load\""));
+    let load = home
+        .split_once("id=\"load\"")
+        .unwrap()
+        .1
+        .split_once("</section>")
+        .unwrap()
+        .0;
+    assert!(load.contains(&format!("What {PLAYERS} players need")));
     for (name, _, colour) in crate::press::LOGOS {
         let vector = fs::read_to_string(path.join(name))?;
         assert!(vector.contains(colour) && vector.contains("<title>Atoll</title>"));

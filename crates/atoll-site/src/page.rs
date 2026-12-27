@@ -323,7 +323,7 @@ fn Command() -> Element {
 fn Load() -> Element {
     let memory = memory_gib();
     rsx! {
-        section { class: "band load",
+        section { class: "band load", id: "load",
             div { class: "wrap",
                 h2 { "What {PLAYERS} players need" }
                 p { "We ran a lobby, {ARENAS} and a survival server with {PLAYERS} test players on a desktop computer for {LOAD_TIME}." }

@@ -74,7 +74,7 @@ pub(crate) fn Press() -> Element {
                     dt { "Desktop test" }
                     dd {
                         "With {PLAYERS} test players, a lobby, {ARENAS} and a survival server used {CPU_THREADS} CPU threads and {memory} GiB over {LOAD_TIME}. "
-                        a { href: "index.html#numbers", "See the measurements" }
+                        a { href: "index.html#load", "See the measurements" }
                     }
                     if let Some(mail) = CONTACT {
                         dt { "Contact" }
