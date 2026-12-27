@@ -85,6 +85,7 @@
 
 - [Management API](api/README.md)
 - [Continuous integration](development/ci.md)
+- [Static site](development/site.md)
 - [Custom items](development/custom-items.md)
 - [Custom blocks](development/custom-blocks.md)
 - [Fonts and HUD](development/fonts-and-hud.md)
