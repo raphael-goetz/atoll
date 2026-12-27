@@ -80,6 +80,8 @@ pub(crate) struct Roster {
     pub server_filter: Signal<String>,
     pub moved: Signal<u64>,
     pub names: player::Names,
+    /// The game the waiting area is in line for, when it is only one.
+    waiting_for: Resource<Option<String>>,
 }
 
 impl Roster {
@@ -125,15 +127,20 @@ impl Roster {
     }
 
     pub(crate) fn location(self, entry: &Entry) -> String {
-        self.server(entry.server)
-            .map(|s| s.name)
-            .or_else(|| {
-                entry
-                    .session
-                    .as_ref()
-                    .map(|session| session.destination.world.clone())
-            })
-            .unwrap_or_else(|| "On a server".into())
+        if let Some(server) = self.server(entry.server) {
+            return server.name;
+        }
+        if waits(entry)
+            && let Some(Some(game)) = &*self.waiting_for.read()
+        {
+            return format!("Waiting for {game}");
+        }
+        crate::words::place(
+            entry
+                .session
+                .as_ref()
+                .map_or("", |session| session.destination.world.as_str()),
+        )
     }
 
     pub(crate) fn server_choices(self) -> Vec<Choice> {
@@ -155,6 +162,8 @@ impl Roster {
                 let location = self.location(player);
                 let name = if location == "On a server" {
                     format!("Server with {}", player.name)
+                } else if waits(player) {
+                    location
                 } else {
                     format!("{} · {}", location, player.name)
                 };
@@ -191,10 +200,19 @@ impl Roster {
     }
 }
 
+fn waits(entry: &Entry) -> bool {
+    entry
+        .session
+        .as_ref()
+        .is_some_and(|session| session.destination.world == crate::words::WAITING_AREA)
+}
+
+type GroupNames = BTreeMap<GroupId, String>;
+
 async fn servers(
     workspace: Workspace,
     network: NetworkId,
-) -> Result<Vec<Server>, atoll_types::ApiError> {
+) -> Result<(Vec<Server>, GroupNames), atoll_types::ApiError> {
     let client = (workspace.client)();
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
@@ -208,7 +226,11 @@ async fn servers(
             .map(|group| group.name.as_str()),
     )
     .await?;
-    Ok(server_names(groups, instances, &names))
+    let titles = groups
+        .iter()
+        .map(|group| (group.id, names.server(group.id, &group.name).to_owned()))
+        .collect();
+    Ok((server_names(groups, instances, &names), titles))
 }
 
 fn server_names(
@@ -261,12 +283,37 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         live::wait_until_visible().await;
         listing(&client(), "", "").await
     });
+    let mut titles = use_signal(GroupNames::new);
     let (mut servers, servers_delay) = crate::live::reads::use_kept(move || async move {
         if !server_access().0 {
             return Ok(Vec::new());
         }
         live::wait_until_visible().await;
-        servers(workspace, network).await
+        let (servers, groups) = servers(workspace, network).await?;
+        if *titles.peek() != groups {
+            titles.set(groups);
+        }
+        Ok(servers)
+    });
+    // One small read when the number of waiting players changes. Which game
+    // is optional: a failure leaves "In the waiting area".
+    let waiting = use_memo(move || {
+        let entries = entries.read();
+        let Some(Ok(listing)) = &*entries else {
+            return 0;
+        };
+        listing.players.iter().filter(|entry| waits(entry)).count()
+    });
+    let queues = super::use_allowed("queue.inspect");
+    let waiting_for = use_resource(move || async move {
+        let count = waiting();
+        if count == 0 || !queues() {
+            return None;
+        }
+        let group = crate::queues::sole_game(&client(), network, count)
+            .await
+            .ok()??;
+        titles.read().get(&group).cloned()
     });
     // A replay can contain a change for each join, transfer and departure.
     // Keep acknowledging the stream but refresh the two directory reads once
@@ -343,6 +390,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         server_filter,
         moved,
         names,
+        waiting_for,
     })
 }
 
