@@ -202,7 +202,7 @@ fn Directory(network: NetworkId, games: bool) -> Element {
         }
         if restart().is_some() {
             if let Some(row) = restarting {
-                super::versions::VersionDialog { network,group:row.group.clone(),restart:true,
+                super::versions::VersionDialog { network,row:row.clone(),restart:true,
                     connected:fresh && session.connected(),on_cancel:move |_|restart.set(None),
                     on_applied:move |_| {restart.set(None);refresh.restart();} }
             } else {
@@ -223,7 +223,7 @@ pub(super) fn restartable(row: &GroupRow) -> bool {
 }
 
 // The frame owns "Open" search results. Keep only the workflow here so
-// choosing Restart opens the same two reviews as the server page.
+// choosing Restart opens the same review as the server page.
 #[component]
 fn RestartAction(id: GroupId, name: String, on_open: EventHandler<GroupId>) -> Element {
     let restart = use_callback(move |()| on_open.call(id));

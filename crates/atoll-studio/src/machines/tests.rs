@@ -1,7 +1,8 @@
 use super::*;
 
 /// Activate a mounted button by its visible label, including actions in the
-/// shared confirmation dialog. Button order and generated IDs may change.
+/// shared confirmation dialog. When a dialog repeats the action from the
+/// page behind it, the later (foreground) button gets the click.
 pub(crate) fn press(dom: &mut VirtualDom, label: &str) {
     use dioxus::dioxus_core::{DynamicNode, ElementId, Event, NoOpMutations, TemplateNode, VNode};
     use dioxus_html::{
@@ -26,6 +27,7 @@ pub(crate) fn press(dom: &mut VirtualDom, label: &str) {
         node.dynamic_nodes
             .iter()
             .enumerate()
+            .rev()
             .find_map(|(i, child)| match child {
                 DynamicNode::Text(text) if text.value == label => current,
                 DynamicNode::Component(c) => find(
@@ -36,6 +38,7 @@ pub(crate) fn press(dom: &mut VirtualDom, label: &str) {
                 ),
                 DynamicNode::Fragment(children) => children
                     .iter()
+                    .rev()
                     .find_map(|row| find(dom, row, current, label)),
                 _ => None,
             })
