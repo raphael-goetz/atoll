@@ -462,7 +462,11 @@ impl GameMatch {
     /// Accept one standalone observation. Engine batches use [Self::inputs]
     /// to reserve both callbacks of a confirmed lethal hit together.
     pub fn input(&mut self, input: MatchInput) -> bool {
-        self.accept_input(input, None)
+        let accepted = self.accept_input(input, None);
+        if accepted {
+            self.settle();
+        }
+        accepted
     }
 
     /// Return the accepted observations, in order, for a scenario timeline.
@@ -483,6 +487,8 @@ impl GameMatch {
                 accepted.extend(second);
             }
         }
+        // A result from an earlier hit cannot cut off the rest of the batch.
+        self.settle();
         accepted
     }
 
@@ -543,7 +549,6 @@ impl GameMatch {
                 return false;
             }
         }
-        self.settle();
         true
     }
 
@@ -885,7 +890,9 @@ impl GameMatch {
 
     /// End the round the guest finished during the last callback.
     fn settle(&mut self) {
-        if let Some(outcome) = self.data_mut().finish.take() {
+        if self.data().play.deferred.is_empty()
+            && let Some(outcome) = self.data_mut().finish.take()
+        {
             self.end_round(outcome);
         }
     }
@@ -1064,13 +1071,6 @@ impl GameMatch {
         if self.status != MatchStatus::Running {
             return;
         }
-        let tick = {
-            let data = self.data_mut();
-            data.tick = data.tick.saturating_add(1);
-            data.tick
-        };
-        self.clock.store(tick, Ordering::Relaxed);
-        self.store.data_mut().begin_callback();
         // Replay the previous batch before a tick or timer can end its round.
         while self.round_active() && self.accepts_input() && self.input_room() {
             let queue = &mut self.data_mut().play.deferred;
@@ -1084,6 +1084,22 @@ impl GameMatch {
             };
             self.deliver_inputs(first, second);
         }
+        if !self.data().play.deferred.is_empty() {
+            // An engine boundary renews the budget, but a guest deadline
+            // must not advance past a hit we have already accepted.
+            self.data_mut().play.reset_work();
+            return;
+        }
+        self.settle();
+        if self.status != MatchStatus::Running {
+            return;
+        }
+        let tick = {
+            let data = self.data_mut();
+            data.tick = data.tick.saturating_add(1);
+            data.tick
+        };
+        self.clock.store(tick, Ordering::Relaxed);
         if !self.deliver("tick", |game, store| {
             game.atoll_game_callbacks().call_tick(store, tick)
         }) {
@@ -1125,6 +1141,10 @@ impl GameMatch {
     /// End the current round, deliver `round-ended` and pass the safe point.
     pub fn end_round(&mut self, outcome: RoundOutcome) {
         if self.status != MatchStatus::Running || !self.data().round_active {
+            return;
+        }
+        if outcome == RoundOutcome::Finished && !self.data().play.deferred.is_empty() {
+            self.data_mut().finish = Some(outcome);
             return;
         }
         // Revoke work already handed to the driver, including moves or
@@ -1447,10 +1467,12 @@ mod tests {
         game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
         assert_eq!(game.inputs(pair.clone()), pair);
         assert!(game.take_effects().is_empty());
+        // Request settlement before the first boundary, while both callbacks wait.
+        game.end_round(RoundOutcome::Finished);
+        game.settle();
         game.tick();
+        assert!(game.round_active());
         assert_eq!(game.data().play.deferred.len(), 2);
-        // Model a pending finish at the point where Hit used to settle it.
-        game.data_mut().finish = Some(RoundOutcome::Finished);
         game.tick();
         let messages: Vec<_> = game
             .take_effects()
@@ -1462,6 +1484,42 @@ mod tests {
             .collect();
         assert_eq!(messages, ["hit", "down"]);
         assert!(!game.round_active());
+        Ok(())
+    }
+
+    #[test]
+    fn a_deadline_waits_for_the_last_admitted_hit() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("deadline", "1").with_setting("round_ticks", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "deadline")?;
+        let player = Uuid::from_u128(1);
+        let attacker = Some(Uuid::from_u128(2));
+        game.player_joined(player, "Runner");
+        game.player_joined(Uuid::from_u128(2), "Chaser");
+        assert!(game.start_round());
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        let admitted = game.inputs([
+            MatchInput::Hit {
+                player,
+                attacker,
+                damage: 20.,
+            },
+            MatchInput::Down { player, attacker },
+        ]);
+        assert_eq!(admitted.len(), 2);
+        game.tick();
+        assert_eq!(game.tick_count(), 0);
+        assert!(game.round_active());
+        assert!(game.unsettled().next().is_none());
+        game.tick();
+        assert!(!game.round_active());
+        let sealed = game.unsettled().next().ok_or("missing round")?;
+        assert_eq!(
+            sealed.result.as_ref().and_then(|r| r.winner.as_deref()),
+            Some("pursuer")
+        );
         Ok(())
     }
 

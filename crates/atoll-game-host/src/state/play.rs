@@ -48,10 +48,14 @@ impl Play {
         self.callback_work.clear();
         if self.tick != tick {
             self.tick = tick;
-            self.tick_work.clear();
-            self.recipients = 0;
-            self.inputs = 0;
+            self.reset_work();
         }
+    }
+
+    pub(crate) fn reset_work(&mut self) {
+        self.tick_work.clear();
+        self.recipients = 0;
+        self.inputs = 0;
     }
 
     // The original interfaces already share the callback's 64-effect cap.
