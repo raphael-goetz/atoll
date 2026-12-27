@@ -11,8 +11,8 @@ where you make games, test them with bots and answer players.
 </p>
 
 Start on one Linux or macOS machine with embedded storage and no required
-paid services. Add nodes when you outgrow it. Atoll has been tested with
-bots, but no community has run on it yet.
+paid services. You will be able to add nodes when you outgrow it, but not yet.
+Atoll has been tested with bots, but no community has run on it yet.
 
 ## Run a network in one command
 
