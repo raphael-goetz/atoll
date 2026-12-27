@@ -671,7 +671,9 @@ mod tests {
                 }]
             }
         })).unwrap();
-        let rendered = |view| dioxus::ssr::render_element(evidence(view));
+        fn rendered(view: &View) -> String {
+            dioxus::ssr::render_element(evidence(view))
+        }
         let html = rendered(&view);
         assert!(html.contains("failed verification") && !html.contains("unverified chat"));
         view.intact.clear();
