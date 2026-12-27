@@ -4,6 +4,44 @@ use pumpkin_core::entity::player::{ClientMove, ClientMoveOutcome};
 use pumpkin_data::{effect::StatusEffect, potion::Effect};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cleanup_during_configuration_restores_state_without_any_play_frame() -> Result {
+    use pumpkin_protocol::ConnectionState;
+    let f = Fixture::new().await?;
+    let mut bot = f.bot(4.)?;
+    let player = bot.id();
+    f.apply(PlayerAction::Health {
+        player,
+        current: 4.,
+        maximum: 8.,
+    });
+    f.apply(PlayerAction::Watch {
+        player,
+        enabled: true,
+    });
+    bot.read().await?;
+    let java = bot.player.client.java().ok_or("missing client")?;
+    java.connection_state.store(ConnectionState::Config);
+    f.world.set_time_of_day(4000);
+    f.game.clear(&f.world, None);
+    assert_eq!(bot.player.living_entity.get_max_health(), 20.);
+    assert!(!bot.player.is_spectator());
+    assert!(!bot.player.is_awaiting_teleport());
+    java.connection_state.store(ConnectionState::Play);
+    bot.player
+        .try_send_client_packet(&CActionBar::new(&TextComponent::text("resumed")));
+    let first = tokio::time::timeout(
+        Duration::from_secs(10),
+        atoll_wire::read_frame(&mut bot.peer, None),
+    )
+    .await??;
+    assert_eq!(
+        atoll_wire::hud::decode(&first)?,
+        Some(HudPacket::ActionBar("resumed".into()))
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_corrects_displacement_without_rewinding_a_turn() -> Result {
     let f = Fixture::new().await?;
     let mut bot = f.bot(4.)?;

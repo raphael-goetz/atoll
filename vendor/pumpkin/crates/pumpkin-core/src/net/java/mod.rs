@@ -1046,8 +1046,29 @@ impl JavaClient {
         self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len)
     }
 
-    /// `false` once the writer is gone. Then the connection is closed.
+    /// Also reject Play traffic after an arena client acknowledges a
+    /// configuration switch. This catches world broadcasts and indirect
+    /// equipment, effect and attribute writes during cleanup. Initial login
+    /// uses PendingConnection. A state-specific disconnect still gets through.
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
+        if self.connection_state.load() == ConnectionState::Config
+            && self
+                .player
+                .load()
+                .as_ref()
+                .as_ref()
+                .is_none_or(|player| player.world().player_policy.get().is_some())
+            && !matches!(
+                &packet,
+                OutgoingPacket::Data {
+                    completion: Some(outgoing::Completion::Flushed(_)),
+                    ..
+                }
+            )
+        {
+            decrement_pending_bytes(&self.pending_bytes, packet_len);
+            return false;
+        }
         if self.outgoing_packet_queue_send.send(packet).is_ok() {
             return true;
         }

@@ -43,7 +43,7 @@ impl Session {
     fn online(self, world: &World) -> Option<Arc<Player>> {
         world
             .get_online_player_by_uuid(self.player)
-            .filter(|p| p.entity_id() == self.entity)
+            .filter(|p| p.entity_id() == self.entity && crate::scenes::connected(p))
     }
 }
 
