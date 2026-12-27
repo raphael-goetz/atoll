@@ -86,6 +86,7 @@ pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
     },
     mutation::PRIVATE_AUDIENCES,
     atoll_store::backup::REPLAY_MIGRATION,
+    atoll_moderation::cases::INDEX_UNRESOLVED,
 ];
 
 /// Registry invocation after a transport resolves request metadata.

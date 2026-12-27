@@ -1,13 +1,18 @@
 //! Report and case operations. The network, reporter and staff identity come
 //! from authentication. Case references in input never grant evidence access.
 
-use std::sync::Arc;
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+};
 
 use atoll_chat::evidence::History;
-use atoll_moderation::cases::{
-    self, Case, Edit, EventKind, Filed, Filing, Reporter, Resolution, Status,
+use atoll_moderation::{
+    cases::{self, Case, Edit, EventKind, Filed, Filing, Reporter, Resolution, Status},
+    stats,
 };
-use atoll_store::{ReadTransaction, Storage, WriteTx};
+use atoll_store::{ReadTransaction, Snapshot, Storage, WriteTx};
 use atoll_types::{
     AccountId, ApiError, CaseId, ErrorCode, NetworkId, Timestamp, chat::MessageId,
     players::PlayerRef,
@@ -363,7 +368,6 @@ impl Operation for List {
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, input: ListCases) -> Result<Vec<CaseView>, ApiError> {
         let (network, actor) = staff(ctx)?;
-        let services = ctx.service::<WriteServices>()?;
         if !(1..=100).contains(&input.limit) {
             return Err(ApiError::new(
                 ErrorCode::InvalidInput,
@@ -371,48 +375,72 @@ impl ReadOperation for List {
             ));
         }
         let limit = usize::from(input.limit);
-        // Select before limiting. A busy network must not crowd the oldest
-        // report or the reader's own cases out of the result. Keep only the
-        // bounded set of keys while scanning, never a copy of every snapshot.
-        let found = services.store.read(|tx| {
-            let mut selected = std::collections::BTreeSet::new();
-            cases::visit(tx, network, |case| {
-                if input.status.is_some_and(|s| s != case.status)
-                    || (input.mine && case.assignee != Some(actor))
-                {
-                    return;
-                }
-                let since = if input.oldest_first {
-                    case.timeline
-                        .iter()
-                        .rev()
-                        .find_map(|event| {
-                            matches!(event.kind, EventKind::AppealFiled { .. }).then_some(event.at)
-                        })
-                        .unwrap_or(case.created_at)
-                } else {
-                    case.created_at
-                };
-                selected.insert((since, case.id));
-                if selected.len() > limit {
-                    if input.oldest_first {
-                        selected.pop_last();
-                    } else {
-                        selected.pop_first();
-                    }
-                }
-            })?;
-            let mut rows = Vec::with_capacity(selected.len());
-            for (_, id) in selected {
-                rows.push(view(cases::get(tx, network, id)?, false));
-            }
-            if !input.oldest_first {
-                rows.reverse();
-            }
-            Ok(rows)
-        })?;
-        Ok(found)
+        blocking(ctx, move |tx| select(tx, network, actor, &input, limit)).await
     }
+}
+
+// Reading closed cases can take long. Never do it on an async worker.
+async fn blocking<T: Send + 'static>(
+    ctx: &Context,
+    query: impl FnOnce(&Snapshot) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    let store = ctx.service::<WriteServices>()?.store.clone();
+    tokio::task::spawn_blocking(move || store.read(|tx| Ok(query(tx)?)).map_err(ApiError::from))
+        .await
+        .map_err(|_| ApiError::new(ErrorCode::Internal, "Case worker stopped"))?
+}
+
+fn select(
+    tx: &Snapshot,
+    network: NetworkId,
+    actor: AccountId,
+    input: &ListCases,
+    limit: usize,
+) -> Result<Vec<CaseView>, ApiError> {
+    // Select before limiting. A busy network must not crowd the oldest
+    // report or the reader's own cases out of the result. Keep only the
+    // bounded set of keys while scanning, never a copy of every snapshot.
+    let mut selected = std::collections::BTreeSet::new();
+    let mut consider = |case: &Case| {
+        if input.status.is_some_and(|s| s != case.status)
+            || (input.mine && case.assignee != Some(actor))
+        {
+            return;
+        }
+        let since = if input.oldest_first {
+            case.timeline
+                .iter()
+                .rev()
+                .find_map(|event| {
+                    matches!(event.kind, EventKind::AppealFiled { .. }).then_some(event.at)
+                })
+                .unwrap_or(case.created_at)
+        } else {
+            case.created_at
+        };
+        selected.insert((since, case.id));
+        if selected.len() > limit {
+            if input.oldest_first {
+                selected.pop_last();
+            } else {
+                selected.pop_first();
+            }
+        }
+    };
+    match input.status {
+        Some(Status::Open | Status::Claimed) => {
+            cases::visit_unresolved(tx, network, &mut consider)?;
+        }
+        Some(Status::Resolved) | None => cases::visit(tx, network, &mut consider)?,
+    }
+    let mut rows = Vec::with_capacity(selected.len());
+    for (_, id) in selected {
+        rows.push(view(cases::get(tx, network, id)?, false));
+    }
+    if !input.oldest_first {
+        rows.reverse();
+    }
+    Ok(rows)
 }
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
@@ -756,11 +784,16 @@ impl Mutation for Reassign {
 #[serde(deny_unknown_fields)]
 struct SummaryInput {}
 
+// Every open Studio page asks for the summary several times a minute. Requests
+// share no service that outlives them, so keep the closed figures here.
+type Summaries = Mutex<HashMap<(PathBuf, NetworkId), Arc<stats::Cache>>>;
+static SUMMARIES: LazyLock<Summaries> = LazyLock::new(Mutex::default);
+
 struct Summary;
 
 impl Operation for Summary {
     type Input = SummaryInput;
-    type Output = atoll_moderation::stats::SupportSummary;
+    type Output = stats::SupportSummary;
     const NAME: &'static str = "moderation.support.summary";
     const SUMMARY: &'static str = "Count cases, appeals and support conversations";
     const DESCRIPTION: &'static str = "Returns counts by state, unresolved and resolution ages in seconds, case outcomes and appeal outcomes of the network, and how long support conversations waited for a first reply and for their end. Numbers only, no text or identities.";
@@ -774,16 +807,19 @@ impl ReadOperation for Summary {
         &self,
         ctx: &Context,
         _: SummaryInput,
-    ) -> Result<atoll_moderation::stats::SupportSummary, ApiError> {
+    ) -> Result<stats::SupportSummary, ApiError> {
         let (network, _) = staff(ctx)?;
-        let services = ctx.service::<WriteServices>()?;
-        Ok(services.store.read(|tx| {
-            Ok(atoll_moderation::stats::support(
-                tx,
-                network,
-                Timestamp::now(),
-            )?)
-        })?)
+        let data = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
+        let cache = SUMMARIES
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .entry((data, network))
+            .or_default()
+            .clone();
+        blocking(ctx, move |tx| {
+            stats::support(tx, network, Timestamp::now(), &cache)
+        })
+        .await
     }
 }
 
