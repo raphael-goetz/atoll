@@ -72,7 +72,7 @@ pub(super) struct Home {
 }
 
 impl Home {
-    pub fn title(&self) -> String {
+    pub(super) fn title(&self) -> String {
         match self.needs.as_slice() {
             [one] if matches!(one.priority, Priority::Broken | Priority::Slow) => one.title.clone(),
             [one] if one.priority == Priority::Waiting => "A player needs you".into(),
@@ -89,7 +89,7 @@ impl Home {
         }
     }
 
-    pub fn new(
+    pub(super) fn new(
         facts: &Facts,
         access: &Access,
         network: Option<NetworkId>,
@@ -485,7 +485,7 @@ fn applies(scope: Option<&Scope>, network: Option<NetworkId>) -> bool {
 }
 
 impl Game {
-    pub fn route(&self, network: NetworkId) -> Route {
+    pub(super) fn route(&self, network: NetworkId) -> Route {
         let Ok(game_key) = self.key.parse() else {
             return Route::games(Some(network), None);
         };

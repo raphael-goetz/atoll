@@ -62,7 +62,7 @@ impl Change {
             )
     }
 
-    pub fn sentence(&self, accounts: &[Account]) -> String {
+    pub(super) fn sentence(&self, accounts: &[Account]) -> String {
         let actor = match self.kind.as_str() {
             "staff" => accounts
                 .iter()
@@ -176,8 +176,9 @@ async fn page(
 #[component]
 pub(super) fn History(accounts: Vec<Account>) -> Element {
     let mut open = use_signal(|| false);
+    let link_id = "home-all-changes";
     rsx! {
-        a { class: "ui-page-link", id: "home-all-changes", href: "#home-history",
+        a { class: "ui-page-link", id: link_id, href: "#home-history",
             aria_haspopup: "dialog", onclick: move |event| { event.prevent_default(); open.set(true); },
             "All changes"
         }
