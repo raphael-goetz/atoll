@@ -5426,7 +5426,11 @@ impl World {
             let info = &self.level_info.load();
             let spawn_position = Vector2::new(info.spawn_x, info.spawn_z);
             let chunk_pos = Vector2::new(info.spawn_x >> 4, info.spawn_z >> 4);
-            self.level.get_or_fetch_chunk(chunk_pos, |_| ()).await;
+            if player.arrival_chunk(self, epoch, chunk_pos).await.is_none()
+                && player.fail_destination(self, epoch)
+            {
+                return;
+            }
             let pos_y = self.spawn_y_at(spawn_position, info.spawn_y);
 
             let position = Vector3::new(
@@ -5996,10 +6000,14 @@ impl World {
             // proper spawn position calculation (see #1381). The y-level calculation
             // needs to account for spawn radius and find a safe spawn position.
             let chunk_pos = Vector2::new(spawn_x >> 4, spawn_z >> 4);
-            default_world
-                .level
-                .get_or_fetch_chunk(chunk_pos, |_| ())
-                .await;
+            if player
+                .arrival_chunk(&default_world, epoch, chunk_pos)
+                .await
+                .is_none()
+                && player.fail_destination(self, epoch)
+            {
+                return;
+            }
             let pos_y = default_world.spawn_y_at(Vector2::new(spawn_x, spawn_z), spawn_y);
 
             (
@@ -6070,7 +6078,7 @@ impl World {
                         (Some(destination), position, yaw, pitch)
                     } else {
                         if player.owns_destination(self, epoch)
-                            && !destination.can_enter_chunk(player, position).await
+                            && !destination.can_enter_chunk(player, epoch, position).await
                             && player.fail_destination(self, epoch)
                         {
                             return;
@@ -6122,9 +6130,8 @@ impl World {
         let pinned = if !player.owns_destination(&target_world, epoch) {
             None
         } else if arena {
-            let chunk = self
-                .level
-                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), Arc::clone)
+            let chunk = player
+                .arrival_chunk(self, epoch, BlockPos::floored_v(position).chunk_position())
                 .await;
             if chunk.is_none() && player.fail_destination(self, epoch) {
                 return;
@@ -6132,7 +6139,7 @@ impl World {
             chunk
         } else {
             if target_world.uuid == self.uuid
-                && !target_world.can_enter_chunk(player, position).await
+                && !target_world.can_enter_chunk(player, epoch, position).await
                 && player.fail_destination(&target_world, epoch)
             {
                 return;
@@ -7064,13 +7071,28 @@ impl World {
     }
 
     // A kick can be cancelled, so check the destination before detaching from the old world.
-    pub(crate) async fn can_enter_chunk(&self, player: &Player, position: Vector3<f64>) -> bool {
+    pub(crate) async fn can_enter_chunk(
+        &self,
+        player: &Player,
+        epoch: u32,
+        position: Vector3<f64>,
+    ) -> bool {
         !matches!(player.client.as_ref(), ClientPlatform::Java(_))
-            || self
-                .level
-                .try_get_or_fetch_chunk(BlockPos::floored_v(position).chunk_position(), |_| ())
+            || player
+                .arrival_chunk(self, epoch, BlockPos::floored_v(position).chunk_position())
                 .await
                 .is_some()
+    }
+
+    /// A regular viewer's ticket already covers this fetch. Spectators
+    /// with generation disabled need only the centre, until it is delivered.
+    pub(crate) fn arrival_ticket(
+        &self,
+        player: &Player,
+        centre: Vector2<i32>,
+    ) -> Option<pumpkin_world::level::FetchTicket> {
+        (player.is_spectator() && !self.level_info.load().game_rules.spectators_generate_chunks)
+            .then(|| self.level.fetch_ticket(centre))
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
@@ -7096,20 +7118,9 @@ impl World {
         let ClientPlatform::Java(java_client) = player.client.as_ref() else {
             return CenterSend::Current;
         };
-        let chunk = tokio::select! {
-            biased;
-            () = java_client.await_close_interrupt() => {
-                // Dropping the fetch releases its ticket even on an offline region.
-                let _sender = player.lock_chunk_sender();
-                return if player.owns_destination(self, epoch) {
-                    CenterSend::Unavailable
-                } else {
-                    CenterSend::Superseded
-                };
-            }
-            chunk = self.level.try_get_or_fetch_chunk(center_chunk, Arc::clone) => chunk,
-        };
-        let Some(chunk) = chunk.or(pinned) else {
+        let mut ticket = self.arrival_ticket(player, center_chunk);
+        let chunk = player.arrival_chunk(self, epoch, center_chunk).await;
+        let Some(chunk) = chunk.or(pinned).filter(|_| !java_client.is_closed()) else {
             return if player.fail_destination(self, epoch) {
                 CenterSend::Unavailable
             } else {
@@ -7139,7 +7150,7 @@ impl World {
             if !sent {
                 // A full window or a deferred writer must not lose terrain
                 // even if the previous view included this very same centre.
-                sender.enqueue_chunk(center_chunk);
+                sender.defer_centre(center_chunk, ticket.take());
                 break;
             }
             if self.level.read_chunk_sync(&center_chunk, |live| {
@@ -7151,7 +7162,7 @@ impl World {
             }
             // Also covers a cancelled replay and an intervening ordinary batch
             // that already removed this position from the pending set.
-            sender.enqueue_chunk(center_chunk);
+            sender.defer_centre(center_chunk, ticket.take());
         }
         CenterSend::Current
     }

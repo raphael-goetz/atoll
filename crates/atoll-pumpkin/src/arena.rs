@@ -29,7 +29,7 @@ use std::{
 use pumpkin_core::{
     entity::player::Player,
     plugin::{BoxFuture, EventPriority, EventRwHandler, player::player_login::PlayerLoginEvent},
-    server::Server,
+    server::{MatchTerrain, Server},
     world::World,
 };
 use pumpkin_data::{Block, BlockStateId, entity::EntityType};
@@ -797,17 +797,17 @@ async fn open(
     let opener = Arc::clone(server);
     let snapshot = template.snapshot.clone();
     let (preparing, terrain) = tokio::task::spawn_blocking(move || {
-        let terrain = match snapshot.as_deref() {
-            Some(source) if opener.capabilities().dynamic_light => {
-                Some(crate::lighting::match_terrain(source)?)
+        let (kind, terrain) = match snapshot.as_deref() {
+            Some(source) if opener.match_needs_terrain_index() => {
+                crate::lighting::match_terrain(source, opener.capabilities().dynamic_light)?
             }
-            _ => None,
-        }
-        .filter(|chunks| !chunks.is_empty());
+            Some(_) => (MatchTerrain::Stored, Vec::new()),
+            None => (MatchTerrain::Empty, Vec::new()),
+        };
         let world = opener
-            .open_match_world(root, snapshot, terrain.is_some())
+            .open_match_world(root, snapshot, kind)
             .map_err(ArenaError::World)?;
-        Ok::<_, ArenaError>((world, terrain))
+        Ok::<_, ArenaError>((world, (kind == MatchTerrain::Lit).then_some(terrain)))
     })
     .await
     .map_err(EngineError::from)??;
@@ -1586,7 +1586,7 @@ mod tests {
         let preparing = engine.server.open_match_world(
             root.path().join("preparing"),
             Some(source.clone()),
-            true,
+            MatchTerrain::Lit,
         )?;
         let private = Arc::clone(preparing.world());
         engine.commands().try_enqueue(|_| ())?.wait().await?;

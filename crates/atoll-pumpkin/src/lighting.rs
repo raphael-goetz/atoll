@@ -3,6 +3,7 @@
 
 use std::{fs, path::Path, sync::atomic::Ordering};
 
+use pumpkin_core::server::MatchTerrain;
 use pumpkin_data::{BlockDirection, BlockStateId, chunk::ChunkStatus, dimension::Dimension};
 use pumpkin_world::{
     chunk::{
@@ -24,9 +25,14 @@ use pumpkin_world::{
 
 use crate::{EngineError, RunningEngine, setup_error};
 
+type PinnedChunks = Vec<(ChunkPos, bool)>;
+
 /// Read only the native location tables, under the match's snapshot lease.
 /// The immutable revision index used by deployment is not needed at runtime.
-pub(crate) fn match_terrain(root: &Path) -> Result<Vec<(ChunkPos, bool)>, EngineError> {
+pub(crate) fn match_terrain(
+    root: &Path,
+    lighting: bool,
+) -> Result<(MatchTerrain, PinnedChunks), EngineError> {
     let mut map = atoll_types::play::LitMap::default();
     let mut stored = std::collections::BTreeSet::new();
     let regions = Level::dimension_folder(root, &Dimension::OVERWORLD).join("region");
@@ -40,6 +46,11 @@ pub(crate) fn match_terrain(root: &Path) -> Result<Vec<(ChunkPos, bool)>, Engine
             };
             let file = PumpFile::open_read_only(&entry.path(), region).map_err(setup_error)?;
             for slot in (0..CHUNK_COUNT).filter(|&slot| file.has_chunk(slot)) {
+                // A strict, full-bright host only needs to know whether
+                // there is any terrain. It has no lit-map size limit.
+                if !lighting {
+                    return Ok((MatchTerrain::Stored, Vec::new()));
+                }
                 stored.insert(
                     map.include([region.x, region.y], slot)
                         .map_err(setup_error)?,
@@ -47,10 +58,15 @@ pub(crate) fn match_terrain(root: &Path) -> Result<Vec<(ChunkPos, bool)>, Engine
             }
         }
     }
-    Ok(map
-        .pinned_chunks()
-        .map(|[x, z]| (ChunkPos::new(x, z), stored.contains(&[x, z])))
-        .collect())
+    if stored.is_empty() {
+        return Ok((MatchTerrain::Empty, Vec::new()));
+    }
+    Ok((
+        MatchTerrain::Lit,
+        map.pinned_chunks()
+            .map(|[x, z]| (ChunkPos::new(x, z), stored.contains(&[x, z])))
+            .collect(),
+    ))
 }
 
 /// Which part of the overworld a snapshot stores.
@@ -600,6 +616,51 @@ pub(crate) mod fixture {
             server.close_match(id).await?;
         }
         server.shutdown().await?;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_strict_host_opens_a_verified_empty_snapshot_as_air()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("empty");
+        world::prepare(&source, &Default::default(), WorldKind::Void)?;
+        let primary = directory.path().join("primary");
+        publish(&primary)?;
+        for lighting in [false, true] {
+            if lighting && !cfg!(feature = "dynamic-light") {
+                continue;
+            }
+            let mut settings = crate::Distro::Arena.settings();
+            settings.data_dir = directory.path().join(format!("arena-{lighting}"));
+            settings.storage.source = Some(primary.clone());
+            settings.storage.missing_chunks = crate::MissingChunkPolicy::Reject;
+            settings.online_mode = false;
+            settings.port = 0;
+            settings.capabilities.dynamic_light = lighting;
+            let server = crate::Engine::start(settings).await?;
+            let id = server
+                .create_match(crate::MatchTemplate {
+                    map: "void".into(),
+                    map_id: None,
+                    revision: 1,
+                    snapshot: Some(source.clone()),
+                })
+                .await?
+                .id;
+            let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+            assert!(!world.level.capabilities.dynamic_light);
+            assert_eq!(
+                world.level.missing_chunks,
+                pumpkin_world::level::MissingChunkPolicy::Empty
+            );
+            assert_eq!(
+                server.match_block(id, [160, 64, 160]).await?,
+                BlockStateId::AIR.as_u16()
+            );
+            server.close_match(id).await?;
+            server.shutdown().await?;
+        }
         Ok(())
     }
 

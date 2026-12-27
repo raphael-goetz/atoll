@@ -109,7 +109,12 @@ fn center(position: &BlockPos) -> pumpkin_util::math::vector3::Vector3<f64> {
 }
 
 /// Take back what the acting client predicted. Nobody else saw it.
-pub(crate) fn resync(player: &Player, world: &Arc<World>, positions: [BlockPos; 2], hand: Hand) {
+pub(crate) fn resync(
+    player: &Player,
+    world: &Arc<World>,
+    positions: impl IntoIterator<Item = BlockPos>,
+    hand: Hand,
+) {
     if player.client.java().is_none() || !Arc::ptr_eq(&player.world(), world) {
         return;
     }

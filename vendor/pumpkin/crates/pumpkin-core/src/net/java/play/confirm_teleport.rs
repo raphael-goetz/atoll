@@ -956,6 +956,70 @@ mod view_tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_stalled_arrival_yields_to_a_move_or_disconnects_at_the_deadline() -> TestResult<()> {
+        use pumpkin_protocol::java::client::play::CPlayDisconnect;
+
+        for redirected in [true, false] {
+            let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+            let java = player.client.java().ok_or("not a Java client")?;
+            java.version.store(CURRENT_MC_VERSION);
+            // Keep the real fetch listener and tickets, but give the scheduler
+            // no chance to reply before we move or advance the clock.
+            world.level.chunk_loading.lock().unwrap().sender = Arc::default();
+            let stalled = Vector2::new(256, 0);
+            player.request_teleport(Vector3::new(4096.5, 72.0, 0.5), 0.0, 0.0);
+            tokio::time::pause();
+            let mut arrival = Box::pin(player.follow_arrival(None, None));
+            tokio::select! {
+                biased;
+                _ = &mut arrival => panic!("missing terrain did not hold the arrival"),
+                () = std::future::ready(()) => {}
+            }
+            let fetching = || {
+                world
+                    .level
+                    .chunk_loading
+                    .lock()
+                    .unwrap()
+                    .high_priority
+                    .contains(&stalled)
+            };
+            assert!(fetching());
+            if redirected {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+                player.request_teleport(Vector3::new(0.5, 72.0, 0.5), 0.0, 0.0);
+            } else {
+                tokio::time::advance(Duration::from_secs(31)).await;
+            }
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), arrival).await?,
+                redirected
+            );
+            assert!(!fetching());
+            tokio::time::resume();
+            if redirected {
+                assert!(!java.is_closed());
+                java.close();
+            } else {
+                let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+                let disconnect = CPlayDisconnect::to_id(CURRENT_MC_VERSION);
+                let reason = b"Could not load the destination chunk.";
+                assert!(packets_through(&mut decoder, disconnect).await?.iter().any(
+                    |(id, data)| {
+                        *id == disconnect && data.windows(reason.len()).any(|part| part == reason)
+                    }
+                ));
+                assert!(java.is_closed());
+            }
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn respawn_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
         use crate::plugin::api::events::player::player_respawn::PlayerRespawnEvent;
@@ -1022,11 +1086,15 @@ mod view_tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_late_respawn_cannot_register_the_player_back_in_the_middle_world() -> TestResult<()>
     {
+        late_respawn(false).await?;
+        late_respawn(true).await
+    }
+
+    async fn late_respawn(cancel: bool) -> TestResult<()> {
         use crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent;
         use tokio::sync::Notify;
 
-        #[derive(Default)]
-        struct PauseRespawn(Notify, Notify);
+        struct PauseRespawn(Notify, Notify, bool);
         impl EventRwHandler<PacketSentEvent> for PauseRespawn {
             fn handle<'a>(
                 &'a self,
@@ -1039,6 +1107,7 @@ mod view_tests {
                     {
                         self.0.notify_one();
                         self.1.notified().await;
+                        event.cancelled = self.2;
                     }
                 })
             }
@@ -1061,7 +1130,7 @@ mod view_tests {
                 .loaded_chunks
                 .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
         }
-        let pause = Arc::new(PauseRespawn::default());
+        let pause = Arc::new(PauseRespawn(Notify::new(), Notify::new(), cancel));
         server
             .plugin_manager
             .register_blocking(pause.clone(), EventPriority::Normal, None);
@@ -1097,12 +1166,49 @@ mod view_tests {
             );
         }
         assert_eq!(changes.load(Ordering::Relaxed), 1);
+        assert!(!java.is_closed());
         let positions = received_teleports(&player, peer).await?;
         assert_eq!(positions.len(), 1);
         assert_eq!(positions[0].1, target);
         confirm(&player, positions[0].0, target)?;
         assert!(!player.is_changing_dimension.load(Ordering::Relaxed));
         java.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_refused_current_respawn_ends_the_transfer_with_a_reason() -> TestResult<()> {
+        use pumpkin_protocol::java::client::play::CPlayDisconnect;
+
+        let (_dir, server, first, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        let java = player.client.java().ok_or("not a Java client")?;
+        java.version.store(CURRENT_MC_VERSION);
+        first.add_arriving_player(&player);
+        let next = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        next.level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        listen::<PacketSentEvent>(&server, |event| {
+            if event.packet_id == CRespawn::to_id(CURRENT_MC_VERSION) {
+                event.cancelled = true;
+            }
+        });
+        player
+            .teleport_world(next, Vector3::new(0.5, 72.0, 0.5), None, None)
+            .await;
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let disconnect = CPlayDisconnect::to_id(CURRENT_MC_VERSION);
+        let reason = b"Could not send the change of world.";
+        assert!(
+            packets_through(&mut decoder, disconnect)
+                .await?
+                .iter()
+                .any(|(id, data)| {
+                    *id == disconnect && data.windows(reason.len()).any(|part| part == reason)
+                })
+        );
+        assert!(java.is_closed());
         server.shutdown().await;
         Ok(())
     }
@@ -1126,6 +1232,7 @@ mod view_tests {
         // Poll each to its actual fetch ticket, then supply the two storage
         // replies in order. Neither request has detached the player yet.
         for (request, world) in [(&mut older, &middle), (&mut newer, &last)] {
+            world.level.chunk_loading.lock().unwrap().sender = Arc::default();
             tokio::select! {
                 biased;
                 () = request => panic!("transfer did not wait for terrain"),
@@ -1188,7 +1295,7 @@ mod view_tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn centre_waits_in_the_normal_queue_for_an_ack_from_the_old_world() -> TestResult<()> {
+    async fn a_spectator_keeps_the_centre_while_waiting_for_an_old_world_ack() -> TestResult<()> {
         use pumpkin_protocol::java::{
             client::play::{CChunkBatchEnd, CChunkData},
             server::play::SChunkBatch,
@@ -1203,6 +1310,12 @@ mod view_tests {
             .loaded_chunks
             .insert(first, ChunkData::empty_sync(first.x, first.y));
         let next = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        player.gamemode.store(GameMode::Spectator);
+        next.level_info.rcu(|info| {
+            let mut info = (**info).clone();
+            info.game_rules.spectators_generate_chunks = false;
+            info
+        });
         let second = first.add_raw(47, 0);
         let target = Vector3::new(
             f64::from(second.x * 16) + 0.5,
@@ -1238,6 +1351,13 @@ mod view_tests {
             assert_eq!(sender.in_flight_batches, 1);
             assert!(sender.pending_chunks.contains(&second));
         }
+        // A watcher alone cannot keep a chunk resident. The disabled
+        // spectator view must own just the one pending arrival ticket.
+        {
+            let loading = next.level.chunk_loading.lock().unwrap();
+            assert_eq!(loading.ticket[&second].len(), 1);
+            assert!(!loading.ticket.contains_key(&second.add_raw(1, 0)));
+        }
         java.handle_chunk_batch(
             &player,
             &SChunkBatch {
@@ -1252,6 +1372,16 @@ mod view_tests {
         }));
         assert_eq!(after.iter().filter(|(id, _)| *id == end).count(), 1);
         assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
+        assert!(player.lock_chunk_sender().is_chunk_ready(&second));
+        assert!(
+            !next
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap()
+                .ticket
+                .contains_key(&second)
+        );
         java.close();
         server.shutdown().await;
         Ok(())

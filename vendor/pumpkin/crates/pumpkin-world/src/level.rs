@@ -444,15 +444,25 @@ impl LevelFolder {
     }
 }
 
-struct FetchTicket<'a> {
-    level: &'a Level,
+/// Keeps one chunk at full level through a read or a deferred delivery.
+#[derive(Debug)]
+pub struct FetchTicket {
+    level: Weak<Level>,
     pos: Vector2<i32>,
 }
 
-impl Drop for FetchTicket<'_> {
+impl FetchTicket {
+    pub const fn position(&self) -> Vector2<i32> {
+        self.pos
+    }
+}
+
+impl Drop for FetchTicket {
     fn drop(&mut self) {
-        let mut loading = self
-            .level
+        let Some(level) = self.level.upgrade() else {
+            return;
+        };
+        let mut loading = level
             .chunk_loading
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -1384,23 +1394,27 @@ impl Level {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
     }
 
+    #[must_use]
+    pub fn fetch_ticket(self: &Arc<Self>, pos: Vector2<i32>) -> FetchTicket {
+        let mut loading = self
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loading.add_force_ticket(pos);
+        loading.send_change();
+        FetchTicket {
+            level: Arc::downgrade(self),
+            pos,
+        }
+    }
+
     async fn fetch_chunk<R>(
         self: &Arc<Self>,
         pos: Vector2<i32>,
         f: impl Fn(&SyncChunk) -> R,
     ) -> Option<R> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
-
-        {
-            let mut lock = self
-                .chunk_loading
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.add_force_ticket(pos);
-            lock.send_change();
-        };
-
-        let _ticket = FetchTicket { level: self, pos };
+        let _ticket = self.fetch_ticket(pos);
         // The scheduler drops listeners for chunks waiting on a plugin.
         self.stop_fetches
             .run_until_cancelled(recv)
