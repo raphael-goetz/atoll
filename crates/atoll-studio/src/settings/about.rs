@@ -60,13 +60,12 @@ impl Report {
 #[component]
 pub(super) fn Installation(
     client: Signal<Client>,
-    catalog: Vec<atoll_types::OperationDescriptor>,
+    catalog: Signal<Vec<atoll_types::OperationDescriptor>>,
     system: bool,
     backups: bool,
     create: bool,
 ) -> Element {
     let parent = use_context::<Session>();
-    let catalog = use_signal(|| catalog);
     use_context_provider(|| Session {
         client,
         catalog,
