@@ -365,6 +365,18 @@ pub(super) enum WriteRequest {
     Barrier(tokio::sync::oneshot::Sender<()>),
 }
 
+// Closing first makes the scheduler release reservations for new sends.
+// The writer owns the batches already accepted, including repeated positions.
+#[cfg(feature = "world-write")]
+async fn abandon_writes(recv: &mut tokio::sync::mpsc::Receiver<WriteRequest>, lock: &IOLock) {
+    recv.close();
+    while let Some(request) = recv.recv().await {
+        if let WriteRequest::Chunks(chunks) = request {
+            release_chunk_writes(lock, chunks.iter().map(|(pos, _)| *pos));
+        }
+    }
+}
+
 #[cfg(feature = "world-write")]
 pub(super) async fn io_write_work(
     mut recv: tokio::sync::mpsc::Receiver<WriteRequest>,
@@ -415,6 +427,7 @@ pub(super) async fn io_write_work(
             Err(error) => {
                 level.record_write_error(format!("Failed to upgrade chunks for saving: {error}"));
                 release_chunk_writes(&lock, positions);
+                abandon_writes(&mut recv, &lock).await;
                 break;
             }
         }
@@ -479,6 +492,34 @@ pub fn run_generation(
 mod tests {
     use super::*;
     use crate::chunk::ChunkData;
+
+    #[cfg(feature = "world-write")]
+    #[tokio::test]
+    async fn a_failed_writer_releases_waiting_readers_and_fails_queued_barriers() {
+        let lock = IOLock::default();
+        let pos = ChunkPos::new(1, 2);
+        lock.0.lock().unwrap().insert(pos, 2);
+        let waiting = lock.1.notified();
+        tokio::pin!(waiting);
+        waiting.as_mut().enable();
+        let (tx, mut rx) = tokio::sync::mpsc::channel(3);
+        let (done, checkpoint) = tokio::sync::oneshot::channel();
+        for _ in 0..2 {
+            let chunk = Chunk::Level(ChunkData::empty_sync(pos.x, pos.y));
+            assert!(
+                tx.try_send(WriteRequest::Chunks(vec![(pos, chunk)]))
+                    .is_ok()
+            );
+        }
+        assert!(tx.try_send(WriteRequest::Barrier(done)).is_ok());
+        abandon_writes(&mut rx, &lock).await;
+        assert!(tx.is_closed());
+        assert!(checkpoint.await.is_err());
+        assert!(lock.0.lock().unwrap().is_empty());
+        tokio::time::timeout(Duration::from_secs(2), waiting)
+            .await
+            .unwrap();
+    }
 
     /// The shape the light pass leaves : open sky as one value per section,
     /// a real array only where the surface crosses.
