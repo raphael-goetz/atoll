@@ -16268,7 +16268,7 @@
           },
           "values": {
             "$ref": "#/components/schemas/game.get.Output/$defs/Values",
-            "description": "Values of the last scaffold. Edits of single entries are not in here."
+            "description": "Last scaffold values, with the current light setting when the definition is valid."
           }
         },
         "required": [
