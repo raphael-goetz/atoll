@@ -141,6 +141,20 @@ pub(crate) struct Rollout {
     from: u64,
     to: u64,
     recovery: Option<String>,
+    #[serde(default)]
+    slots: Vec<Replacement>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Replacement {
+    old: Lifetime,
+    new: Option<Lifetime>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, Ord, PartialEq, PartialOrd)]
+struct Lifetime {
+    instance: InstanceId,
+    generation: u64,
 }
 
 impl Rollout {
