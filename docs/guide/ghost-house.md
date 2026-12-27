@@ -68,11 +68,12 @@ Moving over a block, using another item or taking a hit interrupts you.
 Finish before the bell. A turn that ends on the bell is too late.
 
 One haunted player gets three turns. With two or three haunted players,
-each gets two. With four or more, each gets one. A new colour means a new
-plate, preferably far from the last. Check slot 9 again, or find the next
-hidden key. Alone, the line above your hotbar tells you which floor to search.
-While Trail is active, it also tells you which way to turn. It points straight
-towards the target, so look for stairs or a doorway if a wall is in the way.
+each gets two. With four or more, each gets one. When the house hunts a
+group, everyone gets three. A new colour means a new plate, preferably far
+from the last. Check slot 9 again, or find the next hidden key. Alone, the
+line above your hotbar tells you which floor to search. While Trail is
+active, it also tells you which way to turn. It points straight towards the
+target, so look for stairs or a doorway if a wall is in the way.
 
 The boss bar counts turns. Several players can use the same plate. The
 target starts at 80% of all turns, rounded up. Completed turns count even
@@ -104,7 +105,8 @@ last place for 8 seconds. After 45 quiet seconds it heads towards someone's
 part of the house.
 
 Close contact for 8 ticks costs 7 of your 20 health points. It pushes you
-away and darkens your view for 2 seconds. It vanishes for 12 seconds.
+away and darkens your view for 2 seconds. It vanishes for 12 seconds when
+you're alone. A group shares that time, down to 3 seconds.
 Use that time to turn a key. The house usually returns at least 24 blocks
 away. If every spot is closer, it waits five more seconds, then takes the
 farthest spot nobody can see, at least 12 blocks away.
@@ -186,7 +188,7 @@ Studio shows each range. Change the cooldowns in seconds with
 | `run_range`, `walk_range`, `turn_range`, `see_range` | Hearing and sight in blocks, 16, 8, 24 and 12 respectively. |
 | `lose_seconds`, `search_seconds`, `quiet_seconds` | Follow the last clue for 4 s, search for 8 s, drift closer after 45 s of quiet. |
 | `touch_range`, `touch_ticks`, `touch_damage`, `touch_dark` | Reach 10 tenths of a block, 8 ticks of contact, 7 points of damage and 2 s of darkness. |
-| `gone_seconds`, `banish_seconds` | Gone for 12 s after a touch or 15 s after a hit. |
+| `gone_seconds`, `banish_seconds` | Gone for 12 s after a touch, divided by the living players but at least 3 s, or 15 s after a hit. |
 | `spawn_range`, `return_range` | First appearance at least 12 blocks away. Prefer 24 on return, with the hidden fallback above. |
 | `grace_seconds`, `camp_seconds` | Stay absent for the first 10 s. Leave a lock or exit after at most 5 s. |
 
