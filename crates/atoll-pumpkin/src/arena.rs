@@ -414,16 +414,7 @@ impl MatchActions<'_> {
 
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
-        use atoll_types::play::PlayerAction as A;
-        let work = match &action {
-            A::Hide { viewer: None, .. } | A::Watch { .. } | A::Revive { .. } => {
-                self.audience().public().len().saturating_mul(8)
-            }
-            A::Hide { .. } | A::Glow { .. } => 8,
-            A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
-            _ => 1,
-        };
-        self.presentation.reserve(work) && self.players.apply(self.audience(), action)
+        self.players.apply(self.audience(), action)
     }
 
     /// Return controls and the environment immediately. Timed displays finish

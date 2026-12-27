@@ -42,6 +42,40 @@ async fn cleanup_during_configuration_restores_state_without_any_play_frame() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn exhausting_delivery_cannot_hold_an_unanswered_player_forever() -> Result {
+    let f = Fixture::new().await?;
+    let bot = f.bot(4.)?;
+    let player = bot.id();
+    f.apply(PlayerAction::Intercept { enabled: true });
+    assert!(f.game.hit(&bot.player, None, 25., true));
+    assert!(bot.player.is_movement_locked());
+    assert!(
+        f.game
+            .presentation
+            .get()
+            .ok_or("presentation")?
+            .reserve(1024)
+    );
+    f.apply(PlayerAction::Watch {
+        player,
+        enabled: true,
+    });
+    assert!(!bot.player.is_movement_locked());
+    assert!(bot.player.is_spectator());
+    // The exemption ends with the down. A voluntary change must still pay.
+    assert!(!f.game.apply(
+        &f.world,
+        PlayerAction::Watch {
+            player,
+            enabled: false
+        }
+    ));
+    f.game.clear(&f.world, None);
+    assert!(!bot.player.is_spectator());
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_hold_corrects_displacement_without_rewinding_a_turn() -> Result {
     let f = Fixture::new().await?;
     let mut bot = f.bot(4.)?;

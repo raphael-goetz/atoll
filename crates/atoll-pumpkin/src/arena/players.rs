@@ -637,12 +637,32 @@ impl GamePlayers {
         world: impl Into<super::Audience<'a>>,
         action: PlayerAction,
     ) -> bool {
+        use PlayerAction as A;
         let world: &super::Audience<'_> = &world.into();
+        let work = match &action {
+            A::Hide { viewer: None, .. } | A::Watch { .. } | A::Revive { .. } => {
+                world.public().len().saturating_mul(8)
+            }
+            A::Hide { .. } | A::Glow { .. } => 8,
+            A::Allow { .. } | A::Side { .. } | A::Intercept { .. } | A::Lock { .. } => 0,
+            _ => 1,
+        };
+        let charged = self.presentation.get().is_some_and(|p| p.reserve(work));
         let retired = lock(&self.retired);
         if *retired {
             return false;
         }
         let online = |id| world.member(id);
+        if !charged {
+            // Giving control back to a held body is mandatory cleanup. In
+            // particular, a flood must not suppress the host's deadline.
+            let (A::Watch { player, .. } | A::Revive { player, .. }) = &action else {
+                return false;
+            };
+            if !online(*player).is_some_and(|p| self.state().get(&p).is_some_and(|a| a.down)) {
+                return false;
+            }
+        }
         // A caught hit leaves one health point. A real death requires the
         // client's respawn handshake, even if a command was queued earlier.
         let alive = |id| online(id).filter(|p| !p.living_entity.is_dead_or_dying());
