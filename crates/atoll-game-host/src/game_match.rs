@@ -353,6 +353,17 @@ impl GameMatch {
         }
     }
 
+    /// A live driver confirms spectator exits after applying the command.
+    /// Virtual matches deliver synchronously.
+    pub fn require_return_confirmation(&mut self) {
+        self.data_mut().play.confirm_returns = true;
+    }
+
+    /// Apply successful role changes before the next guest callbacks.
+    pub fn confirm_returns(&mut self, delivered: &BTreeMap<Uuid, crate::PlayerAction>) {
+        self.data_mut().confirm_returns(delivered);
+    }
+
     /// Correct the slot projection after a release change or refused delivery.
     /// Signals since the last boundary can already have made newer changes.
     pub fn set_props(&mut self, mut slots: BTreeMap<u8, Option<Uuid>>) {
@@ -391,6 +402,7 @@ impl GameMatch {
                 // A watch request queued just before real death was refused
                 // at the engine boundary. Do not mute the returning player.
                 play.watching.remove(&player);
+                play.returns.remove(&player);
                 play.eliminated_watchers.remove(&player);
                 play.down_deadlines.remove(&player);
             }
@@ -774,6 +786,8 @@ impl GameMatch {
     /// to the lifetime of a previous round's closing effects.
     pub fn take_batches(&mut self) -> Vec<(std::sync::Weak<()>, Vec<Effect>)> {
         let mut batches = Vec::new();
+        let closing = self.completed_effects.as_ref().map_or(0, |(n, _)| *n);
+        self.data_mut().retry_returns(closing);
         if let Some((count, setup)) = &mut self.completed_effects {
             let lease = Arc::downgrade(setup);
             let fresh = self

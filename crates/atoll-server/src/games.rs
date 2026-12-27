@@ -29,7 +29,7 @@ use atoll_control::{
 };
 use atoll_game_host::{
     Effect, GameHost, GameManifest, GameMatch, HostPolicy, MAX_PENDING_ROUNDS, MatchError,
-    MatchStatus, ProgressSink, RoundOutcome, RoundRecord, SecretSource, WorldView,
+    MatchStatus, PlayerAction, ProgressSink, RoundOutcome, RoundRecord, SecretSource, WorldView,
 };
 use atoll_kraken::{builtin::Game, client::View};
 use atoll_pumpkin::{
@@ -62,6 +62,7 @@ struct Sample {
     inputs: Vec<atoll_game_host::MatchInput>,
     captured: BTreeMap<Uuid, i32>,
     downs: BTreeMap<Uuid, i32>,
+    returned: BTreeMap<Uuid, PlayerAction>,
     props: BTreeMap<u8, Option<Uuid>>,
     world: Uuid,
     players: Vec<MatchPlayer>,
@@ -573,6 +574,7 @@ impl MatchGames {
         id: MatchId,
         mut game: GameMatch,
     ) {
+        game.require_return_confirmation();
         if let Some(previous) = matches.get(&id) {
             game.continue_from(previous.round());
         }
@@ -888,7 +890,14 @@ impl MatchGames {
                 let effects = std::mem::take(&mut *games.pending());
                 let queued: usize = effects.iter().map(|batch| batch.effects.len()).sum();
                 let mut dropped = Drops::default();
-                let applied = apply(ctx, effects, games.figures.get(), &mut dropped);
+                let mut returned = HashMap::new();
+                let applied = apply(
+                    ctx,
+                    effects,
+                    games.figures.get(),
+                    &mut dropped,
+                    &mut returned,
+                );
                 let rosters = ids
                     .into_iter()
                     .filter_map(|(id, owner, ready, delivery)| {
@@ -909,6 +918,7 @@ impl MatchGames {
                                 inputs,
                                 captured,
                                 downs: actions.pending_downs(),
+                                returned: returned.remove(&id).unwrap_or_default(),
                                 props: actions.props(),
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
@@ -981,6 +991,7 @@ impl MatchGames {
                 })
                 .collect();
             game.players_left(&gone);
+            game.confirm_returns(&sample.returned);
             let departed: BTreeMap<_, _> = gone
                 .into_iter()
                 .filter_map(|id| {
@@ -1224,6 +1235,7 @@ fn apply(
     effects: Vec<Batch>,
     figures: Option<&FigureSwitch>,
     dropped: &mut Drops,
+    returned: &mut HashMap<MatchId, BTreeMap<Uuid, PlayerAction>>,
 ) -> usize {
     let mut applied = 0;
     for Batch {
@@ -1267,6 +1279,18 @@ fn apply(
             let name = delivery_label(&effect);
             let done = match effect {
                 Effect::Present(cue) => actions.present(cue),
+                Effect::Player(
+                    action @ (PlayerAction::Watch { player, .. }
+                    | PlayerAction::Revive { player, .. }),
+                ) => {
+                    let receipts = returned.entry(id).or_default();
+                    receipts.remove(&player);
+                    let done = actions.player(action.clone());
+                    if done && !matches!(action, PlayerAction::Watch { enabled: true, .. }) {
+                        receipts.insert(player, action);
+                    }
+                    done
+                }
                 Effect::Player(action) => actions.player(action),
                 Effect::RoundEnded => {
                     actions.end_round();
