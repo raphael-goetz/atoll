@@ -2,9 +2,9 @@
 //!
 //! Each match is a separate Pumpkin world on an immutable published snapshot.
 //! Terrain, entities and POIs are read from the snapshot on demand. Every change
-//! stays in that world's memory and is never written. Unchanged chunks unload as
-//! usual. A changed chunk, its block entities and its entity records stay in
-//! memory after it unloads and return on the next load. The match pins its
+//! stays in that world's memory and is never written. With map lighting, visited
+//! terrain stays loaded so light can cross its borders. Otherwise unchanged
+//! chunks unload and changed chunks return on the next load. The match pins its
 //! spawn area so players spawn without waiting for terrain. A reset opens a
 //! fresh world from the same snapshot and discards the old one with its changed
 //! chunks, entities, scheduled ticks, scoreboard and players. Unplaced players
@@ -1069,46 +1069,49 @@ mod tests {
         let lamp = BlockPos::new(511, 64, 8);
         let beside = BlockPos::new(512, 64, 8);
         let chunks = [lamp.chunk_position(), beside.chunk_position()];
-        let hold = async || -> Result<[ChunkHold; 2], ArenaError> {
-            Ok([
-                ChunkHold::new(&world, chunks[0]).await?,
-                ChunkHold::new(&world, chunks[1]).await?,
-            ])
-        };
+        let west = ChunkHold::new(&world, chunks[0]).await?;
+        let east = ChunkHold::new(&world, chunks[1]).await?;
         let sample = || {
             (
                 [lamp, beside].map(|pos| world.get_block_light_level(&pos)),
                 world.get_sky_light_level(&lamp),
             )
         };
-        let loaded = hold().await?;
         assert_eq!(sample(), ([Some(0), Some(0)], 15));
         let lit = crate::game_block_state("minecraft:redstone_lamp[lit=true]").ok_or("lamp")?;
-        let (_, previous) = server
-            .commands()
-            .try_enqueue(move |ctx| ctx.set_block_in_match(id, [511, 64, 8], lit))?
-            .wait()
+        let off = crate::game_block_state("minecraft:redstone_lamp[lit=false]").ok_or("lamp")?;
+        let switch = async |state, previous, expected| -> Result<(), Box<dyn std::error::Error>> {
+            let (_, replaced) = server
+                .commands()
+                .try_enqueue(move |ctx| ctx.set_block_in_match(id, [511, 64, 8], state))?
+                .wait()
+                .await?;
+            assert_eq!(replaced, Some(previous));
+            tokio::time::timeout(READY_TIMEOUT, async {
+                while sample() != (expected, 0) {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            })
             .await?;
-        assert_eq!(previous, Some(BlockStateId::AIR.as_u16()));
-        let expected = ([Some(15), Some(14)], 0);
+            Ok(())
+        };
+        let bright = [Some(15), Some(14)];
+        switch(lit, BlockStateId::AIR.as_u16(), bright).await?;
+        let retentions = &world.level.work.light_retentions;
+        let before = retentions.load(Relaxed);
+        drop(east);
         tokio::time::timeout(READY_TIMEOUT, async {
-            while sample() != expected {
+            while retentions.load(Relaxed) == before {
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         })
         .await?;
-        drop(loaded);
-        tokio::time::timeout(READY_TIMEOUT, async {
-            while chunks.iter().any(|pos| world.level.is_chunk_loaded(pos))
-                || world.level.kept_chunk_count() < 2
-            {
-                tokio::time::sleep(Duration::from_millis(10)).await;
-            }
-        })
-        .await?;
-        let reloaded = hold().await?;
-        assert_eq!(sample(), expected);
-        drop(reloaded);
+        assert!(!world.level.is_chunk_retained(&chunks[1]));
+        assert!(world.level.is_chunk_loaded(&chunks[1]));
+        switch(off, lit, [Some(0), Some(0)]).await?;
+        switch(lit, off, bright).await?;
+        assert!(world.level.is_chunk_loaded(&chunks[1]));
+        drop(west);
         server.close_match(id).await?;
         server.shutdown().await?;
         Ok(())
