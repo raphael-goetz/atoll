@@ -87,15 +87,8 @@ pub(crate) fn Change(
             }
         });
     };
-    let mut scope = proposal.scope.clone();
-    scope.network = match &*workspace.networks.read() {
-        atoll_ui::ReadState::Ready(list) | atoll_ui::ReadState::Stale { data: list, .. } => list
-            .iter()
-            .find(|n| Some(n.id) == workspace.network)
-            .map(|n| n.name.clone()),
-        _ => None,
-    }
-    .unwrap_or_else(|| "Selected network".into());
+    // Confirm compares the exact network with the current session and displays its name.
+    let scope = proposal.scope;
     match &*review.read() {
         None => rsx! { p { role: "status", "Checking this action…" } },
         Some(Err(failure)) => rsx! {
