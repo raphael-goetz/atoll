@@ -164,7 +164,7 @@ pub(crate) fn RigInspector(
             ul { class: "ce-bones", role: "listbox", aria_label: "Bone tree",
                 for (i, b) in model.bones.iter().enumerate() {
                     li { key: "{i}", role: "option", aria_selected: i == current,
-                        style: "--ce-depth:{depth(&loaded.0, i)}",
+                        ..vec![Attribute::new("--ce-depth", depth(&loaded.0, i).to_string(), Some("style"), false)],
                         button { class: "ce-bone", r#type: "button", onclick: move |_| selected.set(i),
                             if b.name.is_empty() { "Loose elements" } else { "{b.name}" }
                             span { class: "ui-caption", " {b.cubes.len()} cubes" }
