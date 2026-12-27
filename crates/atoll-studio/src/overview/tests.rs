@@ -473,3 +473,27 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
         "A player was reported"
     );
 }
+
+#[test]
+fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
+    let network = NetworkId::generate();
+    let mut facts = Facts {
+        backup: Some(parse(
+            json!({"config":null,"suspended":false,"unsatisfied":["Backups are not configured"]}),
+        )),
+        ..Default::default()
+    };
+    let reader = home(&facts, network);
+    assert_eq!(reader.needs[0].button, "Review backups");
+    assert!(!reader.needs[0].href.contains("backup.configure"));
+    facts.can_configure = true;
+    let owner = home(&facts, network);
+    let warning = &owner.needs[0];
+    assert_eq!(warning.title, "There is no backup of your network yet");
+    assert_eq!(warning.detail, "One damaged disk and everything is gone");
+    assert_eq!(warning.button, "Set up backups");
+    assert_eq!(
+        warning.href,
+        Route::operations(None, "backup.configure".into()).to_string()
+    );
+}

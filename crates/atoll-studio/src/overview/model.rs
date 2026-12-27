@@ -425,7 +425,10 @@ impl Home {
 
     fn installation(&mut self, data: &Facts, network: Option<NetworkId>, now: Timestamp) {
         if let Some(backup) = &data.backup
-            && (backup.suspended || !backup.unsatisfied.is_empty() || backup.last_failure.is_some())
+            && (backup.suspended
+                || backup.config.is_none()
+                || !backup.unsatisfied.is_empty()
+                || backup.last_failure.is_some())
         {
             let (priority, title, detail) = if backup.suspended {
                 (
@@ -439,10 +442,16 @@ impl Home {
                     "The latest backup failed",
                     "Check the backup location and available space.",
                 )
+            } else if backup.config.is_none() {
+                (
+                    Priority::Other,
+                    "There is no backup of your network yet",
+                    "One damaged disk and everything is gone",
+                )
             } else {
                 (
                     Priority::Other,
-                    "Check your backups",
+                    "A backup needs attention",
                     backup
                         .unsatisfied
                         .first()
@@ -464,7 +473,11 @@ impl Home {
                 Glyph::Warning,
                 title,
                 detail,
-                "Review backups",
+                if data.can_configure && backup.config.is_none() && !backup.suspended {
+                    "Set up backups"
+                } else {
+                    "Review backups"
+                },
                 route,
             ));
         }

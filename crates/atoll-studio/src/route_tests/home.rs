@@ -163,7 +163,9 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
     })
     .await;
     assert!(
-        html.contains("Backups are not configured") && html.contains("games open"),
+        html.contains("There is no backup of your network yet")
+            && html.contains("Set up backups")
+            && html.contains("games open"),
         "{html}"
     );
     assert!(
