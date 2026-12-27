@@ -81,6 +81,8 @@ pub const SOUND: &str = "atoll.sound";
 pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
 /// A private, cancellable timeline with references to released actors and sounds.
 pub const SCENE: &str = "atoll.scene";
+/// A fixed world origin and automatic starts. Older timelines remain manual.
+pub const SCENE_VERSION: u32 = 2;
 /// Custom mob with stats, hitboxes, goals, drops and spawn rules.
 pub const MOB: &str = "atoll.mob";
 /// Animated Blockbench model that mobs refer to by permanent ID.
@@ -372,7 +374,10 @@ fn sound_emitter_schema() -> Schema {
 }
 
 fn scene_schema() -> Schema {
-    definition::<atoll_content::Scene>(SCENE, "Scene")
+    let mut schema = definition::<atoll_content::Scene>(SCENE, "Scene");
+    schema.version = SCENE_VERSION;
+    schema.migrations.insert(VERSION, "unchanged".into());
+    schema
 }
 
 /// Does a stored built-in schema have the fields this build installs? A
@@ -615,6 +620,12 @@ pub(crate) fn validate(
     if validation::supported(&schema.id, schema.version) {
         return validation::local(schema, payload, allows).map_err(|e| e.api(id));
     }
+    if schema.id == SCENE && (VERSION..=SCENE_VERSION).contains(&schema.version) {
+        let scene = atoll_content::Scene::deserialize(payload).map_err(|_| {
+            crate::schema::field_error(id, "", "use the fields in the scene schema")
+        })?;
+        return content::dependencies(id, scene.analyze());
+    }
     if schema.version == atoll_content::SCHEMA_VERSION {
         match schema.id.as_str() {
             ITEM => return item::dependencies(id, payload),
@@ -625,12 +636,6 @@ pub(crate) fn validate(
             MOB => return mob::mob_dependencies(id, payload),
             SOUND => return sound::dependencies(id, payload),
             SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
-            SCENE => {
-                let scene = atoll_content::Scene::deserialize(payload).map_err(|_| {
-                    crate::schema::field_error(id, "", "use the fields in the scene schema")
-                })?;
-                return content::dependencies(id, scene.analyze());
-            }
             _ => {}
         }
     }

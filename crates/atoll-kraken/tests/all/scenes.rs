@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use atoll_content::{Definition, SCHEMA_VERSION};
 use atoll_kraken::{
     DraftEdit, Kraken,
-    builtin::{BindingCatalog, FONT, RIG, SCENE, SOUND},
+    builtin::{BindingCatalog, FONT, RIG, SCENE, SCENE_VERSION, SOUND},
 };
 use atoll_store::Store;
 use atoll_types::{AccountId, ErrorCode, NetworkId};
@@ -18,7 +18,12 @@ fn timeline_checks_and_freezes_the_resources_of_each_track()
     let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
     cms.register_builtins(&BindingCatalog::default())?;
     let create = |key: &str, schema: &str, payload| {
-        cms.create(key.parse().unwrap(), schema, SCHEMA_VERSION, payload)
+        let version = if schema == SCENE {
+            SCENE_VERSION
+        } else {
+            SCHEMA_VERSION
+        };
+        cms.create(key.parse().unwrap(), schema, version, payload)
     };
     let hash = "a".repeat(64);
     let model = "port:guide.bbmodel";
@@ -43,7 +48,7 @@ fn timeline_checks_and_freezes_the_resources_of_each_track()
         }),
     )?;
     let scene = json!({
-        "duration_ticks":40, "cancellation":"skippable", "tracks":[
+        "duration_ticks":40, "cancellation":"skippable", "starts":{"arrival":"once"}, "tracks":[
             {"kind":"actor","actor":{"kind":"rig","id":rig.id},
                 "cues":[{"tick":0,"value":"wave"}]},
             {"kind":"sound","cues":[{"tick":10,"value":bell.id}]},
@@ -80,6 +85,8 @@ fn timeline_checks_and_freezes_the_resources_of_each_track()
     assert_eq!(set.entries.len(), 4);
     let entry = set.entry(arrival.id).ok_or("missing released scene")?;
     assert_eq!(entry.key.as_str(), "port:arrival");
-    assert!(matches!(&entry.definition, Definition::Scene(scene) if scene.tracks.len() == 3));
+    assert!(
+        matches!(&entry.definition, Definition::Scene(scene) if scene.tracks.len() == 3 && scene.starts.is_some())
+    );
     Ok(())
 }

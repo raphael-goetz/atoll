@@ -513,6 +513,7 @@ mod tests {
         let version = |schema: &str| match schema {
             MENU => atoll_kraken::builtin::INTERACTION_VERSION,
             NPC => atoll_kraken::builtin::NPC_VERSION,
+            SCENE => atoll_kraken::builtin::SCENE_VERSION,
             FURNITURE => atoll_kraken::builtin::FURNITURE_VERSION,
             _ => 1,
         };
@@ -774,7 +775,8 @@ mod tests {
             json!({"type":"object"}),
         ))
         .unwrap();
-        let mut future = atoll_kraken::Schema::new(SCENE, 2, json!({"type":"object"}));
+        let version = atoll_kraken::builtin::SCENE_VERSION + 1;
+        let mut future = atoll_kraken::Schema::new(SCENE, version, json!({"type":"object"}));
         future.references.insert("/effect".into(), custom.into());
         cms.register_schema(future).unwrap();
         let effect = cms
@@ -784,7 +786,7 @@ mod tests {
             .create(
                 "demo:scene".parse().unwrap(),
                 SCENE,
-                2,
+                version,
                 json!({"effect":effect.id}),
             )
             .unwrap();

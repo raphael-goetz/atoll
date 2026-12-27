@@ -2572,7 +2572,7 @@ async fn publish_entries(
     let mut ids = Vec::new();
     for (key, schema, payload) in entries {
         let version = match *schema {
-            "atoll.menu" | "atoll.furniture" => 2,
+            "atoll.menu" | "atoll.furniture" | "atoll.scene" => 2,
             "atoll.npc" => 3,
             _ => 1,
         };

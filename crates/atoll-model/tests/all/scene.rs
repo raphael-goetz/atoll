@@ -158,6 +158,8 @@ fn path(points: &[(u32, f32, f32)]) -> Arc<Scene> {
         })
         .collect();
     Arc::new(Scene {
+        starts: None,
+        origin: None,
         duration_ticks: points.last().unwrap().0,
         cancellation: CancellationPolicy::RuntimeOnly,
         tracks: vec![Track::Camera { cues }],

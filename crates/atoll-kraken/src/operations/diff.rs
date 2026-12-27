@@ -688,10 +688,11 @@ fn activation(schema: &mut Schema) -> Option<Value> {
         | (NPC, builtin::VERSION..=builtin::NPC_VERSION) => Some(json!("live")),
         (GAME | MAP | KIT | REWARD, builtin::VERSION) => Some(json!("next_match")),
         (
-            ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER | SCENE,
+            ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND | SOUND_EMITTER,
             atoll_content::SCHEMA_VERSION,
         ) => Some(json!("pack_ready")),
-        (FURNITURE, builtin::FURNITURE_VERSION) => Some(json!("pack_ready")),
+        (FURNITURE, builtin::FURNITURE_VERSION)
+        | (SCENE, builtin::VERSION..=builtin::SCENE_VERSION) => Some(json!("pack_ready")),
         _ => declared,
     }
 }
