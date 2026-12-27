@@ -143,7 +143,7 @@ pub(crate) fn Change(
         let Some(Ok((reviewed, input))) = review.peek().clone() else {
             return;
         };
-        if reviewed != plan {
+        if reviewed.plan_id != plan.plan_id || reviewed.digest != plan.digest {
             return;
         }
         proposal.input = input;
