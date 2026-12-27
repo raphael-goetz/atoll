@@ -41,6 +41,7 @@ Some handlers only invalidate a cache or keep an enforcement record.
 | Delivery acknowledgements | `item-deliveries-v1.json` | Deduplicate grants | Last 32 request IDs and statuses, no recipient or item text | Server delivery ring, `operations` for the request |
 | Menu, NPC and furniture clicks, first-visit requests, live queue placeholders | Instance `data/clicks/`, `data/live.json`, control and node memory | Execute approved actions, check first visits and show current positions | Clicks and requests 10 seconds, also while waiting for the server's report on a new release. Snapshot 15 seconds, answers 60 seconds, action cooldown up to an hour | `world`, live exchange |
 | Players who used `/pictures off` | Server memory | Skip automatic scenes, game pictures and lightning | Until `/pictures on` or server shutdown, including across reconnects | Server process |
+| Automatic scene timers and region membership | Server memory | Space out scenes for each viewer and detect crossings | Region membership lasts for the connection. The pause after playback lasts 200 ticks, including across reconnects to that server. | Server process |
 | Inventory, position, statistics and advancements | World `players/{data,stats,advancements}`, legacy `playerdata`, `stats`, `advancements`, save variants and checkpoints | Restore progress | Life of the save, delete the selected player's files on erasure | `world` |
 | World from before an upgrade, and the new digests of cleaned saves | Instance `data/rollout-checkpoint/`, `data/.tmp-rollout-v1-*`, `data/rollout-checkpoint.json` | Go back after an upgrade that changes the world format | Until the next such upgrade replaces the copy. Erasure removes the player from it, exports omit it. The digest list holds no player ID | `world` |
 | Furniture ownership and pending changes | World `atoll-furniture.json` and instance furniture pages | Placement rights and staff inspection | Until removal or erasure. Keep the piece and clear its owner | `world`, dedicated furniture listing |
@@ -339,6 +340,9 @@ the player skipped the scene or lost the connection. The `players` export
 lists up to 1,024 IDs in `players.profiles` under `arrival_scenes`. It omits
 this field when the list is empty. Erasing the profile clears the list in
 that network, so a returning player can see those scenes again.
+
+An embedded server playing unpublished scenes has no network profile for
+this purpose. It remembers the player and scene IDs in memory until shutdown.
 
 ## Game results
 
