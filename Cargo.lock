@@ -980,6 +980,7 @@ dependencies = [
  "base64 0.22.1",
  "dioxus",
  "png",
+ "sha2 0.11.3",
  "tempfile",
  "toml",
  "url",
