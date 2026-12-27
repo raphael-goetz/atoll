@@ -406,3 +406,77 @@ async fn linked_reports_preserve_delivered_sources_and_only_evidence_readers_see
     assert_eq!(filed["evidence"], "unavailable");
     assert_eq!(filed["case_id"], *case);
 }
+
+#[tokio::test]
+async fn inbox_filters_mine_and_orders_by_wait_before_limiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = Registry::standard().unwrap();
+    let network = NetworkId::generate();
+    let first = staff(&store, network, &["moderation.read"]);
+    let second = staff(&store, network, &["moderation.read"]);
+    let now = Timestamp::now();
+    let assigned = |owner: &Context, seconds| {
+        let actor = owner.principal.id.parse().unwrap();
+        let at = now.checked_sub(Duration::from_secs(seconds)).unwrap();
+        store
+            .write(|tx| {
+                let filed = cases::report(
+                    tx,
+                    network,
+                    Filing {
+                        statement: CaseId::generate(),
+                        reporter: Reporter::Player(PlayerRef::generate()),
+                        subject: PlayerRef::generate(),
+                        reason: "Chat".into(),
+                        evidence: vec![],
+                        at,
+                    },
+                )?;
+                cases::edit(
+                    tx,
+                    network,
+                    filed.case_id,
+                    1,
+                    actor,
+                    cases::Edit::Claim,
+                    now,
+                )?;
+                Ok(filed.case_id)
+            })
+            .unwrap()
+    };
+    let oldest = assigned(&second, 90);
+    let mine = assigned(&first, 60);
+    let newest = assigned(&second, 30);
+    let list = |input| Call {
+        input,
+        ..Call::default()
+    };
+    let name = "moderation.case.list";
+    for (input, expected) in [
+        (json!({"limit":1}), newest),
+        (json!({"limit":1,"oldest_first":true}), oldest),
+        (json!({"limit":1,"mine":true}), mine),
+        (
+            json!({"limit":1,"mine":true,"oldest_first":true,"status":"claimed"}),
+            mine,
+        ),
+    ] {
+        let result = registry
+            .dispatch(&first.fresh(), name, list(input))
+            .await
+            .unwrap();
+        assert_eq!(result.as_array().unwrap().len(), 1);
+        assert_eq!(result[0]["case"]["id"], json!(expected));
+    }
+    let empty = registry
+        .dispatch(
+            &first.fresh(),
+            name,
+            list(json!({"limit":10,"mine":true,"status":"open"})),
+        )
+        .await
+        .unwrap();
+    assert_eq!(empty, json!([]));
+}

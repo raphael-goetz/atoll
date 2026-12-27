@@ -225,7 +225,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     let target = host.join("Mariner", "00000000-0000-4000-8000-0000000000d4");
     host.join("Lookout", "00000000-0000-4000-8000-0000000000d5");
 
-    // Players opens Online. The frame test also covers Chat in search.
+    // The legacy online route opens Players. The frame test also covers Chat in search.
     open(
         &host.owner,
         &format!("/overview?network={network}"),
@@ -240,7 +240,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
         &supporter,
         &players,
         &[
-            "Online",
+            "player-directory",
             "Mariner",
             "Lookout",
             "Find a player",
@@ -278,18 +278,10 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     open(
         &moderator,
         &profile,
-        &[
-            "Mariner",
-            "Lookout",
-            "harbor_world",
-            "Move",
-            "Technical details",
-            &target.session().epoch.to_string(),
-            "World confirmed",
-        ],
+        &["Mariner", "Lookout", "harbor_world", "Move", "First here"],
     )
     .await;
-    let limited = render(&supporter, &profile, "Technical details").await;
+    let limited = render(&supporter, &profile, "class=\"players-profile\"").await;
     assert!(!limited.contains("harbor_world") && !limited.contains("Kick, mute or ban"));
     assert!(!limited.contains(&target.session().epoch.to_string()));
 

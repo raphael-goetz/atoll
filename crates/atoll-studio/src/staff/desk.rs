@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use atoll_types::{GroupId, NetworkId, players::PlayerRef};
 use atoll_ui::{
-    Button, Choice, EmptyKind, EmptyState, Glyph, TextField, TextKind,
+    Button, Choice, EmptyKind, EmptyState, Glyph, Select, TextField, TextKind,
     page::{PageHead, PageTab, PageTabs, SidePanel},
 };
 use dioxus::prelude::*;
@@ -15,39 +15,27 @@ use crate::{control, live, player, support};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Tab {
-    Online,
-    Everyone,
+    Players,
     Chat,
-    Support,
-    Reports,
+    Inbox,
 }
 
 impl Tab {
-    const ALL: [Self; 5] = [
-        Self::Online,
-        Self::Everyone,
-        Self::Chat,
-        Self::Support,
-        Self::Reports,
-    ];
+    const ALL: [Self; 3] = [Self::Players, Self::Chat, Self::Inbox];
 
     pub(super) fn label(self) -> &'static str {
         match self {
-            Self::Online => "Online",
-            Self::Everyone => "Everyone",
+            Self::Players => "Players",
             Self::Chat => "Chat",
-            Self::Support => "Support",
-            Self::Reports => "Reports",
+            Self::Inbox => "Inbox",
         }
     }
 
     fn path(self) -> &'static str {
         match self {
-            Self::Online => "/players/live",
-            Self::Everyone => "/players",
+            Self::Players => "/players",
             Self::Chat => "/chat",
-            Self::Support => "/support",
-            Self::Reports => "/reports",
+            Self::Inbox => "/support",
         }
     }
 
@@ -59,11 +47,9 @@ impl Tab {
         let catalog = workspace.catalog.read();
         let has = |op| offers(&catalog, op);
         match self {
-            Self::Online => has(DIRECTORY),
-            Self::Everyone => has("player.list"),
+            Self::Players => has(DIRECTORY) || has("player.list"),
             Self::Chat => has(STREAM),
-            Self::Support => has(support::inbox::LIST),
-            Self::Reports => has("moderation.case.list") || has("moderation.case.get"),
+            Self::Inbox => support::available(&catalog),
         }
     }
 }
@@ -72,18 +58,6 @@ impl Tab {
 struct ServerGroup {
     id: GroupId,
     name: String,
-}
-
-#[derive(Deserialize)]
-struct Game {
-    name: String,
-    development: Option<Deployment>,
-    live: Option<Deployment>,
-}
-
-#[derive(Deserialize)]
-struct Deployment {
-    group_id: GroupId,
 }
 
 #[derive(Clone, PartialEq)]
@@ -98,10 +72,10 @@ pub(crate) struct Roster {
     pub tab: Tab,
     pub address: Memo<String>,
     pub entries: Resource<Result<Listing, atoll_types::ApiError>>,
-    pub presence_changes: Signal<u64>,
     pub servers: Resource<Result<Vec<Server>, atoll_types::ApiError>>,
     pub searched: Signal<Option<(atoll_types::players::PlayerRef, String)>>,
     pub query: Signal<String>,
+    pub server_filter: Signal<String>,
     pub names: player::Names,
 }
 
@@ -193,7 +167,7 @@ impl Roster {
 
     pub(crate) fn base(self) -> String {
         if self.permalink().is_some() {
-            return Tab::Everyone.href(self.network);
+            return Tab::Players.href(self.network);
         }
         (self.address)()
             .split('#')
@@ -222,46 +196,22 @@ async fn servers(
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
     let instances = control::list(&client, "instance.list", input).await?;
-    let mut names = BTreeMap::new();
-    if offers(&workspace.catalog.read(), "game.get") {
-        use futures_util::{StreamExt, stream};
-        // A group with the same prefix can also have been created by hand.
-        // Match deployment IDs before replacing its chosen display name.
-        let keys = groups
+    let games = offers(&workspace.catalog.read(), "game.get");
+    let names = crate::words::ServerNames::load(
+        &client,
+        groups
             .iter()
-            .filter_map(|group| {
-                group
-                    .name
-                    .strip_prefix("play-")
-                    .or_else(|| group.name.strip_prefix("game-"))
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        let client = &client;
-        let mut games = stream::iter(keys)
-            .map(|key| async move { client.read::<Game>("game.get", &json!({"key": key})).await })
-            .buffer_unordered(2);
-        while let Some(game) = games.next().await {
-            match game {
-                Ok(response) => {
-                    let game = response.output;
-                    for deployment in [game.development, game.live].into_iter().flatten() {
-                        names.insert(deployment.group_id, game.name.clone());
-                    }
-                }
-                Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => {
-                    return Err(error);
-                }
-                Err(_) => {}
-            }
-        }
-    }
+            .filter(|_| games)
+            .map(|group| group.name.as_str()),
+    )
+    .await?;
     Ok(server_names(groups, instances, &names))
 }
 
 fn server_names(
     groups: Vec<ServerGroup>,
     instances: Vec<crate::instances::Replica>,
-    names: &BTreeMap<GroupId, String>,
+    names: &crate::words::ServerNames,
 ) -> Vec<Server> {
     let mut running = BTreeMap::<GroupId, Vec<_>>::new();
     for instance in instances {
@@ -274,18 +224,12 @@ fn server_names(
     }
     let mut servers = Vec::new();
     for group in groups {
-        let Some(mut instances) = running.remove(&group.id) else {
+        let Some(instances) = running.remove(&group.id) else {
             continue;
         };
-        let name = names.get(&group.id).unwrap_or(&group.name);
-        instances.sort();
-        let single = instances.len() == 1;
-        for (index, id) in instances.into_iter().enumerate() {
-            let name = if single {
-                name.clone()
-            } else {
-                crate::words::copy(name, index + 1)
-            };
+        let label = names.server(group.id, &group.name);
+        for id in instances.iter().copied() {
+            let name = crate::words::copy_name(label, id, instances.iter().copied());
             servers.push(Server { id, name });
         }
     }
@@ -296,8 +240,8 @@ fn server_names(
 fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     let client = workspace.client;
     let query = use_signal(String::new);
+    let server_filter = use_signal(String::new);
     let searched = use_signal(|| None);
-    let mut presence_changes = use_signal(|| 0u64);
     let mut entries = use_resource(move || async move {
         if !offers(&workspace.catalog.read(), DIRECTORY) {
             return Ok(Listing::default());
@@ -325,7 +269,6 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
                     match stream.recv().await {
                         Ok(event) => {
                             after = event.cursor;
-                            presence_changes += 1;
                             entries.restart();
                         }
                         Err(error) => break error,
@@ -363,10 +306,10 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         tab,
         address,
         entries,
-        presence_changes,
         servers,
         searched,
         query,
+        server_filter,
         names,
     })
 }
@@ -381,6 +324,11 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
     };
     let workload = support::use_workload();
     let (support, reports) = workload.counts();
+    let reports = if offers(&workspace.catalog.read(), support::timeline::LIST) {
+        reports
+    } else {
+        0
+    };
     let roster = use_roster(tab, network, workspace);
     let tabs = Tab::ALL
         .into_iter()
@@ -388,10 +336,10 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
         .map(|t| PageTab {
             label: t.label().into(),
             href: t.href(network),
-            waiting: match t {
-                Tab::Support => support,
-                Tab::Reports => reports,
-                _ => 0,
+            waiting: if t == Tab::Inbox {
+                support.saturating_add(reports)
+            } else {
+                0
             },
         })
         .collect::<Vec<_>>();
@@ -411,7 +359,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
             },
             div { class: "players-main",
                 PageHead { title: "Players", actions: search.then(|| rsx! { Search {} }) }
-                PageTabs { label: "Players", current: tab.href(network), tabs }
+                if tabs.len() > 1 { PageTabs { label: "Players", current: tab.href(network), tabs } }
                 if !allowed {
                     EmptyState { kind: EmptyKind::MissingAccess, title: "{tab.label()} unavailable",
                         guidance: "Ask an administrator for access to this part of Players." }
@@ -431,7 +379,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
                 }
             }
         }
-        if roster.tab != Tab::Support && offers(&workspace.catalog.read(), "observe.start") {
+        if roster.tab != Tab::Inbox && offers(&workspace.catalog.read(), "observe.start") {
             super::observation::Observation {}
         }
     }
@@ -467,8 +415,11 @@ fn Search() -> Element {
     let mut attempt = use_signal(|| 0u64);
     let mut expanded = use_signal(|| false);
     let mut selected = use_signal(|| None::<PlayerRef>);
+    let choices = roster.server_choices();
+    let choose_server = roster.tab == Tab::Players
+        && (choices.len() > 4 || !roster.server_filter.read().is_empty());
     let matches = online_matches(roster);
-    let visible = expanded() && !matches.is_empty();
+    let visible = expanded() && !matches.is_empty() && roster.tab != Tab::Players;
     let choose = use_callback(move |(reference, name): (PlayerRef, String)| {
         attempt += 1;
         pending.set(false);
@@ -489,7 +440,7 @@ fn Search() -> Element {
                 expanded.set(false);
                 selected.set(None);
             }
-            Key::ArrowUp | Key::ArrowDown => {
+            Key::ArrowUp | Key::ArrowDown if roster.tab != Tab::Players => {
                 let rows = online_matches(roster);
                 if rows.is_empty() {
                     return;
@@ -511,6 +462,12 @@ fn Search() -> Element {
         event.stop_propagation();
     };
     rsx! {
+        if choose_server {
+            div { class: "players-server-select",
+                Select { id: "player-server", label: "Server", value: (roster.server_filter)(), options: choices,
+                    on_select: move |value| roster.server_filter.set(value) }
+            }
+        }
         form { id: "find-player", class: "players-search", role: "search",
             aria_label: "Find a player", aria_busy: "{pending}", autocomplete: "off",
             onkeydown: keyboard,
@@ -533,11 +490,11 @@ fn Search() -> Element {
                         Ok(found) => choose.call((found.output, name)),
                         Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => workspace.expired.call(()),
                         Err(error) if error.code == atoll_types::ErrorCode::NotFound => {
-                            if roster.tab == Tab::Everyone {
+                            if roster.tab == Tab::Players {
                                 // A prefix can have several matches in the table.
                                 expanded.set(false);
                             } else {
-                                problem.set(Some("Choose an online match or enter a full name. Search Everyone for earlier visits.".into()));
+                                problem.set(Some("Choose an online match or enter a full name. Search Players for earlier visits.".into()));
                             }
                         },
                         Err(_) => problem.set(Some("Couldn’t look up this player. Try again.".into())),
@@ -546,7 +503,7 @@ fn Search() -> Element {
             },
             TextField { id: "player-name", label: "Find a player", value: (roster.query)(),
                 placeholder: "Find a player", autocomplete: "off", clearable: true, kind: TextKind::Search,
-                icon: Glyph::Search, error: problem(), on_edit: move |value| {
+                icon: Glyph::Search, error: problem(), on_edit: move |value: String| {
                     attempt += 1;
                     pending.set(false);
                     problem.set(None);
@@ -583,7 +540,7 @@ mod tests {
     use atoll_types::InstanceId;
 
     #[test]
-    fn only_running_copies_are_numbered_and_games_use_their_names() {
+    fn stopped_and_rollout_copies_do_not_change_names() {
         let game = GroupId::generate();
         let lobby = GroupId::generate();
         let instance = |group_id: GroupId, intent: &str, phase: &str| -> Replica {
@@ -600,7 +557,7 @@ mod tests {
             vec![
                 ServerGroup {
                     id: game,
-                    name: "play-manor".into(),
+                    name: "Ghost House".into(),
                 },
                 ServerGroup {
                     id: lobby,
@@ -616,7 +573,7 @@ mod tests {
                 instance(lobby, "drain", "ready"),
                 instance(lobby, "run", "ready"),
             ],
-            &BTreeMap::from([(game, "Ghost House".into())]),
+            &crate::words::ServerNames::default(),
         );
         assert_eq!(
             names

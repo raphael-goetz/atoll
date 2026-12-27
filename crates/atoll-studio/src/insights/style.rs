@@ -1,8 +1,9 @@
 r#"
 .studio-insights { gap:var(--space-8) }
-.studio-insights .insights-filters { align-items:end }
-.insights-filters .ui-segments { align-self:end }
-.insights-filters .ui-field { flex:1 1 14rem; max-inline-size:20rem }
+.studio-insights .insights-filters { align-items:center }
+.insights-filters .ui-menu-trigger { inline-size:2.5rem; justify-content:center; padding-inline:0 }
+.insights-filters .ui-menu-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
+.insights-filters .ui-menu-trigger > svg:last-child { display:none }
 .studio-insights .ui-chart { border:0; background:transparent; padding:0 }
 .studio-insights :is(.ui-chart-data summary,.ui-sample-axis,.ui-data-caption,.ui-caption) {
   font:var(--type-caption); text-transform:none; letter-spacing:normal
@@ -47,9 +48,20 @@ r#"
 .home-sections h2 { margin:0 0 var(--space-3); font:400 1.75rem/1 var(--font-display); letter-spacing:normal }
 .home-figures { display:flex; flex-wrap:wrap; gap:var(--space-4) clamp(2rem,5vw,4rem); align-items:start }
 .home-figures .ui-figure { margin:0 }
-.home-figures > * { min-inline-size:0 }
+.home-figures > * { min-inline-size:0; display:grid; gap:var(--space-1); justify-items:start }
+.home-figures .ui-spark svg { background:transparent }
+.home-figures .ui-page-link:hover { text-decoration:none }
+.home-figures .ui-page-link:is(:hover,:focus-visible) figcaption { color:var(--text); text-decoration:underline }
 .home-sections .ui-row-text,.home-sections .ui-page-actions { min-inline-size:0; max-inline-size:100% }
 .home-needs .ui-page-row > svg { color:var(--warning); flex:none }
+.home-needs .ui-row-text { display:flex; align-items:baseline; gap:var(--space-3) }
+.home-needs .ui-row-text > strong { min-inline-size:0 }
+.home-needs .ui-row-text time { white-space:nowrap }
+.home-needs .home-reason { min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+@media (width < 1100px) {
+  .home-needs .ui-row-text { flex-wrap:wrap; gap:var(--space-1) var(--space-2) }
+  .home-needs .home-reason { white-space:normal }
+}
 .home-picture { display:grid; position:relative; flex:none; place-items:center; inline-size:4.5rem; block-size:2.875rem;
   color:var(--muted); background:var(--canvas-band); overflow:hidden }
 .home-picture canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }

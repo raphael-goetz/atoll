@@ -718,7 +718,13 @@ async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
         .with_root_context(history)
         .with_root_context(base.clone());
     dom.rebuild_in_place();
-    settle(&mut dom, "the Models page", |html| {
+    let initial = settle(&mut dom, "the Models page", |html| {
+        html.contains("ce-game-preview")
+    })
+    .await;
+    assert!(!initial.contains("ce-actor-remove"));
+    interact(&mut dom, "ce-game-preview", None);
+    settle(&mut dom, "the available servers", |html| {
         html.contains("ce-actor-remove") && html.contains("ce-server-kind")
     })
     .await;
@@ -729,6 +735,8 @@ async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
     };
     let instance = text(&assignment["id"]);
     interact(&mut dom, "ce-server-kind", Some(&instance));
+    interact(&mut dom, "ce-game-preview", None);
+    interact(&mut dom, "ce-game-preview", None);
     interact(&mut dom, "ce-actor-remove", None);
     let html = settle(&mut dom, "the plan", |html| {
         html.contains("What will happen")

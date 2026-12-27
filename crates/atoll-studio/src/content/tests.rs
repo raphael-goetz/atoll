@@ -342,7 +342,10 @@ fn furniture_boxes_and_seats_are_drawn_as_guides() {
         10 + 3 * 12,
         "grid, two boxes and one seat marker"
     );
-    assert!(legend[1].contains("1 collision boxes"));
+    assert_eq!(
+        legend[1],
+        "Amber: 1 collision box, blue: 1 interaction box, green: 1 seat"
+    );
     let (item, _) = super::guides("atoll.item", &payload);
     assert_eq!(item.len(), 10);
     let camera = Camera::framing(&loaded().triangles(Motion::Rest).unwrap());
@@ -380,7 +383,9 @@ fn the_generated_sample_imports_cleanly_and_animates() {
 #[test]
 fn an_item_without_a_model_says_which_look_it_uses() {
     let text = super::base_look("atoll.item", &json!({"material":"minecraft:iron_sword"})).unwrap();
-    assert!(text.contains("uses the look of minecraft:iron_sword"));
+    assert_eq!(text, "This item uses the look of the iron sword.");
+    let custom = super::base_look("atoll.item", &json!({"material":"demo:iron_sword"})).unwrap();
+    assert!(custom.contains("demo:iron_sword"));
     let new = super::base_look("atoll.item", &json!({"material":""})).unwrap();
     assert!(new.contains("the look of its base material"));
     let modeled = json!({"material":"minecraft:iron_sword","model":{"path":"a:b.json","hash":"a"}});

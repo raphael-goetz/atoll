@@ -1,5 +1,5 @@
-//! The support inbox: conversations of the selected network, one thread with
-//! its composer, and the private notes beside it.
+//! The network inbox combines conversations, reports and appeals. Keep the
+//! selected conversation's composer and private notes beside the shared list.
 //!
 //! The page shows only the actions that `support.get` returned for this
 //! account. Sending messages and quick state changes plan and apply from the
@@ -7,6 +7,7 @@
 //! Changes arrive over the event socket and carry no content. The page reads
 //! the list and the open thread again.
 
+mod queue;
 mod reply;
 mod transcript;
 
@@ -15,12 +16,13 @@ use std::collections::BTreeMap;
 use super::{
     Workload,
     accounts::{self, Account, AccountField, use_accounts},
+    timeline,
 };
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, OperationId, TicketId, Timestamp, players::PlayerRef};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Choice, ControlSize, DropdownMenu, EmptyKind,
-    EmptyState, MenuItem, Modal, ModalKind, Select, Spinner, TextArea,
+    Alert, AlertTone, Button, ButtonVariant, Choice, ControlSize, DropdownMenu, Icon, MenuItem,
+    Modal, ModalKind, Select, Spinner, TextArea,
     page::{Ago, CopyField, Details, Trouble},
 };
 use dioxus::prelude::*;
@@ -31,7 +33,7 @@ use crate::{
     instances::{Proposal, read},
     live,
     player::PlayerName,
-    staff::{Roster, Tab, problem as failure},
+    staff::{Roster, Tab, offers, problem as failure},
     workspace::Session,
 };
 
@@ -271,15 +273,20 @@ pub(crate) fn input(ticket: &Ticket, action: &str, assignee: &str) -> Value {
 
 #[component]
 pub(super) fn Inbox(initial: Option<String>) -> Element {
+    use queue::Target;
     let session = use_context::<Session>();
     let client = session.client;
+    let catalog = session.catalog;
     let roster = use_context::<Roster>();
     let mut workload = use_context::<Workload>();
     let mut changes = workload.changes;
-    const FILTERS: [&str; 5] = ["open", "mine", "unassigned", "waiting_for_staff", "ended"];
+    const FILTERS: [(&str, &str); 3] = [("open", "Open"), ("mine", "Mine"), ("ended", "Done")];
     let mut show = use_signal(|| {
-        let saved = atoll_ui::preferences::read("filter", "support-show").unwrap_or_default();
-        FILTERS.get(saved).copied().unwrap_or("open").to_owned()
+        let saved = atoll_ui::preferences::read("filter", "inbox-show").unwrap_or_default();
+        FILTERS
+            .get(saved)
+            .map_or("open", |(value, _)| *value)
+            .to_owned()
     });
     let mut page = use_signal(|| 0usize);
     let mut dirty = use_signal(|| false);
@@ -287,12 +294,23 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let mut filtered = use_resource(move || async move {
         changes();
         let filter = show();
-        if filter == "open" {
+        if filter == "open" || revoked() || !offers(&catalog.read(), LIST) {
             return Ok(vec![]);
         }
         crate::control::list::<Ticket>(&client(), LIST, json!({"show":filter,"limit":200})).await
     });
+    let mut reports = use_resource(move || async move {
+        changes();
+        let filter = show();
+        if !offers(&catalog.read(), timeline::LIST) {
+            return Ok(vec![]);
+        }
+        queue::reports(&client(), &filter).await
+    });
     use_future(move || async move {
+        if !offers(&catalog.read(), LIST) {
+            return;
+        }
         let mut after = 0;
         loop {
             match client().events(LIST, after).await {
@@ -325,6 +343,9 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     });
     // The socket first replays older changes. Read once for many of them.
     use_future(move || async move {
+        if !offers(&catalog.read(), LIST) {
+            return;
+        }
         loop {
             live::wait(400).await;
             if *dirty.peek() {
@@ -333,116 +354,147 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             }
         }
     });
-    // A reply belongs to the thread in which it was typed. Keep that
-    // thread mounted if a new message changes the waiting order.
-    let mut pinned = use_signal(|| None::<TicketId>);
-    use_effect(move || {
-        let list = if show() == "open" {
-            workload.tickets
-        } else {
-            filtered
-        };
-        if let Some(Ok(rows)) = &*list.read()
-            && let Some(row) = rows.first()
-            && pinned.peek().is_none()
-        {
-            pinned.set(Some(row.id));
-        }
-    });
+    // Pin the first result only once both permitted sources have loaded.
+    // Reordering on refresh must never move a draft into another thread.
+    let mut pinned = use_signal(|| None::<Target>);
     let nav = use_navigator();
-    if revoked() {
-        return rsx! {
-            Alert { title: "Support access revoked", tone: AlertTone::Danger,
-                body: "Your permission to read support conversations was removed." }
-        };
-    }
-    let filters = [
-        ("open", "All open"),
-        ("mine", "Mine"),
-        ("unassigned", "Unassigned"),
-        ("waiting_for_staff", "Waiting for staff"),
-        ("ended", "Resolved and closed"),
-    ]
-    .map(|(id, label)| Choice::new(id, label))
-    .to_vec();
     let mut list = if show() == "open" {
         workload.tickets
     } else {
         filtered
     };
-    let found = list.read();
-    let tickets = match &*found {
-        None => return rsx! { atoll_ui::page::Waiting { what: "conversations" } },
-        Some(Err(error)) => {
-            return rsx! {
-                Trouble { title: "Couldn’t load conversations", body: refused(error), on_retry: move |_| list.restart() }
-            };
+    let tickets = list.read();
+    let cases = reports.read();
+    let can_read_tickets = offers(&catalog.read(), LIST) && !revoked();
+    let can_read_reports = offers(&catalog.read(), timeline::LIST);
+    let tickets = tickets.as_ref().filter(|_| can_read_tickets);
+    let cases = cases.as_ref().filter(|_| can_read_reports);
+    let loading = (can_read_tickets && tickets.is_none()) || (can_read_reports && cases.is_none());
+    let rows = queue::merge(
+        tickets
+            .and_then(|result| result.as_deref().ok())
+            .unwrap_or_default(),
+        cases
+            .and_then(|result| result.as_deref().ok())
+            .unwrap_or_default(),
+    );
+    let first = rows.first().filter(|_| !loading).map(|row| row.target);
+    let permitted = |target: &Target| match target {
+        Target::Conversation(_) => {
+            can_read_tickets
+                && !matches!(tickets, Some(Err(error)) if error.code == ErrorCode::Forbidden)
         }
-        Some(Ok(tickets)) => tickets,
+        Target::Report(_) => {
+            can_read_reports
+                && !matches!(cases, Some(Err(error)) if error.code == ErrorCode::Forbidden)
+        }
     };
-    let selected = match initial {
-        Some(id) => id.parse::<TicketId>().ok(),
-        None => pinned().or_else(|| tickets.first().map(|t| t.id)),
+    let automatic = pinned().filter(permitted).or(first);
+    use_effect(use_reactive((&automatic,), move |(target,)| {
+        if target != *pinned.peek() {
+            pinned.set(target);
+        }
+    }));
+    let selected = match &initial {
+        Some(id) => Target::parse(id).filter(permitted),
+        None => automatic,
     };
+    let filters = FILTERS.map(|(id, label)| Choice::new(id, label)).to_vec();
     const SIZE: usize = 8;
-    let current = page().min(tickets.len().saturating_sub(1) / SIZE);
-    let visible = tickets
-        .iter()
-        .skip(current * SIZE)
-        .take(SIZE)
-        .collect::<Vec<_>>();
+    let current = page().min(rows.len().saturating_sub(1) / SIZE);
+    let count = rows.len();
+    let empty = match show().as_str() {
+        "mine" => "Nothing assigned to you",
+        "ended" => "Nothing finished yet",
+        _ => "The inbox is empty",
+    };
+    let visible = rows.into_iter().skip(current * SIZE).take(SIZE);
     rsx! {
         div { class: "players-inbox",
-            section { class: "ui-stack", aria_label: "Conversations",
-                Select { id: "support-show", label: "Show", value: show(), options: filters,
+            section { class: "ui-stack", aria_label: "Inbox",
+                Select { id: "inbox-show", label: "Show", value: show(), options: filters,
                     on_select: move |value| {
-                        if let Some(i) = FILTERS.iter().position(|v| *v == value) {
-                            atoll_ui::preferences::write("filter","support-show",i);
+                        if show() == value { return; }
+                        if let Some(i) = FILTERS.iter().position(|(id,_)| *id == value) {
+                            atoll_ui::preferences::write("filter","inbox-show",i);
                         }
                         page.set(0);
                         pinned.set(None);
                         filtered.clear();
+                        reports.clear();
                         show.set(value);
-                        nav.replace(Tab::Support.href(roster.network));
+                        nav.replace(Tab::Inbox.href(roster.network));
                     } }
-                if tickets.is_empty() {
-                    EmptyState { title: "No conversations here", kind: EmptyKind::NoMatches, compact: true,
-                        guidance: if show() == "open" { "Players start one with /support in the game." } else { "Choose All open to see other conversations." } }
+                if revoked() {
+                    Alert { title: "Support access revoked", tone: AlertTone::Danger,
+                        body: "Your permission to read support conversations was removed." }
+                }
+                if let Some(Err(error)) = tickets {
+                    Trouble { title: "Couldn’t load conversations", body: refused(error), on_retry: move |_| list.restart() }
+                }
+                if let Some(Err(error)) = cases {
+                    Trouble { title: "Couldn’t load reports", body: failure(error), on_retry: move |_| reports.restart() }
+                }
+                if loading {
+                    atoll_ui::page::Waiting { what: "your inbox" }
+                } else if count == 0 && !matches!(tickets, Some(Err(_))) && !matches!(cases, Some(Err(_))) {
+                    p { class: "ui-caption", "{empty}" }
                 } else {
-                    ul { class: "players-inbox-list", aria_label: "Support conversations",
-                        for ticket in visible {
-                            li { key: "{ticket.id}", class: "players-pick", "data-selected": "{selected == Some(ticket.id)}",
-                                PlayerName { reference: ticket.player }
-                                button { id: "open-{ticket.id}", r#type: "button", aria_pressed: selected == Some(ticket.id),
-                                    aria_label: format!("Open conversation with {}", roster.name(ticket.player).as_deref().unwrap_or("this player")),
-                                    onclick: {
-                                        let id = ticket.id;
-                                        move |_| { nav.push(ticket_link(roster.network, id)); focus(TITLE); }
-                                    },
-                                    Snippet { id: ticket.id }
-                                    span { class: "ui-caption",
-                                        if let Some(since) = ticket.waiting_since {
-                                            "Waiting · " Ago { at: since.to_string() }
-                                        } else {
-                                            "{ticket.state.label()} · " Ago { at: ticket.updated_at.to_string() }
-                                        }
-                                    }
-                                }
-                            }
+                    ul { class: "players-inbox-list", aria_label: "Inbox items",
+                        for entry in visible {
+                            InboxRow { key: "{entry.target.id()}", selected: selected == Some(entry.target), entry }
                         }
                     }
-                    if tickets.len() > SIZE {
+                    if count > SIZE {
                         div { class: "ui-row",
                             Button { label: "Previous", disabled: current == 0,
                                 on_press: move |_| page.set(current.saturating_sub(1)) }
-                            Button { label: "Next", disabled: (current + 1) * SIZE >= tickets.len(),
+                            Button { label: "Next", disabled: (current + 1) * SIZE >= count,
                                 on_press: move |_| page.set(current + 1) }
                         }
                     }
                 }
             }
-            for id in selected {
-                Conversation { key: "{id}", id: id.to_string(), changes }
+            match selected {
+                Some(Target::Conversation(id)) => rsx! { Conversation { key: "{id}", id: id.to_string(), changes } },
+                Some(Target::Report(id)) => rsx! { timeline::Report { key: "{id}", id } },
+                None if initial.is_some() => rsx! { p { role: "alert", "This item is unavailable." } },
+                None => rsx! { super::InboxFigures {} },
+            }
+        }
+    }
+}
+
+#[component]
+fn InboxRow(entry: queue::Entry, selected: bool) -> Element {
+    let roster = use_context::<Roster>();
+    let nav = use_navigator();
+    let target = entry.target;
+    let name = roster
+        .name(entry.player)
+        .unwrap_or_else(|| "this player".into());
+    let label = match target {
+        queue::Target::Conversation(_) => format!("Open conversation with {name}"),
+        queue::Target::Report(_) => format!("Open {} about {name}", entry.kind.to_lowercase()),
+    };
+    rsx! {
+        li { class: "players-pick", "data-selected": "{selected}",
+            PlayerName { reference: entry.player }
+            button { id: "open-{target.id()}", r#type: "button", aria_pressed: selected, aria_label: label,
+                onclick: move |_| {
+                    nav.push(target.link(roster.network));
+                    if matches!(target, queue::Target::Conversation(_)) { focus(TITLE); }
+                },
+                span { class: "players-inbox-kind ui-caption", title: entry.kind,
+                    Icon { glyph: entry.icon, size: 16 }
+                    if !entry.status.is_empty() { "{entry.status} · " }
+                    Ago { at: entry.waiting.unwrap_or(entry.updated).to_string() }
+                }
+                if let queue::Target::Conversation(id) = target {
+                    Snippet { id }
+                } else if let Some(reason) = entry.reason {
+                    span { class: "players-snippet", "{reason}" }
+                }
             }
         }
     }
@@ -678,6 +730,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             }
             if roster.selected().is_none() {
                 Details { label: "Technical details",
+                    super::Figures {}
                     CopyField { label: "Conversation ID", value: ticket.id.to_string() }
                     CopyField { label: "Player reference", value: ticket.player.to_string() }
                     if let Some(owner) = ticket.assignee { CopyField { label: "Owner ID", value: owner } }
@@ -859,15 +912,9 @@ pub(crate) fn NotesPanel(
         "support"
     };
     rsx! {
-        section { class: "ui-stack studio-support-notes", aria_labelledby: "{prefix}-notes-title",
-            div { class: "ui-row",
-                h3 { id: "{prefix}-notes-title", if profile { "Support notes" } else { "Staff notes" } }
+        if !notes.is_empty() {
+            section { class: "ui-stack studio-support-notes", aria_label: "Staff notes",
                 span { class: "players-mask", "Staff only" }
-            }
-            p { "Players never see these notes." }
-            if notes.is_empty() {
-                p { class: "ui-caption", "No notes yet." }
-            } else {
                 ul { class: "ui-stack", role: "list", aria_label: "Notes",
                     for note in notes {
                         li { key: "{note.id}",
@@ -877,12 +924,16 @@ pub(crate) fn NotesPanel(
                     }
                 }
             }
-            TextArea { id: "{prefix}-note", label: "New staff note", value: draft, rows: 2,
-                max_length: 2000, counter: text.encode_utf16().count() >= 900, read_only: busy, on_edit, error: problem,
-                hint: "Stays with staff. To answer the player, use the reply field." }
-            Button { id: "{prefix}-note-add", label: "Save note for staff", disabled: empty || busy,
-                pending: busy.then(|| "Saving".to_owned()),
-                on_press: move |_| on_add.call(text.clone()) }
+        }
+        Details { label: "Add a note for the team",
+            div { class: "ui-stack",
+                TextArea { id: "{prefix}-note", label: "New staff note", value: draft, rows: 2,
+                    max_length: 2000, counter: text.encode_utf16().count() >= 900, read_only: busy, on_edit, error: problem,
+                    hint: "Players never see these notes." }
+                Button { id: "{prefix}-note-add", label: "Save note for staff", disabled: empty || busy,
+                    pending: busy.then(|| "Saving".to_owned()),
+                    on_press: move |_| on_add.call(text.clone()) }
+            }
         }
     }
 }
@@ -891,7 +942,7 @@ pub(crate) fn NotesPanel(
 mod tests {
     use super::*;
 
-    fn thread() -> Thread {
+    pub(super) fn thread() -> Thread {
         let at = "2026-12-23T15:31:00Z";
         serde_json::from_value(json!({
             "ticket": {

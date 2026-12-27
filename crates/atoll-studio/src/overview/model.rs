@@ -82,8 +82,8 @@ impl Home {
             [_] => "One thing needs you".into(),
             [] if self.starting => "Atoll is starting your servers".into(),
             [] if self.servers == Some(0) => "Start your first server".into(),
-            [] if self.unknown => "Some updates are missing".into(),
-            [] if self.running > 0 => "Everything is running".into(),
+            [] if self.unknown => "Home".into(),
+            [] if self.running > 0 => "All is well.".into(),
             [] if self.servers.is_some() => "Your servers are asleep".into(),
             [] => "Home".into(),
         }
@@ -151,16 +151,28 @@ impl Home {
         }
         if let Some(reports) = &data.reports {
             for report in reports {
-                let mut item = Need::new(
-                    Priority::Waiting,
-                    Glyph::Shield,
-                    "A player’s report is still open",
-                    if report.claimed {
+                let summary = data.report_details.get(&report.id);
+                let name = summary
+                    .and_then(|s| s.name.as_deref())
+                    .unwrap_or("A player");
+                let reason = summary
+                    .map(|s| s.reason.trim())
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(if report.claimed {
                         "A moderator is looking into it."
                     } else {
                         "Nobody has taken this report yet."
+                    });
+                let mut item = Need::new(
+                    Priority::Waiting,
+                    Glyph::Shield,
+                    format!("{name} was reported"),
+                    reason,
+                    if report.claimed {
+                        "Follow up"
+                    } else {
+                        "Review"
                     },
-                    "Review",
                     Route::Support {
                         network: Some(network.to_string()),
                         case: Some(report.id.to_string()),
@@ -370,7 +382,7 @@ impl Home {
                 Priority::Slow,
                 Glyph::Activity,
                 format!("{name} is {state}"),
-                format!("{:.1} of 20 ticks per second", f64::from(rate) / 1000.0),
+                "Players may notice a delay.",
                 "Check server",
                 link,
             ));
@@ -413,7 +425,10 @@ impl Home {
 
     fn installation(&mut self, data: &Facts, network: Option<NetworkId>, now: Timestamp) {
         if let Some(backup) = &data.backup
-            && (backup.suspended || !backup.unsatisfied.is_empty() || backup.last_failure.is_some())
+            && (backup.suspended
+                || backup.config.is_none()
+                || !backup.unsatisfied.is_empty()
+                || backup.last_failure.is_some())
         {
             let (priority, title, detail) = if backup.suspended {
                 (
@@ -427,10 +442,16 @@ impl Home {
                     "The latest backup failed",
                     "Check the backup location and available space.",
                 )
+            } else if backup.config.is_none() {
+                (
+                    Priority::Other,
+                    "There is no backup of your network yet",
+                    "One damaged disk and everything is gone",
+                )
             } else {
                 (
                     Priority::Other,
-                    "Check your backups",
+                    "A backup needs attention",
                     backup
                         .unsatisfied
                         .first()
@@ -452,7 +473,11 @@ impl Home {
                 Glyph::Warning,
                 title,
                 detail,
-                "Review backups",
+                if data.can_configure && backup.config.is_none() && !backup.suspended {
+                    "Set up backups"
+                } else {
+                    "Review backups"
+                },
                 route,
             ));
         }

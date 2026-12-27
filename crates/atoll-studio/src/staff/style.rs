@@ -14,23 +14,15 @@ r#"
 .players-matches button:is(:hover,:focus-visible,.players-selected) { background:var(--selected) }
 .players-matches .ui-caption { text-align:end }
 .players-search .ui-field { flex:1 1 15rem; min-inline-size:0 }
-.players-search label,.players-desk .ui-side-panel > .ui-panel-title h2 {
+.players-server-select { inline-size:12rem; max-inline-size:100% }
+.players-server-select label,.players-search label,.players-desk .ui-side-panel > .ui-panel-title h2 {
   position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
-.players-filter { margin-block:var(--space-2); color:var(--muted); inline-size:min(100%,20rem) }
-.players-filter summary { padding-block:var(--space-1); cursor:pointer; font:400 .875rem/1.5 var(--font-body) }
 .players-table { border-collapse:collapse; text-align:start; inline-size:100%; table-layout:fixed }
 .players-table :is(th,td) { text-align:start; padding:.5rem .75rem .5rem 0; border-block-end:1px solid var(--card-edge) }
 .players-table thead th { padding-block:0; border-color:var(--border); font:400 .8125rem/1.5 var(--font-body); color:var(--muted) }
-.players-table th:first-child { inline-size:31% }
-.players-table th:last-child { inline-size:24% }
-.players-table.players-known thead th { block-size:2.5rem }
-.players-table.players-known th:first-child { inline-size:29% }
-.players-table.players-known th:last-child { inline-size:20% }
-.players-known td:last-child { font-variant-numeric:tabular-nums }
+.players-table thead th { block-size:2.5rem }
+.players-table th:first-child { inline-size:38% }
 .players-pages { justify-content:flex-end; padding-block:var(--space-3) }
-.players-table thead button { padding:0; min-block-size:2.5rem; border:0; color:inherit; font:inherit; background:none; cursor:pointer }
-.players-table [aria-sort=descending] button::after { content:' ↓' }
-.players-table [aria-sort=ascending] button::after { content:' ↑' }
 .players-table tbody tr { position:relative; height:3.25rem }
 .players-table tbody tr:hover,.players-inbox-list :is(button,a):hover { background:var(--raised) }
 .players-desk .players-name { display:inline; margin:0; border:0; padding:0; background:none; cursor:pointer;
@@ -82,7 +74,12 @@ r#"
   inline-size:100%; background-color:transparent; color:inherit; text-align:start; font:inherit; text-decoration:none;
   padding:var(--space-3); cursor:pointer; border:0; outline-offset:-3px }
 .players-inbox-list .players-selected,.players-inbox-list .players-pick[data-selected=true] { background:var(--selected) }
-.players-desk .players-pick > .players-name { width:auto; padding:.75rem .75rem .25rem; line-height:1.4 }
+.players-pick { position:relative }
+.players-inbox-kind { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-1); min-inline-size:0 }
+.players-inbox-kind svg { flex:none }
+.players-pick > button:not(.players-name)::after { content:""; position:absolute; inset:0 }
+.players-pick > button:not(.players-name):focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px }
+.players-desk .players-pick > .players-name { position:relative; z-index:1; width:auto; padding:.75rem .75rem .25rem; line-height:1.4 }
 .players-desk .players-pick > :is(button,a):not(.players-name) { padding-block-start:0; background:transparent }
 .players-inbox-list .players-pick:not([data-selected=true]):hover { background:var(--raised) }
 .players-snippet { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
@@ -117,9 +114,6 @@ r#"
 }
 @container players (width < 30rem) {
   .players-table :is(th,td) { padding-inline-end:.375rem; font-size:.875rem }
-  .players-table th:last-child { inline-size:30% }
-  .players-known td:last-child .ui-caption { display:block }
-  .players-known .ui-state-text { flex-wrap:wrap }
   .players-chat-log li { grid-template-columns:minmax(0,1fr); gap:.125rem }
   .players-day { grid-template-columns:minmax(0,1fr) }
 }

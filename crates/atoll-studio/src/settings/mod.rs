@@ -144,7 +144,9 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
             div { class: "settings-layout",
                 PageTabs { label: "Settings", current, tabs }
                 div { class: "ui-stack settings-body",
-                    h2 { "{active.title()}" }
+                    if active != Section::About || !offers(global, "system.info") {
+                        h2 { "{active.title()}" }
+                    }
                     if matches!(permissions.as_ref(), Some(Err(_))) {
                         p { role: "alert", "Couldn’t check installation permissions." }
                         Button { label: "Try again", on_press: move |_| access.restart() }

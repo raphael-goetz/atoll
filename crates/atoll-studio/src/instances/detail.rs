@@ -4,37 +4,28 @@ use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Timestamp};
 use atoll_ui::{
     Button, Choice, DropdownMenu, MenuItem, ReadState, Scope, Select,
-    page::{
-        Ago, BackLink, CopyField, Details, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting,
-    },
+    page::{BackLink, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
 
 use super::{
-    ChangeDialog, GroupInfo, Proposal, Replica, Transition,
+    ChangeDialog, GroupInfo, Proposal, Replica,
     files::FileBrowser,
     groups::{ChooseNetwork, MissingAccess, ScaleDialog, allowed, refresh_failed, release_warning},
     overview::Overview,
     read,
     settings::Settings,
     streams::ConsoleView,
-    summary::{GroupRow, occupancy, speed_label, ticks},
+    summary::{GroupRow, occupancy},
     versions::VersionDialog,
 };
-use crate::{
-    Route,
-    control::{self, Phase},
-    live,
-    workspace::Session,
-};
+use crate::{Route, control, live, workspace::Session};
 
-const TABS: [(&str, &str); 5] = [
+const TABS: [(&str, &str); 3] = [
     ("overview", "Overview"),
     ("console", "Console"),
     ("files", "Files"),
-    ("settings", "Settings"),
-    ("history", "History"),
 ];
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -185,7 +176,18 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
     let snapshot = state.read();
     let permissions = Rights::for_session(&session);
     let restart = use_callback(move |()| modal.set(Some(Action::Restart)));
-    let count = use_callback(move |()| modal.set(Some(Action::Count)));
+    let navigator = use_navigator();
+    let rules = allowed(&session, "group.scaling.set");
+    let settings = selection.destination(network, group, "settings");
+    let overview = selection.destination(network, group, "overview");
+    let count = use_callback(move |()| {
+        let pending = matches!(&*state.peek(), ReadState::Ready(row) if row.group.rollout.as_ref().is_some_and(|update| update.pending()));
+        if rules || !permissions.scale || pending {
+            navigator.push(settings.clone());
+        } else {
+            modal.set(Some(Action::Count));
+        }
+    });
     let mut actions = Vec::new();
     if let ReadState::Ready(row) = &*snapshot
         && selection.copy.is_none()
@@ -206,7 +208,7 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
                 restart,
             ));
         }
-        if permissions.scale {
+        if permissions.scale || rules {
             actions.push(crate::actions::Action::callback(
                 format!("Change how many run · {name}"),
                 "Server copies",
@@ -234,6 +236,9 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
         return rsx! { MissingServer {} };
     }
     let current = selection.tab();
+    let editing = selection.tab.as_deref() == Some("settings");
+    let earlier = selection.tab.as_deref() == Some("history");
+    let close = overview.clone();
     let fresh = matches!(&*snapshot, ReadState::Ready(_));
     let connected = fresh && session.connected();
     let action = move |intent| match intent {
@@ -262,11 +267,20 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
         }
         {release_warning(&row.group)}
         match current {
-            "history" => rsx! { History { row: row.clone(), copy: selection.copy } },
-            "settings" => rsx! { Settings { network, row: row.clone(), copy: selection.copy, enabled: fresh,
-                on_count: move |_| modal.set(Some(Action::Count)), on_review: move |input| change.set(Some(input)) } },
             "console" | "files" => rsx! { Workspace { network, row: row.clone(), selection: selection.clone(), connected } },
-            _ => rsx! { Overview { network, row: row.clone(), copy: selection.copy } },
+            _ => rsx! {
+                div { class:"servers-work",
+                    div { class:"servers-main",
+                        Overview { network, row:row.clone(), copy:selection.copy, earlier, editing,
+                            editable:rules || permissions.scale, on_count:count }
+                    }
+                    if editing {
+                        Settings { network, row: row.clone(), copy: selection.copy, enabled: connected,
+                            on_close:move |_| {navigator.replace(close.clone());},
+                            on_review: move |input| change.set(Some(input)) }
+                    }
+                }
+            },
         }
         match modal() {
             Some(Action::Count) if permissions.scale => rsx! {
@@ -281,7 +295,10 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
             _ => rsx! {},
         }
         if let Some(proposal) = change() && allowed(&session, proposal.operation) {
-            ChangeDialog { client, proposal, connected, on_close: move |_| change.set(None), on_applied: move |_| refresh.restart() }
+            ChangeDialog { client, proposal, connected, on_close: move |_| change.set(None), on_applied: move |_| {
+                if editing { navigator.replace(overview.clone()); }
+                refresh.restart();
+            } }
         }
     }
 }
@@ -348,6 +365,21 @@ fn menu(row: &GroupRow, copy: Option<InstanceId>, rights: Rights) -> (Vec<MenuIt
         .collect::<Vec<_>>();
     let mut items = Vec::new();
     let mut actions = Vec::new();
+    if rights.scale
+        && copy.is_none()
+        && matches!(row.group.policy, control::Policy::ReadyBuffer { .. })
+        && !row
+            .group
+            .rollout
+            .as_ref()
+            .is_some_and(|update| update.pending())
+    {
+        items.push(MenuItem::new(
+            actions.len().to_string(),
+            "Set a temporary count",
+        ));
+        actions.push(Action::Count);
+    }
     for (available, stop, label) in [
         (rights.stop, true, "Stop now"),
         (rights.drain, false, "Let players finish, then stop"),
@@ -402,7 +434,7 @@ fn ServerHead(
     let selected = selection
         .copy
         .and_then(|id| row.replicas.iter().find(|r| r.base.id == id));
-    let (title, back, state, players, speed) = if let Some(copy) = selected {
+    let (title, back, state, players) = if let Some(copy) = selected {
         (
             row.name(copy),
             BackLink {
@@ -414,7 +446,6 @@ fn ServerHead(
                 copy.connections().map(u64::from),
                 u64::from(group.capacity.players),
             ),
-            copy.speed(),
         )
     } else {
         (
@@ -425,7 +456,6 @@ fn ServerHead(
             },
             row.state(),
             row.occupancy(),
-            row.speed(),
         )
     };
     let (mood, text) = state;
@@ -447,7 +477,6 @@ fn ServerHead(
         })
         .collect::<Vec<_>>();
     let active = super::groups::restartable(&row);
-    let updating = group.rollout.as_ref().is_some_and(|r| r.pending());
     rsx! {
         PageHead { title: title.clone(), back,
             summary: rsx! {
@@ -455,17 +484,11 @@ fn ServerHead(
                     StateText { mood, text }
                     if players == "Unknown" { span { "· Player count unavailable" } }
                     else { span { "· {players} players" } }
-                    if let Some(rate) = speed {
-                        span { "· {speed_label(rate).to_lowercase()}, {ticks(rate)} ticks per second" }
-                    }
                 }
             },
             actions: rsx! {
                 if selection.copy.is_none() && permissions.restart && active {
                     Button { label: "Restart", disabled: !enabled, on_press: move |_| on_action.call(Action::Restart) }
-                }
-                if selection.copy.is_none() && permissions.scale && !updating {
-                    Button { label: "Change how many", disabled: !enabled, on_press: move |_| on_action.call(Action::Count) }
                 }
                 if !items.is_empty() {
                     DropdownMenu { id:"server-actions", label: "⋯", subject:title, disabled:!enabled, items,
@@ -540,50 +563,6 @@ fn Workspace(network: NetworkId, row: GroupRow, selection: Selection, connected:
     }
 }
 
-fn description(step: &Transition) -> &'static str {
-    match step.phase {
-        Phase::Pending => "was requested.",
-        Phase::Assigned => "got a place on a machine.",
-        Phase::Preparing => "started loading its files.",
-        Phase::Starting => "started warming up.",
-        Phase::Ready => "became ready for players.",
-        Phase::Allocated => "started serving players.",
-        Phase::Draining => "stopped accepting new players.",
-        Phase::Saving => "started saving the world.",
-        Phase::Stopped => "stopped.",
-        Phase::Failed => "failed.",
-    }
-}
-
-#[component]
-pub(super) fn History(row: GroupRow, copy: Option<InstanceId>) -> Element {
-    let mut events = row
-        .replicas
-        .iter()
-        .filter(|r| copy.is_none_or(|id| r.base.id == id))
-        .flat_map(|r| r.transitions.iter().rev().map(move |step| (r, step)))
-        .collect::<Vec<_>>();
-    events.sort_by_key(|(_, step)| std::cmp::Reverse(step.at));
-    if events.is_empty() {
-        return rsx! { p { "Changes will appear here when the server starts." } };
-    }
-    rsx! {
-        ol { class: "servers-history", aria_label: "Server history, newest first",
-            for (replica, step) in events {
-                li {
-                    strong { "{row.name(replica)} " }
-                    "{description(step)} "
-                    Ago { at: step.at.to_string() }
-                    Details { label: "Technical details", open: false,
-                        p { "{step.reason.replace('_', \" \")} · Generation {step.generation}" }
-                        CopyField { label: "Machine", value: step.node_id.to_string(), compact: true }
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::super::tests::row;
@@ -625,7 +604,7 @@ mod tests {
         assert_eq!(request.operation, "instance.drain");
         assert_eq!(request.input["generation"], generation);
         assert_eq!(request.input["instance_id"], json!(id));
-        row.replicas[0].base.phase = Phase::Stopped;
+        row.replicas[0].base.phase = control::Phase::Stopped;
         assert!(menu(&row, Some(id), rights).1.is_empty());
         assert!(menu(&row, None, rights).1.contains(&Action::Upgrade));
     }

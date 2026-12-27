@@ -162,14 +162,6 @@ fn GamePage(
         .iter()
         .find(|t| t.label.eq_ignore_ascii_case(&tab))
         .map_or_else(|| "overview".into(), |t| t.label.to_lowercase());
-    use_effect(use_reactive((&tab,), move |(tab,)| {
-        if let Some(index) = super::TABS
-            .iter()
-            .position(|label| label.eq_ignore_ascii_case(&tab))
-        {
-            atoll_ui::preferences::write("tabs", "game", index);
-        }
-    }));
     let current = game_route(session.network, &game.key, &tab).to_string();
     let rules = game_route(session.network, &game.key, "rules").to_string();
     let test_game = use_callback(move |()| actions.start.call(Change::Test));
@@ -256,8 +248,8 @@ fn GamePage(
                 if let Some(template)=template { Rules { edit, template, latest:game.clone() } }
             },
             "map" => rsx! { GameMap { game:game.clone(),pin } },
-            "rounds" => rsx! { Rounds { game_key:game.key.clone(),full:true,refresh } },
-            "versions" => rsx! { Versions { game:game.clone(),history } },
+            "rounds" => rsx! { Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:true,refresh } },
+            "versions" => rsx! { Versions { game:game.clone(),history,ready_since:counts.ready_since } },
             _ => rsx! {
                 div { class:"games-overview",
                     div { class:"games-sections",
@@ -265,7 +257,7 @@ fn GamePage(
                             Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),report:report.clone(),previous }
                         }
                         if can_read {
-                            Rounds { game_key:game.key.clone(),full:false,refresh }
+                            Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:false,refresh }
                         } else {
                             p { "Ask an administrator for access to player results." }
                         }

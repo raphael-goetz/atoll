@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 
 use super::{
     GroupInfo, Proposal, Replica, Review, ReviewPanel, Same,
-    detail::History,
     files::FilePanel,
     groups::GroupsPanel,
     health::{Series, readings},
+    history::{History, diagnostics},
     overview::Copies,
     streams::{ConsoleView, Follow, Position, StreamBar, absorb, attach, data_url, export_text},
     summary::GroupRow,
@@ -375,7 +375,7 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
                 name: "region".into(),
                 kind: FileKind::Directory,
                 size: 0,
-                modified: None,
+                modified: Some("2026-12-20T12:00:00Z".parse().unwrap()),
             },
             FileEntry {
                 name: "level.dat".into(),
@@ -399,6 +399,15 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
         })
     };
     let list = html(None, None);
+    assert!(!list.contains("Files in world"));
+    let folder = list
+        .split_once("region/")
+        .unwrap()
+        .1
+        .split_once("</tr>")
+        .unwrap()
+        .0;
+    assert!(!folder.contains("0 B") && !folder.contains("Unavailable"));
     let dir = Route::instance(
         Some(network),
         group,
@@ -576,7 +585,9 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     old.revision = 2;
     let copy_id = old.base.id;
     data.replicas.push(old);
-    let html = render(rsx! {Copies { network, row:data.clone(), copy:None, console:true }});
+    let html = render(
+        rsx! {Copies { network, row:data.clone(), copy:None, console:true, technical:true }},
+    );
     for cue in [
         "33 MB",
         "Console",
@@ -585,9 +596,12 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     ] {
         assert!(html.contains(cue), "{cue} in {html}");
     }
-    let history = render(rsx! { History {row:data,copy:Some(copy_id)} });
-    assert_eq!(history.matches("Generation 2").count(), 2);
-    assert!(history.find("runtime ready").unwrap() < history.find("placement reserved").unwrap());
+    let history = render(rsx! { History {row:data.clone(),copy:Some(copy_id)} });
+    assert!(history.contains("What happened") && !history.contains("Technical details"));
+    assert!(history.find("stopped.").unwrap() < history.find("got a place").unwrap());
+    let details = render(diagnostics(&data, Some(copy_id)));
+    assert_eq!(details.matches("Generation 2").count(), 2);
+    assert!(details.find("runtime ready").unwrap() < details.find("placement reserved").unwrap());
 }
 
 #[test]
