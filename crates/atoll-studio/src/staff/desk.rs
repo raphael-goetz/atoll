@@ -74,18 +74,6 @@ struct ServerGroup {
     name: String,
 }
 
-#[derive(Deserialize)]
-struct Game {
-    name: String,
-    development: Option<Deployment>,
-    live: Option<Deployment>,
-}
-
-#[derive(Deserialize)]
-struct Deployment {
-    group_id: GroupId,
-}
-
 #[derive(Clone, PartialEq)]
 pub(crate) struct Server {
     pub id: atoll_types::InstanceId,
@@ -222,46 +210,22 @@ async fn servers(
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
     let instances = control::list(&client, "instance.list", input).await?;
-    let mut names = BTreeMap::new();
-    if offers(&workspace.catalog.read(), "game.get") {
-        use futures_util::{StreamExt, stream};
-        // A group with the same prefix can also have been created by hand.
-        // Match deployment IDs before replacing its chosen display name.
-        let keys = groups
+    let games = offers(&workspace.catalog.read(), "game.get");
+    let names = crate::words::ServerNames::load(
+        &client,
+        groups
             .iter()
-            .filter_map(|group| {
-                group
-                    .name
-                    .strip_prefix("play-")
-                    .or_else(|| group.name.strip_prefix("game-"))
-            })
-            .collect::<std::collections::BTreeSet<_>>();
-        let client = &client;
-        let mut games = stream::iter(keys)
-            .map(|key| async move { client.read::<Game>("game.get", &json!({"key": key})).await })
-            .buffer_unordered(2);
-        while let Some(game) = games.next().await {
-            match game {
-                Ok(response) => {
-                    let game = response.output;
-                    for deployment in [game.development, game.live].into_iter().flatten() {
-                        names.insert(deployment.group_id, game.name.clone());
-                    }
-                }
-                Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => {
-                    return Err(error);
-                }
-                Err(_) => {}
-            }
-        }
-    }
+            .filter(|_| games)
+            .map(|group| group.name.as_str()),
+    )
+    .await?;
     Ok(server_names(groups, instances, &names))
 }
 
 fn server_names(
     groups: Vec<ServerGroup>,
     instances: Vec<crate::instances::Replica>,
-    names: &BTreeMap<GroupId, String>,
+    names: &crate::words::ServerNames,
 ) -> Vec<Server> {
     let mut running = BTreeMap::<GroupId, Vec<_>>::new();
     for instance in instances {
@@ -274,18 +238,12 @@ fn server_names(
     }
     let mut servers = Vec::new();
     for group in groups {
-        let Some(mut instances) = running.remove(&group.id) else {
+        let Some(instances) = running.remove(&group.id) else {
             continue;
         };
-        let name = names.get(&group.id).unwrap_or(&group.name);
-        instances.sort();
-        let single = instances.len() == 1;
-        for (index, id) in instances.into_iter().enumerate() {
-            let name = if single {
-                name.clone()
-            } else {
-                crate::words::copy(name, index + 1)
-            };
+        let label = names.server(group.id, &group.name);
+        for id in instances.iter().copied() {
+            let name = crate::words::copy_name(label, id, instances.iter().copied());
             servers.push(Server { id, name });
         }
     }
@@ -583,7 +541,7 @@ mod tests {
     use atoll_types::InstanceId;
 
     #[test]
-    fn only_running_copies_are_numbered_and_games_use_their_names() {
+    fn stopped_and_rollout_copies_do_not_change_names() {
         let game = GroupId::generate();
         let lobby = GroupId::generate();
         let instance = |group_id: GroupId, intent: &str, phase: &str| -> Replica {
@@ -600,7 +558,7 @@ mod tests {
             vec![
                 ServerGroup {
                     id: game,
-                    name: "play-manor".into(),
+                    name: "Ghost House".into(),
                 },
                 ServerGroup {
                     id: lobby,
@@ -616,7 +574,7 @@ mod tests {
                 instance(lobby, "drain", "ready"),
                 instance(lobby, "run", "ready"),
             ],
-            &BTreeMap::from([(game, "Ghost House".into())]),
+            &crate::words::ServerNames::default(),
         );
         assert_eq!(
             names
