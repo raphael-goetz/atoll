@@ -146,6 +146,7 @@ fn newest(schema: &str) -> u32 {
     match schema {
         MENU => INTERACTION_VERSION,
         NPC => NPC_VERSION,
+        HOLOGRAM => super::HOLOGRAM_VERSION,
         super::SOUND_EMITTER => super::SOUND_EMITTER_VERSION,
         super::SCENE => super::SCENE_VERSION,
         FURNITURE => FURNITURE_VERSION,

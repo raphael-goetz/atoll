@@ -67,6 +67,8 @@ pub const INTERACTION_VERSION: u32 = 2;
 /// Version of the NPC schema. Version 3 adds places, a view range and slim
 /// arms, and makes the skin optional. Entries of the first two stay valid.
 pub const NPC_VERSION: u32 = 3;
+/// Version 2 adds an optional count of players at a route's destination.
+pub const HOLOGRAM_VERSION: u32 = 2;
 /// Permanent custom item identity.
 pub const ITEM: &str = "atoll.item";
 /// Custom block definition.
@@ -279,7 +281,10 @@ impl BindingCatalog {
         for (mut schema, version) in [
             (definition::<Menu>(MENU, "Menu"), INTERACTION_VERSION),
             (definition::<Npc>(NPC, "NPC"), NPC_VERSION),
-            (definition::<Hologram>(HOLOGRAM, "Hologram"), VERSION),
+            (
+                definition::<Hologram>(HOLOGRAM, "Hologram"),
+                HOLOGRAM_VERSION,
+            ),
         ] {
             schema.version = version;
             schema.migrations = (VERSION..version)

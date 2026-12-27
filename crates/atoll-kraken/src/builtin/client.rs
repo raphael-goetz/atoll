@@ -71,7 +71,9 @@ impl Compiler {
         for version in VERSION..=NPC_VERSION {
             self.register::<Npc>(NPC, version, Boundary::Live)?;
         }
-        self.register::<Hologram>(HOLOGRAM, VERSION, Boundary::Live)?;
+        for version in VERSION..=super::HOLOGRAM_VERSION {
+            self.register::<Hologram>(HOLOGRAM, version, Boundary::Live)?;
+        }
         for version in VERSION..FURNITURE_VERSION {
             self.register_with(FURNITURE, version, Boundary::Live, |_: IgnoredAny| {
                 Ok(ShapeOnlyFurniture)

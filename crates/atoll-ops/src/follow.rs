@@ -513,6 +513,7 @@ mod tests {
         let version = |schema: &str| match schema {
             MENU => atoll_kraken::builtin::INTERACTION_VERSION,
             NPC => atoll_kraken::builtin::NPC_VERSION,
+            HOLOGRAM => atoll_kraken::builtin::HOLOGRAM_VERSION,
             SOUND_EMITTER => atoll_kraken::builtin::SOUND_EMITTER_VERSION,
             SCENE => atoll_kraken::builtin::SCENE_VERSION,
             FURNITURE => atoll_kraken::builtin::FURNITURE_VERSION,

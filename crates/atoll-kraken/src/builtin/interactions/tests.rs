@@ -697,7 +697,7 @@ fn a_release_holds_a_bounded_number_of_figures() -> Result<(), Box<dyn std::erro
             places
         ]);
         let key = format!("hub:board_{n}").parse().unwrap();
-        let entry = cms.create(key, HOLOGRAM, 1, board)?;
+        let entry = cms.create(key, HOLOGRAM, crate::builtin::HOLOGRAM_VERSION, board)?;
         Ok(DraftEdit::Pin(entry.reference()))
     };
     let edits = (0..64)
@@ -885,4 +885,69 @@ fn captions_and_dialogue_nodes_use_the_viewers_language() {
     assert_eq!(node.choices.len(), 2);
     assert_eq!((guide.next(0, 0), guide.next(0, 1)), (None, Some(1)));
     assert!(guide.render_node(2, "en", &values).is_err());
+}
+
+#[test]
+fn a_destination_sign_pins_its_route_and_translates_the_empty_line() {
+    let catalog = BindingCatalog::default();
+    let schema = schema(&catalog, HOLOGRAM);
+    let network = ContentId::generate();
+    let text = |en: &str, de: &str| json!({"translations":{"en":en,"de":de},"packaged":en});
+    let mut sign = json!({
+        "locales": {"network_default":"en","required":["en","de"]},
+        "lines": [text("Courtyard", "Vorhof"), text("Inside: <destination_online:int>", "Drinnen: <destination_online:int>")],
+        "destination": {"network":network, "route":"play", "empty":text("Nobody here yet", "Noch niemand da")}
+    });
+    let mut targets = Targets::from([(
+        network,
+        Target {
+            schema: NETWORK_SETTINGS.into(),
+            schema_version: 1,
+            revision: 1,
+            payload: json!({"routes":{"play":atoll_types::GroupId::generate()}}),
+        },
+    )]);
+    let allowed = |grant: &str| grant == "cms.write";
+    let edges = validation::check(&schema, &sign, &targets, &allowed).unwrap();
+    assert_eq!(edges.len(), 1);
+    assert_eq!(edges[0].path, "/destination/network");
+    assert_eq!(edges[0].id, network);
+    assert_eq!(
+        local(&schema, &sign, &|_| false).unwrap_err(),
+        "/destination/route"
+    );
+    targets.get_mut(&network).unwrap().payload["routes"] = json!({});
+    assert_eq!(
+        validation::check(&schema, &sign, &targets, &allowed)
+            .unwrap_err()
+            .path,
+        "/destination/route"
+    );
+
+    let board: Hologram = serde_json::from_value(sign.clone()).unwrap();
+    let caption = board.caption(catalog.types(Scope::Viewer)).unwrap();
+    let render = |count| {
+        let values = [(DESTINATION_ONLINE.into(), count)].into();
+        caption.render("de-AT", &values).unwrap().to_string()
+    };
+    let empty = render(Value::Int(0));
+    assert!(empty.contains("Vorhof") && empty.contains("Noch niemand da"));
+    assert!(!empty.contains("Drinnen"));
+    let busy = render(Value::Int(37));
+    assert!(busy.contains("Drinnen") && busy.contains("37"));
+    let stale = render(Value::Unknown(crate::builtin::Kind::Int));
+    assert!(stale.contains("Drinnen") && stale.contains('–'));
+    assert!(caption.uses().contains(DESTINATION_ONLINE));
+
+    sign["destination"]["empty"]["packaged"] = json!("<click:help>Help</click>");
+    assert_eq!(
+        local(&schema, &sign, &allowed).unwrap_err(),
+        "/destination/empty/packaged"
+    );
+    sign.as_object_mut().unwrap().remove("destination");
+    assert!(
+        local(&schema, &sign, &allowed)
+            .unwrap_err()
+            .starts_with("/lines/1")
+    );
 }

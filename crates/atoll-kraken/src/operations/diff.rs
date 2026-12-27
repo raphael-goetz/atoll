@@ -681,10 +681,11 @@ fn activation(schema: &mut Schema) -> Option<Value> {
         .remove("x-atoll-activation");
     match (schema.id.as_str(), schema.version) {
         (
-            MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST | NETWORK_SETTINGS | HOLOGRAM,
+            MESSAGE | MOTD | SERVER_LIST | SIDEBAR | TAB_LIST | NETWORK_SETTINGS,
             builtin::VERSION,
         ) => Some(json!("live")),
         (MENU, builtin::VERSION..=builtin::INTERACTION_VERSION)
+        | (HOLOGRAM, builtin::VERSION..=builtin::HOLOGRAM_VERSION)
         | (NPC, builtin::VERSION..=builtin::NPC_VERSION) => Some(json!("live")),
         (GAME | MAP | KIT | REWARD, builtin::VERSION) => Some(json!("next_match")),
         (ITEM | BLOCK | FONT | HUD | RIG | MOB | SOUND, atoll_content::SCHEMA_VERSION) => {
