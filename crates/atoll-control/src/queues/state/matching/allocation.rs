@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 
 use atoll_routing::{
     Purpose, Replica, RouteRequest,
-    seats::{Allocation, Ledger, MatchPlacement, Member, RequestId, ReservationId},
+    seats::{Allocation, Ledger, MatchPlacement, RequestId, ReservationId},
 };
 use atoll_store::WriteTx;
 use atoll_types::{ApiError, Impact, moderation::Check};
@@ -219,54 +219,6 @@ impl Round<'_> {
             })
     }
 
-    // Lobby and game groups never share a backend. They compete only for
-    // the network limits, and only the head can take a lobby seat this tick.
-    fn lobby_needs_place(&self, tx: &WriteTx, book: &Book, ledger: &Ledger) -> bool {
-        let Some((&player, ticket)) = book
-            .entries
-            .iter()
-            .find(|(_, t)| t.room.is_none() && t.ready && t.rank(self.now) == Some(1))
-        else {
-            return false;
-        };
-        if ledger
-            .claims(self.now)
-            .any(|(c, _)| c.member.player == player)
-        {
-            // A reconnect grant already counts against the network limit.
-            return false;
-        }
-        let member = Member {
-            player,
-            epoch: ticket.epoch,
-            reference: ticket.reference,
-        };
-        let route = RouteRequest {
-            purpose: Purpose::Fallback,
-            group: self.lobby.map(|id| id.to_string()),
-            ..Default::default()
-        };
-        let pressure = ledger.pressure(&[], self.now);
-        let seconds = self.now.into_jiff().as_second().max(0) as u64;
-        self.replicas.iter().filter(|r| r.lobby).any(|replica| {
-            let mut projected = replica.clone();
-            pressure.apply(&mut projected, true);
-            self.policy
-                .evaluate(&route, &[projected], seconds)
-                .selected
-                .is_some()
-                && admission::verify_session(
-                    tx,
-                    self.network,
-                    member,
-                    replica,
-                    Check::Fallback,
-                    self.now,
-                )
-                .is_ok()
-        })
-    }
-
     pub(super) fn seats(
         &self,
         tx: &mut WriteTx,
@@ -291,9 +243,14 @@ impl Round<'_> {
         }
         let members: Vec<_> = lease.roster.iter().map(|p| p.member).collect();
         let mut limits = limits::load(tx, self.network)?.limits;
-        if self.lobby_needs_place(tx, book, ledger) {
-            limits.connections = limits.connections.saturating_sub(1);
-            limits.participants = limits.participants.saturating_sub(1);
+        if let Some(head) = book.lobby_head(self.lobby, self.now) {
+            head.protect(
+                &mut limits,
+                ledger,
+                self.policy,
+                self.replicas.iter().map(|r| (r, true)),
+                Some((tx, self.network)),
+            );
         }
         if dest.release.is_some() {
             limits.hold_seconds = limits

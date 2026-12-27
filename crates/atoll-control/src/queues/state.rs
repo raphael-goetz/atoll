@@ -1,3 +1,4 @@
+mod lobby;
 pub(crate) mod matching;
 use std::{
     cmp::Reverse,
@@ -533,10 +534,6 @@ impl Book {
                 .rooms
                 .get(&group)
                 .is_some_and(|r| r.locked == [ticket.id] && r.deadline.is_some_and(|end| now < end))
-            && !self
-                .entries
-                .values()
-                .any(|t| t.room.is_none() && t.waiting(now))
     }
 
     /// The last ranking of everyone who still waits.
