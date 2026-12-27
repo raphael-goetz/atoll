@@ -311,20 +311,14 @@ impl FollowStep {
         {
             return Err(crate::conflict("The lobby changed before publication"));
         }
-        let binding =
-            crate::maps::following_binding(tx, &cms, self.network_id, group, self.release)?;
-        if let Some(revision) = self.revision
-            && crate::maps::followed_revision(
-                tx,
-                self.network_id,
-                self.template_id,
-                std::iter::once(revision),
-                binding.as_ref(),
-            )?
-            .is_none()
-        {
-            return Err(crate::conflict("The lobby map changed before publication"));
-        }
+        let binding = crate::maps::checked_following_binding(
+            tx,
+            &cms,
+            self.network_id,
+            group,
+            self.release,
+            self.revision,
+        )?;
         binding
             .map(|binding| binding.publication(self.publication()))
             .transpose()

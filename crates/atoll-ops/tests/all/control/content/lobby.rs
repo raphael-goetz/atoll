@@ -63,7 +63,7 @@ fn custom_map(store: &Store, x: i32) -> MapSource {
         .unwrap()
 }
 
-async fn select(host: &Host, f: &Fixture, revision: u64) {
+async fn rollout(host: &Host, f: &Fixture, revision: u64) -> Value {
     let mut input = f.group.clone();
     input["expected_revision"] = group(host, f).await["revision"].clone();
     input["revision"] = json!(revision);
@@ -71,7 +71,13 @@ async fn select(host: &Host, f: &Fixture, revision: u64) {
         "canary":1, "batch":1,
         "limits":{"max_startup_seconds":120,"max_tick_ns":50000000,"max_rss_bytes":1048576,"min_tps_milli":18000}
     });
-    host.operator().change("group.rollout.begin", input).await;
+    input
+}
+
+async fn select(host: &Host, f: &Fixture, revision: u64) {
+    host.operator()
+        .change("group.rollout.begin", rollout(host, f, revision).await)
+        .await;
 }
 
 #[tokio::test]
@@ -109,6 +115,19 @@ async fn followed_lobby_keeps_custom_starts_and_restores_the_former_map_on_rollb
     host.operator()
         .change(FOLLOW, follow(&f, Some("dev")))
         .await;
+    // A caller can supply a pre-existing target directly to rollout. Even
+    // the right release cannot authorize a different map for this follower.
+    let mut stale = rollout(&host, &f, other["template"]["revision"].as_u64().unwrap()).await;
+    stale["following"] = json!("dev");
+    let refused = host
+        .operator()
+        .preview("group.rollout.begin", stale)
+        .await
+        .unwrap_err();
+    assert!(
+        refused.message.contains("approved lobby map"),
+        "{refused:?}"
+    );
     pass(&host).await;
     let followed = group(&host, &f).await;
     let reference = |revision: &Value| {

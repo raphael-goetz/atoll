@@ -200,6 +200,35 @@ pub(crate) fn following_binding(
     }))
 }
 
+// Publication and rollout are separate operations. In between, the owner
+// can review a different group list or the controller can reuse a revision
+// that was published earlier. Check the approval and the actual target again.
+pub(crate) fn checked_following_binding(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    network: NetworkId,
+    group: &crate::Group,
+    release: atoll_types::ReleaseId,
+    revision: Option<u64>,
+) -> Result<Option<Binding>, ApiError> {
+    let binding = following_binding(tx, cms, network, group, release)?;
+    if let Some(revision) = revision
+        && followed_revision(
+            tx,
+            network,
+            group.template_id,
+            std::iter::once(revision),
+            binding.as_ref(),
+        )?
+        .is_none()
+    {
+        return Err(conflict(
+            "The target revision does not have the approved lobby map",
+        ));
+    }
+    Ok(binding)
+}
+
 // Each candidate has the same process manifest, which also pins the content
 // registry. Only reuse a revision that template.publish would bind identically.
 pub(crate) fn followed_revision(

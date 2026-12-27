@@ -26,7 +26,9 @@ const BINDINGS: Table<Key, Binding> = Table::new("control.map_bindings", 1);
 
 mod lobby;
 pub use lobby::{bind_lobby_map, lobby_map};
-pub(crate) use lobby::{followed_revision, following_binding, published_lobby};
+pub(crate) use lobby::{
+    checked_following_binding, followed_revision, following_binding, published_lobby,
+};
 
 /// Check the sparse revision index before allocating a lit match. No chunk
 /// payloads need to be decoded or materialized to determine the footprint.

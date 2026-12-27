@@ -1331,14 +1331,25 @@ impl BeginRollout {
                 "The rollout inputs changed. Prepare the update again",
             ));
         }
-        if let Some(environment) = &self.following
-            && atoll_kraken::Kraken::new(store.clone(), self.network_id)
-                .followed_release(environment)?
-                != after.content_release
-        {
-            return Err(conflict(
-                "The followed release changed while preparing this update",
-            ));
+        if let Some(environment) = &self.following {
+            let cms = atoll_kraken::Kraken::new(store.clone(), self.network_id);
+            if cms.followed_release(environment)? != after.content_release {
+                return Err(conflict(
+                    "The followed release changed while preparing this update",
+                ));
+            }
+            if group.kind == GroupKind::Lobby
+                && let Some(release) = after.content_release
+            {
+                let _ = crate::maps::checked_following_binding(
+                    tx,
+                    &cms,
+                    self.network_id,
+                    &group,
+                    release,
+                    Some(self.revision),
+                )?;
+            }
         }
         let mut observed = instances(tx, &s, self.group_id, now)?;
         let withdrawn_world = observed
