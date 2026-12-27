@@ -137,6 +137,14 @@ pub struct TableSort {
 }
 
 impl TableSort {
+    fn saved(value: usize, columns: usize) -> Option<Self> {
+        let column = value / 2;
+        (column <= columns).then_some(Self {
+            column,
+            descending: value % 2 == 1,
+        })
+    }
+
     fn direction(self) -> &'static str {
         if self.descending {
             "descending"
@@ -212,7 +220,14 @@ pub fn DataTable(
     let navigate = shell_links
         .then(try_consume_context::<crate::ShellNavigation>)
         .flatten();
-    let mut sort = use_signal(|| initial_sort);
+    let preference =
+        try_consume_context::<crate::preferences::Preferences>().and_then(|prefs| prefs.table(&id));
+    let mut sort = use_signal(|| {
+        preference
+            .and_then(|key| crate::preferences::read("sort", key))
+            .and_then(|value| TableSort::saved(value, columns.len()))
+            .or(initial_sort)
+    });
     let mut local_page = use_signal(|| 0usize);
     let mut focused_row = use_signal(|| None::<String>);
     let mut previous = use_signal(Vec::<String>::new);
@@ -246,7 +261,11 @@ pub fn DataTable(
         }
     };
     let mut sort_by = move |column| {
-        sort.set(Some(TableSort::toggle(sorting, column)));
+        let next = TableSort::toggle(sorting, column);
+        if let Some(key) = preference {
+            crate::preferences::write("sort", key, column * 2 + usize::from(next.descending));
+        }
+        sort.set(Some(next));
         change_page(0);
     };
     let visible = &records[start..end];
@@ -650,6 +669,20 @@ pub(crate) const CSS: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_saved_sort_cannot_restore_an_absent_column() {
+        assert_eq!(TableSort::saved(0, 0), Some(TableSort::default()));
+        assert_eq!(
+            TableSort::saved(3, 1),
+            Some(TableSort {
+                column: 1,
+                descending: true
+            })
+        );
+        assert!(TableSort::saved(3, 0).is_none());
+        assert!(TableSort::saved(usize::MAX, 2).is_none());
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

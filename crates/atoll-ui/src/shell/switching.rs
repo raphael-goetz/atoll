@@ -152,6 +152,7 @@ pub fn SegmentedControl(
     selected: String,
     on_select: EventHandler<String>,
 ) -> Element {
+    crate::preferences::use_filter(&id, &selected, &options, on_select);
     if options.is_empty() {
         return rsx! { p { id, class: "ui-caption", role: "status", "{label} · No views available." } };
     }
@@ -205,7 +206,7 @@ pub(crate) const CSS: &str = r#"
 .ui-segment {
   position: relative; flex: 1 1 auto; display: flex; align-items: center; justify-content: center; gap: var(--space-1);
   min-block-size: max(var(--ui-target),var(--space-10)); padding: var(--space-2) var(--space-3);
-  font: var(--type-label); text-transform: uppercase; letter-spacing: var(--tracking-label);
+  font: var(--type-label); text-transform: none; letter-spacing: var(--tracking-label);
   border: var(--stroke-hairline) solid var(--card-edge); background: var(--raised) }
 .ui-segment[aria-checked=true] { color: var(--on-action); background: var(--action); border-color: var(--action-edge) }
 .ui-segment[aria-checked=true]::after { content: ""; position: absolute; inset: auto 30% var(--space-half); border-block-end: var(--stroke-strong) solid currentColor }

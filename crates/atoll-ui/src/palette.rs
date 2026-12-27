@@ -286,7 +286,7 @@ pub(crate) const CSS: &str = r#"
 .ui-palette footer > span { display: inline-flex; gap: var(--space-1h); align-items: center }
 .ui .ui-palette kbd,.ui-palette footer:not(:has(span)) { background: var(--canvas); color: var(--text); border-radius: var(--radius-sm);
   border: var(--stroke-hairline) solid var(--edge); border-block-end-width: var(--stroke-strong); padding: var(--space-half) var(--space-1h);
-  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: uppercase }
+  font: var(--type-label); letter-spacing: var(--tracking-label); text-transform: none }
 .ui-palette footer:not(:has(span)) { align-self: flex-start }
 .ui-studio dialog.ui-palette { gap:0; inline-size:min(42.5rem,calc(100vw - 2rem)); margin-block:clamp(1rem,12vh,7rem) auto;
   padding:0; max-block-size:min(74dvh,38rem); background:var(--card); border:1px solid var(--border) }

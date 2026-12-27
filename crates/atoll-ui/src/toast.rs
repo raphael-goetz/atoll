@@ -418,7 +418,7 @@ pub(crate) const CSS: &str = r#"
 .ui-toast:is(:hover,:focus-within,.ui-toast-hover *) {
  border-block-color: var(--card-edge-hover,var(--edge)); border-inline-end-color: var(--card-edge-hover,var(--edge)) }
 .ui-toast > svg { margin-block-start: var(--space-1); color: var(--toast-icon) }
-.ui-toast strong { display: block; font: var(--type-subhead); letter-spacing: var(--tracking-subhead) }
+.ui-toast strong { display: block; font: var(--type-body); font-weight:600; letter-spacing: var(--tracking-body) }
 .ui-toast p { margin-block-start: var(--space-1); color: var(--muted); font: var(--type-body); letter-spacing: var(--tracking-body) }
 .ui-toast .ui-btn:not([data-square]) { margin-block-start: var(--space-2) }
 .ui-toast-focus .ui-toast > .ui-btn { outline: var(--stroke-focus) solid var(--focus); outline-offset: var(--stroke-offset) }
