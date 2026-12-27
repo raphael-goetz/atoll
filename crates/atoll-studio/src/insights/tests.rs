@@ -363,10 +363,11 @@ async fn insights_case_reader_without_assist_gets_the_audited_timeline_only() {
     dom.rebuild_in_place();
     let html = settle(&mut dom, "the case timeline without assist", |html| {
         html.contains("Case statement")
+            && html.contains("Preserved evidence requires separate access")
     })
     .await;
     assert!(
-        html.contains("Case timeline")
+        html.contains("Reported by ")
             && html.contains("Preserved evidence requires separate access")
     );
     assert!(
