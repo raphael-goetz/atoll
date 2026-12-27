@@ -261,6 +261,24 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     .await;
     assert!(html.contains("No conversations here"));
     assert!(!html.contains(">Move<"));
+    interact(&mut dom, "profile-sanction", None);
+    let form = settle(&mut dom, "sanctions beside the offline player", |html| {
+        html.contains("Earlier sanctions") && html.contains("profile-kind")
+    })
+    .await;
+    assert!(!form.contains(">Kick<"));
+    for length in ["10 minutes", "1 hour", "1 day", "7 days", "For ever"] {
+        assert!(form.contains(length), "{length}");
+    }
+    interact(&mut dom, "profile-kind", Some("ban"));
+    interact(&mut dom, "profile-reason", Some("Spamming chat"));
+    interact(&mut dom, "profile-review", None);
+    settle(&mut dom, "review the report before a sanction", |html| {
+        html.contains("What will happen")
+            && html.contains("Record a report about Windward")
+            && html.contains("Spamming chat")
+    })
+    .await;
     let address = history.current_route();
     assert!(address.starts_with(&format!("{path}#player=pref_")) && !address.contains("Windward"));
     let reference = address.split_once("#player=").unwrap().1.parse().unwrap();

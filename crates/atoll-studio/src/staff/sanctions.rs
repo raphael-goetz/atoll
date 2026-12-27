@@ -144,6 +144,7 @@ fn kind(action: &str, epoch: Option<SessionEpoch>) -> Option<SanctionKind> {
 
 #[component]
 pub(crate) fn SanctionForm(
+    action: Option<Signal<String>>,
     subject: PlayerRef,
     name: String,
     case: Option<CaseId>,
@@ -153,7 +154,8 @@ pub(crate) fn SanctionForm(
     let workspace = use_context::<Workspace>();
     let roster = use_context::<Roster>();
     let mut changes = use_context::<Workload>().changes;
-    let mut action = use_signal(|| "mute".to_owned());
+    let local_action = use_signal(|| "mute".to_owned());
+    let mut action = action.unwrap_or(local_action);
     let mut length = use_signal(|| "600".to_owned());
     let mut reason = use_signal(String::new);
     let mut opened = use_signal(|| None::<CaseId>);
@@ -245,7 +247,7 @@ pub(crate) fn SanctionForm(
     };
     rsx! {
         section { class: "ui-stack players-action", aria_label: "Sanction",
-            Select { id: "{prefix}-action", label: "Action", value: action(), options, on_select: move |v| action.set(v) }
+            Select { id: "{prefix}-kind", label: "Action", value: action(), options, on_select: move |v| action.set(v) }
             if timed {
                 Select { id: "{prefix}-length", label: "Length", value: length(),
                     options: LENGTHS.map(|(v,label)| Choice::new(v,label)).to_vec(), on_select: move |v| length.set(v) }

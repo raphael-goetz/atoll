@@ -279,6 +279,21 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         && can("observe.start");
     let can_message = can("support.reply") && can("support.list");
     let can_issue = known.is_some() && can("sanction.issue") && can("sanction.list");
+    let mut sanction = use_signal(|| "mute".to_owned());
+    let start_ban = use_callback(move |()| {
+        sanction.set("ban".to_owned());
+        active.set("sanction");
+    });
+    crate::actions::use_actions(if can_issue {
+        vec![crate::actions::Action::callback(
+            "Ban a player",
+            format!("Review a ban for {name}"),
+            atoll_ui::Glyph::Shield,
+            start_ban,
+        )]
+    } else {
+        Vec::new()
+    });
     rsx! {
         div { class: "players-profile",
             header { class: "ui-row",
@@ -320,7 +335,10 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     Button { id: "profile-move", label: "Move", on_press: { let mut toggle = toggle; move |_| toggle("move") } }
                 }
                 if can_issue {
-                    Button { id: "profile-sanction", label: "Kick, mute or ban", on_press: { let mut toggle = toggle; move |_| toggle("sanction") } }
+                    Button { id: "profile-sanction", label: "Kick, mute or ban", on_press: { let mut toggle = toggle; move |_| {
+                            sanction.set("mute".into());
+                            toggle("sanction");
+                        } } }
                 }
             }
             if active() == "message" && ticket.is_none() {
@@ -338,7 +356,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             }
             if active() == "sanction" && can_issue {
                 if let Some(record) = record {
-                    SanctionForm { subject: reference, name: name.clone(), case: open, record: record.clone(), prefix: "profile" }
+                    SanctionForm { action: sanction, subject: reference, name: name.clone(), case: open, record: record.clone(), prefix: "profile" }
                 } else if records.is_none() {
                     Waiting { what: "earlier sanctions" }
                 }
