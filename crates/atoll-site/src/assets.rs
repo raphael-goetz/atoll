@@ -212,7 +212,7 @@ mod tests {
             assert_eq!(info.width as usize, side);
             assert_eq!(info.height as usize, side);
             let margin = (side - scale * 16) / 2;
-            for (i, pixel) in rgb.chunks_exact(3).enumerate() {
+            for (i, pixel) in rgb.as_chunks::<3>().0.iter().enumerate() {
                 let (x, y) = (i % side, i / side);
                 let ink = ISLAND_MARK_RECTS.iter().any(|&(left, top, w, h)| {
                     let [left, top, w, h] = [left, top, w, h].map(usize::from);
