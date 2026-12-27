@@ -390,7 +390,8 @@ part `crates/atoll-server/src/menus/cast.rs`.
   look, and the skin as soon as the pack is there.
 - **Hologram.** A text display. Each viewer gets the lines in their language.
   With `on_click` an interaction entity covers the text. Its size is estimated
-  from the widest translation.
+  from the widest translation. A [destination sign](../development/kraken-interactions.md#hologram)
+  gets the player count for the group named by its published route.
 - **Text.** Names, lines and dialogues take the same [bindings](#bound-text) as
   menus. The server looks once a second and sends only what changed.
 - **Dialogue.** The client's dialog screen, with a button for each reply. A
@@ -444,7 +445,7 @@ so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
 in the content explorer of Kraken CMS installs all types. Repeating it changes
 nothing. A differing registered version is a conflict. `atoll.menu` is at
-version 2, `atoll.npc` at version 3 and `atoll.hologram` at version 1. A host
+version 2, `atoll.npc` at version 3 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
 valid. To use
 the new actions in one of them, move it with the `version` field of
