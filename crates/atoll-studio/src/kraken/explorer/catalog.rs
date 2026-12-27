@@ -47,6 +47,12 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    pub(super) fn label(&self, faces: &Faces) -> String {
+        faces
+            .get(&self.selection())
+            .map_or_else(|| words(&self.pin.key), |f| f.name.clone())
+    }
+
     pub(super) fn selection(&self) -> String {
         format!("{}:{}", self.pin.id, self.draft)
     }
@@ -450,9 +456,7 @@ impl Catalog {
         // draft.list returns newest proposals first. Filtering comes before
         // grouping, so Published can still open the deployed version.
         for row in self.entries.iter().filter(|r| r.pin.schema == schema) {
-            let label = faces
-                .get(&row.selection())
-                .map_or_else(|| words(&row.pin.key), |f| f.name.clone());
+            let label = row.label(faces);
             if row.matches(filters, &label, &term, self) && seen.insert(&row.pin.id) {
                 rows.push((row, label));
             }

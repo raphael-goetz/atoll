@@ -20,24 +20,13 @@ use atoll_ui::{
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use super::{Cms, View, review::Preview};
+use super::{Cms, View, explorer::Start, review::Preview};
 pub(super) use designer::Designer;
-pub(super) use fields::seed;
 use fields::{Body, Definition, Form, Node};
 pub(crate) use guard::{Guard, use_guard};
 use guard::{LeavePrompt, use_edits};
 use merge::{Conflict, Merge};
 use undo::Handoff;
-
-/// A library starter belongs only to the current network and environment.
-/// The payload and name never travel in the URL or browser storage.
-#[derive(Clone, PartialEq)]
-pub(super) struct Start {
-    pub schema: String,
-    pub version: u32,
-    pub key: String,
-    pub payload: Value,
-}
 
 pub(super) fn use_undo_handoff() {
     let undo = use_signal(|| None::<Handoff>);
@@ -269,8 +258,7 @@ pub(super) fn Entry(
         },
         Some(Ok(mut doc)) => {
             if let Some(start) = initial {
-                doc.record.key = start.key;
-                doc.record.base = start.payload;
+                (doc.record.key, doc.record.base) = start.fill(doc.record.base);
             }
             rsx! { Editor { doc, history } }
         }

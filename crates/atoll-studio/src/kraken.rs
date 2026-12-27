@@ -358,7 +358,7 @@ fn Environment(
 ) -> Element {
     let filters = use_signal(explorer::Filters::remembered);
     use_context_provider(|| filters);
-    let start = use_signal(|| None::<editor::Start>);
+    let start = use_signal(|| None::<explorer::Start>);
     use_context_provider(|| start);
     editor::use_undo_handoff();
     // A verified registration survives the designer-to-explorer navigation

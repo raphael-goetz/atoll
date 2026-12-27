@@ -2,7 +2,33 @@
 //! valid document. The editor owns the normal plan, version check and save.
 
 use super::*;
-use atoll_ui::{Modal, ModalKind, TextField};
+use atoll_ui::{Modal, ModalKind, RadioGroup, TextField};
+
+/// One handoff in this network and environment. Use the editor's schema
+/// and defaults rather than fetching and seeding the same type twice.
+#[derive(Clone, PartialEq)]
+pub(in crate::kraken) struct Start {
+    pub schema: String,
+    pub version: u32,
+    key: String,
+    name: String,
+    original: Option<Value>,
+    file: Option<Value>,
+}
+
+impl Start {
+    pub(in crate::kraken) fn fill(self, seed: Value) -> (String, Value) {
+        let copying = self.original.is_some();
+        let payload = prepare(
+            &self.schema,
+            self.original.unwrap_or(seed),
+            &self.name,
+            self.file.as_ref(),
+            copying,
+        );
+        (self.key, payload)
+    }
+}
 
 fn new_key(name: &str, data: &Catalog) -> String {
     let path = name
@@ -93,9 +119,9 @@ pub(super) fn New(
     on_close: EventHandler<()>,
 ) -> Element {
     let cms = use_context::<Cms>();
-    let mut start = use_context::<Signal<Option<editor::Start>>>();
-    let mut name = use_signal(String::new);
-    let mut method = use_signal(String::new);
+    let mut start = use_context::<Signal<Option<Start>>>();
+    let mut name = use_signal(|| None::<String>);
+    let mut method = use_signal(|| "empty".to_owned());
     let mut asset = use_signal(|| Value::Null);
     let mut copy = use_signal(String::new);
     let mut pending = use_signal(|| false);
@@ -111,24 +137,7 @@ pub(super) fn New(
                 && !row.pin.tombstone
                 && !row.delegated
         })
-        .map(|r| {
-            let label = faces
-                .read()
-                .get(&r.selection())
-                .map_or_else(|| words(&r.pin.key), |f| f.name.clone());
-            let from = if r.name == label || r.name.is_empty() {
-                r.detail(&data)
-            } else {
-                r.name.clone()
-            };
-            Choice::new(r.selection(), format!("{label} · {from}"))
-        })
         .collect::<Vec<_>>();
-    let source = if copy().is_empty() {
-        sources.first().map(|s| s.id.clone()).unwrap_or_default()
-    } else {
-        copy()
-    };
     let field = asset_field(&schema).filter(|_| {
         cms.session
             .catalog
@@ -136,33 +145,65 @@ pub(super) fn New(
             .iter()
             .any(|op| op.name == "asset.list")
     });
-    let mut methods = vec![Choice::new("", "Empty")];
-    if !sources.is_empty() {
-        methods.push(Choice::new("copy", "Copy of…"));
+    let mut methods = vec![Choice::new("empty", "Empty")];
+    match sources.as_slice() {
+        [] => {}
+        [only] => methods.push(Choice::new(
+            "copy",
+            format!("Copy of {}", only.label(&faces.read())),
+        )),
+        _ => methods.push(Choice::new("copy", "Copy of…")),
     }
     if field.is_some() {
         methods.push(Choice::new("asset", "From the asset library"));
     }
     let chosen = method();
+    let mut choices = Vec::new();
+    let original = match (chosen.as_str(), sources.as_slice()) {
+        ("copy", [only]) => Some(*only),
+        ("copy", rows) => {
+            let selected = copy();
+            let mut original = None;
+            for row in rows {
+                let id = row.selection();
+                if id == selected {
+                    original = Some(*row);
+                }
+                let label = row.label(&faces.read());
+                let from = if row.name == label || row.name.is_empty() {
+                    row.detail(&data)
+                } else {
+                    row.name.clone()
+                };
+                choices.push(Choice::new(id, format!("{label} · {from}")));
+            }
+            choices.sort_by_cached_key(|s| s.label.to_lowercase());
+            choices.insert(0, Choice::new("", "Choose what to copy"));
+            original
+        }
+        _ => None,
+    };
+    let suggested = name().unwrap_or_else(|| {
+        original
+            .map(|row| format!("Copy of {}", row.label(&faces.read())))
+            .unwrap_or_default()
+    });
+    let missing_source = chosen == "copy" && original.is_none();
     let missing_file = chosen == "asset" && asset.read()["hash"].as_str().is_none();
     let submit = {
-        let source = source.clone();
+        let original = original.cloned();
+        let value = suggested.clone();
         let kind = schema.clone();
         move |_| {
             if pending() {
                 return;
             }
             tried.set(true);
-            let name = name().trim().to_owned();
-            if name_problem(&name).is_some() || missing_file {
+            let name = value.trim().to_owned();
+            if name_problem(&name).is_some() || missing_file || missing_source {
                 return;
             }
-            let copying = method() == "copy";
-            let original = data
-                .entries
-                .iter()
-                .find(|r| r.selection() == source)
-                .cloned();
+            let original = original.clone();
             let file = (method() == "asset").then(|| asset.read().clone());
             let key = new_key(&name, &data);
             let kind = kind.clone();
@@ -170,27 +211,22 @@ pub(super) fn New(
             pending.set(true);
             error.set(None);
             spawn(async move {
-                let initial = if copying {
-                    if let Some(row) = original {
-                        row.read(cms).await.map(|mut row| row["payload"].take())
-                    } else {
-                        error.set(Some("Choose something to copy.".into()));
-                        pending.set(false);
-                        return;
-                    }
-                } else {
-                    cms.read("schema.get", json!({"schema":kind,"version":version}))
+                let initial = match original {
+                    Some(row) => row
+                        .read(cms)
                         .await
-                        .map(|schema| editor::seed(&schema["json_schema"], &schema["json_schema"]))
+                        .map(|mut row| Some(row["payload"].take())),
+                    None => Ok(None),
                 };
                 match initial {
-                    Ok(value) => {
-                        let payload = prepare(&kind, value, &name, file.as_ref(), copying);
-                        start.set(Some(editor::Start {
+                    Ok(original) => {
+                        start.set(Some(Start {
                             schema: kind.clone(),
                             version,
                             key,
-                            payload,
+                            name,
+                            original,
+                            file,
                         }));
                         let editor = View::Entry {
                             schema: kind,
@@ -219,15 +255,16 @@ pub(super) fn New(
     rsx! {
         Modal { id:"kr-create",title:"New {label}",kind:ModalKind::Form,on_dismiss:on_close,pending:pending(),actions:action,
             div { class:"k-stack",
-                TextField { id:"kr-new-name",label:"Name",value:name(),required:true,disabled:pending(),
-                    error:tried().then(|| name_problem(&name())).flatten().map(str::to_owned),
-                    on_edit:move |s| name.set(s) }
+                TextField { id:"kr-new-name",label:"Name",value:suggested.clone(),required:true,disabled:pending(),autofocus:true,
+                    error:tried().then(|| name_problem(&suggested)).flatten().map(str::to_owned),
+                    on_edit:move |s| name.set(Some(s)) }
                 if methods.len() > 1 {
-                    Select { id:"kr-new-kind",label:"Start with",options:methods,value:chosen.clone(),disabled:pending(),
+                    RadioGroup { id:"kr-new-kind",label:"Start with",options:methods,value:chosen.clone(),disabled:pending(),
                         on_select:move |v| { method.set(v); error.set(None); } }
                 }
-                if chosen == "copy" {
-                    Select { id:"kr-new-copy",label:"Copy of",options:sources,value:source,disabled:pending(),
+                if !choices.is_empty() {
+                    Select { id:"kr-new-copy",label:"Copy of",options:choices,value:copy(),disabled:pending(),
+                        error:(tried() && missing_source).then(||"Choose something to copy.".to_owned()),
                         on_select:move |v| copy.set(v) }
                 }
                 if chosen == "asset" && let Some(field) = field {

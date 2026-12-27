@@ -3,6 +3,22 @@
 use super::*;
 use atoll_types::Scope;
 
+fn select(dom: &mut VirtualDom, id: &str, value: &str) {
+    use dioxus_html::{
+        PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let target = control(dom, dom.base_scope().root_node(), id)
+        .unwrap_or_else(|| panic!("missing choice {id}"));
+    let data = SerializedFormData::new(value.into(), vec![]);
+    let event = Event::new(
+        Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime().handle_event("change", event, target);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
 #[tokio::test]
 async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     let dir = tempfile::tempdir().unwrap();
@@ -125,12 +141,12 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     .await;
     interact(&mut dom, "kr-new", None);
     settle(&mut dom, "a choice to copy the saved item", |html| {
-        html.contains("Copy of…")
+        html.contains("Copy of Moon sword")
     })
     .await;
-    interact(&mut dom, "kr-new-kind", Some("copy"));
+    select(&mut dom, "kr-new-kind-option-copy", "copy");
     settle(&mut dom, "the named source of the copy", |html| {
-        html.contains("Moon sword · Changed, not published")
+        html.contains("value=\"Copy of Moon sword\"")
     })
     .await;
     interact(&mut dom, "kr-new-name", Some("Sun sword"));
