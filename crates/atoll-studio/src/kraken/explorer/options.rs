@@ -55,7 +55,8 @@ pub(super) fn Install(on_done: EventHandler<String>) -> Element {
 #[component]
 pub(in crate::kraken) fn Types() -> Element {
     let cms = use_context::<Cms>();
-    let mut list = use_resource(move || catalog::versions(cms));
+    let (list, retry) = use_kept(move || catalog::versions(cms));
+    let snapshot = list.read();
     let mut receipt = use_signal(|| None::<String>);
     let create = View::Designer {
         schema: String::new(),
@@ -72,13 +73,14 @@ pub(in crate::kraken) fn Types() -> Element {
         if let Some(message) = receipt() {
             p { role:"status",class:"ui-field-help","{message}" }
         }
-        match &*list.read() {
-            None => rsx! { p { role:"status","Loading types…" } },
-            Some(Err(e)) => rsx! {
+        if let Some(at)=snapshot.stale_since() { RefreshNotice {last_success:at,on_retry:retry} }
+        match (&snapshot.value,&snapshot.error) {
+            (None,None) => rsx! { p { role:"status","Loading types…" } },
+            (None,Some(e)) => rsx! {
                 EmptyState { title:"Can’t load types",kind:EmptyKind::Unavailable,guidance:e.message.clone(),
-                    action:rsx! {Button {label:"Try again", on_press:move |_|list.restart()} } }
+                    action:rsx! {Button {label:"Try again", on_press:retry} } }
             },
-            Some(Ok(families)) => rsx! {
+            (Some(families),_) => rsx! {
                 div { class:"k-stack",
                     if !can && families.keys().all(|schema|names::built_in(schema)) {
                         p { "No custom types yet" }
@@ -97,7 +99,7 @@ pub(in crate::kraken) fn Types() -> Element {
                     if names::incomplete(families) {
                         div { class:"ui-row", Install { on_done:move |message| {
                             receipt.set(Some(message));
-                            list.restart();
+                            retry.call(());
                         } } }
                     }
                 }

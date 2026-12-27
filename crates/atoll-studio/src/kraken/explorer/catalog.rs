@@ -95,7 +95,7 @@ impl Entry {
             return name.clone();
         }
         faces
-            .get(&self.selection())
+            .get(&self.portrait())
             .map_or_else(|| words(&self.pin.key), |f| f.name.clone())
     }
 
@@ -117,6 +117,17 @@ impl Entry {
 
     pub(super) fn selection(&self) -> String {
         format!("{}:{}", self.pin.id, self.draft)
+    }
+
+    /// A refresh can change a draft without changing its ID. Never reuse
+    /// a name or picture from a different revision of the same selection.
+    pub(super) fn portrait(&self) -> String {
+        format!(
+            "{}:{}:{}",
+            self.selection(),
+            self.pin.revision,
+            self.pin.digest
+        )
     }
 
     pub(super) fn edit(&self) -> View {
