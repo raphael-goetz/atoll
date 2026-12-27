@@ -10,12 +10,15 @@ use atoll_wire::{
     player::PlayerPacket,
     read_varint, serverbound, write_varint,
 };
+use uuid::Uuid;
 
 use crate::{Bot, BotError, BotEvent, PROTOCOL_VERSION, session::Change};
 
 const _: () = assert!(PROTOCOL_VERSION == 779);
 const BLOCK_CHANGED_ACK: i32 = 5;
 const FORGET_LEVEL_CHUNK: i32 = 39;
+const PLAYER_INFO_REMOVE: i32 = 71;
+const PLAYER_INFO_UPDATE: i32 = 72;
 const LEVEL_CHUNK_WITH_LIGHT: i32 = atoll_wire::blocks::LEVEL_CHUNK_WITH_LIGHT;
 const LIGHT_UPDATE: i32 = atoll_wire::blocks::LIGHT_UPDATE;
 const BLOCK_UPDATE: i32 = atoll_wire::blocks::BLOCK_UPDATE;
@@ -136,6 +139,19 @@ pub(super) fn observe(
     let mut body = bytes;
     Ok(match read_varint(&mut body)? {
         BLOCK_CHANGED_ACK => Some(BotEvent::BlockAck(read_varint(&mut body)?)),
+        PLAYER_INFO_UPDATE if chunks && body.first().is_some_and(|flags| flags & 1 != 0) => {
+            let names = offline_names(&body[1..])?;
+            (!names.is_empty()).then_some(BotEvent::PlayerNames(names))
+        }
+        PLAYER_INFO_REMOVE if chunks => {
+            let mut names = Vec::new();
+            for _ in 0..read_varint(&mut body)? {
+                let mut id = [0; 16];
+                body.read_exact(&mut id)?;
+                names.push((Uuid::from_bytes(id), None));
+            }
+            Some(BotEvent::PlayerNames(names))
+        }
         FORGET_LEVEL_CHUNK if chunks => {
             let mut key = [0; 8];
             body.read_exact(&mut key)?;
@@ -184,6 +200,42 @@ pub(super) fn observe(
         }
         _ => return super::items::observe(bytes),
     })
+}
+
+// Each ADD_PLAYER entry starts with the UUID and the length-prefixed name.
+// The intervening skin properties, tab components and chat data have variable
+// lengths. Recognise only exact offline ID/name pairs, even in a batch, so
+// those unrelated fields need no second component codec in the test client.
+fn offline_names(mut body: &[u8]) -> Result<Vec<(Uuid, Option<String>)>, WireError> {
+    let count = read_varint(&mut body)?;
+    let mut names = Vec::new();
+    for (offset, prefix) in body.windows(17).enumerate() {
+        let len = usize::from(prefix[16]);
+        if !(1..=16).contains(&len) || prefix[6] >> 4 != 3 || prefix[8] >> 6 != 2 {
+            continue;
+        }
+        let Some(bytes) = body.get(offset + 17..offset + 17 + len) else {
+            continue;
+        };
+        if !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            continue;
+        }
+        let Ok(name) = std::str::from_utf8(bytes) else {
+            continue;
+        };
+        let hash = md5::compute(format!("OfflinePlayer:{name}"));
+        let uuid = uuid::Builder::from_md5_bytes(hash.0).into_uuid();
+        if prefix.starts_with(uuid.as_bytes()) {
+            names.push((uuid, Some(name.to_owned())));
+            if names.len() as i32 == count {
+                break;
+            }
+        }
+    }
+    Ok(names)
 }
 
 fn sound(mut body: &[u8]) -> Result<BotEvent, WireError> {
@@ -316,6 +368,26 @@ impl Bot {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_batched_player_list_supplies_offline_names() -> Result<(), WireError> {
+        let mut packet = vec![PLAYER_INFO_UPDATE as u8, 1, 2];
+        let mut expected = Vec::new();
+        for name in ["Visitor", "Builder2"] {
+            let hash = md5::compute(format!("OfflinePlayer:{name}"));
+            let uuid = uuid::Builder::from_md5_bytes(hash.0).into_uuid();
+            packet.extend(uuid.as_bytes());
+            packet.push(name.len() as u8);
+            packet.extend(name.as_bytes());
+            packet.push(0);
+            expected.push((uuid, Some(name.to_owned())));
+        }
+        assert_eq!(
+            observe(&packet, true, true)?,
+            Some(BotEvent::PlayerNames(expected))
+        );
+        Ok(())
+    }
 
     #[test]
     fn a_replacement_chunk_supersedes_edits_and_an_unload_forgets_both() -> Result<(), WireError> {

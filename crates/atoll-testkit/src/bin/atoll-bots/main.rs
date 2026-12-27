@@ -640,7 +640,7 @@ impl Live {
             );
             self.bot.step(position, yaw, pitch, ground).await?;
             expected = position;
-            if ground && let Some((kind, data)) = lock(&self.view).stand(position) {
+            for (kind, data) in lock(&self.view).moved(position, ground) {
                 emit(&self.name, kind, &data);
             }
         }

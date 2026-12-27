@@ -278,6 +278,9 @@ pub enum BotEvent {
     },
     /// The client must discard this chunk and subsequent local changes to it.
     ChunkForgotten([i32; 2]),
+    /// Offline profile names from the player list, when observing the world.
+    /// A missing name removes this profile from the list.
+    PlayerNames(Vec<(Uuid, Option<String>)>),
     /// Changed light layers, when chunk observation is enabled.
     LightUpdate {
         /// Chunk coordinates in the dimension.

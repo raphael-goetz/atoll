@@ -1,6 +1,9 @@
 //! What one bot sees, as printable events.
 
-use std::collections::HashMap;
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
 
 use atoll_testkit::{BotEvent, InteractionChange, Terrain};
 use atoll_wire::{
@@ -50,7 +53,9 @@ pub(crate) struct View {
     actionbar: Option<String>,
     overlay: bool,
     bars: HashMap<Uuid, String>,
-    players: HashMap<i32, Uuid>,
+    players: HashMap<i32, (Uuid, [f64; 3])>,
+    profiles: HashMap<Uuid, String>,
+    last_near: HashMap<Uuid, Instant>,
     /// NPCs and holograms in view, by entity ID.
     figures: HashMap<i32, Figure>,
     /// Custom click IDs of the open dialogue's buttons.
@@ -135,6 +140,10 @@ fn stack(slot: usize, stack: &WindowStack) -> Value {
 
 fn round(position: [f64; 3]) -> [f64; 3] {
     position.map(|value| (value * 1000.0).round() / 1000.0)
+}
+
+fn distance(a: [f64; 3], b: [f64; 3]) -> f64 {
+    (a[0] - b[0]).hypot(a[1] - b[1]).hypot(a[2] - b[2])
 }
 
 impl View {
@@ -236,10 +245,43 @@ impl View {
         })
     }
 
-    /// The bot stands at a new position after its own movement.
-    pub(crate) fn stand(&mut self, position: [f64; 3]) -> Option<Line> {
+    /// Either end of the distance can move. A new entity ID for the same
+    /// player must not bypass the one-second limit.
+    fn nearby(&mut self, now: Instant, lines: &mut Vec<Line>) {
+        if !self.joined || self.switching {
+            return;
+        }
+        for (&entity, &(uuid, position)) in &self.players {
+            let range = distance(self.position, position);
+            if entity == self.entity
+                || range > 16.0
+                || self
+                    .last_near
+                    .get(&uuid)
+                    .is_some_and(|last| now.duration_since(*last) < Duration::from_secs(1))
+            {
+                continue;
+            }
+            self.last_near.insert(uuid, now);
+            let name = self
+                .profiles
+                .get(&uuid)
+                .map_or_else(|| self.who(uuid), |name| json!(name));
+            lines.push(("near", json!({
+                "name": name, "position": round(position), "distance": (range * 1000.0).round() / 1000.0,
+            })));
+        }
+    }
+
+    /// The bot moved under its own control.
+    pub(crate) fn moved(&mut self, position: [f64; 3], ground: bool) -> Vec<Line> {
         self.position = position;
-        self.ground()
+        let mut lines = Vec::new();
+        if ground {
+            lines.extend(self.ground());
+        }
+        self.nearby(Instant::now(), &mut lines);
+        lines
     }
 
     /// The block under the feet, if it is another one than in the last line
@@ -303,7 +345,7 @@ impl View {
                 "camera",
                 json!({
                     "entity": entity, "own": entity == self.entity,
-                    "player": self.players.get(&entity).map(|uuid| self.who(*uuid)),
+                    "player": self.players.get(&entity).map(|(uuid, _)| self.who(*uuid)),
                 }),
             )),
             BotEvent::PositionSync {
@@ -327,6 +369,7 @@ impl View {
                 }
                 self.ground = None;
                 lines.extend(self.ground());
+                self.nearby(Instant::now(), &mut lines);
             }
             BotEvent::Reconfigured { .. } => {
                 self.switching = false;
@@ -334,6 +377,7 @@ impl View {
                 lines.push(("switched", self.place()));
                 self.ground = None;
                 lines.extend(self.ground());
+                self.nearby(Instant::now(), &mut lines);
             }
             BotEvent::Chat { sender, text } => {
                 let sender = sender.map(|uuid| self.who(uuid));
@@ -367,16 +411,38 @@ impl View {
             BotEvent::Hud(packet) => self.hud(packet, &mut lines),
             BotEvent::Window(packet) => self.window(packet, &mut lines),
             BotEvent::Figure(packet) => self.figure(packet, &mut lines),
+            BotEvent::PlayerNames(names) => {
+                for (id, name) in names {
+                    if let Some(name) = name {
+                        self.profiles.insert(id, name);
+                    } else {
+                        self.profiles.remove(&id);
+                    }
+                }
+            }
             BotEvent::EntitySpawned {
                 entity_id,
                 uuid,
                 position,
             } => {
-                self.players.insert(entity_id, uuid);
+                self.players.insert(entity_id, (uuid, position));
                 lines.push((
                     "seen",
                     json!({"entity": entity_id, "player": self.who(uuid), "position": round(position)}),
                 ));
+                self.nearby(Instant::now(), &mut lines);
+            }
+            BotEvent::EntityMoved {
+                entity_id,
+                uuid,
+                position,
+            } => {
+                if let Some((id, at)) = self.players.get_mut(&entity_id)
+                    && *id == uuid
+                {
+                    *at = position;
+                    self.nearby(Instant::now(), &mut lines);
+                }
             }
             BotEvent::EntitiesRemoved(ids) => {
                 for id in ids {
@@ -392,7 +458,9 @@ impl View {
                             json!({"entity": id, "position": position, "removed": true}),
                         ));
                     }
-                    if let Some(uuid) = self.players.remove(&id) {
+                    if let Some((uuid, _)) = self.players.remove(&id) {
+                        self.last_near
+                            .retain(|_, last| last.elapsed() < Duration::from_secs(1));
                         lines.push(("gone", json!({"entity": id, "player": self.who(uuid)})));
                     }
                     if self.seat.take_if(|seat| *seat == id).is_some() {
@@ -462,7 +530,7 @@ impl View {
                 self.mode = Some(game_mode);
                 self.window = None;
                 self.windows.clear();
-                self.players.clear();
+                self.profiles.clear();
                 self.figures.clear();
                 self.buttons.clear();
                 self.mobs.clear();
@@ -495,6 +563,7 @@ impl View {
     }
 
     fn leave_world(&mut self) {
+        self.players.clear();
         self.ground = None;
     }
 
@@ -663,6 +732,58 @@ mod tests {
     }
 
     #[test]
+    fn near_tracks_both_players_and_limits_each_profile_separately() {
+        let mut view = View::default();
+        kinds(&mut view, login(1));
+        kinds(&mut view, here());
+        let uuid = Uuid::from_u128(2);
+        kinds(
+            &mut view,
+            BotEvent::PlayerNames(vec![(uuid, Some("Visitor".into()))]),
+        );
+        let spawn = |id, uuid| BotEvent::EntitySpawned {
+            entity_id: id,
+            uuid,
+            position: [17.5, 64.0, 0.5],
+        };
+        assert_eq!(kinds(&mut view, spawn(2, uuid)), ["seen"]);
+        let near = view.moved([1.5, 64.0, 0.5], true);
+        assert_eq!(
+            near,
+            [(
+                "near",
+                json!({
+                    "name": "Visitor", "position": [17.5, 64.0, 0.5], "distance": 16.0
+                })
+            )]
+        );
+        let moved = || BotEvent::EntityMoved {
+            entity_id: 2,
+            uuid,
+            position: [1.5, 67.0, 4.5],
+        };
+        assert!(kinds(&mut view, moved()).is_empty());
+        assert_eq!(
+            kinds(&mut view, spawn(3, Uuid::from_u128(3))),
+            ["seen", "near"]
+        );
+        let first = view.last_near[&uuid];
+        let mut lines = vec![];
+        view.nearby(first + Duration::from_secs(1), &mut lines);
+        assert!(
+            lines
+                .iter()
+                .any(|(_, data)| data["name"] == "Visitor" && data["distance"] == 5.0)
+        );
+        assert_eq!(
+            kinds(&mut view, BotEvent::EntitiesRemoved(vec![2, 3])),
+            ["gone", "gone"]
+        );
+        assert!(kinds(&mut view, moved()).is_empty());
+        assert!(view.moved([3.5, 64.0, 0.5], true).is_empty());
+    }
+
+    #[test]
     fn a_seat_prints_when_the_bot_takes_and_leaves_it() {
         let mut view = View::new(HashMap::new(), "decline");
         kinds(&mut view, login(1));
@@ -708,8 +829,8 @@ mod tests {
         assert!(kinds(&mut view, change([0, 63, 0], 1)).is_empty());
         assert!(kinds(&mut view, change([1, 63, 0], 0)).is_empty());
         assert_eq!(kinds(&mut view, here()), ["moved", "ground"]);
-        let line = view.stand([1.5, 64.0, 0.5]);
-        assert_eq!(line.map(|line| line.1["block"].clone()), Some(Value::Null));
+        let lines = view.moved([1.5, 64.0, 0.5], true);
+        assert_eq!(lines[0].1["block"], Value::Null);
         // Another server knows other blocks.
         kinds(&mut view, login(2));
         kinds(&mut view, here());
