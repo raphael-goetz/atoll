@@ -22,8 +22,30 @@ use dioxus_history::{History, MemoryHistory};
 use super::*;
 use crate::{
     library::{Source, send},
-    route_tests::{change, interact, open, serve_raw, settle},
+    route_tests::{change, interact, serve_raw, settle},
 };
+
+async fn expand(dom: &mut VirtualDom) {
+    let html = settle(dom, "the in-game button", |html| {
+        html.contains("Give it to me in the game")
+    })
+    .await;
+    assert!(!html.contains("ce-give-send"));
+    interact(dom, "ce-give", None);
+}
+
+async fn open(base: &Client, path: &str, expected: &[&str]) {
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base.clone());
+    dom.rebuild_in_place();
+    expand(&mut dom).await;
+    settle(&mut dom, "the way to try this in game", |html| {
+        expected.iter().all(|text| html.contains(text))
+    })
+    .await;
+}
 
 #[test]
 fn a_request_names_the_running_generation_the_player_and_one_stack() {
@@ -100,11 +122,11 @@ fn every_blocked_group_keeps_its_own_reason_and_none_is_blamed_on_an_entry() {
     for part in [
         undone,
         writable,
-        "hub cannot run that release",
-        "survival cannot run that release",
+        "hub cannot load this version",
+        "survival cannot load this version",
         "If the message is about the pack",
-        "Open the pack check of dev",
-        "Open the pack check of production",
+        "Check the pack in Development",
+        "Check the pack in Live",
     ] {
         assert!(html.contains(part), "{part} is not in {html}");
     }
@@ -419,7 +441,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
         &base,
         &entry(n, "atoll.item", &Value::Null, &Value::Null),
         &[
-            "Missing step: save this item, then publish it to dev.",
+            "Save this item, then publish it to try it in the game.",
             "Open the publish page",
         ],
     )
@@ -429,7 +451,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
         &base,
         &staged,
         &[
-            "Missing step: no server group follows an environment.",
+            "No server follows your content yet.",
             "/operations/group.content.set",
         ],
     )
@@ -443,7 +465,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     open(
         &base,
         &staged,
-        &["Missing step: publish this item to dev.", "screen=release"],
+        &["Publish this item to Development", "screen=review"],
     )
     .await;
     let requested = change(
@@ -459,12 +481,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     )
     .await;
     let item = entry(n, "atoll.item", &coin, &Value::Null);
-    open(
-        &base,
-        &item,
-        &["is published, but no server of hub runs that release yet"],
-    )
-    .await;
+    open(&base, &item, &["hub has not loaded this version yet"]).await;
 
     // The server starts and confirms the release.
     assert_eq!(machine.follow().await, 0);
@@ -499,7 +516,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     open(
         &base,
         &entry(n, "atoll.block", &bare, &Value::Null),
-        &["This block cannot be given"],
+        &["Choose an item that places this block"],
     )
     .await;
 
@@ -508,6 +525,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
         .with_root_context(history)
         .with_root_context(base.clone());
     dom.rebuild_in_place();
+    expand(&mut dom).await;
     let html = settle(&mut dom, "the form", |html| html.contains("ce-give-send")).await;
     assert!(!html.contains("Missing step"));
 
@@ -562,6 +580,9 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
 
     // The form still waits for the server's answer. A second press, which
     // would be a second stack, queues nothing.
+    interact(&mut dom, "ce-give", None);
+    interact(&mut dom, "ce-give", None);
+    assert!(dioxus::ssr::render(&dom).contains("Accepted and queued."));
     interact(&mut dom, "ce-give-send", None);
     let again = tokio::time::timeout(Duration::from_millis(500), async {
         loop {
@@ -589,7 +610,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     assert_eq!((grant.player, grant.count), (player, 8));
     assert_eq!(json!(grant.id), coin);
 
-    a_plan_on_the_models_page_is_fixed_until_it_ends(&base, n, &group, &assignment).await;
+    a_plan_on_the_models_page_is_fixed_until_it_ends(&base, n, &assignment).await;
 
     // A release that no pack can be built from never reaches the server. The
     // editor says so instead of asking to wait. The review request refuses
@@ -640,7 +661,7 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
         &base,
         &entry(n, "atoll.block", &broken, &Value::Null),
         &[
-            "This block is published, but hub cannot run that release. The host says:",
+            "This block is published, but hub cannot load this version.",
             "Pack validation failed. Check the release for diagnostics.",
             "screen=packs",
             "The asset library has no texture demo:block/none.",
@@ -650,11 +671,45 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     server.abort();
 }
 
+/// The shared dialog generates its own IDs. Select its destructive action,
+/// rather than assuming an element number or the order of the buttons.
+fn confirm_removal(dom: &mut VirtualDom) {
+    use dioxus::dioxus_core::{AttributeValue, DynamicNode, ElementId, VNode};
+    use dioxus_html::{PlatformEventData, SerializedMouseData};
+    fn find(dom: &VirtualDom, node: &VNode) -> Option<ElementId> {
+        for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
+            if attrs.iter().any(|a| {
+                a.name == "data-variant"
+                    && matches!(&a.value,AttributeValue::Text(v) if v=="destructive")
+            }) {
+                return node.mounted_dynamic_attribute(index, dom);
+            }
+        }
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                DynamicNode::Component(c) => {
+                    find(dom, c.mounted_scope(i, node, dom)?.try_root_node()?)
+                }
+                DynamicNode::Fragment(children) => children.iter().find_map(|n| find(dom, n)),
+                _ => None,
+            })
+    }
+    let target = find(dom, dom.base_scope().root_node()).unwrap();
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    dom.runtime().handle_event(
+        "click",
+        Event::new(Rc::new(data) as Rc<dyn std::any::Any>, true),
+        target,
+    );
+    dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+}
+
 /// The confirmation says what it does, and nothing on the page can change it.
 async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
     base: &Client,
     network: NetworkId,
-    group: &Value,
     assignment: &Value,
 ) {
     let path = screen(Some(network), "dev".into(), "models");
@@ -664,7 +719,7 @@ async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
         .with_root_context(base.clone());
     dom.rebuild_in_place();
     settle(&mut dom, "the Models page", |html| {
-        html.contains("ce-actor-remove")
+        html.contains("ce-actor-remove") && html.contains("ce-server-kind")
     })
     .await;
     let locked = |html: &str, id: &str| {
@@ -673,23 +728,21 @@ async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
         tag.split('>').next().unwrap().contains("disabled")
     };
     let instance = text(&assignment["id"]);
-    interact(&mut dom, "ce-group", Some(&text(&group["id"])));
-    interact(&mut dom, "ce-instance", Some(&instance));
-    let generation = assignment["generation"].to_string();
-    interact(&mut dom, "ce-generation", Some(&generation));
+    interact(&mut dom, "ce-server-kind", Some(&instance));
     interact(&mut dom, "ce-actor-remove", None);
-    let planned = format!("Confirm actor.remove: Remove actor 1 on instance {instance}");
     let html = settle(&mut dom, "the plan", |html| {
-        html.contains(&planned) && !locked(html, "ce-order-confirm")
+        html.contains("What will happen")
+            && html.contains("Remove actor 1 from this server.")
+            && html.contains("hub 1")
     })
     .await;
     for id in ["ce-group", "ce-instance", "ce-position", "ce-mob"] {
         assert!(locked(&html, id), "{id} can change under the plan");
     }
-    interact(&mut dom, "ce-order-confirm", None);
-    assert!(locked(&dioxus::ssr::render(&dom), "ce-order-cancel"));
+    confirm_removal(&mut dom);
+    assert!(dioxus::ssr::render(&dom).contains("Sending…"));
     let html = settle(&mut dom, "the queued order", |html| {
-        html.contains("Queued actor.remove on the instance.")
+        html.contains("Request sent.")
     })
     .await;
     assert!(!locked(&html, "ce-group") && !locked(&html, "ce-mob"));
