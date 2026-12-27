@@ -68,14 +68,14 @@ fn opening_a_release_shows_the_production_plan_before_confirmation() {
 
 #[component]
 fn DeploymentFixture(network: NetworkId, group_id: GroupId) -> Element {
-    let live: Deployment = serde_json::from_value(json!({
+    let live: Option<Deployment> = serde_json::from_value(json!({
         "group_id": group_id, "environment": "prod", "revision": 3,
         "release_id": "serving", "state": "rolling_out", "host": "play-hill.localhost",
     }))
-    .unwrap();
+    .ok();
     rsx! {
         {deployment("Development", None, Some(network))}
-        {deployment("Live", Some(&live), Some(network))}
+        {deployment("Live", live.as_ref(), Some(network))}
     }
 }
 
