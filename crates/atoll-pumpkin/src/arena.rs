@@ -230,12 +230,49 @@ struct Entry {
     _lease: Option<File>,
 }
 
+/// Private recipients must be checked on the actual Arc used for delivery.
+/// Public cues deliberately include newly arrived players.
+pub(crate) struct Audience<'a> {
+    world: &'a World,
+    sessions: Option<&'a BTreeMap<Uuid, i32>>,
+}
+
+impl<'a> From<&'a Arc<World>> for Audience<'a> {
+    fn from(world: &'a Arc<World>) -> Self {
+        Self {
+            world,
+            sessions: None,
+        }
+    }
+}
+
+impl std::ops::Deref for Audience<'_> {
+    type Target = World;
+    fn deref(&self) -> &World {
+        self.world
+    }
+}
+
+impl Audience<'_> {
+    fn member(&self, id: Uuid) -> Option<Arc<Player>> {
+        self.world.get_player_by_uuid(id).filter(|p| {
+            !p.is_observing()
+                && p.world().uuid == self.world.uuid
+                && crate::scenes::connected(p)
+                && self
+                    .sessions
+                    .is_none_or(|sessions| sessions.get(&id) == Some(&p.entity_id()))
+        })
+    }
+}
+
 /// One world incarnation, borrowed during a tick. The arena index is never
 /// locked while a cue is sent or a release service is consulted.
 #[derive(Clone)]
 pub struct MatchActions<'tick> {
     pub(crate) generation: u64,
     pub(crate) lifetime: std::sync::Weak<()>,
+    pub(crate) sessions: Option<Arc<BTreeMap<Uuid, i32>>>,
     players: Arc<players::GamePlayers>,
     pub(crate) world: Arc<World>,
     presentation: Arc<presentation::GamePresentation>,
@@ -255,9 +292,29 @@ impl MatchActions<'_> {
         })
     }
 
+    fn audience(&self) -> Audience<'_> {
+        Audience {
+            world: &self.world,
+            sessions: self.sessions.as_deref(),
+        }
+    }
+
+    pub(crate) fn message(&self, id: Uuid, text: &str) -> bool {
+        let Some(player) = self.audience().member(id) else {
+            return false;
+        };
+        player.send_system_message(&TextComponent::text(text.to_owned()));
+        true
+    }
+
+    /// Is this recipient still on the sampled connection?
+    pub fn recipient(&self, player: Uuid) -> bool {
+        self.audience().member(player).is_some()
+    }
+
     /// Send a scoped cue or change the match environment.
     pub fn present(&self, cue: atoll_types::play::Presentation) -> bool {
-        self.presentation.apply(&self.world, cue)
+        self.presentation.apply(self.audience(), cue)
     }
 
     /// Advance once at the game boundary. Only deliver observations captured
@@ -265,6 +322,15 @@ impl MatchActions<'_> {
     pub fn tick(&self, owner: Option<(u32, u32)>) -> Vec<atoll_types::play::MatchInput> {
         self.presentation.tick(&self.world);
         self.players.tick(&self.world, owner)
+    }
+
+    /// Drain inputs with the connection identities recorded by their hooks.
+    pub fn capture(
+        &self,
+        owner: Option<(u32, u32)>,
+    ) -> (Vec<atoll_types::play::MatchInput>, BTreeMap<Uuid, i32>) {
+        self.presentation.tick(&self.world);
+        self.players.capture(&self.world, owner, true)
     }
 
     /// Advance the same clocks without draining another batch. Observations
@@ -282,7 +348,7 @@ impl MatchActions<'_> {
 
     /// Position a participant, including one still completing a real respawn.
     pub fn teleport(&self, player: Uuid, at: [f64; 3]) -> bool {
-        self.players.teleport(&self.world, player, at)
+        self.players.teleport(self.audience(), player, at)
     }
 
     pub(crate) fn equip(
@@ -290,12 +356,12 @@ impl MatchActions<'_> {
         player: Uuid,
         kit: Vec<(usize, pumpkin_data::item_stack::ItemStack)>,
     ) -> bool {
-        self.players.equip(&self.world, player, kit)
+        self.players.equip(self.audience(), player, kit)
     }
 
     /// Apply a player change or update the damage table synchronously.
     pub fn player(&self, action: atoll_types::play::PlayerAction) -> bool {
-        self.players.apply(&self.world, action)
+        self.players.apply(self.audience(), action)
     }
 
     /// Return controls and the environment immediately. Timed displays finish
@@ -385,6 +451,7 @@ impl Arena {
         Some(MatchActions {
             generation: entry.resets,
             lifetime: Arc::downgrade(&entry.lifetime),
+            sessions: None,
             players: Arc::clone(&entry.players),
             world: Arc::clone(&entry.world),
             presentation: Arc::clone(&entry.presentation),

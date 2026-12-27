@@ -9,10 +9,7 @@ use atoll_types::play::WorldView;
 use pumpkin_core::{entity::EntityBase, world::World};
 use pumpkin_data::{BlockStateId, item::Item, item_stack::ItemStack};
 use pumpkin_inventory::inventory::Inventory;
-use pumpkin_util::{
-    math::{position::BlockPos, vector3::Vector3},
-    text::TextComponent,
-};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use pumpkin_world::world::BlockFlags;
 use uuid::Uuid;
 
@@ -124,6 +121,14 @@ impl TickContext<'_> {
         ))
     }
 
+    /// Bind private game commands to the roster that produced this batch.
+    pub fn for_sessions(mut self, sessions: std::collections::BTreeMap<Uuid, i32>) -> Self {
+        if let Some((_, actions)) = &mut self.pinned {
+            actions.sessions = Some(Arc::new(sessions));
+        }
+        self
+    }
+
     pub(super) fn match_world(&self, id: MatchId) -> Option<Arc<World>> {
         if let Some((slot, actions)) = &self.pinned {
             return (*slot == id).then(|| Arc::clone(&actions.world));
@@ -166,15 +171,8 @@ impl TickContext<'_> {
 
     /// Send a system message to one player if they are in this match.
     pub fn message_match_player(&self, id: MatchId, player: Uuid, message: &str) -> bool {
-        let Some(player) = self
-            .match_world(id)
-            .and_then(|world| world.get_online_player_by_uuid(player))
-            .filter(|p| crate::scenes::connected(p) && !p.is_observing())
-        else {
-            return false;
-        };
-        player.send_system_message(&TextComponent::text(message.to_owned()));
-        true
+        self.game_actions(id)
+            .is_some_and(|actions| actions.message(player, message))
     }
 
     /// Move a player within this match's world. Returns false if the player

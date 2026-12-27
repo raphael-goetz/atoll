@@ -114,7 +114,7 @@ impl State {
 
     fn send(
         &mut self,
-        world: &World,
+        world: &super::Audience<'_>,
         viewer: Option<Uuid>,
         active: &Active,
         mut deliver: impl FnMut(&mut Viewer, &Player, u64) -> bool,
@@ -135,7 +135,7 @@ impl State {
             deliver(state, player, self.tick)
         };
         if let Some(id) = viewer {
-            return world.get_player_by_uuid(id).as_ref().is_some_and(send);
+            return world.member(id).as_ref().is_some_and(send);
         }
         let mut sent = false;
         for player in world.players.load().iter() {
@@ -153,7 +153,12 @@ impl GamePresentation {
         }
     }
 
-    pub(super) fn apply(&self, world: &Arc<World>, action: Presentation) -> bool {
+    pub(super) fn apply<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        action: Presentation,
+    ) -> bool {
+        let world: &super::Audience<'_> = &world.into();
         let mut state = lock(&self.state);
         if state.retired {
             return false;

@@ -60,10 +60,39 @@ struct Sample {
     generation: u64,
     owner: Option<(u32, u32)>,
     inputs: Vec<atoll_game_host::MatchInput>,
+    captured: BTreeMap<Uuid, i32>,
     downs: BTreeMap<Uuid, i32>,
     world: Uuid,
     players: Vec<MatchPlayer>,
     view: Option<Arc<dyn WorldView>>,
+}
+
+impl Sample {
+    fn input(
+        &self,
+        mut event: atoll_game_host::MatchInput,
+        sessions: &BTreeMap<Uuid, i32>,
+    ) -> Option<atoll_game_host::MatchInput> {
+        use atoll_game_host::MatchInput::*;
+        let same = |id: &Uuid| {
+            self.captured
+                .get(id)
+                .is_some_and(|entity| sessions.get(id) == Some(entity))
+        };
+        let target = match &mut event {
+            ItemUsed { player, .. } | BlockUsed { player, .. } => player,
+            Hit {
+                player, attacker, ..
+            }
+            | Down { player, attacker } => {
+                if attacker.as_ref().is_some_and(|id| !same(id)) {
+                    *attacker = None;
+                }
+                player
+            }
+        };
+        same(target).then_some(event)
+    }
 }
 
 struct Batch {
@@ -837,11 +866,11 @@ impl MatchGames {
                     .filter_map(|(id, owner, ready, delivery)| {
                         let (generation, ctx) = ctx.pin_match(id)?;
                         let actions = ctx.game_actions(id)?;
-                        let inputs = if ready {
-                            actions.tick(owner)
+                        let (inputs, captured) = if ready {
+                            actions.capture(owner)
                         } else {
                             actions.tick_deferred(owner);
-                            Vec::new()
+                            Default::default()
                         };
                         Some((
                             id,
@@ -850,6 +879,7 @@ impl MatchGames {
                                 generation,
                                 owner,
                                 inputs,
+                                captured,
                                 downs: actions.pending_downs(),
                                 world: actions.world(),
                                 players: ctx.match_players(id)?,
@@ -963,7 +993,9 @@ impl MatchGames {
                     {
                         break;
                     }
-                    game.input(event.clone());
+                    if let Some(event) = sample.input(event.clone(), &sessions) {
+                        game.input(event);
+                    }
                 }
             }
             game.tick();
@@ -1178,6 +1210,7 @@ fn apply(
             dropped.note(id, "batch because the world changed");
             continue;
         }
+        let ctx = ctx.for_sessions(sessions);
         let Some(actions) = ctx.game_actions(id) else {
             dropped.note(id, "batch because the match is unavailable");
             continue;
@@ -1191,11 +1224,7 @@ fn apply(
             dropped.note(id, "batch because the game or round changed");
             continue;
         }
-        let current = |player: Uuid| {
-            sessions
-                .get(&player)
-                .is_some_and(|entity| actions.current(player, *entity))
-        };
+        let current = |player: Uuid| actions.recipient(player);
         for effect in effects {
             if !effect.targets_current(current) {
                 dropped.note(id, "effect because the connection changed");
@@ -1329,6 +1358,35 @@ mod tests {
         assert_eq!(log.len(), 8);
         assert_eq!(log[7], format!("prop 7 ({item})"));
         assert_eq!(drops.0[&MatchId(2)], ["another delivery"]);
+    }
+
+    #[test]
+    fn drained_input_never_moves_to_a_returning_player() {
+        use atoll_game_host::MatchInput;
+        let player = Uuid::from_u128(1);
+        let attacker = Uuid::from_u128(2);
+        let sample = Sample {
+            captured: [(player, 1), (attacker, 2)].into(),
+            ..Sample::default()
+        };
+        let click = MatchInput::BlockUsed {
+            player,
+            pos: [0; 3],
+        };
+        let down = MatchInput::Down {
+            player,
+            attacker: Some(attacker),
+        };
+        let changed = [(player, 3), (attacker, 2)].into();
+        assert_eq!(sample.input(click, &changed), None);
+        assert_eq!(sample.input(down.clone(), &changed), None);
+        assert_eq!(
+            sample.input(down, &[(player, 1), (attacker, 3)].into()),
+            Some(MatchInput::Down {
+                player,
+                attacker: None
+            })
+        );
     }
 
     #[tokio::test]

@@ -43,7 +43,7 @@ pub(super) struct Props(BTreeMap<u8, Display>);
 impl Props {
     pub(super) fn apply(
         &mut self,
-        world: &World,
+        world: &super::super::Audience<'_>,
         services: &Services,
         slot: u8,
         viewer: Option<Uuid>,
@@ -202,14 +202,14 @@ fn eligible(world: &World, player: &Player) -> bool {
 
 impl Display {
     fn new(
-        world: &World,
+        world: &super::super::Audience<'_>,
         services: &Services,
         slot: u8,
         viewer: Option<Uuid>,
         body: PropBody,
     ) -> Option<Self> {
         let viewer = if let Some(id) = viewer {
-            let player = world.get_player_by_uuid(id)?;
+            let player = world.member(id)?;
             if player.is_observing() || player.world().uuid != world.uuid {
                 return None;
             }

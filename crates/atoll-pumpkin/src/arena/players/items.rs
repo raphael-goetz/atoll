@@ -227,6 +227,7 @@ impl GamePlayers {
         let Some(connection) = self.attached(player) else {
             return false;
         };
+        state.inputs.remember(&connection);
         let inventory = &mut state.actor(&connection).inventory;
         let fresh = inventory.new_click(at.is_some(), slot, stack.item.id, sequence, now);
         // A stock client retries a plain block with the other hand. Keep

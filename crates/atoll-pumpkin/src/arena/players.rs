@@ -107,6 +107,7 @@ const PLAYER_SHARE: usize = 8;
 struct Inputs {
     owner: Option<(u32, u32)>,
     sequence: u64,
+    sessions: BTreeMap<Uuid, i32>,
     ordinary: VecDeque<(u64, Uuid, MatchInput)>,
     shares: BTreeMap<Uuid, usize>,
     pending_lethal: BTreeMap<Uuid, (u64, f32)>,
@@ -122,6 +123,19 @@ struct Reserved {
 }
 
 impl Inputs {
+    fn remember(&mut self, player: &Player) -> Uuid {
+        let session = Session::of(player);
+        if self
+            .sessions
+            .get(&session.player)
+            .is_some_and(|&entity| entity != session.entity)
+        {
+            self.leave(session.player);
+        }
+        self.sessions.insert(session.player, session.entity);
+        session.player
+    }
+
     fn producer(event: &MatchInput) -> Uuid {
         match event {
             MatchInput::Hit {
@@ -220,6 +234,7 @@ impl Inputs {
     }
 
     fn leave(&mut self, id: Uuid) {
+        self.sessions.remove(&id);
         self.pending_lethal.remove(&id);
         self.ordinary.retain_mut(|(_, _, input)| match input {
             MatchInput::ItemUsed { player, .. } | MatchInput::BlockUsed { player, .. } => {
@@ -358,7 +373,14 @@ impl State {
     }
 
     fn take(&mut self, session: Session) -> (Option<Actor>, Vec<Session>) {
-        self.inputs.leave(session.player);
+        if self
+            .inputs
+            .sessions
+            .get(&session.player)
+            .is_none_or(|&entity| entity == session.entity)
+        {
+            self.inputs.leave(session.player);
+        }
         let changed = self
             .actors
             .iter_mut()
@@ -440,9 +462,18 @@ impl GamePlayers {
         owner: Option<(u32, u32)>,
         ready: bool,
     ) -> Vec<MatchInput> {
+        self.capture(world, owner, ready).0
+    }
+
+    pub(super) fn capture(
+        &self,
+        world: &Arc<World>,
+        owner: Option<(u32, u32)>,
+        ready: bool,
+    ) -> (Vec<MatchInput>, BTreeMap<Uuid, i32>) {
         let retired = lock(&self.retired);
         if *retired {
-            return Vec::new();
+            return Default::default();
         }
         // A game with no persistent changes need not send a clear, and
         // another round can start without an intervening idle boundary.
@@ -477,9 +508,15 @@ impl GamePlayers {
         }
         let mut state = self.state();
         if ready || owner.is_none() || state.inputs.owner != owner {
-            state.inputs.drain(owner)
+            let inputs = state.inputs.drain(owner);
+            let sessions = if inputs.is_empty() {
+                BTreeMap::new()
+            } else {
+                state.inputs.sessions.clone()
+            };
+            (inputs, sessions)
         } else {
-            Vec::new()
+            Default::default()
         }
     }
 
@@ -500,12 +537,15 @@ impl GamePlayers {
 
     // The actor is owned by a single connection and round. Releasing it
     // discards both commands even if no input subscription was installed.
-    pub(super) fn equip(&self, world: &World, id: Uuid, kit: Kit) -> bool {
+    pub(super) fn equip<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        id: Uuid,
+        kit: Kit,
+    ) -> bool {
+        let world = world.into();
         let retired = lock(&self.retired);
-        let Some(player) = world
-            .get_player_by_uuid(id)
-            .filter(|p| !p.is_observing() && crate::scenes::connected(p))
-        else {
+        let Some(player) = world.member(id) else {
             return false;
         };
         if *retired {
@@ -525,12 +565,15 @@ impl GamePlayers {
 
     /// Retain the latest round start through an asynchronous real respawn.
     /// Departure or another release also discards the queued move.
-    pub(super) fn teleport(&self, world: &World, id: Uuid, at: [f64; 3]) -> bool {
+    pub(super) fn teleport<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        id: Uuid,
+        at: [f64; 3],
+    ) -> bool {
+        let world = world.into();
         let retired = lock(&self.retired);
-        let Some(player) = world
-            .get_player_by_uuid(id)
-            .filter(|p| !p.is_observing() && crate::scenes::connected(p))
-        else {
+        let Some(player) = world.member(id) else {
             return false;
         };
         if *retired {
@@ -589,16 +632,17 @@ impl GamePlayers {
         }
     }
 
-    pub(crate) fn apply(&self, world: &Arc<World>, action: PlayerAction) -> bool {
+    pub(crate) fn apply<'a>(
+        &self,
+        world: impl Into<super::Audience<'a>>,
+        action: PlayerAction,
+    ) -> bool {
+        let world: &super::Audience<'_> = &world.into();
         let retired = lock(&self.retired);
         if *retired {
             return false;
         }
-        let online = |id| {
-            world
-                .get_player_by_uuid(id)
-                .filter(|p| !p.is_observing() && crate::scenes::connected(p))
-        };
+        let online = |id| world.member(id);
         // A caught hit leaves one health point. A real death requires the
         // client's respawn handshake, even if a command was queued earlier.
         let alive = |id| online(id).filter(|p| !p.living_entity.is_dead_or_dying());
@@ -765,8 +809,10 @@ impl PlayerPolicy for GamePlayers {
         let Some(connection) = self.attached(victim) else {
             return false;
         };
-        let player = victim.gameprofile.id;
-        let attacker = attacker.map(|p| p.gameprofile.id);
+        let player = state.inputs.remember(victim);
+        let attacker = attacker
+            .filter(|p| self.attached(p).is_some())
+            .map(|p| state.inputs.remember(p));
         if lethal && state.intercept {
             let actor = state.actor(&connection);
             if !actor.down {
@@ -791,9 +837,11 @@ impl PlayerPolicy for GamePlayers {
         if state.inputs.owner.is_none() || self.attached(victim).is_none() {
             return;
         }
-        state
-            .inputs
-            .died(victim.gameprofile.id, attacker.map(|p| p.gameprofile.id));
+        let player = state.inputs.remember(victim);
+        let attacker = attacker
+            .filter(|p| self.attached(p).is_some())
+            .map(|p| state.inputs.remember(p));
+        state.inputs.died(player, attacker);
     }
 
     fn may_interact(&self, player: &Player) -> bool {

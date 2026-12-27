@@ -307,6 +307,16 @@ async fn props_follow_their_audience_and_glide_in_one_packet() -> Result {
 async fn props_follow_the_socket_pack_and_retire_with_the_item() -> Result {
     let f = Fixture::new().await?;
     let (player, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let sessions = [(player.gameprofile.id, player.entity_id().wrapping_add(1))].into();
+    let stale = crate::arena::Audience {
+        world: &f.world,
+        sessions: Some(&sessions),
+    };
+    assert!(!f.game.apply(
+        stale,
+        lantern(Some(player.gameprofile.id), "minecraft:lantern")
+    ));
+    assert!(collect(&player, &mut peer).await?.displays.is_empty());
     let id = ContentId::generate();
     let release = Some(atoll_types::ReleaseId::generate());
     let set = serde_json::from_value(json!({
