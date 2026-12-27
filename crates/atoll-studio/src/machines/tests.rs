@@ -1,0 +1,238 @@
+use super::*;
+
+/// Activate a mounted button by its visible label, including actions in the
+/// shared confirmation dialog. Button order and generated IDs may change.
+pub(crate) fn press(dom: &mut VirtualDom, label: &str) {
+    use dioxus::dioxus_core::{DynamicNode, ElementId, Event, NoOpMutations, TemplateNode, VNode};
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedMouseData, set_event_converter,
+    };
+    use std::{any::Any, rc::Rc};
+
+    fn find(
+        dom: &VirtualDom,
+        node: &VNode,
+        current: Option<ElementId>,
+        label: &str,
+    ) -> Option<ElementId> {
+        let current = if matches!(
+            node.template.roots.first(),
+            Some(TemplateNode::Element { tag: "button", .. })
+        ) {
+            node.mounted_root(0, dom)
+        } else {
+            current
+        };
+        node.dynamic_nodes
+            .iter()
+            .enumerate()
+            .find_map(|(i, child)| match child {
+                DynamicNode::Text(text) if text.value == label => current,
+                DynamicNode::Component(c) => find(
+                    dom,
+                    c.mounted_scope(i, node, dom)?.try_root_node()?,
+                    current,
+                    label,
+                ),
+                DynamicNode::Fragment(children) => children
+                    .iter()
+                    .find_map(|row| find(dom, row, current, label)),
+                _ => None,
+            })
+    }
+
+    let target = find(dom, dom.base_scope().root_node(), None, label)
+        .unwrap_or_else(|| panic!("missing button {label}"));
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let data = PlatformEventData::new(Box::<SerializedMouseData>::default());
+    let event = Event::new(Rc::new(data) as Rc<dyn Any>, true);
+    dom.runtime().handle_event("click", event, target);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+pub(super) fn machine() -> Machine {
+    Machine {
+        id: NodeId::generate(),
+        name: "shore".into(),
+        environment: Some("preview".into()),
+        capacity: Resources {
+            cpu_millis: 4_000,
+            memory_mib: 8_192,
+        },
+        headroom: Resources {
+            cpu_millis: 500,
+            memory_mib: 256,
+        },
+        ports: vec![Ports {
+            first: 25_610,
+            last: 25_629,
+        }],
+        cordoned: false,
+        pending: false,
+    }
+}
+
+pub(super) fn budget() -> Budget {
+    Budget {
+        id: NetworkId::generate(),
+        name: "islands".into(),
+        budget: Resources {
+            cpu_millis: 5_000,
+            memory_mib: 16_384,
+        },
+        headroom: Resources {
+            cpu_millis: 500,
+            memory_mib: 256,
+        },
+    }
+}
+
+#[test]
+fn the_two_bars_measure_the_whole_host_separately_from_server_limits() {
+    let usage = Usage {
+        logical_cpus: 8,
+        cpu_millis: 2_000,
+        total_memory_bytes: 16 << 30,
+        available_memory_bytes: 4 << 30,
+    };
+    let html = dioxus::ssr::render_element(rsx! {
+        UsageBars { usage, allowance: Resources { cpu_millis: 3_500, memory_mib: 11_468 } }
+    });
+    for fact in [
+        "Processor in use",
+        "25 %",
+        "Memory in use",
+        "75 %",
+        "3.5 of 8 cores",
+        "11.2 of 16 GiB",
+    ] {
+        assert!(html.contains(fact), "Missing {fact} in {html}");
+    }
+}
+
+#[test]
+fn a_new_machine_waits_for_enrolment_and_the_configuration_has_no_secrets() {
+    let network = NetworkId::generate();
+    let setup = atoll_types::TokenId::generate();
+    let regular = atoll_types::TokenId::generate();
+    let m = machine();
+    let machine: Machine = serde_json::from_value(json!({
+        "id":m.id, "name":m.name, "environment":"preview", "enrollment_id":setup,
+        "credential_id":regular, "capacity":m.capacity, "headroom":m.headroom,
+        "ports":m.ports, "cordoned":false
+    }))
+    .unwrap();
+    assert!(machine.pending);
+    let config = configuration(network, machine.id, "preview");
+    assert!(config.contains(&network.to_string()));
+    assert!(config.contains(&machine.id.to_string()));
+    assert!(!config.contains(&setup.to_string()) && !config.contains(&regular.to_string()));
+}
+
+#[test]
+fn a_review_shows_the_saved_and_requested_values_and_ignores_other_operations() {
+    let changes = json!({
+        "before":{"capacity":{"cpu_millis":1500,"memory_mib":2048},"headroom":{"cpu_millis":250,"memory_mib":128}},
+        "after":{"capacity":{"cpu_millis":2500,"memory_mib":4096},"headroom":{"cpu_millis":500,"memory_mib":512}}
+    });
+    let summary_text = summary("node.resources.set", &changes).unwrap().join(" ");
+    for fact in [
+        "1.5 cores",
+        "2,048 MiB",
+        "2.5 cores",
+        "4,096 MiB",
+        "0.5 cores",
+        "512 MiB",
+        "128 MiB",
+    ] {
+        assert!(summary_text.contains(fact));
+    }
+    assert!(summary("network.resources.set", &changes).is_none());
+    assert!(summary("group.scale", &changes).is_none());
+}
+
+#[tokio::test]
+async fn the_machine_page_reviews_the_selected_hosts_limit_and_keeps_viewers_read_only() {
+    use crate::{
+        App,
+        route_tests::{interact, member, sample_network, serve_raw, settle},
+    };
+    use atoll_api::Limits;
+    use atoll_store::Store;
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, base, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let path = format!("/machines?network={network}");
+    let page = |client: Client| {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+        let mut dom = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client);
+        dom.rebuild_in_place();
+        dom
+    };
+    let viewer = member(&owner, &store, &base, network, "viewer").await;
+    let mut read_only = page(viewer);
+    let shown = settle(&mut read_only, "the assigned servers", |html| {
+        html.contains("Servers here") && html.contains("harbor")
+    })
+    .await;
+    for action in [
+        "Add a machine",
+        "Network limits",
+        "Change limits",
+        "Change ports",
+        "Put no new servers here",
+    ] {
+        assert!(!shown.contains(action), "Read-only user saw {action}");
+    }
+    drop(read_only);
+
+    let mut dom = page(owner.clone());
+    let saved = directory(&owner, network).await.unwrap();
+    let machine = &saved.machines[0];
+    let button = format!("machine-limits-{}", machine.id);
+    settle(&mut dom, "the machine controls", |html| {
+        html.contains(&button) && html.contains("Put no new servers here")
+    })
+    .await;
+    interact(&mut dom, &button, None);
+    interact(&mut dom, "machine-cpu", Some("2.5"));
+    interact(&mut dom, "machine-memory", Some("3072"));
+    settle(&mut dom, "the adjusted allowance", |html| {
+        html.contains("2.5 processor cores and 3 GiB")
+            && !html.contains("Reconnect before reviewing")
+    })
+    .await;
+    interact(&mut dom, "machine-review", None);
+    settle(&mut dom, "the proposed limits", |html| {
+        html.contains("Change limits for local") && html.contains("2.5 cores and 3,072 MiB")
+    })
+    .await;
+    assert_eq!(
+        directory(&owner, network).await.unwrap().machines[0].capacity,
+        machine.capacity
+    );
+    press(&mut dom, "Change limits for local");
+    settle(&mut dom, "the saved allowance", |html| {
+        html.contains("2.5 processor cores and 3 GiB") && !html.contains("machine-review")
+    })
+    .await;
+    let changed = directory(&owner, network).await.unwrap();
+    assert_eq!(changed.network, saved.network);
+    assert_eq!(
+        changed.machines[0].capacity,
+        Resources {
+            cpu_millis: 2_500,
+            memory_mib: 3_072
+        }
+    );
+    interact(&mut dom, "machine-add", None);
+    let setup = dioxus::ssr::render(&dom);
+    assert!(setup.contains("atoll node run") && setup.contains("Register machine"));
+    service.abort();
+}
