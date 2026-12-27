@@ -105,34 +105,46 @@ fn lowest(stat: &str) -> bool {
     matches!(stat, "best_ticks" | "deaths" | "falls" | "outs")
 }
 
-fn stat_label(stat: &str) -> String {
-    match stat {
-        "best_ticks" => "Fastest run".into(),
-        "seconds_survived" => "Longest survival".into(),
-        "keys" => "Most keys collected".into(),
-        "outs" => "Fewest times knocked out".into(),
-        "ghost_rounds" => "Most rounds as a ghost".into(),
-        "haunted_rounds" => "Most rounds as a haunted player".into(),
-        "ghost_wins" => "Most wins as a ghost".into(),
-        "haunted_wins" => "Most wins as a haunted player".into(),
-        _ => {
-            let direction = if lowest(stat) { "Fewest" } else { "Most" };
-            format!("{direction} {}", stat.replace('_', " "))
+fn stat_label(stat: &str, low: bool) -> String {
+    let subject = match stat {
+        "best_ticks" => return if low { "Fastest run" } else { "Slowest run" }.into(),
+        "seconds_survived" => {
+            return if low {
+                "Shortest survival"
+            } else {
+                "Longest survival"
+            }
+            .into();
         }
-    }
+        "keys" => "keys collected",
+        "outs" => "times knocked out",
+        "ghost_rounds" => "rounds as a ghost",
+        "haunted_rounds" => "rounds as a haunted player",
+        "ghost_wins" => "wins as a ghost",
+        "haunted_wins" => "wins as a haunted player",
+        _ => stat,
+    };
+    let direction = if low { "Fewest" } else { "Most" };
+    format!("{direction} {}", subject.replace('_', " "))
+}
+
+fn order(low: bool) -> &'static str {
+    if low { "lowest" } else { "highest" }
 }
 
 #[derive(Clone, PartialEq)]
 enum Score {
     FastestEscape(Vec<Best>),
-    Recorded(String),
+    Recorded { stat: String, low: bool },
 }
 
 impl Score {
     fn choice(&self) -> Choice {
         match self {
             Self::FastestEscape(_) => Choice::new("escape", "Fastest escape"),
-            Self::Recorded(stat) => Choice::new(format!("stat-{stat}"), stat_label(stat)),
+            Self::Recorded { stat, low } => {
+                Choice::new(format!("{}-{stat}", order(*low)), stat_label(stat, *low))
+            }
         }
     }
 }
@@ -194,7 +206,14 @@ fn scores(rows: &[ResultRow], ghost_house: bool) -> Vec<Score> {
         name if lowest(name) => 3,
         _ => 1,
     });
-    choices.extend(stats.into_iter().map(|name| Score::Recorded(name.into())));
+    // Keep every previous ranking in one field, with each game's usual
+    // personal bests first and the opposite ends of the rankings last.
+    for reverse in [false, true] {
+        choices.extend(stats.iter().map(|&stat| Score::Recorded {
+            stat: stat.into(),
+            low: lowest(stat) != reverse,
+        }));
+    }
     choices
 }
 
@@ -232,21 +251,21 @@ fn PlayerName(player: String, rank: usize) -> Element {
 }
 
 #[component]
-fn Standings(game_key: String, stat: String, refresh: Signal<u64>) -> Element {
+fn Standings(game_key: String, stat: String, low: bool, refresh: Signal<u64>) -> Element {
     let session = use_context::<Session>();
     let mut result = use_resource(use_reactive(
-        (&stat, &game_key),
-        move |(stat, game)| async move {
+        (&stat, &game_key, &low),
+        move |(stat, game, low)| async move {
             refresh();
             let input = json!({"network_id":session.network,"game":game,"stat":stat,
-            "order":if lowest(&stat) { "lowest" } else { "highest" }});
+            "order":order(low)});
             let rows = control::list::<Best>(&(session.client)(), "game.results.best", input).await;
-            (stat, rows)
+            ((stat, low), rows)
         },
     ));
     rsx! {
         match &*result.read() {
-            Some((name, _)) if name!=&stat => rsx! { Waiting { what:"the best scores" } },
+            Some(((name, ascending), _)) if name!=&stat || *ascending!=low => rsx! { Waiting { what:"the best scores" } },
             Some((_,Err(error))) => rsx! { Trouble { title:"Couldn’t load the best scores", body:error.message.clone(), on_retry:move |_| result.restart() } },
             Some((_,Ok(rows))) if rows.is_empty() => rsx! { p { "No finished round has this score yet." } },
             Some((_,Ok(rows))) => rsx! { BestRows { stat, rows:rows.clone() } },
@@ -298,7 +317,7 @@ fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>) -> Elem
                     p { class:"games-note", "Escape times come from the latest 256 rounds." }
                     BestRows { stat:"seconds_survived", rows:rows.clone() }
                 },
-                Score::Recorded(stat) => rsx! { Standings { key:"{stat}", game_key, stat:stat.clone(), refresh } },
+                Score::Recorded { stat, low } => rsx! { Standings { key:"{stat}/{low}", game_key, stat:stat.clone(),low:*low,refresh } },
             }
         }
     }
@@ -483,6 +502,11 @@ mod tests {
         assert_eq!(choices[0].choice().label, "Most kills");
         assert!(!lowest("kills"));
         assert_eq!(choices[1].choice().label, "Fewest deaths");
+        assert_eq!(choices[2].choice().label, "Fewest kills");
+        assert_eq!(choices[3].choice().label, "Most deaths");
+        assert_ne!(choices[1].choice().id, choices[3].choice().id);
+        assert_eq!(stat_label("best_ticks", true), "Fastest run");
+        assert_eq!(stat_label("best_ticks", false), "Slowest run");
         assert!(lowest("deaths"));
         assert!(lowest("best_ticks"));
         let first = scores(
