@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use atoll_types::{GroupId, Timestamp, insights::Activity};
 use atoll_ui::{
     Button, format_number,
-    page::{Details, Trouble, Waiting},
+    page::{Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use futures_util::{StreamExt, stream};
@@ -29,12 +29,17 @@ fn games(directory: &[Group], history: &[GroupId]) -> Vec<Game> {
     games
 }
 
-pub(super) fn comparison(directory: &[Group], activity: &Activity, period: Period) -> Element {
+pub(super) fn comparison(
+    directory: &[Group],
+    activity: &Activity,
+    period: Period,
+    numbers: bool,
+) -> Element {
     let targets = games(directory, &activity.groups);
     if targets.is_empty() {
         return rsx! {};
     }
-    rsx! { Comparison { targets, period, updated: activity.coverage.as_of } }
+    rsx! { Comparison { targets, period, numbers, updated: activity.coverage.as_of } }
 }
 
 #[derive(Deserialize)]
@@ -43,7 +48,7 @@ struct Peak {
 }
 
 #[component]
-fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp) -> Element {
+fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp, numbers: bool) -> Element {
     let session = use_context::<Session>();
     let mut page = use_signal(|| 0usize);
     let last = targets.len().saturating_sub(1) / PAGE_SIZE;
@@ -79,7 +84,7 @@ fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp) -> Element
             h2 { "Which games do they like?" }
             p { class: "ui-caption", "Peak players by game" }
             if let Some((_, _, _, rows)) = matching {
-                {peaks(rows)}
+                {peaks(rows, numbers)}
                 if rows.iter().any(|(_, peak)| peak.is_none()) {
                     Trouble { title: "Some game figures are missing", body: "Try loading these servers again.",
                         on_retry: move |_| results.restart() }
@@ -100,7 +105,7 @@ fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp) -> Element
     }
 }
 
-fn peaks(rows: &[(String, Option<u64>)]) -> Element {
+fn peaks(rows: &[(String, Option<u64>)], numbers: bool) -> Element {
     let Some(max) = rows.iter().filter_map(|(_, peak)| *peak).max() else {
         return rsx! {};
     };
@@ -112,7 +117,7 @@ fn peaks(rows: &[(String, Option<u64>)]) -> Element {
                 }
             }
         }
-        Details { label: "Show the numbers", remember: "trends-games",
+        if numbers {
             table { class: "ui-samples",
                 caption { "Most players online at once" }
                 thead { tr { th { scope: "col", "Game server" } th { scope: "col", "Peak players" } } }
@@ -135,13 +140,13 @@ mod tests {
 
     #[test]
     fn one_player_fills_a_quarter_of_the_track_next_to_four() {
-        let html = dioxus::ssr::render_element(peaks(&[
-            ("Manor".into(), Some(1)),
-            ("Maze".into(), Some(4)),
-        ]));
+        let html = dioxus::ssr::render_element(peaks(
+            &[("Manor".into(), Some(1)), ("Maze".into(), Some(4))],
+            false,
+        ));
         assert!(html.contains(r#"<rect width="25""#));
         assert!(html.contains(r#"<rect width="100""#));
-        assert!(!html.contains("style="));
+        assert!(!html.contains("style=") && !html.contains("<table"));
     }
 
     #[test]
@@ -162,12 +167,15 @@ mod tests {
             visible,
             vec![(list[0].id, "Manor".into()), (list[2].id, "Maze".into())]
         );
-        let html = dioxus::ssr::render_element(peaks(&[
-            ("Manor".into(), Some(8)),
-            ("Maze".into(), None),
-            ("Ruins".into(), Some(0)),
-        ]));
-        assert!(html.contains("Show the numbers") && html.contains("Most players online at once"));
+        let html = dioxus::ssr::render_element(peaks(
+            &[
+                ("Manor".into(), Some(8)),
+                ("Maze".into(), None),
+                ("Ruins".into(), Some(0)),
+            ],
+            true,
+        ));
+        assert!(html.contains("Most players online at once"));
         assert!(
             html.contains(">8</td>")
                 && html.contains(">0</td>")

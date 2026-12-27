@@ -16,11 +16,12 @@ use crate::{
     route_tests::{interact, member, open, sample_network, serve_raw, settle},
 };
 
-fn render_activity(data: &Activity, period: Period, cases: bool) -> String {
+fn render_activity(data: &Activity, period: Period, numbers: bool) -> String {
     dioxus::ssr::render_element(rsx! {
         p { "{board::summary(data)}" }
-        {board::activity(data, period)}
-        {board::more(data, period, cases)}
+        {board::activity(data, period, numbers)}
+        if numbers { {board::notes(data, period)} }
+        {board::team(Some(data), None, period)}
     })
 }
 
@@ -70,7 +71,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         },
         resolution: Timing::default(),
     };
-    let html = render_activity(&data, PERIODS[1], false);
+    let html = render_activity(&data, PERIODS[1], true);
     for label in [
         "When do people play? · Daily for 7 days · players",
         "When do people play? by time in UTC",
@@ -87,12 +88,11 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         "How quickly does support help?",
         "First reply",
         "Conversation closed",
-        "Show the numbers",
+        "How the team is doing",
         "Median",
         "90th percentile",
         ">0s</td>",
         ">130s</td>",
-        "2 hours",
         "1 minute 1 second",
         "No sample",
     ] {
@@ -113,7 +113,6 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         "Hourly for 24 hours",
         "9 got in. Half within 1 minute 30 seconds, nine in ten within 3 minutes.",
         "About 88 players since midnight UTC",
-        "View unresolved cases",
     ] {
         assert!(html.contains(label), "missing {label}");
     }
@@ -127,15 +126,15 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         coverage: limited,
         counts: Default::default(),
     };
-    let html = dioxus::ssr::render_element(board::oversight(&review, PERIODS[3]));
+    let html = dioxus::ssr::render_element(board::team(None, Some(&review), PERIODS[3]));
     assert!(html.contains("Entire network · 90 days"));
     assert!(html.contains("Counting began ") && !html.contains("Only part of the last"));
-    assert!(html.contains("No appeals decided") && html.contains("Show the numbers"));
+    assert!(html.contains("No appeals decided") && !html.contains("Show the numbers"));
     data.players.clear();
     data.unique.clear();
     data.queue = Timing::default();
     data.first_reply = Timing::default();
-    let html = render_activity(&data, PERIODS[0], false);
+    let html = render_activity(&data, PERIODS[0], true);
     assert!(html.contains("No player activity in this period"));
     assert!(html.contains("7 left while waiting"));
     assert!(!html.contains("role=\"slider\"") && !html.contains("<table"));
@@ -146,7 +145,7 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
         median_seconds: Some(0),
         p90_seconds: Some(0),
     };
-    let html = render_activity(&data, PERIODS[0], false);
+    let html = render_activity(&data, PERIODS[0], true);
     assert!(!html.contains("NaN") && !html.contains("No sample"));
     assert_eq!(html.matches(">0s</td>").count(), 2);
 }
@@ -172,7 +171,7 @@ fn a_retired_group_remains_selectable_without_its_name() {
 }
 
 #[tokio::test]
-async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_activity() {
+async fn a_single_numbers_control_is_independent_of_team_access_and_cases_stay_in_the_inbox() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let (owner, server, base, _) = serve_raw(&store, Limits::default()).await;
@@ -249,14 +248,14 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
         html.contains("Counting began") && html.contains("When do people play?")
     })
     .await;
-    assert!(html.contains("Unresolved cases now"));
+    assert!(!html.contains("Unresolved cases now"));
     assert!(!html.contains("View unresolved cases") && !html.contains("Appeal outcomes"));
     assert!(!html.contains(&id));
     drop(staff);
 
     let mut dom = mount(owner);
     let html = settle(&mut dom, "the owner’s dashboard", |html| {
-        html.contains("View unresolved cases")
+        html.contains("How the team is doing")
             && html.contains("Appeal outcomes")
             && html.contains("insights-group-trigger")
     })
@@ -265,27 +264,28 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
         !html.contains(&id),
         "no case is requested on opening the page"
     );
+    assert_eq!(html.matches(">Show the numbers<").count(), 1);
+    assert!(!html.contains("insights-cases") && !html.contains("Unresolved cases now"));
+    interact(&mut dom, "insights-numbers", None);
+    settle(&mut dom, "all activity tables", |html| {
+        html.contains("Hide the numbers") && html.contains("Last updated")
+    })
+    .await;
     for p in &PERIODS[1..] {
         interact(&mut dom, &format!("insights-range-option-{}", p.id), None);
         settle(&mut dom, p.label, |html| {
             html.contains("When do people play?")
                 && html.contains(&format!("Entire network · {}", p.label))
                 && html.contains("Counting began")
-                && html.contains("View unresolved cases")
+                && html.contains("Hide the numbers")
         })
         .await;
     }
-    interact(&mut dom, "insights-cases", None);
-    let html = settle(&mut dom, "the scoped case link", |html| html.contains(&id)).await;
-    assert!(
-        html.contains(&format!("/support?network={network}"))
-            && html.contains(&format!("case={id}"))
-    );
+    let html = dioxus::ssr::render(&dom);
     for private in ["Private statement", "Guest41", &subject.to_string()] {
         assert!(!html.contains(private));
     }
-    interact(&mut dom, "insights-cases", None);
-    assert!(!dioxus::ssr::render(&dom).contains(&id));
+    assert!(!html.contains(&id));
     interact(&mut dom, "insights-group-trigger", None);
     let menu = settle(&mut dom, "server choices", |html| {
         html.contains("insights-group-menu-item-1")
@@ -298,57 +298,7 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
             && html.contains(&format!("Players and wait times for {}", groups[0].name))
     })
     .await;
-    assert!(html.contains("View unresolved cases") && html.contains("Appeal outcomes"));
-    server.abort();
-}
-
-#[tokio::test]
-async fn insights_loads_all_open_cases_across_api_pages() {
-    let tmp = tempfile::tempdir().unwrap();
-    let store = Store::open(tmp.path()).unwrap();
-    let (owner, server, _, _) = serve_raw(
-        &store,
-        Limits {
-            page_size: 25,
-            ..Limits::default()
-        },
-    )
-    .await;
-    let network = sample_network(&owner, &store).await;
-    store
-        .write(|tx| {
-            let staff = AccountId::generate();
-            for _ in 0..101 {
-                atoll_moderation::cases::open(
-                    tx,
-                    network,
-                    staff,
-                    PlayerRef::generate(),
-                    "Private report".into(),
-                    &[],
-                    Timestamp::now(),
-                )?;
-            }
-            Ok(())
-        })
-        .unwrap();
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
-        "/insights?network={network}"
-    )));
-    let mut dom = VirtualDom::new(App)
-        .with_root_context(history)
-        .with_root_context(owner);
-    dom.rebuild_in_place();
-    settle(&mut dom, "the case disclosure", |html| {
-        html.contains("View unresolved cases")
-    })
-    .await;
-    interact(&mut dom, "insights-cases", None);
-    let html = settle(&mut dom, "all 101 cases in the paged table", |html| {
-        html.contains("1–25 of 101")
-    })
-    .await;
-    assert!(!html.contains("Private report"));
+    assert!(html.contains("Hide the numbers") && html.contains("Appeal outcomes"));
     server.abort();
 }
 

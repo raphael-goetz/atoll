@@ -8,7 +8,7 @@ use atoll_ui::{
 };
 use dioxus::prelude::*;
 
-use super::{CaseDisclosure, Period, local_stamp};
+use super::{Period, local_stamp};
 
 pub(super) fn summary(data: &Activity) -> String {
     let peak = format_number(data.peak);
@@ -88,7 +88,7 @@ fn axis(data: &Activity, hourly: bool) -> (Vec<String>, &'static str) {
     (stamps, "UTC")
 }
 
-fn players(data: &Activity, period: Period) -> Element {
+fn players(data: &Activity, period: Period, numbers: bool) -> Element {
     let hourly = period.range == Range::Hours24;
     let (timestamps, time_zone) = axis(data, hourly);
     let mut series = vec![ChartSeries {
@@ -127,7 +127,7 @@ fn players(data: &Activity, period: Period) -> Element {
     rsx! {
         div { "data-solo-line": solo_line,
             Chart { title: "When do people play?", period: "{unit} for {period.label}",
-                unit: "players", time_zone, timestamps, series }
+                unit: "players", time_zone, timestamps, series, show_data: numbers }
         }
     }
 }
@@ -186,47 +186,24 @@ fn exact(seconds: Option<u64>) -> String {
     seconds.map_or_else(|| "No sample".into(), |n| format!("{}s", format_number(n)))
 }
 
-fn waits(
-    preference: &'static str,
-    title: &str,
-    context: &str,
-    times: &[(&str, Timing)],
-) -> Element {
-    let sampled = times.iter().any(|(_, data)| data.samples > 0);
+fn waits(title: &str, times: &[(&str, Timing)]) -> Element {
     rsx! {
-        figure { class: "trends-waits", aria_label: "{title}",
-            figcaption {
-                h2 { "{title}" }
-                p { "{context}" }
-            }
-            if sampled {
-                if times.len() > 1 {
+        div { role: "region", aria_label: "{title} estimates", tabindex: "0", class: "ui-data-scroll",
+            table { class: "ui-samples",
+                caption { "Estimated times, rounded up. Only completed waits count." }
+                thead { tr {
+                    th { scope: "col", "Wait" }
+                    th { scope: "col", "Count" }
+                    th { scope: "col", "Median" }
+                    th { scope: "col", "90th percentile" }
+                } }
+                tbody {
                     for (name, data) in times {
-                        if data.samples > 0 {
-                            p { strong { "{name}. " } "{timing_summary(*data)}" }
-                        }
-                    }
-                }
-                Details { label: "Show the numbers", remember: preference,
-                    div { role: "region", aria_label: "{title} estimates", tabindex: "0", class: "ui-data-scroll",
-                        table { class: "ui-samples",
-                            caption { "Estimated times, rounded up. Only completed waits count." }
-                            thead { tr {
-                                th { scope: "col", "Wait" }
-                                th { scope: "col", "Count" }
-                                th { scope: "col", "Median" }
-                                th { scope: "col", "90th percentile" }
-                            } }
-                            tbody {
-                                for (name, data) in times {
-                                    tr { key: "{name}",
-                                        th { scope: "row", "{name}" }
-                                        td { "{format_number(data.samples)}" }
-                                        td { "{exact(data.median_seconds)}" }
-                                        td { "{exact(data.p90_seconds)}" }
-                                    }
-                                }
-                            }
+                        tr { key: "{name}",
+                            th { scope: "row", "{name}" }
+                            td { "{format_number(data.samples)}" }
+                            td { "{exact(data.median_seconds)}" }
+                            td { "{exact(data.p90_seconds)}" }
                         }
                     }
                 }
@@ -235,7 +212,7 @@ fn waits(
     }
 }
 
-pub(super) fn activity(data: &Activity, period: Period) -> Element {
+pub(super) fn activity(data: &Activity, period: Period, numbers: bool) -> Element {
     let mut admissions = Vec::new();
     if data.queue.samples > 0 {
         admissions.push(format!("{} got in.", format_number(data.queue.samples)));
@@ -252,18 +229,24 @@ pub(super) fn activity(data: &Activity, period: Period) -> Element {
     }
     rsx! {
         section { class: "trends-section", aria_label: "Player activity",
-            {players(data, period)}
+            {players(data, period, numbers)}
             {window(data.coverage)}
         }
         if data.queue.samples > 0 || data.abandoned > 0 {
-            {waits("trends-joining", "How long do they wait?", &admissions.join(" "), &[("To join", data.queue)])}
+            section { class: "trends-section",
+                h2 { "How long do they wait?" }
+                p { {admissions.join(" ")} }
+                if numbers && data.queue.samples > 0 {
+                    {waits("Time to join", &[("To join", data.queue)])}
+                }
+            }
         }
     }
 }
 
-pub(super) fn more(data: &Activity, period: Period, cases: bool) -> Element {
+pub(super) fn notes(data: &Activity, period: Period) -> Element {
     rsx! {
-        Details { label: "About these figures", remember: "trends-coverage",
+        div { class: "trends-section",
             if let Some(day) = data.unique.last() {
                 p {
                     "About {format_number(day.estimated)} "
@@ -277,28 +260,6 @@ pub(super) fn more(data: &Activity, period: Period, cases: bool) -> Element {
             }
             {collection(period, data.coverage)}
         }
-        if data.first_reply.samples > 0 || data.resolution.samples > 0 {
-            Details { label: "Support times", remember: "trends-replies",
-                {waits("trends-support", "How quickly does support help?", "Entire network", &[
-                    ("First reply", data.first_reply),
-                    ("Conversation closed", data.resolution),
-                ])}
-            }
-        }
-        if data.unresolved > 0 {
-            section { class: "trends-section", aria_label: "Unresolved cases",
-                h2 { "Unresolved cases now" }
-                p {
-                    "{format_number(data.unresolved)} open or claimed across the network"
-                    if let Some(seconds) = data.oldest_seconds {
-                        " · Oldest case open for {elapsed(seconds)}"
-                    }
-                }
-                if cases {
-                    CaseDisclosure { updated: data.coverage.as_of }
-                }
-            }
-        }
     }
 }
 
@@ -311,21 +272,36 @@ fn row(label: &str, value: u64) -> Element {
     }
 }
 
-pub(super) fn oversight(report: &OversightReport, period: Period) -> Element {
-    let data = &report.counts;
+pub(super) fn team(
+    activity: Option<&Activity>,
+    report: Option<&OversightReport>,
+    period: Period,
+) -> Element {
+    let support =
+        activity.filter(|data| data.first_reply.samples > 0 || data.resolution.samples > 0);
+    if report.is_none() && support.is_none() {
+        return rsx! {};
+    }
     rsx! {
-        Details { label: "Staff decisions", remember: "trends-staff",
+        Details { label: "How the team is doing", remember: "trends-staff",
             p { class: "ui-caption", "Entire network · {period.label}" }
-            if *data == Oversight::default() {
-                p { "No appeals decided or exceptions recorded in this period." }
-                Details { label: "Show the numbers", remember: "trends-decisions",
-                    {decisions(data)}
+            if let Some(data) = support {
+                h3 { "How quickly does support help?" }
+                for (name, times) in [("First reply", data.first_reply), ("Conversation closed", data.resolution)] {
+                    if times.samples > 0 {
+                        p { strong { "{name}. " } "{timing_summary(times)}" }
+                    }
                 }
-            } else {
-                {decisions(data)}
+                {waits("Support", &[("First reply", data.first_reply), ("Conversation closed", data.resolution)])}
             }
-            {window(report.coverage)}
-            {collection(period, report.coverage)}
+            if let Some(report) = report {
+                if report.counts == Oversight::default() {
+                    p { "No appeals decided or exceptions recorded in this period." }
+                }
+                {decisions(&report.counts)}
+                {window(report.coverage)}
+                {collection(period, report.coverage)}
+            }
         }
     }
 }

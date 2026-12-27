@@ -1,20 +1,22 @@
 r#"
 .studio-insights { gap:var(--space-8) }
 .studio-insights .insights-filters { align-items:center }
-.insights-filters .ui-menu-trigger { inline-size:2.5rem; justify-content:center; padding-inline:0 }
-.insights-filters .ui-menu-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
-.insights-filters .ui-menu-trigger > svg:last-child { display:none }
+#insights-group-trigger { color:var(--text); inline-size:2.5rem; justify-content:center; padding-inline:0 }
+#insights-group-trigger .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; clip-path:inset(50%); overflow:hidden }
+#insights-group-trigger > svg:last-child { display:none }
 .studio-insights .ui-chart { border:0; background:transparent; padding:0 }
 .studio-insights .ui-chart-head .ui-data-caption,
 .studio-insights .ui-plot-guide,
 .studio-insights .ui-legend-item:only-child svg,
 .studio-insights [data-solo-line=true] .ui-plot:not(:hover,:focus-within) .ui-plot-dot { display:none }
 .studio-insights .ui-legend-item:only-child { color:var(--muted); font:var(--type-caption) }
-.studio-insights :is(.ui-chart-data summary,.ui-sample-axis,.ui-data-caption,.ui-caption) {
+.studio-insights :is(.ui-sample-axis,.ui-data-caption,.ui-caption) {
   font:var(--type-caption); text-transform:none; letter-spacing:normal
 }
-.studio-insights .ui-chart-data summary { display:list-item; padding-block:var(--space-2) }
-.trends-section,.trends-waits,.trends-measure {
+/* The one page disclosure controls the shared chart and both other tables. */
+.studio-insights .ui-chart-data summary,
+.studio-insights .ui-chart-data:not([open]) { display:none }
+.trends-section,.trends-measure {
   display:grid; grid-template-columns:minmax(0,1fr); align-content:start;
   margin:0; min-inline-size:0; gap:var(--space-3)
 }

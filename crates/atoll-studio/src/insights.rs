@@ -1,5 +1,4 @@
-//! Network trends. Keep the two aggregate reads independent. The case list
-//! has a separate grant and is fetched only on explicit request.
+//! Network trends. Activity and staff decisions have independent grants.
 
 mod board;
 mod games;
@@ -10,11 +9,11 @@ use std::collections::BTreeMap;
 
 use atoll_types::{
     ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Timestamp,
-    insights::{Activity, CaseRow, OversightReport, Range},
+    insights::{Activity, OversightReport, Range},
 };
 use atoll_ui::{
-    Button, Choice, DataTable, DropdownMenu, EmptyKind, EmptyState, Glyph, MenuItem, ReadState,
-    SegmentedControl, TableCell, TableColumn, TableIntent, TableRow,
+    Button, ButtonVariant, Choice, DropdownMenu, EmptyKind, EmptyState, Glyph, MenuItem,
+    SegmentedControl,
     page::{BackLink, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -25,7 +24,6 @@ use crate::{Route, control, instances::read, workspace::Session};
 
 pub(super) const ACTIVITY: &str = "insights.activity";
 pub(super) const OVERSIGHT: &str = "insights.oversight";
-const CASES: &str = "insights.cases";
 
 impl Route {
     pub(super) fn insights(network: Option<NetworkId>) -> Self {
@@ -117,13 +115,12 @@ pub(super) fn Insights(network: Option<String>) -> Element {
     }
     let activity = offers(&catalog, ACTIVITY);
     let oversight = offers(&catalog, OVERSIGHT);
-    let cases = offers(&catalog, CASES);
     let names = offers(&catalog, "group.list");
     let game_names = names && offers(&catalog, "game.get");
     // Drop previously authorized results when a grant goes away.
     rsx! {
-        for key in [format!("{network}/{activity}/{oversight}/{cases}/{names}/{game_names}")] {
-            Dashboard { key: "{key}", network, activity, oversight, cases, names, game_names }
+        for key in [format!("{network}/{activity}/{oversight}/{names}/{game_names}")] {
+            Dashboard { key: "{key}", network, activity, oversight, names, game_names }
         }
     }
 }
@@ -204,11 +201,11 @@ fn Dashboard(
     network: NetworkId,
     activity: bool,
     oversight: bool,
-    cases: bool,
     names: bool,
     game_names: bool,
 ) -> Element {
     let session = use_context::<Session>();
+    let mut numbers = use_signal(|| false);
     let Filters {
         mut period,
         mut group,
@@ -285,11 +282,29 @@ fn Dashboard(
         .iter()
         .find(|item| item.id == selected && selected != "network")
         .map(|item| item.label.clone());
-    let summary = view
-        .and_then(|(_, _, result)| result.as_ref().ok())
-        .map(|data| rsx! { "{board::summary(data)}" });
+    let activity_data = view.and_then(|(_, _, result)| result.as_ref().ok());
+    let staff_data = audit.and_then(|(_, result)| result.as_ref().ok());
+    let summary = activity_data.map(|data| rsx! { "{board::summary(data)}" });
+    let actions = (activity && options.len() > 1).then(|| {
+        rsx! {
+            DropdownMenu {
+                id: "insights-group", label: "Choose a server", icon: Glyph::More,
+                items: options.into_iter().map(|choice| {
+                    let checked = choice.id == selected;
+                    MenuItem::new(choice.id, choice.label).checked(checked)
+                }).collect::<Vec<_>>(),
+                on_select: move |id: String| {
+                    if id == "network" {
+                        group.set(None);
+                    } else if let Ok(id) = id.parse() {
+                        group.set(Some(id));
+                    }
+                }
+            }
+        }
+    });
     rsx! {
-        PageHead { title: "Trends", summary,
+        PageHead { title: "Trends", summary, actions,
             back: BackLink { label: "Home".into(), href: Route::overview(Some(network)).to_string() } }
         div { class: "ui-stack studio-insights",
             div { class: "ui-row insights-filters",
@@ -302,24 +317,14 @@ fn Dashboard(
                         }
                     }
                 }
-                if activity && options.len() > 1 {
-                    DropdownMenu {
-                        id: "insights-group", label: "Choose a server", icon: Glyph::More,
-                        items: options.into_iter().map(|choice| {
-                            let checked = choice.id == selected;
-                            MenuItem::new(choice.id, choice.label).checked(checked)
-                        }).collect::<Vec<_>>(),
-                        on_select: move |id: String| {
-                            if id == "network" {
-                                group.set(None);
-                            } else if let Ok(id) = id.parse() {
-                                group.set(Some(id));
-                            }
-                        }
-                    }
-                    if let Some(name) = filter {
-                        span { class: "ui-caption", "Players and wait times for {name}" }
-                    }
+                if let Some(name) = filter {
+                    span { class: "ui-caption", "Players and wait times for {name}" }
+                }
+                if activity_data.is_some() {
+                    Button { id: "insights-numbers", variant: ButtonVariant::Quiet,
+                        label: if numbers() { "Hide the numbers" } else { "Show the numbers" },
+                        expanded: numbers(), controls: "insights-figures",
+                        on_press: move |_| numbers.toggle() }
                 }
             }
             if let Some(Err(error)) = &*names {
@@ -327,25 +332,27 @@ fn Dashboard(
                     on_retry: move |_| directory.restart() }
             }
             if activity {
-                match view {
-                    Some((_, _, Ok(data))) => board::activity(data, current),
-                    Some((_, _, Err(error))) => rsx! {
-                        Trouble { title: "Activity unavailable", body: failure(error),
-                            on_retry: move |_| counts.restart() }
-                    },
-                    None => rsx! { Waiting { what: "player activity" } },
+                div { class: "ui-stack studio-insights", id: "insights-figures",
+                    match view {
+                        Some((_, _, Ok(data))) => board::activity(data, current, numbers()),
+                        Some((_, _, Err(error))) => rsx! {
+                            Trouble { title: "Activity unavailable", body: failure(error),
+                                on_retry: move |_| counts.restart() }
+                        },
+                        None => rsx! { Waiting { what: "player activity" } },
+                    }
+                    if let Some((_, None, Ok(data))) = view
+                        && let Some(Ok(directory)) = &*names {
+                        {games::comparison(directory, data, current, numbers())}
+                    }
+                    if numbers() && let Some(data) = activity_data {
+                        {board::notes(data, current)}
+                    }
                 }
-            }
-            if let Some((_, None, Ok(data))) = view
-                && let Some(Ok(directory)) = &*names {
-                {games::comparison(directory, data, current)}
-            }
-            if let Some((_, _, Ok(data))) = view {
-                {board::more(data, current, cases)}
             }
             if oversight {
                 match audit {
-                    Some((_, Ok(data))) => board::oversight(data, current),
+                    Some((_, Ok(_))) => rsx! {},
                     Some((_, Err(error))) => rsx! {
                         Trouble { title: "Staff decisions unavailable", body: failure(error),
                             on_retry: move |_| review.restart() }
@@ -353,6 +360,7 @@ fn Dashboard(
                     None => rsx! { Waiting { what: "staff decisions" } },
                 }
             }
+            {board::team(activity_data, staff_data, current)}
         }
     }
 }
@@ -373,78 +381,4 @@ fn local_stamp(time: Timestamp, pattern: &str) -> String {
         .unwrap_or(time)
     };
     time.into_jiff().strftime(pattern).to_string()
-}
-
-#[component]
-fn CaseDisclosure(updated: Timestamp) -> Element {
-    let mut expanded = use_signal(|| false);
-    rsx! {
-        div { class: "ui-stack",
-            div { class: "ui-row",
-                Button { id: "insights-cases", label: "View unresolved cases",
-                    expanded: expanded(), controls: "insights-case-list",
-                    on_press: move |_| expanded.toggle() }
-            }
-            div { id: "insights-case-list", hidden: !expanded(),
-                if expanded() { Cases { key: "{updated}" } }
-            }
-        }
-    }
-}
-
-#[component]
-fn Cases() -> Element {
-    let session = use_context::<Session>();
-    let mut data = use_resource(move || async move {
-        let result = control::list::<CaseRow>(&(session.client)(), CASES, json!({})).await;
-        if let Err(error) = &result
-            && error.code == ErrorCode::Unauthorized
-        {
-            session.expired.call(());
-        }
-        result
-    });
-    let rows = match &*data.read() {
-        None => ReadState::Loading,
-        Some(Err(error)) => ReadState::Failed {
-            message: failure(error).into(),
-        },
-        Some(Ok(items)) if items.is_empty() => ReadState::Empty,
-        Some(Ok(items)) => ReadState::Ready(
-            items
-                .iter()
-                .enumerate()
-                .map(|(index, case)| TableRow {
-                    id: case.id.to_string(),
-                    label: format!("Case {}", index + 1),
-                    href: Route::Support {
-                        network: session.network.map(|id| id.to_string()),
-                        case: Some(case.id.to_string()),
-                    }
-                    .to_string(),
-                    cells: vec![
-                        TableCell::Number(
-                            case.opened.into_jiff().as_millisecond() as f64,
-                            local_stamp(case.opened, "%d %b %Y, %H:%M"),
-                        ),
-                        TableCell::Text(if case.claimed { "Claimed" } else { "Open" }.into()),
-                    ],
-                    actions: vec![],
-                    selected: false,
-                })
-                .collect(),
-        ),
-    };
-    rsx! {
-        DataTable { id: "insights-open", title: "Unresolved cases · oldest first",
-            primary: "Case", shell_links: true, rows,
-            columns: vec![
-                TableColumn {label: "Opened".into(), numeric:false, secondary:true},
-                TableColumn {label: "Status".into(), numeric:false, secondary:false},
-            ],
-            on_intent: move |intent| if intent == TableIntent::Retry { data.restart() },
-            empty: rsx! { EmptyState { kind: EmptyKind::NoMatches, compact: true,
-                title: "No unresolved cases", guidance: "Refresh to update the count." } }
-        }
-    }
 }

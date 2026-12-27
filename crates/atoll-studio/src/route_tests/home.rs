@@ -251,3 +251,46 @@ async fn the_home_report_names_the_subject_and_opens_that_case() {
     .await;
     server.abort();
 }
+
+#[tokio::test]
+async fn the_open_report_list_used_by_home_follows_every_cursor() {
+    use atoll_store::Storage;
+    use atoll_types::{AccountId, Timestamp, insights::CaseRow, players::PlayerRef};
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(
+        &store,
+        Limits {
+            page_size: 25,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let network = sample_network(&owner, &store).await;
+    store
+        .write(|tx| {
+            let staff = AccountId::generate();
+            for _ in 0..101 {
+                atoll_moderation::cases::open(
+                    tx,
+                    network,
+                    staff,
+                    PlayerRef::generate(),
+                    "Private report".into(),
+                    &[],
+                    Timestamp::now(),
+                )?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let rows = crate::control::list::<CaseRow>(
+        &owner.with_scope(Scope::Network(network)),
+        "insights.cases",
+        json!({}),
+    )
+    .await
+    .unwrap();
+    assert_eq!(rows.len(), 101);
+    server.abort();
+}
