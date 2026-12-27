@@ -188,7 +188,10 @@ pub(super) struct Form {
 impl Form {
     pub(super) fn clear_secrets(&mut self) {
         for field in &mut self.fields {
-            if field.kind == Kind::Secret {
+            if field.kind == Kind::Secret
+                || (field.kind == Kind::Json
+                    && serde_json::from_str(&field.raw).is_ok_and(|value| contains_secret(&value)))
+            {
                 field.raw.clear();
             }
         }
