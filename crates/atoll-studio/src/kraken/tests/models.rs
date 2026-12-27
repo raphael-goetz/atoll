@@ -199,17 +199,14 @@ mod library {
             id: staged["entry_id"].as_str().unwrap().into(),
             draft: draft.clone(),
         };
-        open(
-            &base,
-            &View::Explorer.route(Some(n), "dev").to_string(),
-            &[
-                "Lantern",
-                "Publish 1 change",
-                "canvas",
-                "Changed, not published",
-            ],
-        )
-        .await;
+        let mount = |path: &str| {
+            let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+            let mut dom = VirtualDom::new(crate::App)
+                .with_root_context(history)
+                .with_root_context(base.clone());
+            dom.rebuild_in_place();
+            dom
+        };
         open(
             &base,
             &entry.route(Some(n), "dev").to_string(),
@@ -229,11 +226,7 @@ mod library {
         };
         // An item needs no model: the picker appears once the author adds one.
         let path = new.route(Some(n), "dev").to_string();
-        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
-        let mut dom = VirtualDom::new(crate::App)
-            .with_root_context(history)
-            .with_root_context(base.clone());
-        dom.rebuild_in_place();
+        let mut dom = mount(&path);
         let html = settle(&mut dom, "the new item form", |html| {
             html.contains("Add model")
         })
@@ -246,12 +239,28 @@ mod library {
         })
         .await;
         drop(dom);
+        let content = View::Explorer.route(Some(n), "dev").to_string();
+        let mut dom = mount(&content);
+        settle(&mut dom, "the new model in the content library", |html| {
+            html.contains("Lantern")
+                && html.contains("Publish 1 change")
+                && html.contains("canvas")
+                && html.contains("Changed, not published")
+        })
+        .await;
+        interact(&mut dom, "kr-tools-trigger", None);
+        settle(&mut dom, "the map shortcut", |html| {
+            html.contains("Import map")
+        })
+        .await;
+        interact(&mut dom, "kr-tools-menu-item-4", None);
+        settle(&mut dom, "the world importer in Content", |html| {
+            html.contains("World ZIP") && html.contains("Import world") && !html.contains("kr-new")
+        })
+        .await;
+        drop(dom);
         let maps = Route::maps(Some(n)).to_string();
-        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&maps));
-        let mut dom = VirtualDom::new(crate::App)
-            .with_root_context(history)
-            .with_root_context(base.clone());
-        dom.rebuild_in_place();
+        let mut dom = mount(&maps);
         let gallery = settle(&mut dom, "the map gallery", |html| html.contains("New map")).await;
         assert!(!gallery.contains("World ZIP"));
         interact(&mut dom, "new-map", None);
