@@ -112,7 +112,7 @@ pub(crate) fn Directory() -> Element {
     let (column, reverse) = sort();
     rows.sort_by(|a, b| {
         let order = match column {
-            1 => roster.where_now(a.server).cmp(&roster.where_now(b.server)),
+            1 => roster.location(a).cmp(&roster.location(b)),
             2 => a.online_since.cmp(&b.online_since),
             _ => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
         };
@@ -158,7 +158,7 @@ pub(crate) fn Directory() -> Element {
                         for row in rows {
                             tr { key: "{row.reference}", class: if selected.as_deref() == Some(&row.reference.to_string()) { "players-selected" },
                                 th { scope: "row", Link { to: roster.profile(row.reference), "{row.name}" } }
-                                td { "{roster.where_now(row.server)}" }
+                                td { "{roster.location(row)}" }
                                 td { class: "players-muted", Ago { at: row.online_since.to_string() } }
                             }
                         }

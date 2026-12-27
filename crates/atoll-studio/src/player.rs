@@ -267,7 +267,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                 div {
                     h2 { "{name}" }
                     if let Some(row) = &entry {
-                        StateText { mood: Mood::Good, text: roster.where_now(row.server) }
+                        StateText { mood: Mood::Good, text: roster.location(row) }
                     } else if let Some(end) = last.and_then(|s| s.ended_at) {
                         span { class: "players-muted", "Last here " Ago { at: end.to_string() } }
                     } else if let Some(live) = last {

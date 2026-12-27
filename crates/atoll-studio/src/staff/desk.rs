@@ -136,6 +136,18 @@ impl Roster {
             .map_or_else(|| "On a server".into(), |s| s.name)
     }
 
+    pub(crate) fn location(self, entry: &Entry) -> String {
+        self.server(entry.server)
+            .map(|s| s.name)
+            .or_else(|| {
+                entry
+                    .session
+                    .as_ref()
+                    .map(|session| session.destination.world.clone())
+            })
+            .unwrap_or_else(|| "On a server".into())
+    }
+
     pub(crate) fn server_choices(self) -> Vec<Choice> {
         let mut choices = vec![Choice::new("", "All servers")];
         if let Some(Ok(servers)) = &*self.servers.read() {
@@ -144,6 +156,22 @@ impl Roster {
                     .iter()
                     .map(|server| Choice::new(server.id.to_string(), server.name.clone())),
             );
+        }
+        if let Some(Ok(listing)) = &*self.entries.read() {
+            for player in &listing.players {
+                let key = player.server.to_string();
+                if choices.iter().any(|choice| choice.id == key) {
+                    continue;
+                }
+                // Staff with directory access can still choose a server by a player there.
+                let location = self.location(player);
+                let name = if location == "On a server" {
+                    format!("Server with {}", player.name)
+                } else {
+                    format!("{} · {}", location, player.name)
+                };
+                choices.push(Choice::new(key, name));
+            }
         }
         choices
     }
