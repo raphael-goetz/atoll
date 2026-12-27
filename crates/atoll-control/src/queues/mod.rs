@@ -234,8 +234,11 @@ pub enum Entrance {
         group: GroupId,
     },
     /// A world ended. Resume a retained pre-start ticket, otherwise wait
-    /// for a lobby regardless of the original Java address.
-    Fallback {},
+    /// for a lobby. A network without one uses the original address again.
+    Fallback {
+        /// Java virtual host of this connection.
+        host: String,
+    },
     /// Renew the same menu visit in grace. Never open a replacement ticket.
     Resume {
         /// Exact attachment that missed its renewal.

@@ -87,6 +87,22 @@ fn idle_default() -> u32 {
 const DEV_IDLE_SECONDS: u32 = 1800;
 
 impl crate::Desired {
+    /// Whether players can wait for a lobby. One that starts on demand
+    /// counts. Staff closed one that is fixed at zero.
+    pub(crate) fn has_lobby(&self, now: Timestamp) -> bool {
+        self.groups
+            .values()
+            .filter(|g| g.kind == GroupKind::Lobby)
+            .any(|g| {
+                g.manual
+                    .is_some_and(|m| m.expires_at > now && m.replicas > 0)
+                    || match g.policy {
+                        Policy::Fixed { replicas } => replicas > 0,
+                        Policy::ReadyBuffer { max, .. } => max > 0,
+                    }
+            })
+    }
+
     // Older stores allowed dev in any environment and had no expiry field.
     // Project the same withdrawal on reads and writes so a poll, a route
     // lookup and a subsequent stop receipt agree even before the next write.

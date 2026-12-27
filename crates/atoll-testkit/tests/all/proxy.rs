@@ -446,6 +446,16 @@ async fn lost_game_link_falls_back_then_limbo_retries_a_new_lobby_generation() -
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn leaving_a_game_address_waits_for_a_lobby_instead_of_starting_another_round() -> Result {
+    released_player_waits(true, "Waiting for a lobby").await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn leaving_a_game_queues_for_its_address_again_without_a_lobby() -> Result {
+    released_player_waits(false, "Getting your game ready").await
+}
+
+/// A round ends while no server is up. The lobby, if there is one, starts later.
+async fn released_player_waits(lobby: bool, message: &str) -> Result {
     use atoll_control::{
         admission::Authority,
         queues::{QueuePolicy, RoomPolicy},
@@ -467,6 +477,7 @@ async fn leaving_a_game_address_waits_for_a_lobby_instead_of_starting_another_ro
             short_seconds: 0,
             matchmaking: None,
         }],
+        lobby: lobby.then(atoll_types::GroupId::generate),
         ..Default::default()
     })?;
     let backend = Backend {
@@ -499,13 +510,13 @@ async fn leaving_a_game_address_waits_for_a_lobby_instead_of_starting_another_ro
     // The game releases the player, with no free lobby anywhere.
     timeout(Duration::from_secs(10), game.shutdown()).await??;
     bot.wait_for(
-        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains(message)),
         WAIT,
     )
     .await?;
     let queues = authority.inspect_queues()?;
     assert_eq!(queues.tickets.len(), 1);
-    assert_eq!(queues.tickets[0].room, None);
+    assert_eq!(queues.tickets[0].room, (!lobby).then_some(group));
     bot.disconnect().await?;
     Ok(())
 }

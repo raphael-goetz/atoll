@@ -750,7 +750,9 @@ impl<'a> Session<'a> {
         self.play.target = target;
         let entrance = match request.as_ref().and_then(Request::room) {
             Some(group) => Entrance::Menu { group },
-            None => Entrance::Fallback {},
+            None => Entrance::Fallback {
+                host: self.host.clone(),
+            },
         };
         match self.play.enter(&mut self.registration, entrance).await {
             Ok(()) => {
@@ -997,7 +999,12 @@ impl<'a> Session<'a> {
             self.play.target = target;
             match self
                 .play
-                .enter(&mut self.registration, Entrance::Fallback {})
+                .enter(
+                    &mut self.registration,
+                    Entrance::Fallback {
+                        host: self.host.clone(),
+                    },
+                )
                 .await
             {
                 Err(ProxyError::Backend) => self.abandon(true).await?,

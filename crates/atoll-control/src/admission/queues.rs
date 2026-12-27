@@ -119,9 +119,14 @@ impl Authority {
                 }
                 let host = match arrival {
                     Some((member, entrance, _)) => {
-                        inputs
-                            .queue
-                            .address(&inputs.queue_policy, now, member.player, entrance)?
+                        let lobby = inputs.queue_policy.lobby.is_some();
+                        inputs.queue.address(
+                            &inputs.queue_policy,
+                            now,
+                            member.player,
+                            entrance,
+                            lobby,
+                        )?
                     }
                     None => "",
                 };
@@ -142,7 +147,17 @@ impl Authority {
                         if let Err(error) = ledger.available() {
                             return Ok(Err(error));
                         }
-                        host = match book.address(&settings.policy, now, member.player, entrance) {
+                        let lobby = matches!(entrance, Entrance::Fallback { .. })
+                            && crate::repository::Snapshot::load(tx, *network)?
+                                .desired
+                                .has_lobby(now);
+                        host = match book.address(
+                            &settings.policy,
+                            now,
+                            member.player,
+                            entrance,
+                            lobby,
+                        ) {
                             Ok(host) => host,
                             Err(error) => return Ok(Err(error)),
                         };

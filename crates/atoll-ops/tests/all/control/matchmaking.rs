@@ -745,3 +745,59 @@ async fn dense_allocation_fills_an_eligible_partial_arena_before_an_empty_peer()
     assert_eq!(leases.len(), 1);
     assert_eq!(json!(leases[0].instance), next["id"]);
 }
+
+#[tokio::test]
+async fn a_finished_round_leads_to_the_original_address_only_without_a_lobby() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::new(&dir).await;
+    let op = room.host.operator();
+    let network = room.f.network;
+    let game: atoll_types::GroupId =
+        serde_json::from_value(room.f.group["group_id"].clone()).unwrap();
+    // Each visitor finished a round, so no ticket is left.
+    let line = |name: &str| {
+        let (key, position) = room
+            .seats
+            .enqueue_at(
+                room.host.login(network, name),
+                &Entrance::Fallback {
+                    host: "play.example".into(),
+                },
+                &[],
+                Default::default(),
+            )
+            .unwrap();
+        room.seats.leave_queue(key, false).unwrap();
+        position.room.then_some(position.group).flatten()
+    };
+    assert_eq!(line("Without"), Some(game));
+
+    let mut template = room.f.template.clone();
+    template["template_id"] = op
+        .change(
+            "template.create",
+            json!({"network_id":network,"name":"entry"}),
+        )
+        .await["id"]
+        .clone();
+    template["manifest"]["distro"] = json!("lobby");
+    template["manifest"]["capacity"] = json!({"players":20});
+    op.change("template.publish", template.clone()).await;
+    let lobby = op
+        .change(
+            "group.create",
+            json!({
+                "network_id":network,"name":"entry","environment":"dev","kind":"lobby",
+                "template_id":template["template_id"],"revision":1,
+                "policy":{"fixed":{"replicas":0}}
+            }),
+        )
+        .await;
+    assert_eq!(line("Closed"), Some(game));
+
+    let target = json!({"network_id":network,"group_id":lobby["id"]});
+    let mut demand = target.clone();
+    demand["policy"] = json!({"ready_buffer":{"ready":0,"max":1}});
+    op.change("group.scaling.set", demand).await;
+    assert_eq!(line("Sleeping"), None);
+}

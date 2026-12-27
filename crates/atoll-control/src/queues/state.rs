@@ -166,12 +166,14 @@ impl Book {
     /// Resolve under the queue writer before checking sanctions or parties.
     /// A player reconnecting at the lobby address still owns their menu
     /// ticket until grace expires. An empty address always asks for a lobby.
+    /// `lobby` says whether a fallback has one to wait for.
     pub(crate) fn address<'a>(
         &self,
         policy: &'a QueuePolicy,
         now: Timestamp,
         player: PlayerId,
         entrance: &'a Entrance,
+        lobby: bool,
     ) -> Result<&'a str, SeatError> {
         let group = match entrance {
             Entrance::Menu { group } => *group,
@@ -187,7 +189,7 @@ impl Book {
                 })
                 .and_then(|t| t.room)
                 .ok_or(SeatError::Expired)?,
-            Entrance::Fallback {} => {
+            Entrance::Fallback { host } => {
                 // A failed handoff keeps the original ticket. Once play
                 // began the ticket is spent, even if its lease has closed.
                 let Some(group) = self
@@ -196,7 +198,7 @@ impl Book {
                     .filter(|t| t.expires > now && !self.started(t.id))
                     .and_then(|t| t.room)
                 else {
-                    return Ok("");
+                    return Ok(if lobby { "" } else { host });
                 };
                 group
             }

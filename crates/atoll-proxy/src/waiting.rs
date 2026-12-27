@@ -100,8 +100,8 @@ pub(super) async fn enqueue(
     entrance: &Entrance,
 ) -> Result<(Attachment, Position), SeatError> {
     let host = match entrance {
-        Entrance::Address(host) => host.as_str(),
-        Entrance::Menu { .. } | Entrance::Fallback {} | Entrance::Resume { .. } => "",
+        Entrance::Address(host) | Entrance::Fallback { host } => host.as_str(),
+        Entrance::Menu { .. } | Entrance::Resume { .. } => "",
     };
     let route = proxy.route_request(id, host, Purpose::Join);
     let local = entrance.clone();
