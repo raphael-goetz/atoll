@@ -107,15 +107,6 @@ fn Now(access: Access) -> Element {
             .collect(),
     );
 
-    let figures = figures(&facts, &home, session.network);
-    let title = if steps.is_some() && !complete {
-        "Set up your network".into()
-    } else if !facts.complete && home.needs.is_empty() {
-        "Checking your network".into()
-    } else {
-        home.title()
-    };
-    let summary = summary(online(&facts), home.servers).map(|line| rsx! { "{line}" });
     let choose = session.network.is_none();
     let create = matches!(&*session.networks.read(), ReadState::Empty)
         && session
@@ -126,7 +117,7 @@ fn Now(access: Access) -> Element {
     rsx! {
         section { class: "studio-home", aria_label: "Network overview",
             HomeTools {}
-            PageHead { title, summary }
+            {heading(&facts, &home, started && !complete)}
             div { class: "home-sections",
                 if choose {
                     if create {
@@ -146,14 +137,7 @@ fn Now(access: Access) -> Element {
                         closed.set(true);
                     } }
                 } else {
-                    if !home.needs.is_empty() { Needs { items: home.needs } }
-                    {figures}
-                    if !home.open.is_empty() { OpenPlaces { items: home.open } }
-                    else if !choose && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
-                        div { Button { label: "Add servers", shell_link: true,
-                            href: Route::groups(session.network).to_string() } }
-                    }
-                    {latest(&facts, live.visible())}
+                    {readings(&facts, home, session.network, &access, live.visible())}
                 }
                 if !facts.complete {
                     Waiting { what: "your network" }
@@ -225,6 +209,38 @@ fn HomeTools() -> Element {
                 }
             }
         }
+    }
+}
+
+fn heading(facts: &Facts, home: &Home, setup: bool) -> Element {
+    let title = if setup {
+        "Set up your network".into()
+    } else if !facts.complete && home.needs.is_empty() {
+        "Checking your network".into()
+    } else {
+        home.title()
+    };
+    let summary = summary(online(facts), home.servers).map(|line| rsx! { "{line}" });
+    rsx! { PageHead { title, summary } }
+}
+
+fn readings(
+    facts: &Facts,
+    home: Home,
+    network: Option<NetworkId>,
+    access: &Access,
+    snapshot: &Snapshot,
+) -> Element {
+    let figures = figures(facts, &home, network);
+    rsx! {
+        if !home.needs.is_empty() { Needs { items: home.needs } }
+        {figures}
+        if !home.open.is_empty() { OpenPlaces { items: home.open } }
+        else if network.is_some() && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
+            div { Button { label: "Add servers", shell_link: true,
+                href: Route::groups(network).to_string() } }
+        }
+        {latest(facts, snapshot)}
     }
 }
 

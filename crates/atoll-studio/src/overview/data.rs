@@ -171,6 +171,8 @@ pub(super) struct Map {
 pub(super) struct Game {
     pub key: String,
     pub name: String,
+    #[serde(default)]
+    pub template: String,
     pub tested: Option<bool>,
     pub published: bool,
     #[serde(skip)]

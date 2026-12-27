@@ -55,7 +55,8 @@ pub(super) struct Place {
     pub href: String,
     pub detail: String,
     pub address: Option<String>,
-    pub local_only: bool,
+    pub template: String,
+    pub round: Option<String>,
     pub picture: Option<(String, String)>,
 }
 
@@ -108,7 +109,7 @@ impl Home {
         home.installation(facts, network, now);
         home.needs.sort_by_key(|need| (need.priority, need.since));
         home.open
-            .sort_by(|a, b| (a.lobby, &a.name).cmp(&(b.lobby, &b.name)));
+            .sort_by(|a, b| (!a.lobby, &a.name).cmp(&(!b.lobby, &b.name)));
         home
     }
 
@@ -239,8 +240,6 @@ impl Home {
                     None
                 }
             });
-            let local_only =
-                host.map_or_else(|| join.is_some_and(|j| j.local_only), |h| h.local_only);
             let players = serving
                 .iter()
                 .map(|r| {
@@ -283,8 +282,9 @@ impl Home {
                 href: route.to_string(),
                 picture,
                 address,
-                local_only,
-                detail: place_detail(&serving, players, waiting, lobby),
+                template: game.map_or_else(String::new, |g| g.template.clone()),
+                detail: place_detail(waking, players, waiting, lobby, name),
+                round: if lobby { None } else { round(&serving) },
             });
         }
         self.games = Some(self.open.iter().filter(|p| !p.lobby).count());
@@ -571,49 +571,53 @@ impl Game {
 }
 
 fn place_detail(
-    serving: &[&Runtime],
+    waking: bool,
     players: Option<u64>,
     waiting: Option<usize>,
     lobby: bool,
+    name: &str,
 ) -> String {
-    let mut parts = vec![];
-    if serving.is_empty() {
-        parts.push("Starts when players join".to_owned());
+    if lobby {
+        return match players {
+            Some(n @ 1..) => format!("{} in the lobby", format_number(n)),
+            _ if !name.to_lowercase().contains("lobby") => "Lobby".into(),
+            _ => String::new(),
+        };
     }
-    if !lobby {
-        let mut rounds = serving
-            .iter()
-            .filter_map(|r| r.arena.as_ref())
-            .flat_map(|a| &a.matches)
-            .filter(|m| m.state == "running");
-        if let Some(first) = rounds.next() {
-            let others = rounds.count();
-            parts.push(if others == 0 {
-                format!("Round {}", format_number(first.resets.saturating_add(1)))
-            } else {
-                format!("{} rounds in progress", others + 1)
-            });
-        } else if serving
+    let playing = match players {
+        _ if waking => "Starts when players join".to_owned(),
+        Some(1) => "1 is playing".to_owned(),
+        Some(n @ 2..) => format!("{} are playing", format_number(n)),
+        _ => String::new(),
+    };
+    match waiting {
+        Some(n @ 1..) if playing.is_empty() => format!("{} waiting", format_number(n)),
+        Some(n @ 1..) => format!("{playing}, {} waiting", format_number(n)),
+        _ => playing,
+    }
+}
+
+// Rounds belong to a copy. Do not claim a single round number when several
+// are in progress. Keep the extra context with the link to the game.
+fn round(serving: &[&Runtime]) -> Option<String> {
+    let mut rounds = serving
+        .iter()
+        .filter_map(|r| r.arena.as_ref())
+        .flat_map(|a| &a.matches)
+        .filter(|m| m.state == "running");
+    if let Some(first) = rounds.next() {
+        let others = rounds.count();
+        Some(if others == 0 {
+            format!("Round {}", format_number(first.resets.saturating_add(1)))
+        } else {
+            format!("{} rounds in progress", others + 1)
+        })
+    } else {
+        serving
             .iter()
             .any(|r| matches!(r.game_phase.as_deref(), Some("playing" | "running")))
-        {
-            parts.push("Round in progress".to_owned());
-        }
+            .then(|| "Round in progress".to_owned())
     }
-    if let Some(count) = players {
-        let unit = if !lobby {
-            "playing"
-        } else if count == 1 {
-            "player"
-        } else {
-            "players"
-        };
-        parts.push(format!("{} {unit}", format_number(count)));
-    }
-    if !lobby && let Some(n @ 1..) = waiting {
-        parts.push(format!("{} waiting", format_number(n)));
-    }
-    parts.join(", ")
 }
 
 pub(super) fn team_ready(data: &Facts, network: NetworkId) -> bool {

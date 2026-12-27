@@ -109,8 +109,9 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     let mut instance = server(id, 20_000);
     instance["runtime"]["arena"] = json!({"matches":[{"state":"running","resets":3}]});
     instance["runtime"]["map"] = json!("revision");
-    let mut game: data::Game =
-        parse(json!({"key":"manor","name":"Ghost House","published":true,"tested":true}));
+    let mut game: data::Game = parse(
+        json!({"key":"manor","name":"Ghost House","template":"ghost-house","published":true,"tested":true}),
+    );
     game.detail = Some(parse(
         json!({"live":{"group_id":id,"state":"running","release_id":"same"},
         "release_id":"same","releasable":true}),
@@ -146,9 +147,11 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     assert_eq!(place.name, "Ghost House");
     assert_eq!(place.picture, Some(("house".into(), "revision".into())));
     assert_eq!(place.address.as_deref(), Some("manor.localhost:25566"));
-    assert_eq!(place.detail, "Round 4, 3 playing, 1 waiting");
+    assert_eq!(place.detail, "3 are playing, 1 waiting");
+    assert_eq!(place.round.as_deref(), Some("Round 4"));
     let html = dioxus::ssr::render_element(rsx! { OpenPlaces { items: page.open } });
-    assert!(html.contains("Only from this computer") && html.contains("Copy address"));
+    assert!(html.contains("Round 4") && html.contains("3 are playing, 1 waiting"));
+    assert!(!html.contains("Only from this computer") && !html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
 }
 
@@ -392,6 +395,73 @@ fn quiet_activity(as_of: &str) -> atoll_types::insights::Activity {
         "groups":[], "queue":{"samples":0}, "abandoned":0, "unresolved":0,
         "first_reply":{"samples":0}, "resolution":{"samples":0}
     }))
+}
+
+#[test]
+fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
+    let network = NetworkId::generate();
+    let lobby = GroupId::generate();
+    let arena = GroupId::generate();
+    let mut facts = network_with_lobby(lobby);
+    let idle = |group| {
+        let mut copy = server(group, 20_000);
+        copy["runtime"]["connections"] = json!(0);
+        copy
+    };
+    facts.instances = Some(parse(json!([idle(arena), idle(lobby)])));
+    facts.groups.as_mut().unwrap().insert(
+        0,
+        parse(json!({
+            "id":arena, "name":"play-manor", "kind":"game", "target":1,
+        })),
+    );
+    let mut game: data::Game = parse(json!({
+        "key":"manor", "name":"Ghost House", "template":"ghost-house", "published":true
+    }));
+    game.detail = Some(parse(json!({
+        "live":{"group_id":arena, "state":"running", "release_id":"same"},
+        "releasable":true, "release_id":"same"
+    })));
+    facts.games = Some(vec![game]);
+    facts.activity = Some(quiet_activity("2026-03-01T04:30:00Z"));
+    let page = home(&facts, network);
+    let head = heading(&facts, &page, false);
+    let body = readings(
+        &facts,
+        page,
+        Some(network),
+        &Access::default(),
+        &Snapshot::default(),
+    );
+    let html = dioxus::ssr::render_element(rsx! { {head} {body} });
+    for label in [
+        "All is well.",
+        "Nobody is online.",
+        "players online",
+        "game open",
+        "players today",
+        "Open right now",
+        "home-lobby",
+        "home-game",
+    ] {
+        assert!(html.contains(label), "missing {label}");
+    }
+    assert!(html.find("Night road").unwrap() < html.find("Ghost House").unwrap());
+    assert!(html.contains(&Route::group(Some(network), lobby).to_string()));
+    assert!(html.contains("/games/manor?network="));
+    assert_eq!(html.matches("href=").count(), 5);
+    for unwanted in [
+        "Needs you",
+        "home-needs",
+        "play-manor",
+        "0 playing",
+        "last 24 hours",
+        "Copy address",
+        "<button",
+        "Only from this computer",
+    ] {
+        assert!(!html.contains(unwanted), "unexpected {unwanted}");
+    }
 }
 
 #[test]

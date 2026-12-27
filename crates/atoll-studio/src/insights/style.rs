@@ -68,9 +68,17 @@ r#"
   .home-needs .ui-row-text { flex-wrap:wrap; gap:var(--space-1) var(--space-2) }
   .home-needs .home-reason { white-space:normal }
 }
-.home-picture { display:grid; position:relative; flex:none; place-items:center; inline-size:4.5rem; block-size:2.875rem;
-  color:var(--muted); background:var(--canvas-band); overflow:hidden }
-.home-picture canvas { position:absolute; inset:0; inline-size:100%; block-size:100%; image-rendering:pixelated }
+.home-places {
+  display:grid; grid-template-columns:repeat(auto-fill,minmax(min(100%,13rem),1fr));
+  gap:var(--space-4)
+}
+.home-place { min-inline-size:0 }
+.home-place .ui-thing { --pad:var(--space-3); block-size:100%; gap:var(--space-1) }
+.home-place .ui-thing h3 { font-size:1.5rem; max-inline-size:100% }
+.home-picture { position:relative; inline-size:100%; block-size:100%; overflow:hidden }
+.home-picture > :is(svg,canvas) {
+  position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated
+}
 .home-copy:empty { display:none }
 .home-copy code { user-select:all }
 .home-steps-title,.home-change { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:var(--space-2) }
