@@ -223,6 +223,11 @@ impl Home {
                 continue;
             }
             let host = join.and_then(|j| j.for_group(group.id));
+            // Closing a game removes its room, but can leave its server
+            // running. Only a separate, allowed host can still admit players.
+            if !lobby && host.is_none() && game.is_some_and(|g| !g.has_room()) {
+                continue;
+            }
             let waiting_room =
                 host.is_some_and(|h| h.room) || join.is_none() && game.is_some_and(Game::has_room);
             // A sleeping game with a real waiting room accepts players and

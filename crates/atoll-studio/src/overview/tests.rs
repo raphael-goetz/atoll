@@ -142,6 +142,11 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     let join = parse(json!({"address":"localhost","local_only":true,"hosts":[
         {"address":"manor.localhost:25566","group_id":id,"local_only":true,"selection":"group","room":true}
     ]}));
+    // The deployment has no waiting room. The explicit host is the only
+    // reason players can still enter this running server.
+    let closed = home(&facts, network);
+    assert!(closed.open.is_empty());
+    assert_eq!(closed.games, Some(0));
     let page = Home::new(
         &facts,
         &Access::default(),
@@ -427,7 +432,7 @@ fn a_quiet_healthy_home_keeps_the_lobby_and_games_in_reach() {
         "key":"manor", "name":"Ghost House", "template":"ghost-house", "published":true
     }));
     game.detail = Some(parse(json!({
-        "live":{"group_id":arena, "state":"running", "release_id":"same"},
+        "live":{"group_id":arena, "state":"ready", "release_id":"same", "host":"manor.localhost"},
         "releasable":true, "release_id":"same"
     })));
     facts.games = Some(vec![game]);
