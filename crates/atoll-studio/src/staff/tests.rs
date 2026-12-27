@@ -290,6 +290,12 @@ async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_vi
     assert!(history.contains(&format!("case=case_{case}")));
     assert!(history.contains(">Reported for Check the pier</a>"));
     assert!(!history.contains(">Open report<"));
+    interact(&mut dom, "profile-sanction", None);
+    let form = settle(&mut dom, "the next step for the open case", |s| {
+        s.contains("profile-review") && s.contains("Earlier sanctions")
+    })
+    .await;
+    assert!(form.contains(">Next<"));
     let supporter = host.staff("answerer", "supporter").await;
     let page = render(
         &supporter,

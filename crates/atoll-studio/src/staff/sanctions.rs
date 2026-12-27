@@ -329,7 +329,7 @@ pub(crate) fn SanctionForm(
             if action() == "kick" && epoch.is_none() {
                 p { role: "alert", "This player is no longer online. Choose another action." }
             }
-            Button { id: "{prefix}-review", label: if must_open { "Review report" } else { "Review sanction" },
+            Button { id: "{prefix}-review", label: if must_open { "Review report" } else { "Next" },
                 variant: ButtonVariant::Secondary, disabled, on_press: prepare }
             if let Some(message) = saved() { p { role: "status", "{message}" } }
             if let Some((proposal, explanation, report)) = draft() {
