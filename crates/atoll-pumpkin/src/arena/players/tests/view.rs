@@ -364,13 +364,27 @@ async fn thrown_items_skip_hidden_players_and_a_hook_rechecks_before_pulling() -
         Entity::new(f.world.clone(), at, &EntityType::FISHING_BOBBER),
         &owner.player,
     );
-    let shots = [&ball.thrown.owner, &pearl.thrown.owner, &hook.owner];
+    let mut record = pumpkin_nbt::compound::NbtCompound::new();
+    pearl.write_nbt(&mut record);
+    let restored =
+        EnderPearlEntity::new(Entity::new(f.world.clone(), at, &EntityType::ENDER_PEARL));
+    restored.read_nbt_non_mut(&record);
+    let shots = [
+        &ball.thrown.owner,
+        &pearl.thrown.owner,
+        &hook.owner,
+        &restored.thrown.owner,
+    ];
     let hide = |hidden| PlayerAction::Hide {
         player: target.id(),
         viewer: Some(owner.id()),
         hidden,
     };
     for shot in shots {
+        assert!(
+            shot.get_player(&f.world)
+                .is_some_and(|p| Arc::ptr_eq(&p, &owner.player))
+        );
         assert!(shot.can_hit(&f.world, body));
     }
     hook.entity.set_pos(body.pos.load());

@@ -1,5 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 
 use crossbeam::atomic::AtomicCell;
 use pumpkin_nbt::compound::NbtCompound;
@@ -112,7 +112,7 @@ impl EntityReference {
 pub struct ProjectileOwner {
     owner: EntityReference,
     /// Arena player shots never follow a UUID across worlds or connections.
-    arena: Option<(Uuid, i32)>,
+    arena: OnceLock<(Uuid, i32)>,
     left_owner: AtomicBool,
     has_been_shot: AtomicBool,
     /// Not saved, so a reload can deflect off the same entity again.
@@ -124,7 +124,7 @@ impl ProjectileOwner {
     pub const fn none() -> Self {
         Self {
             owner: EntityReference::none(),
-            arena: None,
+            arena: OnceLock::new(),
             left_owner: AtomicBool::new(false),
             has_been_shot: AtomicBool::new(false),
             last_deflected_by: AtomicCell::new(None),
@@ -135,12 +135,16 @@ impl ProjectileOwner {
     pub fn new(owner: Option<&Entity>) -> Self {
         Self {
             owner: EntityReference::new(owner),
-            arena: owner.and_then(|entity| {
-                let world = entity.world.load();
-                (entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER
-                    && world.player_policy.get().is_some())
-                .then_some((world.uuid, entity.entity_id))
-            }),
+            arena: owner
+                .filter(|entity| entity.entity_type == &pumpkin_data::entity::EntityType::PLAYER)
+                .and_then(|entity| {
+                    let world = entity.world.load();
+                    world
+                        .player_policy
+                        .get()
+                        .map(|_| OnceLock::from((world.uuid, entity.entity_id)))
+                })
+                .unwrap_or_default(),
             left_owner: AtomicBool::new(false),
             has_been_shot: AtomicBool::new(false),
             last_deflected_by: AtomicCell::new(None),
@@ -149,7 +153,7 @@ impl ProjectileOwner {
 
     #[must_use]
     pub fn get_player(&self, world: &World) -> Option<Arc<Player>> {
-        let Some((origin, id)) = self.arena else {
+        let Some(&(origin, id)) = self.arena.get() else {
             return self.owner.get_player(world);
         };
         if origin != world.uuid {
@@ -162,7 +166,7 @@ impl ProjectileOwner {
 
     #[must_use]
     pub fn get(&self, world: &World) -> Option<Arc<dyn EntityBase>> {
-        if self.arena.is_some() {
+        if self.arena.get().is_some() {
             return Some(self.get_player(world)?);
         }
         self.owner.get(world)
@@ -170,7 +174,7 @@ impl ProjectileOwner {
 
     #[must_use]
     pub(crate) fn orphaned(&self, world: &World) -> bool {
-        self.arena.is_some() && self.get_player(world).is_none()
+        self.arena.get().is_some() && self.get_player(world).is_none()
     }
 
     /// Start of every projectile tick: announces the shot once, then checks the owner.
@@ -263,6 +267,12 @@ impl ProjectileOwner {
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.owner.write_nbt(nbt, "Owner");
+        // Arena chunks can unload into an in-memory entity record. Vanilla's
+        // Owner UUID alone would follow the shooter to a different match.
+        if let Some(&(world, entity)) = self.arena.get() {
+            nbt.put_uuid("atoll:shooter_world", world);
+            nbt.put_int("atoll:shooter_entity", entity);
+        }
         if self.left_owner.load(Relaxed) {
             nbt.put_bool("LeftOwner", true);
         }
@@ -272,6 +282,13 @@ impl ProjectileOwner {
     /// Updates only the keys present, so a partial read keeps the rest.
     pub fn read_nbt(&self, nbt: &NbtCompound) {
         self.owner.read_nbt(nbt, "Owner");
+        if let (Some(world), Some(entity)) = (
+            nbt.get_uuid("atoll:shooter_world"),
+            nbt.get_int("atoll:shooter_entity"),
+        ) {
+            // Partial updates cannot rebind a live shot.
+            let _ = self.arena.set((world, entity));
+        }
         if nbt.has("LeftOwner") {
             self.left_owner
                 .store(nbt.get_bool("LeftOwner").unwrap_or(false), Relaxed);
