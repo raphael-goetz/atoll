@@ -1,13 +1,16 @@
 //! Shared authenticated shell, scope switcher and route-owned work.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
+
+mod navigation;
+mod status;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
-    ASSISTANT_NAME, AlertTone, AppShell, Banner, Button, ButtonVariant, Command, CommandIntent,
-    Destination, Glyph, NavGroup, Notification, NotificationCenter, ReadState, Scope, ShellAction,
-    ShellNavigation, WriteState,
+    ASSISTANT_NAME, AlertTone, Banner, Button, ButtonVariant, Command, CommandIntent, Destination,
+    Glyph, Modal, Notification, NotificationCenter, Popover, ReadState, Scope, ShellNavigation,
+    StudioFrame, WriteState,
 };
 use dioxus::prelude::*;
 
@@ -73,152 +76,6 @@ pub(crate) fn assistant_available(
     network.is_some() && catalog.iter().any(|op| op.name == "assistant.status")
 }
 
-fn destinations(
-    network: Option<NetworkId>,
-    catalog: &[OperationDescriptor],
-) -> (Vec<NavGroup>, Vec<Command>) {
-    let mut links = vec![
-        Destination {
-            name: "Overview".into(),
-            href: Route::overview(network).to_string(),
-            icon: Glyph::Overview,
-            count: None,
-        },
-        Destination {
-            name: "Operations".into(),
-            href: Route::operations(network, String::new()).to_string(),
-            icon: Glyph::Terminal,
-            count: None,
-        },
-    ];
-    if network.is_some() && catalog.iter().any(|op| op.name == "group.list") {
-        links.insert(
-            1,
-            Destination {
-                name: "Server groups".into(),
-                href: Route::groups(network).to_string(),
-                icon: Glyph::Servers,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::insights::available(catalog) {
-        links.insert(
-            1,
-            Destination {
-                name: "Insights".into(),
-                href: Route::insights(network).to_string(),
-                icon: Glyph::Activity,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::queues::available(catalog) {
-        links.insert(
-            links.len() - 1,
-            Destination {
-                name: "Queues and matches".into(),
-                href: Route::queues(network).to_string(),
-                icon: Glyph::Clock,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::staff::directory_available(catalog) {
-        links.insert(
-            links.len() - 1,
-            Destination {
-                name: "Live players".into(),
-                href: Route::players(network).to_string(),
-                icon: Glyph::Players,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::staff::chat_available(catalog) {
-        links.insert(
-            links.len() - 1,
-            Destination {
-                name: "Chat".into(),
-                href: Route::chat(network).to_string(),
-                icon: Glyph::Chat,
-                count: None,
-            },
-        );
-    }
-    if network.is_some() && crate::games::available(catalog) {
-        links.push(Destination {
-            name: "Games".into(),
-            href: Route::games(network, None).to_string(),
-            icon: Glyph::Play,
-            count: None,
-        });
-    }
-    crate::support::navigation(network, catalog, &mut links);
-    if catalog.iter().any(|op| op.name == "kraken.schema.list") {
-        links.push(Destination {
-            name: "Kraken CMS".into(),
-            href: Route::kraken(network).to_string(),
-            icon: Glyph::Files,
-            count: None,
-        });
-    }
-    if catalog.iter().any(|op| op.name == "map.list") {
-        links.push(Destination {
-            name: "Maps".into(),
-            href: Route::maps(network).to_string(),
-            icon: Glyph::Map,
-            count: None,
-        });
-    }
-    crate::assistant::settings::navigation(network, catalog, &mut links);
-    crate::integrations::navigation(network, catalog, &mut links);
-    if network.is_none() && crate::retention::available(catalog) {
-        links.push(Destination {
-            name: "Data retention".into(),
-            href: crate::retention::route().to_string(),
-            icon: Glyph::Settings,
-            count: None,
-        });
-    }
-    let mut commands: Vec<_> = links
-        .iter()
-        .map(|link| Command {
-            id: format!("page-{}", link.name.to_lowercase().replace(' ', "-")),
-            label: link.name.clone(),
-            icon: link.icon,
-            group: "Network".into(),
-            context: "Open page".into(),
-            shortcut: None,
-            intent: CommandIntent::Navigate(link.href.clone()),
-        })
-        .collect();
-    commands.extend(
-        catalog
-            .iter()
-            .filter(|op| console::available(op))
-            .map(|op| Command {
-                id: op.name.clone(),
-                label: op.name.clone(),
-                icon: Glyph::Terminal,
-                group: "Operations".into(),
-                context: op.summary.clone(),
-                shortcut: None,
-                intent: CommandIntent::Navigate(
-                    Route::operations(network, op.name.clone()).to_string(),
-                ),
-            }),
-    );
-    (
-        vec![NavGroup {
-            name: "Network".into(),
-            id: "network".into(),
-            links,
-        }],
-        commands,
-    )
-}
-
 // Subscriptions carry an ordered commit cursor, not a wall-clock event time.
 // Always derive the bell from the same paused, permission-filtered window as
 // the overview. The owner remembers only acknowledged cursors in this scope.
@@ -229,9 +86,9 @@ fn notifications(snapshot: &live::Snapshot, read: &BTreeSet<u64>) -> Vec<Notific
         .rev()
         .map(|(cursor, name)| Notification {
             id: cursor.to_string(),
-            day: "Committed changes".into(),
-            time: format!("Cursor {cursor}"),
-            summary: name.clone(),
+            day: crate::words::term("cursor").into(),
+            time: String::new(),
+            summary: crate::words::change(name).into(),
             unread: !read.contains(cursor),
         })
         .collect()
@@ -245,7 +102,7 @@ pub(super) fn Workspace(
     catalog: Signal<Vec<OperationDescriptor>>,
     on_expired: EventHandler<()>,
 ) -> Element {
-    use_context_provider(|| Signal::new(JoinAddress::default()));
+    let address = use_context_provider(|| Signal::new(JoinAddress::default()));
     let mut switcher = use_signal(|| false);
     let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
@@ -289,80 +146,60 @@ pub(super) fn Workspace(
         }
     });
     use_context_provider(|| ShellNavigation(navigate));
-    let (title, current) = match &route {
-        Route::Overview { .. } => ("Network overview", Route::overview(network)),
-        Route::Insights { .. } => ("Insights", Route::insights(network)),
-        Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
-        Route::Games { .. } | Route::Game { .. } => ("Games", Route::games(network, None)),
-        Route::Reports { .. } => ("Reports", route.clone()),
-        Route::Machines { .. } => ("Machines", route.clone()),
-        Route::Settings { .. } => ("Settings", route.clone()),
-        Route::AppearanceSettings { .. } => ("Appearance", route.clone()),
-        Route::TeamSettings { .. } => ("Team and rights", route.clone()),
-        Route::NetworkSettings { .. } => ("Networks", route.clone()),
-        Route::Players { .. } => ("Live players", Route::players(network)),
-        Route::Chat { .. } => ("Chat", Route::chat(network)),
-        Route::Support { .. } | Route::PlayerStats { .. } => {
-            (crate::support::title(&route), route.clone())
-        }
-        Route::Maps { .. } | Route::MapViewer { .. } => ("Maps", Route::maps(network)),
-        Route::Kraken { .. } => ("Kraken CMS", Route::kraken(network)),
-        Route::TernSettings { .. } => ("Tern settings", crate::assistant::settings::route(network)),
-        Route::IntegrationSettings { .. } => ("Integrations", crate::integrations::route(network)),
-        Route::RetentionSettings { .. } => ("Data retention", crate::retention::route()),
-        Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => {
-            ("Server groups", Route::groups(network))
-        }
-        _ => (
-            "Operations console",
-            Route::operations(network, String::new()),
-        ),
+    let title = match &route {
+        Route::Overview { .. } => "Network overview",
+        Route::Insights { .. } => "Trends",
+        Route::Queues { .. } => "Queues and matches",
+        Route::Games { .. } | Route::Game { .. } => "Games",
+        Route::Reports { .. } => "Reports",
+        Route::Machines { .. } => "Machines",
+        Route::Settings { .. } => "Settings",
+        Route::AppearanceSettings { .. } => "Appearance",
+        Route::TeamSettings { .. } => "Team and rights",
+        Route::NetworkSettings { .. } => "Networks",
+        Route::Players { .. } => "Online players",
+        Route::Chat { .. } => "Chat",
+        Route::Support { .. } | Route::PlayerStats { .. } => crate::support::title(&route),
+        Route::Maps { .. } | Route::MapViewer { .. } => "Maps",
+        Route::Kraken { .. } => "Content",
+        Route::TernSettings { .. } => "Tern settings",
+        Route::IntegrationSettings { .. } => "Discord and webhooks",
+        Route::RetentionSettings { .. } => "Data retention",
+        Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => "Servers",
+        Route::Operations { .. } | Route::Operation { .. } => "Developer console",
     };
     let topics = if overview {
         live::topics(&catalog.read())
     } else {
         Vec::new()
     };
-    let mut scope = session.scope();
-    if let Route::Kraken { environment, .. } = &route {
-        scope.environment =
-            crate::kraken::environment_label(environment.as_deref().unwrap_or("dev"));
-    }
-    scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
-    let (groups, pages) = destinations(network, &catalog.read());
+    let waiting = status::use_waiting(session);
+    let navigation::Navigation {
+        links,
+        settings,
+        current,
+        commands: pages,
+    } = navigation::destinations(network, &catalog.read(), &route, waiting);
     let mut commands = registry.commands();
     commands.extend(pages);
     let items = notifications(live.read().visible(), &read.read());
-    let editor = !matches!(
+    let editor = matches!(
         route,
-        Route::Overview { .. }
-            | Route::Insights { .. }
-            | Route::Maps { .. }
-            | Route::Queues { .. }
-            | Route::Games { .. }
-            | Route::Players { .. }
-            | Route::Chat { .. }
-            | Route::Support { .. }
-            | Route::PlayerStats { .. }
-            | Route::TernSettings { .. }
-            | Route::IntegrationSettings { .. }
-            | Route::RetentionSettings { .. }
-            | Route::Groups { .. }
-            | Route::Group { .. }
+        Route::MapViewer { .. }
+            | Route::Operation { .. }
+            | Route::Operations { .. }
+            | Route::Instance { .. }
     );
-    let ancestors = vec![Destination {
-        name: "Studio".into(),
-        href: Route::overview(network).to_string(),
-        icon: Glyph::Overview,
-        count: None,
-    }];
-    let descriptions = BTreeMap::from([(
-        Route::kraken(network).to_string(),
-        "Schemas, entries and releases".into(),
-    )]);
+    let mut shortcuts = use_signal(|| false);
+    let account = use_context::<Signal<auth::SignedIn>>();
+    let handle = account().0;
+    let initial = handle
+        .as_deref()
+        .and_then(|s| s.chars().next())
+        .map_or_else(|| "A".to_owned(), |c| c.to_uppercase().collect());
     let busy = matches!(signing_out(), WriteState::Pending { .. });
     let sign_out = move |_| {
         if matches!(*signing_out.peek(), WriteState::Pending { .. }) {
@@ -397,8 +234,11 @@ pub(super) fn Workspace(
             Watch { key: "{generation}-{name}", operation: name.clone(), client, live, on_expired,
                 on_forbidden: move |_| refresh.restart() }
         }
-        AppShell {
-            title, route: current.to_string(), scope, connection, groups, commands, ancestors, descriptions, editor,
+        StudioFrame {
+            title, current, location: route.to_string(), links, settings, commands, editor,
+            home: Route::overview(network).to_string(), address: address().0,
+            network: rsx! { networks::Menu { disabled: busy } },
+            notice: rsx! { status::ConnectionLine { connection, throttled } },
             on_command: move |intent| {
                 match intent {
                     CommandIntent::Navigate(path) => navigate.call(path),
@@ -406,11 +246,6 @@ pub(super) fn Workspace(
                     CommandIntent::Review(_) => {}
                 }
             },
-            on_action: move |action| {
-                if action == ShellAction::SwitchNetwork && !busy { switch_network.call(()); }
-                if action == ShellAction::Assistant { assistant.toggle(); }
-            },
-            actions: rsx! { Palette {} },
             tools: rsx! {
                 if assistant_available(network, &catalog.read()) {
                     Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
@@ -420,22 +255,30 @@ pub(super) fn Workspace(
                     empty_guidance: "Changes you follow on the overview will appear here.",
                     on_mark_all_read: move |_| read.set(live.peek().visible().events.keys().copied().collect())
                 }
-                Button { label: "Sign out", variant: ButtonVariant::Ghost, on_press: sign_out,
-                    pending: busy.then(|| "Signing out".to_string()) }
-                if let WriteState::Failed {message} = signing_out() {
-                    div { class: "studio-sheet-feedback",
-                        Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
-                    }
+                Popover { id: "studio-account", label: "Account", compact_label: initial, title: "Account",
+                    if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
+                    else { p { "Signed in to Studio" } }
+                    div { class: "ui-row", "Theme" Palette {} }
+                    Button { label: "Keyboard shortcuts", id: "studio-shortcuts", variant: ButtonVariant::Quiet,
+                        on_press: move |_| shortcuts.set(true) }
+                    Button { label: "Sign out", variant: ButtonVariant::Ghost, on_press: sign_out,
+                        pending: busy.then(|| "Signing out".to_string()) }
                 }
             },
             if let WriteState::Failed {message} = signing_out() {
                 Banner { tone: AlertTone::Danger, title: "Sign-out failed", body: message }
             }
-            if throttled {
-                Banner { tone: AlertTone::Warning, title: "The API limit was reached.",
-                    body: "Close unused Studio tabs. Updates will retry automatically." }
-            }
             Outlet::<Route> {}
+        }
+        if shortcuts() {
+            Modal { id: "studio-keys", title: "Keyboard shortcuts", on_dismiss: move |_| shortcuts.set(false),
+                dl { class: "studio-keys",
+                    for (key, action) in [("⌘ K, Ctrl K or /", "Find a page, a player or an action"),
+                        ("↑ or ↓", "Move through results"), ("Enter", "Choose a result"), ("Esc", "Close the top window")] {
+                        dt { kbd { "{key}" } } dd { "{action}" }
+                    }
+                }
+            }
         }
         if assistant() && network.is_some() {
             crate::assistant::AssistantDrawer { client, on_dismiss: move |_| assistant.set(false) }
@@ -496,9 +339,9 @@ mod tests {
         frame.events.insert(6, "role.create".into());
         let items = notifications(&frame, &read);
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].summary, "group.scale");
+        assert_eq!(items[0].summary, "Changed how many servers run");
         assert!(!items[0].unread);
-        assert_eq!(items[1].time, "Cursor 6");
+        assert_eq!(items[1].summary, "Created a role");
         assert!(items[1].unread);
         frame.events.remove(&8);
         assert_eq!(notifications(&frame, &read), items[1..]);

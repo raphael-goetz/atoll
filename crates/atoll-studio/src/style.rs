@@ -9,7 +9,7 @@ pub(super) const STUDIO_CSS: &str = concat!(
 .studio-form { inline-size:min(100%,30rem); gap:var(--space-6) }
 .studio-setup { display:grid; gap:var(--space-2) }
 .studio-setup code,.studio-instance code { user-select:all }
-.ui-bar-extra .studio-sheet-feedback { display:none }
+.studio-keys { display:grid; grid-template-columns:fit-content(45%) minmax(0,1fr); gap:var(--space-3) }
 .studio-waiting { display:grid; justify-items:center; text-align:center; gap:var(--space-3); padding-block:var(--space-8) }
 "#,
     include!("console/style.rs"),

@@ -51,8 +51,10 @@ pub enum ShellAction {
 #[derive(Clone, Copy)]
 pub struct ShellNavigation(pub EventHandler<String>);
 
+pub(crate) mod frame;
 #[cfg(feature = "gallery")]
 mod gallery;
+pub use frame::StudioFrame;
 mod header;
 mod keyboard;
 pub(crate) mod pagination;
