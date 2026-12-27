@@ -816,7 +816,10 @@ impl MatchGames {
             .and_then(|members| members.handles.get(&player))
             .copied();
         let handle = handle.context("the player has no handle in this match")?;
-        game.signal(name, &handle.handle.to_string());
+        anyhow::ensure!(
+            game.try_signal(name, &handle.handle.to_string()),
+            "the game could not take this signal"
+        );
         Ok(())
     }
 

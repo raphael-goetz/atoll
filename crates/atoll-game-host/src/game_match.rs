@@ -76,6 +76,8 @@ pub struct GameMatch {
 pub const MAX_PENDING_ROUNDS: usize = 128;
 
 const INPUT_CALLBACK: &str = "on-input";
+// Two callbacks for a lethal pair and one for the guest tick.
+const INPUT_RESERVE: u64 = 3;
 
 // Only host-owned releases can outlive their guest on the same map.
 fn is_cleanup(effect: &Effect) -> bool {
@@ -457,8 +459,7 @@ impl GameMatch {
     }
 
     fn input_room(&self) -> bool {
-        // Reserve a complete hit/down pair and the tick before starting.
-        self.room_for(3)
+        self.room_for(INPUT_RESERVE)
     }
 
     fn room_for(&self, callbacks: u64) -> bool {
@@ -1155,16 +1156,27 @@ impl GameMatch {
         self.store.data_mut().watch_unanswered();
     }
 
-    /// Deliver a named signal event.
+    /// Deliver a named signal event. A busy match records a refused signal.
     pub fn signal(&mut self, name: &str, payload: &str) {
+        self.try_signal(name, payload);
+    }
+
+    /// Return false if the guest stopped or a pending input needs the fuel.
+    pub fn try_signal(&mut self, name: &str, payload: &str) -> bool {
+        // A signal may spend its full allowance, so check before entering Wasm.
+        if !self.data().play.deferred.is_empty() && !self.room_for(INPUT_RESERVE + 1) {
+            self.dropped_effect("signal to leave fuel for pending inputs");
+            return false;
+        }
         let event = GameEvent::Signal(Signal {
             name: name.to_owned(),
             payload: payload.to_owned(),
         });
-        self.deliver("on-event", |game, store| {
+        let delivered = self.deliver("on-event", |game, store| {
             game.atoll_game_callbacks().call_on_event(store, &event)
         });
         self.settle();
+        delivered
     }
 
     /// End the current round, deliver `round-ended` and pass the safe point.
@@ -1626,6 +1638,52 @@ mod tests {
                 .ok_or("missing verdict")?;
             assert_eq!(result.winner.as_deref(), (!reconnect).then_some("pursuer"));
         }
+        Ok(())
+    }
+
+    #[test]
+    fn new_signals_leave_fuel_for_the_oldest_pair_and_clock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::timers;
+
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("reserve", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "reserve")?;
+        let player = Uuid::from_u128(1);
+        game.player_joined(player, "Runner");
+        assert!(game.start_round());
+        timers::Host::schedule(game.store.data_mut(), 1, 7).unwrap();
+        let budget = game.budget.fuel_per_callback;
+        game.data_mut().play.fuel_spent = 2 * budget;
+        let pair = [
+            MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 20.,
+            },
+            MatchInput::Down {
+                player,
+                attacker: None,
+            },
+        ];
+        assert_eq!(game.inputs(pair.clone()), pair);
+        game.tick();
+        assert_eq!(game.tick_count(), 0);
+        game.signal("hold", "Runner");
+        assert!(game.data().play.fuel_spent > 0);
+        // Model the first signal using its full allowance. Even one more
+        // instruction would push the pending pair into another step.
+        game.data_mut().play.fuel_spent = budget;
+        game.signal("release", "Runner");
+        assert_eq!(game.data().play.fuel_spent, budget);
+        game.tick();
+        assert_eq!(game.tick_count(), 1);
+        assert!(game.data().play.deferred.is_empty());
+        assert_eq!(game.pending_timers(), 0);
+        assert!(game.data().play.watching.contains(&player));
+        assert_eq!(game.status(), &MatchStatus::Running);
         Ok(())
     }
 
