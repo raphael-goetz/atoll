@@ -81,3 +81,78 @@ async fn click_a_name_then_escape_on_every_players_tab() {
     }
     server.abort();
 }
+
+#[tokio::test]
+async fn everyone_paginates_offline_visits_and_starts_a_prefix_on_the_first_page() {
+    use atoll_auth::players::Subject;
+    use atoll_types::{
+        InstanceId,
+        players::{Destination, Profile},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let auth = Authenticator::new(store.clone());
+    for i in 1..=26 {
+        let subject = Subject {
+            network,
+            player: format!("00000000-0000-4000-8000-{i:012x}").parse().unwrap(),
+        };
+        let login = auth
+            .player_login(
+                subject,
+                Profile {
+                    name: format!("Sailor{i:02}"),
+                    skin: None,
+                },
+                Destination {
+                    proxy: InstanceId::generate(),
+                    backend: InstanceId::generate(),
+                    world: "beach".into(),
+                },
+            )
+            .unwrap();
+        auth.player_disconnect(subject, login.session().epoch)
+            .unwrap();
+    }
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/players?network={network}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner);
+    dom.rebuild_in_place();
+    let first = settle(&mut dom, "the most recent visits", |html| {
+        html.contains("players-next") && html.contains("Sailor26")
+    })
+    .await;
+    assert!(!first.contains("Sailor01"));
+    for label in ["Last here", "First here", "Visits", "Today"] {
+        assert!(first.contains(label), "{label}");
+    }
+    interact(&mut dom, "players-next", None);
+    settle(&mut dom, "the earlier visit", |html| {
+        html.contains("Sailor01") && !html.contains("Sailor26")
+    })
+    .await;
+    interact(&mut dom, "player-name", Some("sAILor2"));
+    let filtered = settle(&mut dom, "offline prefix matches", |html| {
+        html.contains("Sailor20") && html.contains("Sailor26")
+    })
+    .await;
+    for absent in [
+        "Sailor01",
+        "Sailor19",
+        "players-previous",
+        "Enter a full name",
+    ] {
+        assert!(!filtered.contains(absent), "{absent}");
+    }
+    interact(&mut dom, &first_id(&filtered, "open-player-"), None);
+    settle(&mut dom, "the offline player from the list", |html| {
+        html.contains("Last here") && html.contains("Player link") && html.contains("Spent")
+    })
+    .await;
+    server.abort();
+}

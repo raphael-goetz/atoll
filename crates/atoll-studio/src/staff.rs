@@ -83,7 +83,7 @@ pub(super) fn PlayersScreen() -> Element {
 }
 
 #[component]
-pub(crate) fn Directory() -> Element {
+fn Directory() -> Element {
     let mut roster = use_context::<Roster>();
     let mut server = use_signal(String::new);
     let mut sort = use_signal(|| {
@@ -93,7 +93,6 @@ pub(crate) fn Directory() -> Element {
         (saved / 2, saved % 2 == 1)
     });
     let query = (roster.query)().trim().to_lowercase();
-    let everyone = roster.tab == Tab::Everyone;
     let selected = roster.selected();
     let entries = roster.entries.read();
     let listing = match &*entries {
@@ -123,19 +122,10 @@ pub(crate) fn Directory() -> Element {
         };
         if reverse { order.reverse() } else { order }
     });
-    let hit = (roster.searched)().filter(|(reference, name)| {
-        everyone
-            && server().is_empty()
-            && name.to_lowercase().contains(&query)
-            && !listing.players.iter().any(|e| e.reference == *reference)
-    });
     let choices = roster.server_choices();
     let filtered = !server().is_empty() || !query.is_empty();
     rsx! {
         section { class: "players-directory", aria_label: roster.tab.label(),
-            if everyone {
-                p { class: "ui-caption", "Enter a full name above to find someone who is offline." }
-            }
             if choices.len() > 2 || !server().is_empty() {
                 details { class: "players-filter", open: !server().is_empty(),
                     summary { "Filter by server" }
@@ -143,7 +133,7 @@ pub(crate) fn Directory() -> Element {
                         on_select: move |value| server.set(value) }
                 }
             }
-            if !rows.is_empty() || hit.is_some() {
+            if !rows.is_empty() {
                 table { id: "player-directory", class: "players-table",
                     thead { tr {
                         for (i, label) in ["Name", "Where", "Since"].into_iter().enumerate() {
@@ -158,12 +148,6 @@ pub(crate) fn Directory() -> Element {
                         }
                     } }
                     tbody {
-                        if let Some((reference, name)) = hit {
-                            tr { class: "players-selected",
-                                th { scope: "row", crate::player::PlayerName { reference, name } }
-                                td { colspan: "2", "Found by name" }
-                            }
-                        }
                         for row in rows {
                             tr { key: "{row.reference}", class: if selected.as_deref() == Some(&row.reference.to_string()) { "players-selected" },
                                 th { scope: "row", crate::player::PlayerName { reference: row.reference, name: row.name.clone() } }
@@ -174,10 +158,10 @@ pub(crate) fn Directory() -> Element {
                     }
                 }
                 if listing.total as usize > listing.players.len() {
-                    p { class: "ui-caption", "Showing up to 500 of {listing.total} players. Find others by their full name." }
+                    p { class: "ui-caption", "Showing 500 of {listing.total} players. Search Everyone to find more." }
                 }
             } else if filtered {
-                p { role: "status", "No players match these filters. Enter a full name above to search offline too." }
+                p { role: "status", "No online players match these filters." }
                 Button { label: "Clear filters", variant: ButtonVariant::Ghost, on_press: move |_| {
                     roster.query.set(String::new());
                     server.set(String::new());

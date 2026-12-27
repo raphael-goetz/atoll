@@ -15,6 +15,11 @@ r#"
 .players-table thead th { padding-block:0; border-color:var(--border); font:400 .8125rem/1.5 var(--font-body); color:var(--muted) }
 .players-table th:first-child { inline-size:31% }
 .players-table th:last-child { inline-size:24% }
+.players-table.players-known thead th { block-size:2.5rem }
+.players-table.players-known th:first-child { inline-size:29% }
+.players-table.players-known th:last-child { inline-size:20% }
+.players-known td:last-child { font-variant-numeric:tabular-nums }
+.players-pages { justify-content:flex-end; padding-block:var(--space-3) }
 .players-table thead button { padding:0; min-block-size:2.5rem; border:0; color:inherit; font:inherit; background:none; cursor:pointer }
 .players-table [aria-sort=descending] button::after { content:' ↓' }
 .players-table [aria-sort=ascending] button::after { content:' ↑' }
@@ -105,6 +110,8 @@ r#"
 @container players (width < 30rem) {
   .players-table :is(th,td) { padding-inline-end:.375rem; font-size:.875rem }
   .players-table th:last-child { inline-size:30% }
+  .players-known td:last-child .ui-caption { display:block }
+  .players-known .ui-state-text { flex-wrap:wrap }
   .players-chat-log li { grid-template-columns:minmax(0,1fr); gap:.125rem }
   .players-day { grid-template-columns:minmax(0,1fr) }
 }

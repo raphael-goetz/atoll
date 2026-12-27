@@ -60,7 +60,7 @@ impl Tab {
         let has = |op| offers(&catalog, op);
         match self {
             Self::Online => has(DIRECTORY),
-            Self::Everyone => has("player.lookup") || has("player.summary"),
+            Self::Everyone => has("player.list"),
             Self::Chat => has(STREAM),
             Self::Support => has(support::inbox::LIST),
             Self::Reports => has("moderation.case.list") || has("moderation.case.get"),
@@ -88,6 +88,7 @@ pub(crate) struct Roster {
     pub tab: Tab,
     pub address: Memo<String>,
     pub entries: Resource<Result<Listing, atoll_types::ApiError>>,
+    pub presence_changes: Signal<u64>,
     pub servers: Resource<Result<Vec<Server>, atoll_types::ApiError>>,
     pub searched: Signal<Option<(atoll_types::players::PlayerRef, String)>>,
     pub query: Signal<String>,
@@ -237,6 +238,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     let client = workspace.client;
     let query = use_signal(String::new);
     let searched = use_signal(|| None);
+    let mut presence_changes = use_signal(|| 0u64);
     let mut entries = use_resource(move || async move {
         if !offers(&workspace.catalog.read(), DIRECTORY) {
             return Ok(Listing::default());
@@ -264,6 +266,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
                     match stream.recv().await {
                         Ok(event) => {
                             after = event.cursor;
+                            presence_changes += 1;
                             entries.restart();
                         }
                         Err(error) => break error,
@@ -301,6 +304,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         tab,
         address,
         entries,
+        presence_changes,
         servers,
         searched,
         query,
