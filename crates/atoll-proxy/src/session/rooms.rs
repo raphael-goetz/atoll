@@ -51,7 +51,7 @@ impl Session<'_> {
 }
 
 impl Play<'_> {
-    pub(super) async fn leave_game(&mut self, reason: QueueEnd) -> Result<(), ProxyError> {
+    pub(super) async fn leave_game(&mut self, reason: QueueEnd) -> Result<QueueEnd, ProxyError> {
         let reason = if self.waiting.as_ref().is_some_and(Waiting::cancelled) {
             QueueEnd::Cancelled
         } else {
@@ -71,8 +71,7 @@ impl Play<'_> {
                 Err(_) => return Err(ProxyError::Denied),
             }
         }
-        let line = limbo::status(reason.message(self.german()))?;
-        self.client.link.send(line).await
+        Ok(reason)
     }
 
     pub(super) async fn return_to_lobby(
@@ -80,10 +79,12 @@ impl Play<'_> {
         registration: &Registration,
         reason: QueueEnd,
     ) -> Result<(), ProxyError> {
-        self.leave_game(reason).await?;
+        let reason = self.leave_game(reason).await?;
         // A replacement may be the only lobby by now. Keep the client's
         // connection alive while normal admission waits for a free seat.
         self.enqueue(registration.member()?, Entrance::Address(String::new()))
-            .await
+            .await?;
+        let line = limbo::status(reason.message(self.german()))?;
+        self.client.link.send(line).await
     }
 }

@@ -2,14 +2,7 @@
 //! the control plane's store. Neither a busy store nor a death in that moment
 //! may cost the connection.
 
-use std::{
-    net::Ipv4Addr,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-    time::Duration,
-};
+use std::{net::Ipv4Addr, sync::Arc, time::Duration};
 
 use atoll_control::{self as control, RuntimePhase, RuntimeReport, admission::Authority};
 use atoll_proxy::{
@@ -25,12 +18,12 @@ use axum::{
     extract::Request,
     http::StatusCode,
     middleware::{self, Next},
-    response::IntoResponse,
+    response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
 use tokio::{
     net::TcpListener,
-    sync::{mpsc, oneshot, watch},
+    sync::{Semaphore, mpsc, oneshot, watch},
     task::{JoinHandle, spawn_blocking},
     time::{Instant, sleep, timeout},
 };
@@ -41,6 +34,7 @@ use super::{
 };
 
 const LOGIN: Duration = Duration::from_secs(5);
+type DeferredTransfer = (Next, Request, oneshot::Sender<Response>);
 
 /// A network with one managed lobby server and a proxy in front of it.
 struct Fixture {
@@ -55,8 +49,9 @@ struct Fixture {
     prove: watch::Sender<bool>,
     /// While false, the control plane answers no request of the proxy.
     answer: watch::Sender<bool>,
-    /// The next transfer is carried out and answered after the proxy's limit.
-    late: Arc<AtomicBool>,
+    /// Hand this many transfers to the test before the authority sees them.
+    delay: Arc<Semaphore>,
+    deferred: mpsc::UnboundedReceiver<DeferredTransfer>,
     _root: tempfile::TempDir,
 }
 
@@ -123,10 +118,11 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
     let (router, token) = local_authority(store.clone(), node.network, InstanceId::generate());
     let answer = watch::Sender::new(true);
     let open = answer.subscribe();
-    let late = Arc::new(AtomicBool::new(false));
-    let delay = late.clone();
+    let delay = Arc::new(Semaphore::new(0));
+    let remaining = delay.clone();
+    let (defer, deferred) = mpsc::unbounded_channel();
     let router = router.layer(middleware::from_fn(move |request: Request, next: Next| {
-        let (open, delay) = (*open.borrow(), delay.clone());
+        let (open, remaining, defer) = (*open.borrow(), remaining.clone(), defer.clone());
         async move {
             if !open {
                 return StatusCode::SERVICE_UNAVAILABLE.into_response();
@@ -138,11 +134,18 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
             let transfer = serde_json::from_slice::<Value>(&bytes)
                 .is_ok_and(|request| request["transfer"].is_object());
             let request = Request::from_parts(parts, Body::from(bytes));
-            let response = next.run(request).await;
-            if transfer && delay.swap(false, Ordering::SeqCst) {
-                sleep(Duration::from_secs(4)).await;
+            if transfer && let Ok(permit) = remaining.try_acquire() {
+                permit.forget();
+                // The proxy can time out and close the connection without
+                // cancelling the request already queued for execution. Dropping
+                // the sender simulates an unavailable reply without a timer.
+                let (reply, result) = oneshot::channel();
+                let _ = defer.send((next, request, reply));
+                return result
+                    .await
+                    .unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response());
             }
-            response
+            next.run(request).await
         }
     }));
     let control = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
@@ -190,12 +193,19 @@ async fn network_with(login: Duration, freshness: Duration) -> Result<Fixture> {
         loaded,
         prove,
         answer,
-        late,
+        delay,
+        deferred,
         _root: root,
     })
 }
 
 impl Fixture {
+    async fn next_transfer(&mut self) -> Result<DeferredTransfer> {
+        timeout(Duration::from_secs(20), self.deferred.recv())
+            .await?
+            .ok_or_else(|| "no transfer was delayed".into())
+    }
+
     /// Wait until the player's seat is taken, or fail with the kick's reason.
     async fn seated(&self, bot: &mut Bot) -> Result {
         timeout(Duration::from_secs(10), async {
@@ -356,26 +366,92 @@ async fn a_player_without_a_server_waits_until_the_control_plane_answers() -> Re
     Ok(())
 }
 
-/// The control plane has moved the player and its answer was too late. The proxy
-/// asks again and does not take the player for somebody else's.
+/// The authority still sees the login epoch at every fallback checkpoint.
+/// A transfer executed after entry into limbo must not strand the player.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_transfer_whose_answer_comes_too_late_does_not_end_the_player() -> Result {
-    let network = network(Duration::from_secs(20)).await?;
-    network.late.store(true, Ordering::SeqCst);
+    let mut network = network(Duration::from_secs(20)).await?;
+    network.delay.add_permits(1);
     let options = BotOptions {
         connect_timeout: Duration::from_secs(20),
         ..BotOptions::named("Twice")
     };
     let mut bot = Bot::connect(network.edge.addr, options).await?;
-    assert!(!network.late.load(Ordering::SeqCst), "no transfer was late");
-    // The server gave up in the meantime, so the way leads over the queue.
     bot.wait_for(
         |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
         Duration::from_secs(15),
     )
     .await?;
+    let (next, request, reply) = network.next_transfer().await?;
+    let response = next.run(request).await;
+    assert_eq!(response.status(), StatusCode::CONFLICT);
+    let _ = reply.send(response);
+    network.seated(&mut bot).await?;
+    chat_echo(&mut bot, "out of limbo").await?;
     bot.disconnect().await?;
     network.stop().await
+}
+
+enum TransferRace {
+    BeforeFallback,
+    ServerWins,
+    LimboWins,
+}
+
+async fn lost_transfer_answers(race: TransferRace) -> Result {
+    let mut network = network(Duration::from_secs(20)).await?;
+    let before_fallback = matches!(race, TransferRace::BeforeFallback);
+    network
+        .delay
+        .add_permits(if before_fallback { 1 } else { 2 });
+    let options = BotOptions {
+        connect_timeout: Duration::from_secs(20),
+        ..BotOptions::named("Unanswered")
+    };
+    let login = tokio::spawn(Bot::connect(network.edge.addr, options));
+    let (server, request, reply) = network.next_transfer().await?;
+    if before_fallback {
+        assert_eq!(server.run(request).await.status(), StatusCode::OK);
+        drop(reply);
+    } else {
+        // Lose the answer while the first move is still queued. Even the
+        // last checkpoint before limbo must see the original login epoch.
+        drop(reply);
+        let (limbo, fallback, reply) = network.next_transfer().await?;
+        let (winner, first, loser, second) = if matches!(race, TransferRace::ServerWins) {
+            (server, request, limbo, fallback)
+        } else {
+            (limbo, fallback, server, request)
+        };
+        assert_eq!(winner.run(first).await.status(), StatusCode::OK);
+        assert_eq!(loser.run(second).await.status(), StatusCode::CONFLICT);
+        drop(reply);
+    }
+    let mut bot = login.await??;
+    bot.wait_for(
+        |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for a lobby")),
+        Duration::from_secs(15),
+    )
+    .await?;
+    network.seated(&mut bot).await?;
+    chat_echo(&mut bot, "out of limbo").await?;
+    bot.disconnect().await?;
+    network.stop().await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_lost_transfer_answer_after_execution_keeps_the_player_connected() -> Result {
+    lost_transfer_answers(TransferRace::BeforeFallback).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_lost_transfer_answers_when_the_server_wins() -> Result {
+    lost_transfer_answers(TransferRace::ServerWins).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn two_lost_transfer_answers_when_limbo_wins() -> Result {
+    lost_transfer_answers(TransferRace::LimboWins).await
 }
 
 /// The player stands in the world and only the seat is missing. An outdated

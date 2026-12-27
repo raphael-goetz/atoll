@@ -478,6 +478,17 @@ pub struct MapObservation {
     source: Option<BlobId>,
 }
 
+impl MapObservation {
+    /// Spawn over air in a scoped upload, if no terrain will fill the column.
+    /// Reads the staged world, so call this before taking the catalog writer.
+    pub fn empty_import_spawn(&self, maps: &MapStore) -> Result<Option<[i32; 3]>> {
+        match (self.map, self.source) {
+            (None, Some(revision)) => maps.empty_spawn(revision),
+            _ => Ok(None),
+        }
+    }
+}
+
 /// A validated edit plus any durable content prepared before the transaction.
 pub struct PreparedEdit {
     edit: MapEdit,

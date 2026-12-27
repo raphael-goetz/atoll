@@ -104,7 +104,7 @@ fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
 /// Generator settings of an empty world, in the form that Java writes for a
 /// flat world. Without them the engine grows a normal landscape around the
 /// stored chunks as soon as somebody looks past them.
-fn void_settings() -> Result<Vec<u8>> {
+pub(crate) fn void_settings() -> Result<Vec<u8>> {
     let mut nbt = b"\x0a\0\0".to_vec();
     int(&mut nbt, "DataVersion", DATA_VERSION);
     named(&mut nbt, 10, "data");
@@ -114,9 +114,32 @@ fn void_settings() -> Result<Vec<u8>> {
         named(&mut nbt, 1, flag);
         nbt.push(0);
     }
+    nbt.extend(void_dimensions());
+    nbt.extend([0, 0]);
+    gzip(&nbt)
+}
+
+/// The dimensions tag alone, so an import can fill in missing settings
+/// without replacing the seed or other fields that came with the world.
+pub(crate) fn void_dimensions() -> Vec<u8> {
+    let mut nbt = Vec::new();
     named(&mut nbt, 10, "dimensions");
+    nbt.extend(void_overworld());
+    nbt.push(0);
+    nbt
+}
+
+pub(crate) fn void_overworld() -> Vec<u8> {
+    let mut nbt = Vec::new();
     named(&mut nbt, 10, DIMENSION);
     string(&mut nbt, "type", DIMENSION);
+    nbt.extend(void_generator());
+    nbt.push(0);
+    nbt
+}
+
+pub(crate) fn void_generator() -> Vec<u8> {
+    let mut nbt = Vec::new();
     named(&mut nbt, 10, "generator");
     string(&mut nbt, "type", "minecraft:flat");
     named(&mut nbt, 10, "settings");
@@ -129,10 +152,9 @@ fn void_settings() -> Result<Vec<u8>> {
     nbt.extend([10, 0, 0, 0, 1]);
     string(&mut nbt, "block", "minecraft:air");
     int(&mut nbt, "height", 1);
-    // The layer, the settings, the generator, the dimension, all dimensions,
-    // the data and the root.
-    nbt.extend([0; 7]);
-    gzip(&nbt)
+    // The layer, the settings and the generator.
+    nbt.extend([0; 3]);
+    nbt
 }
 
 /// Check the syntax before writing NBT. Registry lookup belongs to the engine.

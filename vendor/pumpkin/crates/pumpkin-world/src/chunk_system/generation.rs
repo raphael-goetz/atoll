@@ -573,4 +573,258 @@ mod tests {
             cage_chunk.get_block_state(&pumpkin_util::math::vector3::Vector3::new(1183, 68, -1330));
         assert_eq!(state.to_block_id(), pumpkin_data::Block::GRASS_BLOCK.id);
     }
+
+    /// The blocks of a chunk, always in the same order.
+    fn blocks(chunk: &Chunk) -> Vec<BlockStateId> {
+        let chunk = match chunk {
+            Chunk::Level(chunk) => return chunk.section.dump_blocks(),
+            Chunk::Proto(chunk) => chunk,
+        };
+        let mut blocks = Vec::new();
+        for y in -64..320 {
+            for x in 0..16 {
+                for z in 0..16 {
+                    let pos = pumpkin_util::math::vector3::Vector3::new(x, y, z);
+                    blocks.push(chunk.get_block_state(&pos));
+                }
+            }
+        }
+        blocks
+    }
+
+    /// A finished chunk of stone with a building at each edge. The rest of the edge is free,
+    /// so trees beside it have room to grow over it.
+    fn built_chunk(chunk_x: i32, chunk_z: i32) -> crate::chunk::ChunkData {
+        use crate::chunk::format::LightContainer;
+        use pumpkin_data::Block;
+
+        let chunk = crate::chunk::ChunkData::empty(chunk_x, chunk_z);
+        let edge = |n: usize| n == 0 || n == 15;
+        let wall = |n: usize| (4..8).contains(&n);
+        let mut placed = Vec::new();
+        for x in 0..16usize {
+            for z in 0..16usize {
+                for y in -64..60 {
+                    placed.push((x, y, z, Block::STONE.default_state.id));
+                }
+                if (edge(x) && wall(z)) || (edge(z) && wall(x)) {
+                    for y in 60..90 {
+                        placed.push((x, y, z, Block::OAK_PLANKS.default_state.id));
+                    }
+                }
+            }
+        }
+        chunk.set_blocks_batch(placed);
+        let count = chunk.section.count;
+        let mut light = chunk.light_engine.lock().unwrap();
+        light.sky_light = (0..count).map(|_| LightContainer::Empty(15)).collect();
+        light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
+        drop(light);
+        chunk
+    }
+
+    /// Trees and ores of new terrain reach into the chunks beside it. A finished chunk can
+    /// have a building there.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn new_terrain_changes_nothing_in_the_finished_chunks_beside_it() {
+        use crate::chunk_system::Cache;
+        use crate::generation::get_world_gen_with_all_settings;
+        use crate::world_info::BiomeSource;
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::Block;
+
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Beside {
+            /// The same blocks in a chunk that is still being generated.
+            Unfinished,
+            Finished,
+            /// Finished, and back at an earlier stage to be lit again.
+            LitAgain,
+        }
+
+        let forest = BiomeSource::Fixed {
+            biome: "minecraft:forest".into(),
+            biome_type: "minecraft:fixed".into(),
+        };
+        // On land, without structures.
+        let world_gen = get_world_gen_with_all_settings(
+            Seed(1_782_124_772_053_846_960),
+            Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+            None,
+            Some(&forest),
+            Some(&[]),
+        );
+        let (mut leaves, mut ores) = (0, 0);
+        for (center_x, center_z) in [(73, -82), (73, -84)] {
+            for beside in [Beside::Unfinished, Beside::Finished, Beside::LitAgain] {
+                let mut cache = Cache::new(center_x - 1, center_z - 1, 3);
+                for x in center_x - 1..=center_x + 1 {
+                    for z in center_z - 1..=center_z + 1 {
+                        let chunk = crate::ProtoChunk::new(x, z, &world_gen);
+                        cache.chunks.push(Chunk::Proto(Box::new(chunk)));
+                    }
+                }
+                let light = LightingEngineConfig::Default;
+                for stage in [
+                    StagedChunkEnum::Biomes,
+                    StagedChunkEnum::StructureStart,
+                    StagedChunkEnum::StructureReferences,
+                ] {
+                    cache.advance_all(stage, &world_gen, &BlockRegistry, &light);
+                }
+                for stage in [
+                    StagedChunkEnum::Noise,
+                    StagedChunkEnum::Surface,
+                    StagedChunkEnum::Carvers,
+                ] {
+                    assert!(cache.advance(stage, &world_gen, &BlockRegistry, &light));
+                }
+                for (index, chunk) in cache.chunks.iter_mut().enumerate() {
+                    if index == 4 {
+                        continue;
+                    }
+                    let index = index as i32;
+                    let data = built_chunk(center_x - 1 + index / 3, center_z - 1 + index % 3);
+                    *chunk = if beside == Beside::Finished {
+                        Chunk::Level(Arc::new(data))
+                    } else {
+                        let mut proto = crate::ProtoChunk::from_chunk_data(&data, &world_gen);
+                        assert!(proto.finished);
+                        proto.finished = beside == Beside::LitAgain;
+                        proto.stage = StagedChunkEnum::Features;
+                        Chunk::Proto(Box::new(proto))
+                    };
+                }
+                let before: Vec<_> = cache.chunks.iter().map(blocks).collect();
+                assert!(cache.advance(
+                    StagedChunkEnum::Features,
+                    &world_gen,
+                    &BlockRegistry,
+                    &light
+                ));
+                for (index, (before, chunk)) in before.iter().zip(&cache.chunks).enumerate() {
+                    if index == 4 {
+                        continue;
+                    }
+                    let after = blocks(chunk);
+                    if beside != Beside::Unfinished {
+                        assert!(*before == after, "{beside:?}: chunk {index} was changed");
+                        continue;
+                    }
+                    for (old, new) in before.iter().zip(&after) {
+                        let new = new.to_block_id();
+                        leaves += usize::from(
+                            new == Block::OAK_LEAVES.id || new == Block::BIRCH_LEAVES.id,
+                        );
+                        ores += usize::from(
+                            *old == Block::STONE.default_state.id && new != Block::STONE.id,
+                        );
+                    }
+                }
+            }
+        }
+        // Without this the terrain had nothing to write there, and the test shows nothing.
+        assert!(leaves > 0, "no tree reached into the next chunk");
+        assert!(ores > 0, "no ore reached into the next chunk");
+    }
+
+    /// A stored chunk without light passes the last stages once more. It is lit there, and
+    /// its blocks and its animals stay as they were.
+    #[test]
+    fn a_finished_chunk_is_lit_again_without_new_animals() {
+        use crate::chunk::format::LightContainer;
+        use crate::chunk_system::Cache;
+        use pumpkin_config::lighting::LightingEngineConfig;
+
+        /// Generation must not ask for animals.
+        struct NoAnimals;
+        impl WorldPortalExt for NoAnimals {
+            fn can_place_at(
+                &self,
+                block: &pumpkin_data::Block,
+                state: &pumpkin_data::BlockState,
+                block_accessor: &dyn crate::world::BlockAccessor,
+                block_pos: &pumpkin_util::math::position::BlockPos,
+            ) -> bool {
+                BlockRegistry.can_place_at(block, state, block_accessor, block_pos)
+            }
+
+            fn mirror(
+                &self,
+                block: &pumpkin_data::Block,
+                state_id: BlockStateId,
+                mirror: pumpkin_data::Mirror,
+            ) -> &'static pumpkin_data::BlockState {
+                block.mirror(state_id, mirror)
+            }
+
+            fn rotate(
+                &self,
+                block: &pumpkin_data::Block,
+                state_id: BlockStateId,
+                rotation: pumpkin_data::Rotation,
+            ) -> &'static pumpkin_data::BlockState {
+                block.rotate(state_id, rotation)
+            }
+
+            fn spawn_mobs_for_chunk_generation(
+                &self,
+                _cache: &mut dyn crate::generation::proto_chunk::GenerationCache,
+                _biome: &'static pumpkin_data::chunk::Biome,
+                chunk_x: i32,
+                chunk_z: i32,
+            ) {
+                panic!("animals for the finished chunk {chunk_x}, {chunk_z}");
+            }
+        }
+
+        let world_gen = get_world_gen(
+            Seed(42),
+            Dimension::OVERWORLD,
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let mut cache = Cache::new(-1, -1, 3);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let data = built_chunk(x, z);
+                let mut proto = crate::ProtoChunk::from_chunk_data(&data, &world_gen);
+                proto.stage = StagedChunkEnum::Features;
+                for section in &mut proto.light.sky_light {
+                    *section = LightContainer::new_empty(0);
+                }
+                cache.chunks.push(Chunk::Proto(Box::new(proto)));
+            }
+        }
+        for stage in [
+            StagedChunkEnum::Features,
+            StagedChunkEnum::Lighting,
+            StagedChunkEnum::Spawn,
+            StagedChunkEnum::Full,
+        ] {
+            let light = LightingEngineConfig::Default;
+            assert!(cache.advance(stage, &world_gen, &NoAnimals, &light));
+        }
+        let Chunk::Level(chunk) = &cache.chunks[4] else {
+            panic!("full generation must return a level chunk");
+        };
+        assert!(blocks(&cache.chunks[4]) == built_chunk(0, 0).section.dump_blocks());
+        assert!(
+            chunk
+                .light_populated
+                .load(std::sync::atomic::Ordering::Relaxed)
+        );
+        // Y 200 is open sky, Y 8 is inside the stone.
+        let light = chunk.light_engine.lock().unwrap();
+        assert_eq!(light.sky_light[(200 + 64) / 16].get(8, 8, 8), 15);
+        assert_eq!(light.sky_light[(8 + 64) / 16].get(8, 8, 8), 0);
+        drop(light);
+        let tags = chunk.preserved_tags.lock().unwrap();
+        assert!(!tags.child_tags.contains_key("PumpkinFinished"));
+    }
 }

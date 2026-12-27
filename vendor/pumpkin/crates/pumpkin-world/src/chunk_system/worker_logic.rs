@@ -118,13 +118,8 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
 
             // Dark, like a freshly generated chunk: the light pass fills the sky above each
             // column top, and anything it does not reach must stay unlit.
-            let section_count = proto.light.sky_light.len();
-            proto.light.sky_light = (0..section_count)
-                .map(|_| LightContainer::new_empty(0))
-                .collect();
-            proto.light.block_light = (0..section_count)
-                .map(|_| LightContainer::new_empty(0))
-                .collect();
+            proto.light.sky_light.fill(LightContainer::new_empty(0));
+            proto.light.block_light.fill(LightContainer::new_empty(0));
             proto.stage = StagedChunkEnum::Features;
             Chunk::Proto(Box::new(proto))
         } else {
@@ -521,8 +516,7 @@ mod tests {
 
     /// A stone roof over empty air, saved with heightmaps that put every column top below
     /// the world, as an older build could leave them.
-    fn roofed_chunk_with_stale_heightmaps() -> ChunkData {
-        let chunk = ChunkData::empty(0, 0);
+    fn build_roof_with_stale_heightmaps(chunk: &ChunkData) {
         let mut roof = Vec::new();
         for x in 0..16usize {
             for z in 0..16usize {
@@ -535,7 +529,6 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) =
             crate::chunk::ChunkHeightmaps::default();
-        chunk
     }
 
     /// Both have to hold for the sky under a roof to stay dark: the relight starts unlit,
@@ -543,10 +536,20 @@ mod tests {
     #[tokio::test]
     async fn a_relit_chunk_stays_dark_under_its_roof() {
         use crate::chunk_system::generation_cache::Cache;
+        use crate::generation::biome_coords;
         use crate::lighting::LightEngine;
 
         let (level, _dir) = overworld_level();
-        let chunk = roofed_chunk_with_stale_heightmaps();
+        // Only the sections from Y 0 to the roof were saved.
+        let chunk = ChunkData {
+            section: ChunkSections::new(ROOF_Y as usize / BlockPalette::SIZE + 1, 0),
+            ..ChunkData::empty(0, 0)
+        };
+        build_roof_with_stale_heightmaps(&chunk);
+        let biome_y = biome_coords::from_block(ROOF_Y);
+        chunk
+            .section
+            .set_relative_biome(2, biome_y as usize, 2, Biome::DESERT.id);
         let count = chunk.section.count;
         // Saved fullbright, so the load path decides to relight it.
         let mut light = chunk
@@ -588,6 +591,11 @@ mod tests {
         let Chunk::Proto(lit) = &cache.chunks[4] else {
             panic!("the centre is not a proto chunk");
         };
+        assert_eq!(lit.get_biome_id(2, biome_y, 2), Biome::DESERT.id);
+        let dimension = world_gen.dimension();
+        let sections = dimension.height as usize / BlockPalette::SIZE;
+        assert_eq!(lit.light.sky_light.len(), sections);
+        assert_eq!(lit.light.block_light.len(), sections);
         let sky = |y: i32| {
             let relative = (y - lit.bottom_y() as i32) as usize;
             lit.light.sky_light[relative / 16].get(8, relative % 16, 8)
@@ -599,6 +607,7 @@ mod tests {
         );
         assert_eq!(sky(ROOF_Y - 1), 0, "sky light got in under the roof");
         assert_eq!(sky(0), 0, "sky light got in under the roof");
+        assert_eq!(sky(dimension.min_y + dimension.height - 1), 15);
     }
 
     /// A lit chunk is not relit, but its stale heightmaps are still rebuilt, saved, and the
@@ -609,7 +618,8 @@ mod tests {
         use crate::lighting::SkyLightHeightMigration;
 
         let (level, _dir) = overworld_level();
-        let chunk = roofed_chunk_with_stale_heightmaps();
+        let chunk = ChunkData::empty(0, 0);
+        build_roof_with_stale_heightmaps(&chunk);
         chunk.light_populated.store(true, Relaxed);
         chunk.mark_dirty(false);
         // A cut height persisted while the heightmaps were stale.

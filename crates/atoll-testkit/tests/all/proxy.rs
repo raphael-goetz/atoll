@@ -828,6 +828,7 @@ async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
 
     let authority = Authority::standalone();
     authority.configure_queues(QueuePolicy {
+        capacity: 2,
         rooms: vec![RoomPolicy {
             matchmaking: None,
             host: "arena.example".into(),
@@ -890,6 +891,50 @@ async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
         )
         .await?;
     second.wait_for(placed, WAIT).await?;
+    // The lobby is now full too. Neither a fallback nor a direct login
+    // should promise a place before the kick.
+    for (host, name) in [("arena.example", "Third"), ("localhost", "Fourth")] {
+        timeout(WAIT, async {
+            use atoll_wire::{ConfigPacket, PlayPacket, decode_config, decode_play};
+
+            // Read through the kick without writing play replies to a
+            // connection that the proxy may already have closed.
+            let mut socket = TcpStream::connect(edge.addr).await?;
+            let hello = serverbound::login_handshake(host, edge.addr.port(), PROTOCOL_VERSION)?;
+            write_frame(&mut socket, hello, None).await?;
+            write_frame(
+                &mut socket,
+                serverbound::login_start(name, Uuid::nil())?,
+                None,
+            )
+            .await?;
+            assert!(matches!(
+                decode_login(&read_frame(&mut socket, None).await?)?,
+                LoginPacket::Success { .. }
+            ));
+            write_frame(&mut socket, serverbound::login_acknowledged()?, None).await?;
+            write_frame(&mut socket, serverbound::client_information()?, None).await?;
+            while !matches!(
+                decode_config(&read_frame(&mut socket, None).await?)?,
+                ConfigPacket::Finish
+            ) {}
+            write_frame(&mut socket, serverbound::finish_configuration()?, None).await?;
+            loop {
+                match decode_play(&read_frame(&mut socket, None).await?)? {
+                    PlayPacket::SystemMessage(text) => {
+                        assert!(!text.contains("This mode is full"), "{text}")
+                    }
+                    PlayPacket::Disconnect(reason) => {
+                        assert_eq!(reason, "Queue full or locked");
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+            Result::Ok(())
+        })
+        .await??;
+    }
     first.disconnect().await?;
     second.disconnect().await?;
     bot.disconnect().await?;
