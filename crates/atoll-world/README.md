@@ -27,7 +27,7 @@ The marker IDs are local to the revision. Numbered IDs start at 1.
 
 | IDs | How to use them |
 | --- | --- |
-| `ghost_*`, `haunted_*` | Ghosts start at `ghost_1` to `ghost_3` in the attic. The house can also appear at `ghost_4` to `ghost_6` outside. Twelve haunted starts and four spawns (`arrival`, `arrival_2`, `arrival_3`, `arrival_4`) fit 16 players in the hall. |
+| `ghost_*`, `haunted_*` | Ghosts start at `ghost_1` to `ghost_3` in the attic. The house can also appear at `ghost_4` to `ghost_10` outside. The last four are in separate corners of the grounds. Twelve haunted starts and four spawns (`arrival`, `arrival_2`, `arrival_3`, `arrival_4`) fit 16 players in the hall. |
 | `key_*`, `lock_*` | Choose from 33 key spots and 21 lock plates. Each plate is next to its marker, one block above foot level. |
 | `exit_gate`, `exit_tunnel` | Check the matching cuboid region during escape. The gate zone is inside the bars so a runner cannot leave the map. |
 | `door_*`, `candle_*`, `lantern_*`, `lamp_*` | Look up the objective with the same ID to change the fixture. The redstone lamps start unlit. |

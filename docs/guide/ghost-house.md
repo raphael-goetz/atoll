@@ -63,8 +63,9 @@ recharges. Nobody else can take the key.
 
 Look for the matching glint on a copper wall plate. Face it from within
 three blocks. Right-click with slot 9 and keep aiming. A turn takes 3 seconds,
-or 1.5 as a Locksmith. Looking away, moving over a block, using another item
-or taking a hit interrupts you.
+or 1.5 as a Locksmith. Keep a clear view of the glint until the turn ends.
+Moving over a block, using another item or taking a hit interrupts you.
+Finish before the bell. A turn that ends on the bell is too late.
 
 One haunted player gets three turns. With two or three haunted players,
 each gets two. With four or more, each gets one. A new colour means a new
@@ -78,8 +79,9 @@ target starts at 80% of all turns, rounded up. Completed turns count even
 after death. The target falls if deaths or departures make it impossible.
 At least one key must turn.
 
-When the clock strikes, run to the garden gate or cellar tunnel. Everyone
-on your side wins if at least one of you gets out by the end. Against human
+Once the lights come on, run through the garden gate or cellar tunnel.
+If you're already there, step back and cross again. Everyone on your side
+wins if at least one of you gets out by the end. Against human
 ghosts, you can also win if all ghosts fall or their seats expire.
 
 Disconnecting reserves your seat for 30 seconds by default. You can return
@@ -103,7 +105,11 @@ part of the house.
 
 Close contact for 8 ticks costs 7 of your 20 health points. It pushes you
 away and darkens your view for 2 seconds. It vanishes for 12 seconds.
-Use that time to turn a key. Shade hides your movement and sound, Medium
+Use that time to turn a key. The house usually returns at least 24 blocks
+away. If every spot is closer, it waits five more seconds, then takes the
+farthest spot nobody can see, at least 12 blocks away.
+
+Shade hides your movement and sound, Medium
 senses the house, and Trapper holds it still for 3 seconds.
 
 With the lights on it can catch a walker. Sprint. Swing at the figure or shoot
@@ -122,14 +128,20 @@ lights come on. Allies never hurt one another.
 | 4 | Frenzy | Gain strength and speed for 6 seconds. Doors slam behind you. | 45 s |
 | 5 | Phantom step | Move up to 8 blocks forward. Walls stop you. | 35 s |
 
+Keep moving. Stay within three blocks of one unfinished plate or active
+exit for six seconds and you get a warning. At ten seconds, you vanish.
+You can't hit anyone for two seconds, then you reappear at a distant
+ghost start.
+
 Win by running out the hunt clock or by keeping everyone from escaping.
 If nobody got out, you win when the last haunted player dies or their
 reservation expires.
 
 If you die or escape, you watch. A lost soul on the haunted side can look
 straight down for one second to knock and flicker a candle. Look up before
-trying again. Late arrivals watch too. The results list who got out and who
-found keys. The host handles the return to the lobby.
+trying again. Late arrivals watch too. Results list who escaped, each
+player's completed turns and any hidden keys they picked up. The house
+resets its doors and lights before you return to the lobby.
 
 ## Settings
 
@@ -175,7 +187,7 @@ Studio shows each range. Change the cooldowns in seconds with
 | `lose_seconds`, `search_seconds`, `quiet_seconds` | Follow the last clue for 4 s, search for 8 s, drift closer after 45 s of quiet. |
 | `touch_range`, `touch_ticks`, `touch_damage`, `touch_dark` | Reach 10 tenths of a block, 8 ticks of contact, 7 points of damage and 2 s of darkness. |
 | `gone_seconds`, `banish_seconds` | Gone for 12 s after a touch or 15 s after a hit. |
-| `spawn_range`, `return_range` | First appearance at least 12 blocks away, returns at least 24 away. It waits if all sites are too close. |
+| `spawn_range`, `return_range` | First appearance at least 12 blocks away. Prefer 24 on return, with the hidden fallback above. |
 | `grace_seconds`, `camp_seconds` | Stay absent for the first 10 s. Leave a lock or exit after at most 5 s. |
 
 ## For game makers
@@ -183,6 +195,7 @@ Studio shows each range. Change the cooldowns in seconds with
 Run `atoll game new manor --template ghost-house` to get an editable copy.
 Follow the [round and winner rules](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
 [house decisions](../../crates/atoll-game-sdk/examples/ghost-house/house.rs),
+[the camping rule](../../crates/atoll-game-sdk/examples/ghost-house/camp.rs),
 [world samples](../../crates/atoll-game-sdk/examples/ghost-house/pursuit.rs),
 [the moving figure](../../crates/atoll-game-sdk/examples/ghost-house/body.rs),
 [shared settings](../../crates/atoll-game-sdk/examples/ghost-house/tuning.rs),
