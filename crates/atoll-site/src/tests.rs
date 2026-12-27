@@ -582,3 +582,20 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
     assert!(issues.iter().any(|issue| issue.contains("60 KB")));
     Ok(())
 }
+
+#[test]
+fn an_archive_install_error_preserves_the_previous_directory() -> Result<()> {
+    let tmp = tempdir()?;
+    let target = tmp.path().join("output");
+    let source = tmp.path().join("publish.toml");
+    fs::write(&source, COMPLETE)?;
+    fs::create_dir_all(target.join("publish"))?;
+    let last = target.join("publish/index.html");
+    fs::write(&last, "previous build")?;
+    // A directory cannot be replaced with a ZIP file. Fail after staging both.
+    fs::create_dir(target.join("atoll-site.zip"))?;
+    assert!(export::publish(root(), &source, &target).is_err());
+    assert_eq!(fs::read_to_string(last)?, "previous build");
+    assert!(!target.join("publish/imprint.html").exists());
+    Ok(())
+}
