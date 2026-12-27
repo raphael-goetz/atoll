@@ -58,17 +58,26 @@ fn Now(access: Access) -> Element {
         let access = permissions.clone();
         let installation = installation.clone();
         async move {
-            loop {
+            for pass in
+                std::iter::once(data::Pass::Initial).chain(data::BACKGROUND.into_iter().cycle())
+            {
                 live::wait_until_visible().await;
                 let show_steps = !*closed.peek();
-                if data::refresh(session, installation.clone(), &access, facts, show_steps)
-                    .await
-                    .is_err()
+                if data::refresh(
+                    session,
+                    installation.clone(),
+                    &access,
+                    facts,
+                    show_steps,
+                    pass,
+                )
+                .await
+                .is_err()
                 {
                     session.expired.call(());
                     return;
                 }
-                live::wait(20_000).await;
+                live::wait(data::INTERVAL_MS).await;
             }
         }
     });

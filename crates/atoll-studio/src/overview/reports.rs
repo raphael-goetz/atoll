@@ -19,6 +19,7 @@ pub(super) type Summaries = BTreeMap<CaseId, Summary>;
 
 #[derive(Clone)]
 pub(super) struct Summary {
+    pub subject: PlayerRef,
     pub name: Option<String>,
     pub reason: String,
 }
@@ -58,7 +59,11 @@ impl Report {
             .find_map(|event| event.kind.reported)
             .map(|report| report.reason)
             .unwrap_or_default();
-        Summary { name, reason }
+        Summary {
+            subject: self.subject,
+            name,
+            reason,
+        }
     }
 }
 
@@ -119,6 +124,15 @@ pub(super) async fn refresh(
                 .or_insert_with(|| Some(name.clone()));
         }
     }
+    // A report's subject does not change while it stays on the list.
+    // Let the online directory override the previous name after a new visit.
+    for summary in facts.peek().report_details.values() {
+        if let Some(name) = &summary.name {
+            names
+                .entry(summary.subject.to_string())
+                .or_insert_with(|| Some(name.clone()));
+        }
+    }
     let mut complete = missed.is_empty();
     let mut details = Summaries::new();
     // Bound extra lookups for offline subjects, prioritizing the oldest cases.
@@ -149,11 +163,7 @@ pub(super) async fn refresh(
                 }
                 Err(_) => {
                     complete = false;
-                    facts
-                        .peek()
-                        .report_details
-                        .get(&row.id)
-                        .and_then(|s| s.name.clone())
+                    None
                 }
             };
             names.insert(key.clone(), name);

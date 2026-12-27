@@ -552,6 +552,7 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
     facts.report_details.insert(
         case,
         reports::Summary {
+            subject: atoll_types::players::PlayerRef::generate(),
             name: Some("Guest42".into()),
             reason: "Advertising in chat <b>again</b>".into(),
         },

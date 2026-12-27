@@ -129,7 +129,7 @@ pub(super) async fn refresh(
                 .collect();
             data.previews
                 .values()
-                .filter(|p| !online.contains(&p.player))
+                .filter(|p| p.name.is_none() && !online.contains(&p.player))
                 .map(|p| p.player.clone())
                 .collect::<BTreeSet<_>>()
         };
