@@ -564,6 +564,21 @@ async fn returning_bots_get_the_target_of_public_props_and_no_private_replay() -
     })
     .await??;
 
+    // A brand new viewer gets the same public entity at the destination,
+    // even after every player who saw its original spawn has left.
+    let mut late = join(&server, id, "Late").await?;
+    boundary(&server, id, |_, game| {
+        game.tick(None);
+        true
+    })
+    .await?;
+    let joined = arrivals(&server, id, &mut late, 1).await?;
+    assert_eq!(joined.props, [(2, public)]);
+    assert_eq!(joined.poses.len(), 1);
+    assert_eq!(joined.poses[0].1.translation, glide.poses[0].1.translation);
+    assert_eq!(joined.poses[0].1.brightness, glide.poses[0].1.brightness);
+    late.disconnect().await?;
+
     let mut back = join(&server, id, "Runner").await?;
     boundary(&server, id, |_, game| {
         game.tick(None);
