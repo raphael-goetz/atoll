@@ -1,7 +1,7 @@
 //! Compare game servers with retained activity. A peak belongs to one
 //! server and period. Adding the peaks would overcount concurrent players.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_types::{GroupId, Timestamp, insights::Activity};
 use atoll_ui::{
@@ -14,6 +14,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{ACTIVITY, Group, Period, Session, board, query};
+use crate::live::{Kept, RefreshNotice};
 
 const PAGE_SIZE: usize = 6;
 type Game = (GroupId, String);
@@ -39,7 +40,7 @@ pub(super) fn comparison(
     if targets.is_empty() {
         return rsx! {};
     }
-    rsx! { Comparison { targets, period, numbers, updated: activity.coverage.as_of } }
+    rsx! { Comparison { key: "{period.label}", targets, period, numbers, updated: activity.coverage.as_of } }
 }
 
 #[derive(Deserialize)]
@@ -60,31 +61,41 @@ fn Comparison(targets: Vec<Game>, period: Period, updated: Timestamp, numbers: b
         .collect();
     // Refresh when the network snapshot changes, even with the same filters.
     // Keep successful comparisons if one server cannot be read.
+    let mut readings = use_signal(BTreeMap::<GroupId, Kept<u64>>::new);
     let mut results = use_resource(use_reactive(
         (&visible, &period, &updated),
-        move |(visible, period, updated)| async move {
-            let rows = stream::iter(visible.iter())
-                .map(|(id, name)| async move {
+        move |(visible, period, _)| async move {
+            let fetched = stream::iter(visible.iter())
+                .map(|(id, _)| async move {
                     let input = json!({"range":period.range,"group":id});
                     let result = query::<Peak>(session, ACTIVITY, input).await;
-                    (name.clone(), result.ok().map(|p| p.peak))
+                    (*id, result.map(|reading| reading.peak))
                 })
                 .buffered(2)
                 .collect::<Vec<_>>()
                 .await;
-            (visible, period, updated, rows)
+            let mut rows = readings.write();
+            rows.retain(|id, _| visible.iter().any(|(target, _)| target == id));
+            for (id, result) in fetched {
+                rows.entry(id).or_default().update(result);
+            }
         },
     ));
-    let data = results.read();
-    let matching = data
-        .as_ref()
-        .filter(|(games, range, at, _)| *games == visible && *range == period && *at == updated);
+    let data = readings.read();
+    let matching = visible
+        .iter()
+        .map(|(id, name)| data.get(id).map(|reading| (name.clone(), reading.value)))
+        .collect::<Option<Vec<_>>>();
+    let stale = data.values().filter_map(Kept::stale_since).min();
     rsx! {
         section { class: "trends-section",
             h2 { "Which games do they like?" }
             p { class: "ui-caption", "Peak players by game" }
-            if let Some((_, _, _, rows)) = matching {
-                {peaks(rows, numbers)}
+            if let Some(rows) = matching {
+                if let Some(last_success) = stale {
+                    RefreshNotice { last_success, on_retry: move |_| results.restart() }
+                }
+                {peaks(&rows, numbers)}
                 if rows.iter().any(|(_, peak)| peak.is_none()) {
                     Trouble { title: "Some game figures are missing", body: "Try loading these servers again.",
                         on_retry: move |_| results.restart() }

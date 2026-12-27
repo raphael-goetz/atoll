@@ -20,7 +20,12 @@ use dioxus::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::{Route, control, instances::read, workspace::Session};
+use crate::{
+    Route, control,
+    instances::read,
+    live::{Kept, RefreshNotice},
+    workspace::Session,
+};
 
 pub(super) const ACTIVITY: &str = "insights.activity";
 pub(super) const OVERSIGHT: &str = "insights.oversight";
@@ -106,17 +111,23 @@ pub(super) fn Insights(network: Option<String>) -> Element {
                 action: rsx! { Button { label: "Choose network", on_press: session.switch_network } } }
         };
     };
-    let catalog = session.catalog.read();
-    if !available(&catalog) {
+    let allowed = use_memo(move || {
+        let catalog = session.catalog.read();
+        let names = offers(&catalog, "group.list");
+        (
+            offers(&catalog, ACTIVITY),
+            offers(&catalog, OVERSIGHT),
+            names,
+            names && offers(&catalog, "game.get"),
+        )
+    });
+    let (activity, oversight, names, game_names) = allowed();
+    if !activity && !oversight {
         return rsx! {
             EmptyState { title: "Insights unavailable", kind: EmptyKind::MissingAccess,
                 guidance: "Ask a network owner for access to Trends." }
         };
     }
-    let activity = offers(&catalog, ACTIVITY);
-    let oversight = offers(&catalog, OVERSIGHT);
-    let names = offers(&catalog, "group.list");
-    let game_names = names && offers(&catalog, "game.get");
     // Drop previously authorized results when a grant goes away.
     rsx! {
         for key in [format!("{network}/{activity}/{oversight}/{names}/{game_names}")] {
@@ -196,6 +207,16 @@ async fn directory(
     Ok(groups)
 }
 
+/// Results for a different filter must never carry over to the next range.
+fn update<K: PartialEq, T>(slot: &mut Option<(K, Kept<T>)>, key: K, result: Result<T, ApiError>) {
+    if slot.as_ref().is_none_or(|(old, _)| old != &key) {
+        *slot = Some((key, Kept::default()));
+    }
+    if let Some((_, reading)) = slot {
+        reading.update(result);
+    }
+}
+
 #[component]
 fn Dashboard(
     network: NetworkId,
@@ -210,6 +231,7 @@ fn Dashboard(
         mut period,
         mut group,
     } = use_context::<Filters>();
+    let mut directory_data = use_signal(Kept::<Vec<Group>>::default);
     let mut directory = use_resource(move || async move {
         if activity && names {
             let result = directory(session, network, game_names).await;
@@ -218,26 +240,25 @@ fn Dashboard(
             {
                 session.expired.call(());
             }
-            return result;
+            directory_data.write().update(result);
         }
-        Ok(Vec::new())
     });
+    let mut activity_data = use_signal(|| None);
     let mut counts = use_resource(move || async move {
-        if !activity {
-            return None;
+        if activity {
+            let key = (period().range, group());
+            let result =
+                query::<Activity>(session, ACTIVITY, json!({"range":key.0, "group":key.1})).await;
+            update(&mut activity_data.write(), key, result);
         }
-        let (range, group) = (period().range, group());
-        let result =
-            query::<Activity>(session, ACTIVITY, json!({"range":range, "group":group})).await;
-        Some((range, group, result))
     });
+    let mut oversight_data = use_signal(|| None);
     let mut review = use_resource(move || async move {
-        if !oversight {
-            return None;
+        if oversight {
+            let range = period().range;
+            let result = query::<OversightReport>(session, OVERSIGHT, json!({"range":range})).await;
+            update(&mut oversight_data.write(), range, result);
         }
-        let range = period().range;
-        let result = query::<OversightReport>(session, OVERSIGHT, json!({"range":range})).await;
-        Some((range, result))
     });
     use_future(move || async move {
         loop {
@@ -257,33 +278,35 @@ fn Dashboard(
     // A refresh may keep the last confirmed reading, but a different range
     // or group must never relabel the old numbers.
     let current = period();
-    let data = counts.read();
-    let snapshot = data.as_ref().and_then(Option::as_ref);
-    let history = snapshot
-        .and_then(|(_, _, result)| result.as_ref().ok())
-        .map_or(&[][..], |s| s.groups.as_slice());
-    let view = snapshot.filter(|(r, g, _)| *r == current.range && *g == group());
-    let totals = review.read();
+    let data = activity_data.read();
+    let totals = oversight_data.read();
+    let names = directory_data.read();
+    let view = data
+        .as_ref()
+        .filter(|(k, _)| *k == (current.range, group()))
+        .map(|(_, v)| v);
     let audit = totals
         .as_ref()
-        .and_then(Option::as_ref)
-        .filter(|(r, _)| *r == current.range);
-    let names = directory.read();
-    let options = group_choices(
-        names
-            .as_ref()
-            .and_then(|d| d.as_deref().ok())
-            .unwrap_or_default(),
-        history,
-        group(),
-    );
+        .filter(|(r, _)| *r == current.range)
+        .map(|(_, v)| v);
+    let activity_data = view.and_then(|reading| reading.value.as_ref());
+    let staff_data = audit.and_then(|reading| reading.value.as_ref());
+    let [directory_age, activity_age, staff_age] = [
+        names.stale_since(),
+        view.and_then(Kept::stale_since),
+        audit.and_then(Kept::stale_since),
+    ];
+    let stale = [directory_age, activity_age, staff_age]
+        .into_iter()
+        .flatten()
+        .min();
+    let history = activity_data.map_or(&[][..], |s| s.groups.as_slice());
+    let options = group_choices(names.value.as_deref().unwrap_or_default(), history, group());
     let selected = group().map_or_else(|| "network".to_owned(), |id| id.to_string());
     let filter = options
         .iter()
         .find(|item| item.id == selected && selected != "network")
         .map(|item| item.label.clone());
-    let activity_data = view.and_then(|(_, _, result)| result.as_ref().ok());
-    let staff_data = audit.and_then(|(_, result)| result.as_ref().ok());
     let summary = activity_data.map(|data| rsx! { "{board::summary(data)}" });
     let actions = (activity && options.len() > 1).then(|| {
         rsx! {
@@ -327,37 +350,41 @@ fn Dashboard(
                         on_press: move |_| numbers.toggle() }
                 }
             }
-            if let Some(Err(error)) = &*names {
+            if let Some(last_success) = stale {
+                RefreshNotice { last_success, on_retry: move |_| {
+                    if directory_age.is_some() { directory.restart(); }
+                    if activity_age.is_some() { counts.restart(); }
+                    if staff_age.is_some() { review.restart(); }
+                } }
+            }
+            if names.value.is_none() && let Some(error) = &names.error {
                 Trouble { title: "Server names unavailable", body: failure(error),
                     on_retry: move |_| directory.restart() }
             }
             if activity {
                 div { class: "ui-stack studio-insights", id: "insights-figures",
-                    match view {
-                        Some((_, _, Ok(data))) => board::activity(data, current, numbers()),
-                        Some((_, _, Err(error))) => rsx! {
-                            Trouble { title: "Activity unavailable", body: failure(error),
-                                on_retry: move |_| counts.restart() }
-                        },
-                        None => rsx! { Waiting { what: "player activity" } },
-                    }
-                    if let Some((_, None, Ok(data))) = view
-                        && let Some(Ok(directory)) = &*names {
-                        {games::comparison(directory, data, current, numbers())}
+                    if let Some(data) = activity_data {
+                        {board::activity(data, current, numbers())}
+                        if group().is_none() && let Some(directory) = &names.value {
+                            {games::comparison(directory, data, current, numbers())}
+                        }
+                    } else if let Some(error) = view.and_then(|reading| reading.error.as_ref()) {
+                        Trouble { title: "Activity unavailable", body: failure(error),
+                            on_retry: move |_| counts.restart() }
+                    } else {
+                        Waiting { what: "player activity" }
                     }
                     if numbers() && let Some(data) = activity_data {
                         {board::notes(data, current)}
                     }
                 }
             }
-            if oversight {
-                match audit {
-                    Some((_, Ok(_))) => rsx! {},
-                    Some((_, Err(error))) => rsx! {
-                        Trouble { title: "Staff decisions unavailable", body: failure(error),
-                            on_retry: move |_| review.restart() }
-                    },
-                    None => rsx! { Waiting { what: "staff decisions" } },
+            if oversight && staff_data.is_none() {
+                if let Some(error) = audit.and_then(|reading| reading.error.as_ref()) {
+                    Trouble { title: "Staff decisions unavailable", body: failure(error),
+                        on_retry: move |_| review.restart() }
+                } else {
+                    Waiting { what: "staff decisions" }
                 }
             }
             {board::team(activity_data, staff_data, current)}

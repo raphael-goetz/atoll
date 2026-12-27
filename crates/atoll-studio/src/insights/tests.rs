@@ -153,6 +153,31 @@ fn each_chart_names_its_values_and_repeats_them_in_a_sample_table() {
 }
 
 #[test]
+fn refresh_keeps_only_the_selected_range_and_server_until_access_is_lost() {
+    let source = (Range::Hours24, None);
+    let mut data = None;
+    let failed = || Err(ApiError::new(ErrorCode::Unavailable, "Retry later"));
+    update(&mut data, source, Ok(7));
+    update(&mut data, source, failed());
+    let last = &data.as_ref().unwrap().1;
+    assert_eq!(last.value, Some(7));
+    assert!(last.stale_since().is_some());
+    let filtered = (Range::Hours24, Some(GroupId::generate()));
+    update(&mut data, filtered, failed());
+    assert!(data.as_ref().unwrap().1.value.is_none());
+    update(&mut data, filtered, Ok(4));
+    update(&mut data, (Range::Days7, filtered.1), failed());
+    assert!(data.as_ref().unwrap().1.value.is_none());
+    update(&mut data, source, Ok(8));
+    update(
+        &mut data,
+        source,
+        Err(ApiError::new(ErrorCode::Forbidden, "Access removed")),
+    );
+    assert!(data.unwrap().1.value.is_none());
+}
+
+#[test]
 fn a_retired_group_remains_selectable_without_its_name() {
     let (active, retired) = (GroupId::generate(), GroupId::generate());
     let choices = group_choices(
