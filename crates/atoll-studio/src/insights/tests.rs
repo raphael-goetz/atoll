@@ -187,12 +187,7 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
         .unwrap()
         .to_string();
 
-    open(
-        &owner,
-        "/insights",
-        &["Select a network to see its insights."],
-    )
-    .await;
+    open(&owner, "/insights", &["Players over time", "lagoon"]).await;
     let path = format!("/insights?network={network}");
     let other = NetworkId::generate();
     assert_eq!(

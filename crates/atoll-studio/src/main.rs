@@ -182,6 +182,21 @@ enum Route {
 
 impl Route {
     fn network(&self) -> Result<Option<NetworkId>, atoll_types::ParseIdError> {
+        self.clone()
+            .network_field()
+            .as_deref()
+            .map(str::parse)
+            .transpose()
+    }
+
+    // Filling in an omitted scope is different from switching networks.
+    // A deep link must keep its target, filters and active tab.
+    fn in_network(mut self, id: NetworkId) -> Self {
+        self.network_field().get_or_insert_with(|| id.to_string());
+        self
+    }
+
+    fn network_field(&mut self) -> &mut Option<String> {
         match self {
             Self::Overview { network }
             | Self::Insights { network }
@@ -208,7 +223,7 @@ impl Route {
             | Self::Group { network, .. }
             | Self::Instance { network, .. }
             | Self::Kraken { network, .. }
-            | Self::Operation { network, .. } => network.as_deref().map(str::parse).transpose(),
+            | Self::Operation { network, .. } => network,
         }
     }
 
@@ -457,8 +472,7 @@ fn TeamSettings(network: Option<String>) -> Element {
 
 #[component]
 fn NetworkSettings(network: Option<String>) -> Element {
-    let session = use_context::<workspace::Session>();
-    rsx! { Button { label: "Choose a network", on_press: session.switch_network } }
+    rsx! { networks::DirectoryView {} }
 }
 
 #[component]
