@@ -24,7 +24,7 @@ pub(crate) fn numbers() -> Element {
                 } }
                 tbody {
                     tr {
-                        th { scope: "row", "{COMPARISON_BOTS} bots" span { "Atoll {COMPARISON_BUILD}" } }
+                        th { scope: "row", "{COMPARISON_BOTS} bots" }
                         td {
                             "Each side had {COMPARISON_THREADS} CPU threads for a proxy, lobby and arena. Both used flat worlds with view and simulation distance {VIEW_DISTANCE}. We timed {WINDOW_SECONDS} seconds after a {WARMUP_SECONDS}-second warm-up."
                         }
@@ -35,7 +35,7 @@ pub(crate) fn numbers() -> Element {
                         }
                     }
                     tr {
-                        th { scope: "row", "{PLAYERS} and {MORE_PLAYERS} bots" span { "Atoll {LOAD_BUILD}" } }
+                        th { scope: "row", "{PLAYERS} and {MORE_PLAYERS} bots" }
                         td {
                             "A lobby, {ARENAS}, survival and the services that run them shared {THREAD_LIMIT} CPU threads. Bots stood still in survival. We measured each step for {LOAD_TIME}."
                         }
@@ -45,7 +45,7 @@ pub(crate) fn numbers() -> Element {
                         }
                     }
                     tr {
-                        th { scope: "row", "At rest" span { "Atoll {IDLE_BUILD}" } }
+                        th { scope: "row", "At rest" }
                         td {
                             "We counted the control plane, API, Studio, proxy, waiting room and node without game servers. The computer was doing other work."
                         }
@@ -77,7 +77,6 @@ pub(crate) const CSS: &str = r#"
 .methods thead th { font:var(--type-label); letter-spacing:var(--tracking-label); color:var(--muted) }
 .methods thead th:first-child { width:20% }
 .methods thead th:last-child { width:27% }
-.methods tbody th span { display:block; font-weight:400; color:var(--muted) }
 .methods td strong { display:block }
 @media (width < 48rem) {
   .methods thead { position:absolute; clip-path:inset(50%); width:1px; height:1px; overflow:hidden }
@@ -98,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn limits_lead_the_single_table_with_each_build_and_result() {
+    fn limits_lead_the_single_table_with_each_result() {
         let html = dioxus::ssr::render_element(numbers());
         assert_eq!(html.matches("<table").count(), 1);
         let (intro, table) = html.split_once("<table").unwrap();
@@ -106,15 +105,12 @@ mod tests {
         assert!(intro.contains(COMPARISON_DATE) && intro.contains("once"));
         let rows: Vec<_> = table.split("<tr>").skip(2).collect();
         assert_eq!(rows.len(), 3);
-        assert!(rows[0].contains(COMPARISON_BUILD));
         assert!(rows[0].contains(&format!("{ATOLL_MS} ms")));
         assert!(rows[0].contains(&format!("{PAPER_MS} ms")));
-        assert!(rows[1].contains(LOAD_BUILD));
         assert!(rows[1].contains(&format!(
             "{CPU_THREADS} CPU threads and {} GiB",
             memory_gib()
         )));
-        assert!(rows[2].contains(IDLE_BUILD));
         assert!(rows[2].contains(&format!("{IDLE_MIB} MiB after {IDLE_TIME}")));
         assert!(html.contains(&format!("Paper {PAPER_BUILD} came from the alpha channel")));
         for limit in [

@@ -1,4 +1,4 @@
-//! The figures on the site and their sources. Each build identifies one test.
+//! The figures on the site and their sources.
 
 // docs/architecture/benchmarks.md — Results, hardware and system.
 // docs/architecture/performance.md — Atoll against Paper and Velocity, Machine.
@@ -16,7 +16,6 @@ pub(crate) const FEWER_ATOLL_MS: f64 = 9.2;
 pub(crate) const FEWER_PAPER_MS: f64 = 14.8;
 pub(crate) const UNREAD_PERCENT: (u8, u8) = (26, 30);
 pub(crate) const VIEW_DISTANCE: u8 = 4;
-pub(crate) const COMPARISON_BUILD: &str = "c7d5ec09";
 
 // docs/architecture/performance.md — Paper comparison, Versions and settings.
 pub(crate) const PAPER_BUILD: &str = "26.4.1 build 80";
@@ -31,11 +30,6 @@ pub(crate) const COMPARISON_THREADS: &str = "eight";
 // docs/architecture/benchmarks.md — Results. Excludes all game processes.
 pub(crate) const IDLE_MIB: u16 = 255;
 pub(crate) const IDLE_TIME: &str = "five minutes";
-pub(crate) const IDLE_BUILD: &str = "371c2d5e";
-
-// docs/architecture/benchmarks.md — Results, Build, and Thirty minutes,
-// which identifies the two-minute load test separately from the later run.
-pub(crate) const LOAD_BUILD: &str = "70c0289c";
 
 // docs/architecture/benchmarks.md — The network, rows for connected bots.
 // The memory row reports MiB, displayed in GiB to one decimal place.
@@ -62,6 +56,12 @@ pub(crate) const MINECRAFT: &str = "127.0.0.1:25565";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Each build identifies one test in the documents. Visitors cannot look
+    // these commits up, so the pages show the date instead.
+    const COMPARISON_BUILD: &str = "c7d5ec09";
+    const IDLE_BUILD: &str = "371c2d5e";
+    const LOAD_BUILD: &str = "70c0289c";
 
     const PERFORMANCE: &str = include_str!("../../../docs/architecture/performance.md");
     const BENCHMARKS: &str = include_str!("../../../docs/architecture/benchmarks.md");
