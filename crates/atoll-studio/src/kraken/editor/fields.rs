@@ -797,7 +797,6 @@ fn BaseItem(id: String, value: String, error: Option<String>, mut body: Signal<B
         div { class:"kr-stack",
             Select { id:"kr-base-kind", label:"Base item", required:true, options,
                 value:if other { "other".to_owned() } else { value.clone() },
-                hint:"Shown until you add a custom model.",
                 error:if other { None } else { error.clone() },
                 on_select:move |key:String| {
                     custom.set(key == "other");

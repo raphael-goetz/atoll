@@ -434,7 +434,9 @@ pub(crate) fn base_look(schema: &str, payload: &Value) -> Option<String> {
         _ if material.is_empty() => "its base material".into(),
         _ => material.to_owned(),
     };
-    Some(format!("This item uses the look of {look}."))
+    Some(format!(
+        "This item uses the look of {look} until you add a model."
+    ))
 }
 
 const GRID: [u8; 3] = [0x3a, 0x3a, 0x3a];
