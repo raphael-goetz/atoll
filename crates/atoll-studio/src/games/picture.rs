@@ -85,11 +85,19 @@ async fn resolve(client: &Client, game: &Game) -> Result<Pin, ApiError> {
 
 pub(super) fn use_map(game: &Game) -> Resource<Result<Option<Pin>, ApiError>> {
     let session = use_context::<Session>();
+    let permitted =
+        use_memo(move || allowed(session, "map.list") && allowed(session, "kraken.entry.get"));
+    let mut keep = super::refresh::use_last("the game map");
     use_resource(use_reactive((game,), move |(game,)| async move {
-        if !allowed(session, "map.list") || !allowed(session, "kraken.entry.get") {
-            return Ok(None);
+        if !permitted() {
+            return keep("hidden", Ok(None));
         }
-        resolve(&(session.client)(), &game).await.map(Some)
+        let revision = game
+            .candidate
+            .as_ref()
+            .and_then(|candidate| candidate["world"].as_str());
+        let result = resolve(&(session.client)(), &game).await.map(Some);
+        keep(revision.unwrap_or("unresolved"), result)
     }))
 }
 

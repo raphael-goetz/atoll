@@ -115,6 +115,21 @@ pub(super) fn Wizard(
     let mut actions = use_context::<Actions>();
     let mut setup = use_signal(|| Setup::new(&templates[0], &taken));
     let mut step = use_signal(|| 1usize);
+    // Autofocus alone leaves the caret after the suggested name. Select it
+    // once when entering this step, never again while the person types.
+    #[cfg(target_arch = "wasm32")]
+    use_effect(move || {
+        use web_sys::wasm_bindgen::JsCast;
+        if step() == 2
+            && let Some(input) = web_sys::window()
+                .and_then(|window| window.document())
+                .and_then(|document| document.get_element_by_id("game-name"))
+                .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
+        {
+            let _ = input.focus();
+            input.select();
+        }
+    });
     if actions.reviewing() {
         return rsx! {};
     }
