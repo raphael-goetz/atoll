@@ -287,20 +287,65 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
         Ok(groups)
     })?;
     for (network, id, maps) in groups {
-        let result = store.write(|tx| {
+        if let Err(error) = place_group(store, network, id, now, maps) {
+            errors.insert(id, error);
+        }
+    }
+    Ok(errors)
+}
+
+fn place_group(
+    store: &Store,
+    network: NetworkId,
+    id: GroupId,
+    now: Timestamp,
+    maps: crate::maps::MapChanges,
+) -> Result<(), ApiError> {
+    let place = |maps: crate::maps::MapChanges| {
+        store.write(|tx| {
             // Map preparation and earlier groups may outlast a lease. A new
             // heartbeat can also have arrived while we waited for the writer.
             // Keep an explicitly advanced controller clock as a lower bound.
             let now = Timestamp::now().max(now);
+            if !maps.selection_current(tx)? {
+                return Ok(false);
+            }
             let mut s = Snapshot::load(tx, network)?;
             s.maps = maps;
             let prepared = plan_group(s, tx, store, id, now, super::Mode::Automatic)?;
             prepared.commit(tx)?;
-            Ok(())
-        });
-        if let Err(error) = result {
-            errors.insert(id, error.into());
-        }
+            Ok(true)
+        })
+    };
+    if place(maps)? {
+        return Ok(());
     }
-    Ok(errors)
+
+    // A competing variant moved while light was being prepared. Re-evaluate
+    // this group alone, outside the writer. If the channels keep moving,
+    // defer to the next pass so other groups still get a turn.
+    let replacement = store.read(|tx| {
+        let s = Snapshot::load(tx, network)?;
+        let group = s.desired.group(id)?;
+        let (_, plan) = super::evaluate(
+            tx,
+            &s,
+            id,
+            Timestamp::now().max(now),
+            super::Mode::Automatic,
+        )?;
+        Ok(crate::maps::MapChanges::for_scaling(
+            tx,
+            store,
+            &s.desired,
+            group,
+            &plan.actions,
+        )?)
+    })?;
+    if !place(replacement)? {
+        return Err(crate::conflict(
+            "Lobby map channels changed again. Retry the placement",
+        ));
+    }
+    Ok(())
 }

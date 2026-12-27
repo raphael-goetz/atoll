@@ -442,6 +442,21 @@ impl MapChanges {
         Ok(maps)
     }
 
+    pub(crate) fn selection_current(&self, tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+        let Some(map) = self
+            .automatic
+            .as_ref()
+            .and_then(|staged| staged.lobby.as_ref())
+        else {
+            return Ok(true);
+        };
+        match map.recheck(tx) {
+            Ok(()) => Ok(true),
+            Err(atoll_world::WorldError::Conflict) => Ok(false),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     pub(crate) fn reserve<'a>(
         &mut self,
         tx: &impl ReadTransaction,
@@ -461,7 +476,7 @@ impl MapChanges {
             && manifest.check_profile()? == GroupKind::Lobby
         {
             // A binding is immutable for this key. pin_instances checks the
-            // selected map, source revision and channel generation on commit.
+            // selected map, source revision and every channel head on commit.
             if staged.key != key || staged.lobby.is_some() != binding.is_some() {
                 return Err(conflict("The lobby map changed while preparing its light"));
             }

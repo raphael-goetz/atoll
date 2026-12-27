@@ -60,6 +60,8 @@ pub struct ReleaseRuntime {
     pub registry: Option<BlobId>,
 }
 
+type ChannelHeads = BTreeMap<MapId, BTreeMap<String, (u64, MapReleaseId)>>;
+
 /// Trusted selection, serializable for plan inspection but never decoded from a request.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, JsonSchema)]
 pub struct ResolvedMap {
@@ -79,6 +81,9 @@ pub struct ResolvedMap {
     pub channel: Option<(String, u64)>,
     #[serde(skip)]
     scope: String,
+    /// Every channel consulted, including those that did not fit at the time.
+    #[serde(skip)]
+    heads: ChannelHeads,
     /// Proof binding the exact reviewed source to its private lighting copy.
     #[serde(skip)]
     lighting: Option<(BlobId, BlobId)>,
@@ -90,6 +95,39 @@ impl ResolvedMap {
     pub fn delivery_revision(&self) -> BlobId {
         self.lighting
             .map_or(self.revision, |(_, delivery)| delivery)
+    }
+
+    /// Fence a prepared selection against concurrent channel moves. A change
+    /// to any candidate can change the smallest fitting map. On conflict the
+    /// caller must select again on a fresh snapshot, outside the writer.
+    pub fn recheck(&self, tx: &impl ReadTransaction) -> Result<()> {
+        let release = release::release(tx, &self.scope, self.map, self.release)?;
+        if release.candidate.revision != self.revision
+            || self
+                .lighting
+                .is_some_and(|(source, _)| source != self.revision)
+        {
+            return Err(WorldError::Conflict);
+        }
+        if let Some((name, generation)) = &self.channel
+            && self.heads.get(&self.map).and_then(|heads| heads.get(name))
+                != Some(&(*generation, self.release))
+        {
+            return Err(WorldError::Conflict);
+        }
+        for (&map, channels) in &self.heads {
+            let index = release::index(tx, &self.scope, map)?;
+            for (name, &(generation, release)) in channels {
+                if !index
+                    .channels
+                    .get(name)
+                    .is_some_and(|head| head.generation == generation && head.release == release)
+                {
+                    return Err(WorldError::Conflict);
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -371,8 +409,15 @@ impl MapStore {
         };
         let mut refusal = None;
         let mut choices = Vec::new();
+        let mut heads = ChannelHeads::new();
         for source in sources {
             let (record, channel) = source.resolve(tx, scope)?;
+            if let Some((name, generation)) = &channel {
+                heads
+                    .entry(source.map)
+                    .or_default()
+                    .insert(name.clone(), (*generation, record.id));
+            }
             let profile = &record.profile.profile;
             let deps = &profile.target.dependencies;
             if profile.runtime_digest != runtime.runtime_digest
@@ -410,6 +455,7 @@ impl MapStore {
                         capabilities,
                         registry: deps.registry,
                         channel,
+                        heads: ChannelHeads::new(),
                         lighting: None,
                     },
                 ));
@@ -424,7 +470,10 @@ impl MapStore {
                 continue;
             }
             match check(&mut choice) {
-                Ok(()) => return Ok(choice),
+                Ok(()) => {
+                    choice.heads = heads;
+                    return Ok(choice);
+                }
                 Err(error) => {
                     let error = skip(source, choice.release, error)?;
                     refusal.get_or_insert(error);
@@ -456,22 +505,7 @@ impl MapStore {
         lifetimes: &[(InstanceId, u64)],
         resolved: &ResolvedMap,
     ) -> Result<()> {
-        let release = release::release(tx, &resolved.scope, resolved.map, resolved.release)?;
-        if release.candidate.revision != resolved.revision
-            || resolved
-                .lighting
-                .is_some_and(|(source, _)| source != resolved.revision)
-        {
-            return Err(WorldError::Conflict);
-        }
-        if let Some((name, generation)) = &resolved.channel {
-            let index = release::index(tx, &resolved.scope, resolved.map)?;
-            if !index.channels.get(name).is_some_and(|head| {
-                head.generation == *generation && head.release == resolved.release
-            }) {
-                return Err(WorldError::Conflict);
-            }
-        }
+        resolved.recheck(tx)?;
         let pin = InstancePin {
             map: resolved.map,
             release: resolved.release,

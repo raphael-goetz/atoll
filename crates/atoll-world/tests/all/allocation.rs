@@ -554,6 +554,56 @@ impl MapRuntime for Replacement<'_> {
 }
 
 #[test]
+fn a_channel_that_did_not_fit_can_overtake_a_prepared_selection() {
+    let world = TestWorld::new();
+    let mut metadata = world.maps.metadata(world.base.id()).unwrap();
+    let large = world.deploy(&metadata, None);
+    metadata.players.max = 1;
+    let small = world.deploy(&metadata, None);
+    let sources = [
+        MapSource {
+            map: large.candidate.map,
+            selector: MapSelector::Release(large.id),
+        },
+        channel(&small),
+    ];
+    let pair = roster(2);
+    let prepared = world.resolve(&sources, &pair).unwrap();
+    assert_eq!(prepared.release, large.id);
+    assert!(prepared.channel.is_none());
+    world.store.read(|tx| Ok(prepared.recheck(tx)?)).unwrap();
+
+    metadata.players.max = 2;
+    let next = world
+        .maps
+        .update_metadata(
+            "test",
+            small.candidate.map,
+            "main",
+            small.candidate.revision,
+            &metadata,
+        )
+        .unwrap();
+    let fitting = world.publish(small.candidate.map, next, 1);
+    let instance = InstanceId::generate();
+    world
+        .store
+        .write(|tx| {
+            assert!(matches!(prepared.recheck(tx), Err(WorldError::Conflict)));
+            assert!(matches!(
+                MapStore::pin_instance(tx, instance, 1, &prepared),
+                Err(WorldError::Conflict)
+            ));
+            Ok(())
+        })
+        .unwrap();
+    assert!(world.pinned(instance, 1).is_none());
+    let refreshed = world.resolve(&sources, &pair).unwrap();
+    assert_eq!(refreshed.release, fitting.id);
+    world.pin(&refreshed);
+}
+
+#[test]
 fn stale_channel_or_restoration_cannot_overwrite_a_new_lifetime() {
     let world = TestWorld::new();
     let mut map = world.maps.metadata(world.base.id()).unwrap();
