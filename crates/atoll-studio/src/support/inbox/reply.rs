@@ -126,8 +126,10 @@ mod tests {
     fn reply_counter_uses_the_same_units_as_the_field_limit() {
         fn render(text: String) -> String {
             let mut dom = VirtualDom::new_with_props(
-                |value: String| rsx! {
-                    Answer { value, pending: false, suspended: false, on_edit: |_| {}, on_send: |_| {} }
+                |value: String| {
+                    rsx! {
+                        Answer { value, pending: false, suspended: false, on_edit: |_| {}, on_send: |_| {} }
+                    }
                 },
                 text,
             );
