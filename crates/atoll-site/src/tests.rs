@@ -540,9 +540,9 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         ("press", 300),
         ("press.html", 300),
         ("fonts/*", 604800),
-        ("network.svg", 604800),
-        ("studio-home.webp", 604800),
-        ("studio-new-game.webp", 604800),
+        ("network.svg", 300),
+        ("studio-home.webp", 300),
+        ("preview.png", 300),
     ] {
         assert!(headers.contains(&format!(
             "\n/atoll/{path}\n  Cache-Control: public, max-age={seconds}\n"
@@ -575,7 +575,7 @@ name = "Test Crew"
     let dir = target.join("publish");
     assert!(!dir.join("imprint.html").exists());
     let headers = fs::read_to_string(dir.join("_headers"))?;
-    assert!(headers.contains("\n/network.svg\n  Cache-Control: public, max-age=604800\n"));
+    assert!(headers.contains("\n/network.svg\n  Cache-Control: public, max-age=300\n"));
     assert!(!headers.contains("/atoll/"));
     let home = fs::read_to_string(dir.join("index.html"))?;
     assert!(!home.contains("imprint.html") && !home.contains("Join the test"));

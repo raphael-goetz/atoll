@@ -75,16 +75,14 @@ fn headers(files: &Files, root: &str) -> String {
             "\n{root}{path}\n  Cache-Control: public, max-age={seconds}\n"
         ))
     };
+    // File names never change. Only the fonts may outlive an update.
     cache("", 300);
     cache("fonts/*", 604800);
     for name in files.keys().filter(|name| !name.starts_with("fonts/")) {
         if let Some(slug) = name.strip_suffix(".html") {
             cache(slug, 300);
         }
-        let picture = [".png", ".webp", ".svg"]
-            .iter()
-            .any(|ext| name.ends_with(ext));
-        cache(name, if picture { 604800 } else { 300 });
+        cache(name, 300);
     }
     text
 }
