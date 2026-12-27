@@ -9,10 +9,10 @@ mod steps;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use atoll_types::Timestamp;
+use atoll_types::{NetworkId, Timestamp};
 use atoll_ui::{
-    Button, Glyph, Icon, ReadState, Sheet, format_number, format_quantity,
-    page::{Ago, Figure, PageHead, PageTab, PageTabs, Trouble, Waiting},
+    Button, Glyph, Icon, ReadState, Sheet, ShellNavigation, format_number, format_quantity,
+    page::{Ago, Figure, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 
@@ -30,27 +30,6 @@ pub(crate) use about::{duration, reading};
 use data::{Access, Facts};
 use model::{Home, Need};
 use places::OpenPlaces;
-
-#[component]
-pub(super) fn HomeTabs(trends: bool) -> Element {
-    let Session {
-        network, catalog, ..
-    } = use_context::<Session>();
-    if network.is_none() || !insights::available(&catalog.read()) {
-        return rsx! {};
-    }
-    let now = Route::overview(network).to_string();
-    let history = Route::insights(network).to_string();
-    rsx! {
-        PageTabs {
-            label: "Home", current: if trends { history.clone() } else { now.clone() },
-            tabs: vec![
-                PageTab { label: "Now".into(), href: now, waiting: 0 },
-                PageTab { label: "Trends".into(), href: history, waiting: 0 },
-            ],
-        }
-    }
-}
 
 #[component]
 pub(super) fn OverviewScreen() -> Element {
@@ -126,7 +105,7 @@ fn Now(access: Access) -> Element {
             .collect(),
     );
 
-    let local = join.is_some_and(|j| j.local_only && j.address.is_some());
+    let figures = figures(&facts, &home, session.network);
     let title = if steps.is_some() && !complete {
         "Set up your network".into()
     } else if !facts.complete && home.needs.is_empty() {
@@ -134,15 +113,7 @@ fn Now(access: Access) -> Element {
     } else {
         home.title()
     };
-    let mut summary = vec![];
-    if let Some(count) = home.servers {
-        summary.push(format_quantity(count, "server", "servers"));
-    }
-    if local {
-        summary.push("Only from this computer".into());
-    }
-    let summary = summary.join(" · ");
-    let summary = (!summary.is_empty()).then(|| rsx! { "{summary}" });
+    let summary = summary(online(&facts), home.servers).map(|line| rsx! { "{line}" });
     let choose = session.network.is_none();
     let create = matches!(&*session.networks.read(), ReadState::Empty)
         && session
@@ -154,7 +125,6 @@ fn Now(access: Access) -> Element {
         section { class: "studio-home", aria_label: "Network overview",
             HomeTools {}
             PageHead { title, summary }
-            HomeTabs { trends: false }
             div { class: "home-sections",
                 if choose {
                     if create {
@@ -174,8 +144,8 @@ fn Now(access: Access) -> Element {
                         closed.set(true);
                     } }
                 } else {
-                    {figures(&facts, &home)}
                     if !home.needs.is_empty() { Needs { items: home.needs } }
+                    {figures}
                     if !home.open.is_empty() { OpenPlaces { items: home.open } }
                     else if !choose && facts.complete && home.servers == Some(0) && access.actions.contains("group.create") {
                         div { Button { label: "Add servers", shell_link: true,
@@ -256,38 +226,92 @@ fn HomeTools() -> Element {
     }
 }
 
-fn figures(facts: &Facts, home: &Home) -> Element {
-    let activity = facts.activity.as_ref();
-    let online = activity
+fn online(facts: &Facts) -> Option<u64> {
+    facts
+        .activity
+        .as_ref()
         .map(|a| a.online)
-        .or_else(|| facts.directory.as_ref().map(|d| d.total));
+        .or_else(|| facts.directory.as_ref().map(|d| d.total))
+}
+
+fn summary(online: Option<u64>, servers: Option<usize>) -> Option<String> {
+    let count = online?;
+    let players = match count {
+        0 => return Some("Nobody is online.".to_owned()),
+        1 => "1 player is online".to_owned(),
+        n => format!("{} players are online", format_number(n)),
+    };
+    Some(match servers {
+        Some(n @ 1..) => format!("{players} on {}.", format_quantity(n, "server", "servers")),
+        _ => format!("{players}."),
+    })
+}
+
+fn figures(facts: &Facts, home: &Home, network: Option<NetworkId>) -> Element {
+    let activity = facts.activity.as_ref();
+    let online = online(facts);
     let today = activity
         .and_then(|a| a.unique.last())
         .map(|day| day.estimated);
     if online.is_none() && home.games.is_none() && today.is_none() {
         return rsx! {};
     }
+    // A partial first bucket can make seven samples out of barely five hours.
+    // Use the time covered as well as the number of real readings.
     let trend: Vec<f64> = activity
+        .filter(|a| {
+            a.players.len() >= 6
+                && a.coverage
+                    .as_of
+                    .duration_since(a.coverage.from)
+                    .is_some_and(|span| span.as_secs() >= 6 * 3600)
+        })
         .into_iter()
         .flat_map(|a| &a.players)
         .map(|p| p.peak as f64)
         .collect();
+    let has_trend = !trend.is_empty();
     rsx! {
         div { class: "home-figures",
             if let Some(players) = online {
-                div { title: "Online now and hourly peaks over the last 24 hours",
-                    Figure { value: format_number(players), label: if players == 1 { "player online" } else { "players online" }, trend }
+                FigureLink { route: Route::players(network), title: "Players",
+                    Figure { value: format_number(players), label: if players == 1 { "player online" } else { "players online" } }
                 }
             }
             if let Some(games) = home.games {
-                Figure { value: format_number(games), label: if games == 1 { "game open" } else { "games open" } }
-            }
-            if let Some(players) = today {
-                div { title: "Estimated number of different players since midnight UTC",
-                    Figure { value: format_number(players), label: if players == 1 { "player today" } else { "players today" } }
-                    span { class: "ui-sr-only", "Estimated since midnight UTC" }
+                FigureLink { route: Route::games(network, None), title: "Games",
+                    Figure { value: format_number(games), label: if games == 1 { "game open" } else { "games open" } }
                 }
             }
+            if let Some(players) = today {
+                FigureLink { route: Route::insights(network), title: "Trends",
+                    Figure { value: format_number(players), label: if players == 1 { "player today" } else { "players today" }, trend }
+                    span { class: "ui-sr-only", "Estimated since midnight UTC" }
+                    if has_trend {
+                        span { class: "ui-page-detail", title: "Hourly peaks in online players", "last 24 hours" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn FigureLink(route: Route, title: &'static str, children: Element) -> Element {
+    let navigation = try_consume_context::<ShellNavigation>();
+    rsx! {
+        a { class: "ui-page-link", title, href: route.to_string(),
+            onclick: move |event| {
+                if let Some(ShellNavigation(go)) = navigation
+                    && event.default_action_enabled() && event.modifiers().is_empty()
+                    && event.trigger_button() == Some(dioxus_elements::input_data::MouseButton::Primary)
+                {
+                    event.prevent_default();
+                    go.call(route.to_string());
+                }
+            },
+            {children}
+            span { class: "ui-sr-only", " {title}" }
         }
     }
 }

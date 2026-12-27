@@ -50,8 +50,7 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
                 &path,
                 &[
                     "lagoon",
-                    "Now",
-                    "Trends",
+                    "Network overview",
                     "aria-label=\"Find a page, a player or an action\"",
                 ],
             )

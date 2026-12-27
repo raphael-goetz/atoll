@@ -15,13 +15,13 @@ use atoll_types::{
 use atoll_ui::{
     Button, Choice, DataTable, EmptyKind, EmptyState, Glyph, ReadState, SegmentedControl, Select,
     TableCell, TableColumn, TableIntent, TableRow,
-    page::{PageHead, Trouble, Waiting},
+    page::{BackLink, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
-use crate::{Route, control, instances::read, overview::HomeTabs, workspace::Session};
+use crate::{Route, control, instances::read, workspace::Session};
 
 pub(super) const ACTIVITY: &str = "insights.activity";
 pub(super) const OVERSIGHT: &str = "insights.oversight";
@@ -121,8 +121,7 @@ pub(super) fn Insights(network: Option<String>) -> Element {
     let names = offers(&catalog, "group.list");
     // Drop previously authorized results when a grant goes away.
     rsx! {
-        PageHead { title: "Trends" }
-        HomeTabs { trends: true }
+        PageHead { title: "Trends", back: BackLink { label: "Home".into(), href: Route::overview(Some(network)).to_string() } }
         for key in [format!("{network}/{activity}/{oversight}/{cases}/{names}")] {
             Dashboard { key: "{key}", network, activity, oversight, cases, names }
         }

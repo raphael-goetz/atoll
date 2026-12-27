@@ -82,8 +82,8 @@ impl Home {
             [_] => "One thing needs you".into(),
             [] if self.starting => "Atoll is starting your servers".into(),
             [] if self.servers == Some(0) => "Start your first server".into(),
-            [] if self.unknown => "Some updates are missing".into(),
-            [] if self.running > 0 => "Everything is running".into(),
+            [] if self.unknown => "Home".into(),
+            [] if self.running > 0 => "All is well.".into(),
             [] if self.servers.is_some() => "Your servers are asleep".into(),
             [] => "Home".into(),
         }
