@@ -321,7 +321,7 @@ fn ConflictFixture(selection: Selection, current: String) -> Element {
 
 #[tokio::test]
 async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conflicts() {
-    use crate::route_tests::{open, serve_raw};
+    use crate::route_tests::{DetailedApp, interact, serve_raw, settle};
     use atoll_store::Store;
 
     let dir = tempfile::tempdir().unwrap();
@@ -357,11 +357,24 @@ async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conf
         revision: revision.clone(),
         ..selection.clone()
     };
-    open(
-        &client,
-        &next.route(None, None).to_string(),
-        &["West crossing", "Edit marker bridge", "Edit spawn gate"],
-    )
+    let history: Rc<dyn dioxus_history::History> = Rc::new(
+        dioxus_history::MemoryHistory::with_initial_path(next.route(None, None).to_string()),
+    );
+    let mut dom = VirtualDom::new(DetailedApp)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the markers tool", |html| {
+        html.contains("id=\"map-tool-markers\"")
+    })
+    .await;
+    // The names of places stay out of the way until somebody wants them.
+    interact(&mut dom, "map-tool-markers", None);
+    settle(&mut dom, "the saved marker", |html| {
+        ["West crossing", "Edit marker bridge", "Edit spawn gate"]
+            .iter()
+            .all(|text| html.contains(text))
+    })
     .await;
 
     let apply_error = other.save(client.clone()).await.unwrap_err();
