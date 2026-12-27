@@ -140,6 +140,7 @@ async fn catch_up(
     mut reader: Signal<Reader>,
 ) -> Result<(), ApiError> {
     loop {
+        live::wait_until_visible().await;
         if reader.peek().paused {
             return Ok(());
         }
@@ -289,6 +290,7 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
                         problem.set(None);
                         loop {
                             match stream.recv().await {
+                                Ok(event) if event.cursor <= reader.peek().cursor => continue,
                                 Ok(_) if reader.peek().paused => reader.write().waiting += 1,
                                 Ok(_) => {
                                     if let Err(error) =

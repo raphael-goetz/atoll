@@ -102,6 +102,7 @@ pub(crate) fn use_workload() -> Workload {
         if !offers(&session.catalog.read(), inbox::LIST) {
             return Ok(vec![]);
         }
+        crate::live::wait_until_visible().await;
         crate::control::list(&client(), inbox::LIST, json!({"show":"open","limit":200})).await
     });
     let summary = use_resource(move || async move {
@@ -109,6 +110,7 @@ pub(crate) fn use_workload() -> Workload {
         if !offers(&session.catalog.read(), SUMMARY) {
             return Ok(Summary::default());
         }
+        crate::live::wait_until_visible().await;
         read(&client(), SUMMARY, &json!({})).await
     });
     use_future(move || async move {
