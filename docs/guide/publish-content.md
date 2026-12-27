@@ -298,6 +298,14 @@ command takes precedence. Use particles with default options such as
 Add a `starts` object next to `tracks` in version 2. Existing version 1
 scenes still work. With no `starts`, a game or an operator starts the scene.
 
+A release can include **32 automatic scenes**. Each needs
+`"cancellation": "skippable"` and can last at most 400 ticks (20 seconds).
+Sneak to stop one. After it ends, even if you skip it, the server waits
+200 ticks (10 seconds) before another region or interval scene can play
+for you. Missed starts do not queue up. An arrival scene can still play
+when you join. In a match world, the game controls playback and automatic
+starts are off.
+
 | Put in `starts` | When it plays |
 |---|---|
 | `"arrival": "always"` | Each time a player arrives and has loaded the world and pack |
@@ -310,7 +318,6 @@ Use one or more of these fields. Add `map_revision` to `starts` with the
 The server skips starts while the viewer is busy. Arrival takes priority
 over a crossing, then an interval. A player can disable automatic playback
 on this server with `/pictures off` and restore it with `/pictures on`.
-Sneak ends a `skippable` scene.
 
 The network records a first visit before the scene starts, so skipping,
 disconnecting or losing the reply cannot replay it on a different server.
