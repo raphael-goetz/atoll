@@ -111,6 +111,7 @@ impl Fixture {
 
 #[derive(Default, Debug)]
 struct Output {
+    blocks: Vec<atoll_wire::blocks::BlockPosition>,
     hud: Vec<HudPacket>,
     audio: Vec<SoundPacket>,
     dust: Vec<(Vector3<f64>, i32)>,
@@ -138,6 +139,11 @@ async fn collect(player: &Player, peer: &mut DuplexStream) -> Result<Output> {
             }
             let mut body = frame.as_slice();
             match PacketId(atoll_wire::read_varint(&mut body)?) {
+                PacketId(atoll_wire::blocks::BLOCK_UPDATE) => {
+                    output
+                        .blocks
+                        .push(atoll_wire::blocks::decode_block_update(body)?.0);
+                }
                 packet::LEVEL_PARTICLES => {
                     let dust = CParticle::read(&mut body, &CURRENT_MC_VERSION)?;
                     if dust.particle_id.0
@@ -198,6 +204,30 @@ fn lantern(viewer: Option<Uuid>, item: &str) -> Presentation {
             transform: PropTransform::Head,
         }),
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_custom_block_correction_cannot_cross_a_transfer() -> Result {
+    let f = Fixture::new().await?;
+    let (player, mut peer) = viewer_in(&f.engine.server, &f.world)?;
+    let staging = Arc::clone(&f.engine.server.worlds.load()[0]);
+    // Transfer after the adapter's initial world check and first correction,
+    // just as it takes the second predicted block from the pair.
+    let target = BlockPos::new(9, 64, 8);
+    let positions = [BlockPos::new(8, 64, 8), target]
+        .into_iter()
+        .inspect(|pos| {
+            if *pos == target {
+                player.change_world_chunks(&f.world.level, &staging);
+            }
+        });
+    crate::blocks::resync(&player, &f.world, positions, pumpkin_util::Hand::Right);
+    assert!(Arc::ptr_eq(&player.world(), &staging));
+    assert_eq!(collect(&player, &mut peer).await?.blocks, [[8, 64, 8]]);
+    assert!(f.world.remove_player(&player, false).await.is_some());
+    player.client.clear_player();
+    f.engine.shutdown().await?;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
