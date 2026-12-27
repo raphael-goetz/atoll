@@ -117,7 +117,42 @@ impl DraftBatch {
         if registered != *schema {
             return Err(conflict("schema does not match the registered version"));
         }
-        Ok(self.prepare(tx, id, key, registered, payload)?.0)
+        Ok(self.prepare(tx, id, key, registered, payload, &|_| true)?.0)
+    }
+
+    /// Preview an entry for an operation that also installs missing built-ins.
+    /// An installed definition always wins, including its action permissions.
+    /// Saving still requires the actual schema in this network.
+    pub fn preview_builtin(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        id: ContentId,
+        key: ContentKey,
+        (name, version): (&str, u32),
+        payload: &Value,
+    ) -> Result<RevisionMetadata> {
+        if cms.network != self.network {
+            return Err(denied());
+        }
+        let schema = match self.schema(tx, name, version) {
+            Ok(schema) => schema,
+            Err(error) if error.code == ErrorCode::NotFound => {
+                static BUILTINS: std::sync::LazyLock<Vec<Schema>> =
+                    std::sync::LazyLock::new(|| {
+                        crate::builtin::BindingCatalog::default().schemas()
+                    });
+                BUILTINS
+                    .iter()
+                    .find(|schema| schema.id == name && schema.version == version)
+                    .cloned()
+                    .ok_or(error)?
+            }
+            Err(error) => return Err(error),
+        };
+        Ok(self
+            .prepare(tx, id, key, schema, payload, &|cap| cms.editor_allows(cap))?
+            .0)
     }
 
     fn prepare(
@@ -127,6 +162,7 @@ impl DraftBatch {
         key: ContentKey,
         schema: Schema,
         payload: &Value,
+        allows: &dyn Fn(&str) -> bool,
     ) -> Result<(RevisionMetadata, Vec<u8>)> {
         if key.as_str().len() > 256 {
             return Err(invalid("limit the content key to 256 bytes"));
@@ -158,7 +194,7 @@ impl DraftBatch {
         }
         let bytes = canonical_json(payload).map_err(atoll_store::Error::from)?;
         let normalized = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
-        let dependencies = schema.validate(id, &normalized)?;
+        let dependencies = schema.validate_as(id, &normalized, allows)?;
         let row = RevisionMetadata {
             id,
             key,
@@ -219,7 +255,10 @@ impl DraftBatch {
         let mut blobs = Vec::new();
         for (id, (expected, payload)) in changes {
             let schema = self.schema(tx, &expected.schema, expected.schema_version)?;
-            let (row, bytes) = self.prepare(tx, id, expected.key.clone(), schema, &payload)?;
+            let (row, bytes) =
+                self.prepare(tx, id, expected.key.clone(), schema, &payload, &|cap| {
+                    cms.editor_allows(cap)
+                })?;
             if row != expected {
                 return Err(conflict("proposal changed before save"));
             }

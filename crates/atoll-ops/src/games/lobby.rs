@@ -11,7 +11,7 @@ use atoll_control::{
     queues::GetQueueSettings,
 };
 use atoll_kraken::{
-    DraftId, DraftStatus, RevisionMetadata,
+    DraftId, DraftStatus, Kraken, RevisionMetadata,
     operations::{
         Change as _, DraftBatch, InstallGameplaySchemas, InstallInteractionSchemas,
         InstallPackSchemas,
@@ -248,11 +248,22 @@ impl Staged {
         Ok(false)
     }
 
-    fn propose(&self, tx: &impl ReadTransaction, batch: &DraftBatch) -> Result<Rows, ApiError> {
+    fn propose(
+        &self,
+        tx: &impl ReadTransaction,
+        cms: &Kraken,
+        batch: &DraftBatch,
+    ) -> Result<Rows, ApiError> {
         let mut rows = Rows::new();
         for entry in &self.entries {
-            let schema = batch.schema(tx, entry.schema, entry.version)?;
-            let row = batch.propose(tx, entry.id, entry.key.clone(), &schema, &entry.payload)?;
+            let row = batch.preview_builtin(
+                tx,
+                cms,
+                entry.id,
+                entry.key.clone(),
+                (entry.schema, entry.version),
+                &entry.payload,
+            )?;
             rows.insert(entry.id, (row, entry.payload.clone()));
         }
         let overlay = rows
@@ -379,20 +390,18 @@ impl Mutation for Scaffold {
         let cms = kraken::service(ctx)?;
         let batch = DraftBatch::load(tx, &cms, None)?;
         let install = staged.install(tx, &batch)?;
-        let reuse = if install {
+        if install {
             ctx.principal.authorize("cms.review", None)?;
             let actor = kraken::actor(ctx)?;
             InstallInteractionSchemas {}.preview(tx, &cms, actor)?;
             InstallPackSchemas {}.preview(tx, &cms, actor)?;
             InstallGameplaySchemas {}.preview(tx, &cms, actor)?;
-            None
-        } else {
-            let rows = staged.propose(tx, &batch)?;
-            let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
-            staged
-                .approved(ctx, tx, &maps, staged.settings(&rows)?)?
-                .map(|release| release.id)
-        };
+        }
+        let rows = staged.propose(tx, &cms, &batch)?;
+        let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
+        let reuse = staged
+            .approved(ctx, tx, &maps, staged.settings(&rows)?)?
+            .map(|release| release.id);
         let mut previous = BTreeMap::new();
         for entry in &staged.entries {
             if let Some(row) = batch.lookup(tx, &entry.key)? {
@@ -459,7 +468,7 @@ impl Mutation for Scaffold {
                 .commit_audited(tx, &cms, Self::NAME, who.clone())?;
         }
         let batch = DraftBatch::load(tx, &cms, None)?;
-        let rows = staged.propose(tx, &batch)?;
+        let rows = staged.propose(tx, &cms, &batch)?;
         let settings = staged.settings(&rows)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
         let release = if let Some(approved) = staged.approved(ctx, tx, &maps, settings)? {
