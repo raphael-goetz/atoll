@@ -70,19 +70,24 @@ fn headers(files: &Files, root: &str) -> String {
     );
     // Matching cache directives are joined on some hosts, so each URL gets
     // exactly one rule. Include extensionless versions used by static hosts.
-    let mut cache = |path: &str, seconds| {
+    let mut cache = |path: &str, rule: &str| {
         text.push_str(&format!(
-            "\n{root}{path}\n  Cache-Control: public, max-age={seconds}\n"
+            "\n{root}{path}\n  Cache-Control: public, max-age={rule}\n"
         ))
     };
+    // no-transform keeps a host from hiding email addresses behind a script,
+    // which the content policy would block.
+    const PAGE: &str = "300, no-transform";
     // File names never change. Only the fonts may outlive an update.
-    cache("", 300);
-    cache("fonts/*", 604800);
+    cache("", PAGE);
+    cache("fonts/*", "604800");
     for name in files.keys().filter(|name| !name.starts_with("fonts/")) {
         if let Some(slug) = name.strip_suffix(".html") {
-            cache(slug, 300);
+            cache(slug, PAGE);
+            cache(name, PAGE);
+        } else {
+            cache(name, "300");
         }
-        cache(name, 300);
     }
     text
 }

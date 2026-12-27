@@ -535,17 +535,17 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
         assert!(headers.contains(needle), "{needle}");
     }
     assert!(!headers.contains("unsafe-inline"));
-    for (path, seconds) in [
-        ("", 300),
-        ("press", 300),
-        ("press.html", 300),
-        ("fonts/*", 604800),
-        ("network.svg", 300),
-        ("studio-home.webp", 300),
-        ("preview.png", 300),
+    for (path, rule) in [
+        ("", "300, no-transform"),
+        ("press", "300, no-transform"),
+        ("press.html", "300, no-transform"),
+        ("fonts/*", "604800"),
+        ("network.svg", "300"),
+        ("studio-home.webp", "300"),
+        ("preview.png", "300"),
     ] {
         assert!(headers.contains(&format!(
-            "\n/atoll/{path}\n  Cache-Control: public, max-age={seconds}\n"
+            "\n/atoll/{path}\n  Cache-Control: public, max-age={rule}\n"
         )));
     }
     Ok(())
