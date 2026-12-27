@@ -3,8 +3,12 @@
 //!
 //! The page shows only the actions that `support.get` returned for this
 //! account. Sending messages and quick state changes plan and apply from the
-//! button press. Handover and closing first show the exact revision for review. Changes arrive over the event socket and carry no content. The page
-//! reads the list and the open thread again.
+//! button press. Handover and closing first show the exact revision for review.
+//! Changes arrive over the event socket and carry no content. The page reads
+//! the list and the open thread again.
+
+mod reply;
+mod transcript;
 
 use std::collections::BTreeMap;
 
@@ -15,8 +19,8 @@ use super::{
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, OperationId, TicketId, Timestamp, players::PlayerRef};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, ChatMessage, ChatThread, Choice, Composer, Delivery,
-    EmptyKind, EmptyState, Modal, ModalKind, Select, Spinner, TagTone, TextArea,
+    Alert, AlertTone, Button, ButtonVariant, Choice, ControlSize, DropdownMenu, EmptyKind,
+    EmptyState, MenuItem, Modal, ModalKind, Select, Spinner, TextArea,
     page::{Ago, CopyField, Details, Trouble},
 };
 use dioxus::prelude::*;
@@ -26,8 +30,8 @@ use serde_json::{Value, json};
 use crate::{
     instances::{Proposal, read},
     live,
-    player::{NameText, PlayerName},
-    staff::{Roster, Tab, history::day, problem as failure},
+    player::PlayerName,
+    staff::{Roster, Tab, problem as failure},
     workspace::Session,
 };
 
@@ -52,7 +56,7 @@ pub(crate) enum State {
 impl State {
     fn label(self) -> &'static str {
         match self {
-            Self::Unassigned => "Unassigned",
+            Self::Unassigned => "Nobody has taken this yet",
             Self::Assigned => "Assigned",
             Self::WaitingPlayer => "Waiting for the player",
             Self::WaitingStaff => "Waiting for staff",
@@ -70,6 +74,7 @@ pub(crate) struct Ticket {
     revision: u64,
     state: State,
     assignee: Option<String>,
+    first_reply_at: Option<Timestamp>,
     pub(crate) waiting_since: Option<Timestamp>,
     updated_at: Timestamp,
 }
@@ -215,7 +220,7 @@ pub(crate) fn control(action: &str) -> Option<(&'static str, &'static str)> {
         "wait_player" => ("Wait for the player", "support.wait"),
         "wait_staff" => ("Wait for staff", "support.wait"),
         "escalate" => ("Escalate", "support.escalate"),
-        "resolve" => ("Resolve", "support.resolve"),
+        "resolve" => ("Solved", "support.resolve"),
         "close" => ("Close", "support.close"),
         "reopen" => ("Reopen", "support.reopen"),
         _ => return None,
@@ -234,12 +239,9 @@ pub(crate) fn no_reply(thread: &Thread, answers: bool) -> String {
         }
         .into();
     }
-    if can("claim") {
-        return "Claim the conversation to answer it.".into();
-    }
     match (thread.ticket.state, &thread.ticket.assignee) {
         (State::Resolved | State::Closed, _) if can("reopen") => {
-            "This conversation has ended. To answer, reopen and claim it.".into()
+            "Reopen this conversation to answer it.".into()
         }
         (State::Resolved | State::Closed, _) => "This conversation has ended.".into(),
         (State::Unassigned | State::Escalated, _) | (_, None) => {
@@ -409,17 +411,18 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                 } else {
                     ul { class: "players-inbox-list", aria_label: "Support conversations",
                         for ticket in visible {
-                            li { key: "{ticket.id}",
+                            li { key: "{ticket.id}", class: "players-pick", "data-selected": "{selected == Some(ticket.id)}",
+                                PlayerName { reference: ticket.player }
                                 button { id: "open-{ticket.id}", r#type: "button", aria_pressed: selected == Some(ticket.id),
+                                    aria_label: format!("Open conversation with {}", roster.name(ticket.player).as_deref().unwrap_or("this player")),
                                     onclick: {
                                         let id = ticket.id;
                                         move |_| { nav.push(ticket_link(roster.network, id)); focus(TITLE); }
                                     },
-                                    strong { NameText { reference: ticket.player } }
                                     Snippet { id: ticket.id }
                                     span { class: "ui-caption",
                                         if let Some(since) = ticket.waiting_since {
-                                            "Waiting since " Ago { at: since.to_string() }
+                                            "Waiting · " Ago { at: since.to_string() }
                                         } else {
                                             "{ticket.state.label()} · " Ago { at: ticket.updated_at.to_string() }
                                         }
@@ -478,42 +481,16 @@ pub(crate) fn Snippet(id: TicketId) -> Element {
     }
 }
 
-fn owner(ticket: &Ticket, accounts: &[Account]) -> String {
-    ticket.assignee.as_ref().map_or_else(
-        || "No owner".into(),
-        |id| format!("Assigned to {}", accounts::name(accounts, id)),
-    )
-}
-
-fn entries(lines: &BTreeMap<u64, Line>, accounts: &[Account], player: &str) -> Vec<ChatMessage> {
-    lines
-        .values()
-        .map(|line| {
-            let (author, role, tone) = match &line.from {
-                Author::Player => (player.into(), "Player", TagTone::Green),
-                Author::Staff(account) => {
-                    (accounts::name(accounts, account), "Staff", TagTone::Blue)
-                }
-            };
-            ChatMessage {
-                id: line.seq,
-                day: day(line.at),
-                time: time(line.at),
-                author,
-                avatar: None,
-                role: role.into(),
-                tone,
-                body: line.body.clone(),
-                delivery: match line.delivery {
-                    Reached::Queued => Delivery::Queued,
-                    Reached::Delivered => Delivery::Delivered,
-                    Reached::Read => Delivery::Read,
-                },
-                edited: false,
-                reactions: vec![],
-            }
-        })
-        .collect()
+fn status(ticket: &Ticket, accounts: &[Account]) -> String {
+    let Some(owner) = ticket.assignee.as_deref() else {
+        return ticket.state.label().into();
+    };
+    let name = accounts::name(accounts, owner);
+    if ticket.state == State::Assigned {
+        format!("Assigned to {name}")
+    } else {
+        format!("{} · {name}", ticket.state.label())
+    }
 }
 
 #[component]
@@ -553,7 +530,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     // Opening a conversation goes to its title.
     let mut opened = use_signal(|| false);
     use_effect(move || {
-        if !matches!(&*thread.read(), Some(Ok(_))) {
+        if !matches!(&*thread.read(), Some(Ok(_))) || roster.selected().is_some() {
             return;
         }
         if *opened.peek() {
@@ -580,7 +557,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             .name(ticket.player)
             .unwrap_or_else(|| "this player".into());
         move |action: &'static str| {
-            if *busy.peek() || review.peek().is_some() {
+            if *busy.peek() || *sending.peek() || review.peek().is_some() {
                 return;
             }
             let Some((_, operation)) = control(action) else {
@@ -622,32 +599,35 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             });
         }
     };
+    let route = reply::path(&current, answers);
     let send = {
-        let id = id.clone();
-        let ticket_id = ticket.id;
+        let ticket = ticket.clone();
         move |text: String| {
-            if *sending.peek() {
+            let Some(route) = route else { return };
+            if *sending.peek() || *busy.peek() || review.peek().is_some() {
                 return;
             }
             let body = single_line(&text);
+            if body.is_empty() || body.encode_utf16().count() > reply::LIMIT {
+                return;
+            }
             let kept = key.peek().clone().filter(|(_, same)| *same == body);
             let Some(chosen) = kept.map(|(id, _)| id).or_else(new_key) else {
+                unsent.set(Some("Couldn’t prepare this reply. Try again.".into()));
                 return;
             };
             key.set(Some((chosen, body.clone())));
             sending.set(true);
             unsent.set(None);
-            let input = json!({"id": id, "key": chosen, "body": body});
+            let ticket = ticket.clone();
             spawn(async move {
-                match apply(client(), REPLY, input).await {
+                match reply::send(client(), &ticket, route, chosen, &body).await {
                     Ok(()) => {
-                        feedback.saved("Reply queued.", ticket_link(roster.network, ticket_id));
+                        feedback.saved("Reply queued.", ticket_link(roster.network, ticket.id));
                         draft.set(String::new());
                         key.set(None);
                     }
-                    Err(error) => {
-                        unsent.set(Some(format!("Not confirmed. {}", refused(&error))));
-                    }
+                    Err(message) => unsent.set(Some(message)),
                 }
                 sending.set(false);
                 changes += 1;
@@ -674,32 +654,34 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
         }
     };
     let more = lines.read().keys().next().is_some_and(|first| *first > 1);
-    let can_reply = current.actions.iter().any(|a| a == "reply");
-    let blocked = (!can_reply).then(|| no_reply(&current, answers));
+    let blocked = route.is_none().then(|| no_reply(&current, answers));
     let player = roster
         .name(ticket.player)
         .unwrap_or_else(|| "Player".into());
     rsx! {
         section { class: "ui-stack studio-support-thread", aria_labelledby: TITLE,
-            Header { ticket: ticket.clone(), accounts: accounts.clone(), actions: current.actions.clone(), busy: busy() || review.read().is_some(),
+            Header { ticket: ticket.clone(), accounts: accounts.clone(), actions: current.actions.clone(), busy: busy() || sending() || review.read().is_some(),
                 on_action: press }
             if let Some(message) = problem() {
                 Alert { title: "The change was not confirmed", tone: AlertTone::Warning, body: message }
             }
-            ChatThread { id: "support-log", label: "Conversation with {player}",
-                messages: entries(&lines.read(), &accounts, &player), loading: loading(),
-                on_load_older: more.then(|| EventHandler::new(older)) }
-            Composer { id: "support-reply", value: draft(), limit: 1024,
-                on_edit: move |text| draft.set(text), on_send: send, pending: sending(),
-                error: unsent(),
-                disabled_reason: blocked }
+            transcript::Transcript { lines, player: player.clone(), reference: ticket.player,
+                accounts: accounts.clone(), loading: loading(), on_load_older: more.then(|| EventHandler::new(older)) }
+            reply::Answer { value: draft(), pending: sending(), error: unsent(), blocked,
+                suspended: busy() || review.read().is_some() || asking.read().is_some(),
+                on_edit: move |text| {
+                    unsent.set(None);
+                    draft.set(text);
+                }, on_send: send }
             if notes {
                 Notes { id: id.clone(), changes, accounts: accounts.clone() }
             }
-            Details { label: "Technical details",
-                CopyField { label: "Conversation ID", value: ticket.id.to_string() }
-                CopyField { label: "Player reference", value: ticket.player.to_string() }
-                if let Some(owner) = ticket.assignee { CopyField { label: "Owner ID", value: owner } }
+            if roster.selected().is_none() {
+                Details { label: "Technical details",
+                    CopyField { label: "Conversation ID", value: ticket.id.to_string() }
+                    CopyField { label: "Player reference", value: ticket.player.to_string() }
+                    if let Some(owner) = ticket.assignee { CopyField { label: "Owner ID", value: owner } }
+                }
             }
         }
         if let Some(original) = asking() {
@@ -758,27 +740,33 @@ pub(crate) fn Header(
         .into_iter()
         .filter(|name| actions.iter().any(|a| a == name))
         .filter_map(|name| Some((name, control(name)?.0)));
+    let (visible, extra): (Vec<_>, Vec<_>) = offered.partition(|(action, _)| {
+        matches!(*action, "claim" | "reopen")
+            || (*action == "resolve" && ticket.first_reply_at.is_some())
+    });
+    let items = extra
+        .iter()
+        .map(|(name, label)| MenuItem::new(*name, *label))
+        .collect::<Vec<_>>();
     rsx! {
         header { class: "ui-stack",
             div { class: "ui-row",
                 h2 { id: TITLE, tabindex: "-1", PlayerName { reference: ticket.player } }
-                span { class: "ui-caption", "{ticket.state.label()} · {owner(&ticket, &accounts)}" }
+                span { class: "ui-caption", "{status(&ticket, &accounts)}" }
             }
             div { class: "ui-row", role: "group", aria_label: "Conversation actions",
-                for (action, label) in offered.clone().filter(|(action, _)| matches!(*action, "claim" | "assign" | "close" | "reopen")) {
+                for (action, label) in visible {
                     Button { key: "{action}", id: "support-{action}", label, disabled: busy,
-                        variant: ButtonVariant::Secondary,
+                        variant: ButtonVariant::Secondary, size: ControlSize::Small,
                         on_press: move |_| on_action.call(action) }
                 }
-                if offered.clone().any(|(action, _)| !matches!(action, "claim" | "assign" | "close" | "reopen")) {
-                    details { summary { "More actions" }
-                        div { class: "ui-row",
-                            for (action, label) in offered.filter(|(action, _)| !matches!(*action, "claim" | "assign" | "close" | "reopen")) {
-                                Button { key: "{action}", id: "support-{action}", label, disabled: busy, variant: ButtonVariant::Ghost,
-                                    on_press: move |_| on_action.call(action) }
+                if !items.is_empty() {
+                    DropdownMenu { id: "support-actions", label: "More actions", disabled: busy, items,
+                        on_select: move |name: String| {
+                            if let Some((action, _)) = extra.iter().find(|(action, _)| *action == name) {
+                                on_action.call(*action);
                             }
-                        }
-                    }
+                        } }
                 }
             }
         }
@@ -890,7 +878,7 @@ pub(crate) fn NotesPanel(
                 }
             }
             TextArea { id: "{prefix}-note", label: "New staff note", value: draft, rows: 2,
-                max_length: 2000, read_only: busy, on_edit, error: problem,
+                max_length: 2000, counter: text.encode_utf16().count() >= 900, read_only: busy, on_edit, error: problem,
                 hint: "Stays with staff. To answer the player, use the reply field." }
             Button { id: "{prefix}-note-add", label: "Save note for staff", disabled: empty || busy,
                 pending: busy.then(|| "Saving".to_owned()),
@@ -941,6 +929,28 @@ mod tests {
     }
 
     #[test]
+    fn sending_claims_only_when_it_is_a_permitted_first_step() {
+        let mut view = thread();
+        assert_eq!(reply::path(&view, true), Some(reply::Path::Owned));
+        assert_eq!(reply::path(&view, false), None);
+        view.ticket.state = State::Unassigned;
+        view.ticket.assignee = None;
+        view.actions = vec!["claim".into(), "assign".into()];
+        assert_eq!(reply::path(&view, true), Some(reply::Path::ClaimFirst));
+        assert_eq!(reply::path(&view, false), None);
+        assert_eq!(status(&view.ticket, &[]), "Nobody has taken this yet");
+        view.ticket.state = State::Escalated;
+        view.actions = vec!["assign".into()];
+        assert_eq!(reply::path(&view, true), None);
+        view.ticket.state = State::Closed;
+        view.actions = vec!["reopen".into()];
+        assert_eq!(reply::path(&view, true), None);
+        view.ticket = thread().ticket;
+        view.actions = vec!["assign".into(), "close".into()];
+        assert_eq!(reply::path(&view, true), None);
+    }
+
+    #[test]
     fn the_composer_says_what_really_helps() {
         let mut thread = thread();
         let mut check = |state, owner: Option<&str>, actions: &[&str], answers, expected: &str| {
@@ -971,18 +981,11 @@ mod tests {
         check(State::Closed, owner, &[], false, reader);
 
         check(
-            State::Unassigned,
-            None,
-            &["claim"],
-            true,
-            "Claim the conversation to answer it.",
-        );
-        check(
             State::Closed,
             owner,
             &["reopen"],
             true,
-            "This conversation has ended. To answer, reopen and claim it.",
+            "Reopen this conversation to answer it.",
         );
         // A newer conversation of the player is open.
         check(
@@ -1017,14 +1020,19 @@ mod tests {
 
     #[test]
     fn messages_keep_their_order_and_delivery() {
-        let lines = thread().messages.into_iter().map(|l| (l.seq, l)).collect();
-        let shown = entries(&lines, &[], "Diver");
-        assert_eq!(shown[0].role, "Player");
+        let lines: BTreeMap<_, _> = thread()
+            .messages
+            .into_iter()
+            .rev()
+            .map(|l| (l.seq, l))
+            .collect();
+        let shown: Vec<_> = lines.values().collect();
         assert_eq!(shown[0].body, "<b>Help</b>");
-        assert_eq!(shown[0].author, "Diver");
-        assert_eq!(shown[1].author, "Staff member");
-        assert_eq!(shown[1].delivery, Delivery::Queued);
-        assert_eq!(shown[1].time, "15:31");
+        assert_eq!(transcript::author(shown[0], &[], "Diver"), "Diver");
+        assert_eq!(transcript::delivery(shown[0].delivery), "Delivered");
+        assert_eq!(transcript::author(shown[1], &[], "Diver"), "Staff member");
+        assert_eq!(transcript::delivery(shown[1].delivery), "Queued");
+        assert_eq!(time(shown[1].at), "15:31");
     }
 
     #[test]
