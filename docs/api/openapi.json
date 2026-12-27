@@ -16492,7 +16492,7 @@
               }
             ],
             "default": null,
-            "description": "Published release to open. Omit for the latest publication of this game."
+            "description": "Published release to open. Omit for the newest publication that Kraken has not withdrawn."
           },
           "replicas": {
             "default": null,
@@ -104723,7 +104723,7 @@
     },
     "/v1/operations/game.launch": {
       "post": {
-        "description": "Open a tested release in an arena group in the lobby's environment. Return its group ID for transfer routes. Later launches roll out to the same group while current matches finish. Choose an earlier published release to go back.",
+        "description": "Open a tested release in an arena group in the lobby's environment. Return its group ID for transfer routes. Later launches roll out to the same group while current matches finish. Choose an earlier published release to go back. The plan flags a release still on trial. Withdrawn releases cannot be opened.",
         "operationId": "game.launch",
         "parameters": [
           {
