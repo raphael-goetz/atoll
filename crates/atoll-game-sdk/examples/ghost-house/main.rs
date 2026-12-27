@@ -21,11 +21,80 @@ mod tuning;
 #[cfg(not(target_arch = "wasm32"))]
 mod tests;
 
-use atoll_game_sdk::{Ctx, Game, HostError, InputEvent, PlayerId, RoundOutcome, error_name};
-use gear::Gear;
+use std::collections::{BTreeMap, btree_map::Entry};
+
+use atoll_game_sdk::{
+    Ctx, Game, HostError, InputEvent, ItemUse, PlayerId, RoundOutcome, error_name,
+};
+use gear::{Gear, WishKit};
 use haunting::{Haunting, Presence};
 use manor::Manor;
-use rules::{History, Life, Phase, Round, SECOND, Seat, Settings};
+use rules::{History, Life, Phase, Round, SECOND, Seat, Settings, Wish};
+
+struct Wishes {
+    until: u64,
+    kit: Option<WishKit>,
+    // An entry also means the host accepted this player's two locked items.
+    choices: BTreeMap<PlayerId, Wish>,
+}
+
+impl Wishes {
+    fn start(ctx: &Ctx, duration: u64) -> Self {
+        combat::protect(ctx);
+        // All players are on side zero until the draw.
+        check(ctx, ctx.allow_damage(0, 0, false));
+        screen::ask(ctx, None, duration);
+        Self {
+            until: ctx.tick() + duration,
+            kit: None,
+            choices: BTreeMap::new(),
+        }
+    }
+
+    fn waiting(&mut self, ctx: &Ctx, duration: u64) -> bool {
+        if ctx.tick() >= self.until
+            || ctx.players().all(|id| {
+                self.choices
+                    .get(&id)
+                    .is_some_and(|&wish| wish != Wish::Either)
+            })
+        {
+            return false;
+        }
+        let left = self.until - ctx.tick();
+        if left.is_multiple_of(SECOND) {
+            screen::wish_clock(ctx, left, duration);
+        }
+        // Round start can precede the first sample of the release catalog.
+        if ctx.tick() != 0 {
+            let kit = self.kit.get_or_insert_with(|| WishKit::read(ctx));
+            for id in ctx.players() {
+                if let Entry::Vacant(slot) = self.choices.entry(id)
+                    && kit.offer(ctx, id)
+                {
+                    slot.insert(Wish::Either);
+                }
+            }
+        }
+        true
+    }
+
+    fn choose(&mut self, ctx: &Ctx, used: ItemUse) {
+        if ctx.tick() < self.until
+            && let Some(choice) = self.choices.get_mut(&used.player)
+            && let Some(wish) = self.kit.as_ref().and_then(|kit| kit.pick(&used))
+            && *choice != wish
+        {
+            *choice = wish;
+            let line = match wish {
+                Wish::Haunt => "Your wish · Haunt. Right-click 2 to switch.",
+                Wish::BeHaunted => "Your wish · Be haunted. Right-click 1 to switch.",
+                Wish::Either => return,
+            };
+            check(ctx, ctx.send(used.player, line));
+        }
+    }
+}
 
 struct House {
     settings: Settings,
@@ -38,6 +107,7 @@ struct House {
     present: Vec<Presence>,
     waiting: bool,
     alone: Option<(PlayerId, u64)>,
+    wishes: Option<Wishes>,
     signals: Vec<house::Person>,
     survey: pursuit::Survey,
     pending_watchers: Vec<PlayerId>,
@@ -203,6 +273,7 @@ impl Game for House {
             pending_watchers: Vec::new(),
             changes: combat::Changes::default(),
             alone: None,
+            wishes: None,
             waiting: false,
         })
     }
@@ -213,6 +284,13 @@ impl Game for House {
         // new instance. Its local clock is still zero, but match time is not.
         if ctx.round() > 1 && ctx.tick() == 0 {
             return;
+        }
+        if ctx.player_count() < 2 && self.wishes.take().is_some() {
+            check(ctx, ctx.title(None, None));
+            check(ctx, ctx.boss_bar(None, 0, None));
+            for id in ctx.players() {
+                WishKit::clear(ctx, id);
+            }
         }
         if ctx.player_count() == 0 {
             self.alone = None;
@@ -235,14 +313,36 @@ impl Game for House {
                 return;
             }
         }
-        self.waiting = false;
         self.alone = None;
         if ctx.player_count() > 16 {
+            self.waiting = false;
             check(ctx, ctx.broadcast("Ghost House allows up to 16 players."));
             check(ctx, ctx.finish_round());
             return;
         }
-        let r = Round::start(ctx, &self.settings, &self.manor, &mut self.history);
+        if ctx.player_count() >= 2 && self.settings.house != 2 && self.settings.wish > 0 {
+            let duration = self.settings.wish;
+            let wishes = self
+                .wishes
+                .get_or_insert_with(|| Wishes::start(ctx, duration));
+            if wishes.waiting(ctx, duration) {
+                return;
+            }
+        }
+        self.waiting = false;
+        let choices = if let Some(wishes) = self.wishes.take() {
+            check(ctx, ctx.title(None, None));
+            wishes.choices
+        } else {
+            BTreeMap::new()
+        };
+        let r = Round::start(
+            ctx,
+            &self.settings,
+            &self.manor,
+            &mut self.history,
+            &choices,
+        );
         self.gear.prepared = false;
         self.haunting = Some(Haunting::new(
             ctx,
@@ -270,6 +370,10 @@ impl Game for House {
     }
 
     fn player_joined(&mut self, ctx: &Ctx, id: PlayerId) {
+        if let Some(wishes) = &self.wishes {
+            screen::ask(ctx, Some(id), wishes.until.saturating_sub(ctx.tick()));
+            return;
+        }
         let Some(r) = &mut self.round else {
             return;
         };
@@ -300,6 +404,9 @@ impl Game for House {
     }
 
     fn player_left(&mut self, ctx: &Ctx, id: PlayerId) {
+        if let Some(wishes) = &mut self.wishes {
+            wishes.choices.remove(&id);
+        }
         self.changes.leave(id);
         self.pending_watchers.retain(|&pending| pending != id);
         if let Some(r) = &mut self.round {
@@ -497,6 +604,12 @@ impl Game for House {
     }
 
     fn input(&mut self, ctx: &Ctx, event: InputEvent) {
+        if let Some(wishes) = &mut self.wishes {
+            if let InputEvent::ItemUsed(used) = event {
+                wishes.choose(ctx, used);
+            }
+            return;
+        }
         let Some(r) = &mut self.round else {
             return;
         };
@@ -539,6 +652,7 @@ impl Game for House {
         }
         self.waiting = false;
         self.alone = None;
+        self.wishes = None;
         if let Some(mut haunting) = self.haunting.take() {
             haunting.reset(ctx);
         }

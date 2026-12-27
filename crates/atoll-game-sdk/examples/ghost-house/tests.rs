@@ -4,6 +4,7 @@
 mod arrival;
 mod balance;
 mod body;
+mod wishes;
 
 use super::{House, Life, Phase, Round, abilities::Kind, assets, gear::KEY_SLOT, rules::Verdict};
 use atoll_game_sdk::{
@@ -76,7 +77,14 @@ fn state(g: &Game) -> &Round {
 }
 
 fn just_started(count: u32, options: &[(&str, &str)]) -> Game {
-    let mut g = Game::create(info(options))
+    // These tests measure from the start of hiding. Exercise the gathering
+    // separately with the actual defaults in tests/wishes.rs.
+    let mut setup = info(options);
+    setup.settings.push(Setting {
+        key: "wish_seconds".into(),
+        value: "0".into(),
+    });
+    let mut g = Game::create(setup)
         .unwrap_or_else(|error| panic!("Could not start the test manor. {error}"));
     for id in 1..=count {
         g.player_joined(Player {
@@ -569,10 +577,12 @@ fn a_round_started_before_the_roster_includes_the_whole_arrival_batch() {
         });
     }
     g.tick(2);
+    assert!(g.game().round.is_none());
+    g.tick(162);
     let r = state(&g);
     assert_eq!(r.seats.len(), 16);
     assert_eq!(r.seats.iter().filter(|s| s.ghost).count(), 2);
-    assert_eq!(r.started, 2);
+    assert_eq!(r.started, 162);
     assert!(
         !g.mock()
             .take()

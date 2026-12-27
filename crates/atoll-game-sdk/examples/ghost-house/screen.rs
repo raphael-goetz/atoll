@@ -4,7 +4,39 @@ use super::{
     Life, Phase, Round, Seat, abilities, check,
     rules::{COLOURS, SECOND},
 };
-use atoll_game_sdk::{Bar, BarColor, Ctx, TitleCard, Vec3};
+use atoll_game_sdk::{Bar, BarColor, Ctx, PlayerId, TitleCard, Vec3};
+
+pub(super) fn ask(ctx: &Ctx, viewer: Option<PlayerId>, ticks: u64) {
+    check(
+        ctx,
+        ctx.title(
+            viewer,
+            Some(TitleCard {
+                text: "Haunt or be haunted?".into(),
+                subtitle: "Right-click · 1 Haunt · 2 Be haunted".into(),
+                fade_in: 0,
+                stay: ticks as u32,
+                fade_out: 0,
+            }),
+        ),
+    );
+}
+
+pub(super) fn wish_clock(ctx: &Ctx, left: u64, duration: u64) {
+    let seconds = left.div_ceil(SECOND);
+    check(
+        ctx,
+        ctx.boss_bar(
+            None,
+            0,
+            Some(Bar {
+                text: format!("No click means either · {seconds}s"),
+                color: BarColor::Purple,
+                progress: left as f32 / duration as f32,
+            }),
+        ),
+    );
+}
 
 pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
     if phase == Phase::Hiding && s.resume_at == 0 {
@@ -37,6 +69,12 @@ pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
         );
     }
     if s.ghost {
+        if s.drafted {
+            check(
+                ctx,
+                ctx.send(s.id, "Nobody wanted to haunt. The house chose you."),
+            );
+        }
         let names = abilities::POWERS.map(|p| p.0).join(" · ");
         let task = if phase == Phase::Hiding {
             "Hunt them before they escape."
