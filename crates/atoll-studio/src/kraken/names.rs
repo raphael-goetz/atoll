@@ -1,0 +1,130 @@
+//! Labels for the types installed on this network. Custom families keep their
+//! own names, even if the last word also happens to be a built-in type.
+
+use serde_json::Value;
+
+const KINDS: &[(&str, &str, &str)] = &[
+    ("atoll.item", "item", "Items"),
+    ("atoll.block", "block", "Blocks"),
+    ("atoll.mob", "mob", "Mobs"),
+    ("atoll.furniture", "furniture", "Furniture"),
+    ("atoll.rig", "model", "Models"),
+    ("atoll.sound", "sound", "Sounds"),
+    ("atoll.font", "font", "Fonts"),
+    ("atoll.message", "text", "Texts"),
+    ("atoll.scene", "scene", "Scenes"),
+    ("atoll.hud", "heads-up display", "Heads-up displays"),
+    ("atoll.menu", "menu", "Menus"),
+    ("atoll.game", "game rule", "Game rules"),
+    ("atoll.npc", "NPC", "NPCs"),
+    ("atoll.hologram", "hologram", "Holograms"),
+    ("atoll.kit", "kit", "Kits"),
+    ("atoll.reward", "reward", "Rewards"),
+    ("atoll.map", "map", "Maps"),
+    ("atoll.sidebar", "sidebar", "Sidebars"),
+    ("atoll.tab_list", "player list", "Player lists"),
+    ("atoll.motd", "server greeting", "Server greetings"),
+    ("atoll.server_list", "server listing", "Server listings"),
+    ("atoll.sound_emitter", "sound source", "Sound sources"),
+    (
+        "atoll.network_settings",
+        "network setting",
+        "Network settings",
+    ),
+];
+
+pub(super) fn rank(schema: &str) -> usize {
+    KINDS
+        .iter()
+        .position(|k| k.0 == schema)
+        .unwrap_or(KINDS.len())
+}
+
+pub(super) fn built_in(schema: &str) -> bool {
+    rank(schema) < KINDS.len()
+}
+
+pub(super) fn incomplete(
+    families: &std::collections::BTreeMap<String, std::collections::BTreeSet<u32>>,
+) -> bool {
+    KINDS.iter().any(|(id, _, _)| !families.contains_key(*id))
+}
+
+pub(super) fn kind_name(schema: &str) -> String {
+    let shared = crate::words::entry(schema);
+    if shared != schema && built_in(schema) {
+        return shared.to_lowercase();
+    }
+    KINDS
+        .get(rank(schema))
+        .map_or_else(|| words(schema), |k| k.1.into())
+}
+
+pub(super) fn plural(schema: &str) -> String {
+    KINDS
+        .get(rank(schema))
+        .map_or_else(|| words(schema), |k| k.2.into())
+}
+
+pub(super) fn words(key: &str) -> String {
+    let path = key.split_once(':').map_or(key, |(_, path)| path);
+    let joined = path
+        .split(['_', '-', '.', '/'])
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let mut chars = joined.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => "Untitled".into(),
+    }
+}
+
+fn literal(value: &Value) -> String {
+    match value {
+        Value::String(s) => s.clone(),
+        Value::Array(runs) => runs.iter().map(literal).collect(),
+        Value::Object(_) => {
+            let mut line = value["text"]
+                .as_str()
+                .or_else(|| value["packaged"].as_str())
+                .unwrap_or_default()
+                .to_owned();
+            if let Some(extra) = value.get("extra") {
+                line += &literal(extra);
+            }
+            line
+        }
+        _ => String::new(),
+    }
+}
+
+pub(super) fn title(key: &str, payload: &Value) -> String {
+    ["display_name", "name", "title"]
+        .iter()
+        .map(|&field| literal(&payload[field]).trim().to_owned())
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| words(key))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn prefer_readable_names_and_join_formatted_runs() {
+        let item = json!({"display_name":[{"text":"Moon ","bold":true},{"text":"blade","extra":[{"text":"!"}]}]});
+        assert_eq!(title("hub:rare_sword", &item), "Moon blade!");
+        assert_eq!(
+            title("hub:rare_sword", &json!({"display_name":" "})),
+            "Rare sword"
+        );
+        assert_eq!(
+            title("hub:night/old-lantern", &Value::Null),
+            "Night old lantern"
+        );
+        assert_eq!(plural("atoll.rig"), "Models");
+        assert_eq!(plural("story.item"), "Story item");
+    }
+}
