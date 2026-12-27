@@ -361,7 +361,7 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
                 rsx! { p { class: "ui-field-error", role: "alert", "{error.message}" } }
             }
             Some(Ok(Found::Servers(servers))) => {
-                rsx! { Form { servers, noun, pending, unchecked: stale.is_some() || found.pending() } }
+                rsx! { Form { servers, noun, pending, unchecked: stale.is_some() || found.state().cloned() == UseResourceState::Pending } }
             }
             Some(Ok(Found::NoGroup)) => rsx! {
                 p { "No server follows your content yet. Choose a server to receive updates, then publish this {noun} there." }
@@ -396,7 +396,7 @@ fn Delivery(schema: String, id: String, environment: String) -> Element {
             if allowed && !id.is_empty() && stale.is_none() {
                 div { class: "ui-row",
                     Button { id: "ce-give-refresh", label: "Check servers again", icon: Glyph::Retry,
-                        variant: ButtonVariant::Ghost, disabled: pending() || found.pending(), on_press: move |_| found.restart() }
+                        variant: ButtonVariant::Ghost, disabled: pending() || found.state().cloned() == UseResourceState::Pending, on_press: move |_| found.restart() }
                 }
             }
         }

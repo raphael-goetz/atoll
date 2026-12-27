@@ -520,7 +520,8 @@ fn PreviewInGame(
     let snapshot = result.read();
     let (servers, rigs) = snapshot.value.clone().unwrap_or_default();
     let stale = snapshot.stale_since();
-    let rechecking = stale.is_some() || (snapshot.value.is_some() && listing.pending());
+    let rechecking = stale.is_some()
+        || (snapshot.value.is_some() && listing.state().cloned() == UseResourceState::Pending);
     let t = target();
     let selected = servers.iter().find(|row| {
         row.instance == t.instance
@@ -648,7 +649,7 @@ fn PreviewInGame(
                 }
                 if stale.is_none() {
                     div { class:"ui-row",
-                        Button { label:"Check servers again",icon:Glyph::Retry,disabled:locked || listing.pending(),on_press:move |_|listing.restart() }
+                        Button { label:"Check servers again",icon:Glyph::Retry,disabled:locked || listing.state().cloned() == UseResourceState::Pending,on_press:move |_|listing.restart() }
                     }
                 }
             }
