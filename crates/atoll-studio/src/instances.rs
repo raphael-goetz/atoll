@@ -7,6 +7,7 @@ mod detail;
 mod files;
 mod groups;
 mod health;
+mod history;
 mod overview;
 mod scaling;
 mod settings;

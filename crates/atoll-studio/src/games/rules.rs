@@ -1,6 +1,8 @@
 //! A single edit buffer across tabs. Keep the saved game with it for conflict
 //! detection, and the template alongside it for defaults.
-use atoll_ui::{Button, ButtonVariant, Choice, Select, TextField, TextKind, page::Details};
+use atoll_ui::{
+    Button, ButtonVariant, Choice, ControlSize, Select, TextField, TextKind, page::Details,
+};
 use dioxus::prelude::*;
 
 use super::{
@@ -81,6 +83,11 @@ fn parts(form: &Form, template: &Template, more: bool) -> Vec<Section> {
 
 fn options(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     match path.strip_prefix("/values/numbers/")? {
+        "ghosts" => Some(("Ghosts", &["Atoll decides", "1", "2", "3"])),
+        "turns" => Some((
+            "Turns per haunted player",
+            &["Atoll decides", "1", "2", "3", "4"],
+        )),
         "house" => Some((
             "When the house hunts",
             &["Never", "Only when playing alone", "Always"],
@@ -97,15 +104,56 @@ fn hint(field: &Field, default: &str) -> String {
     if default.is_empty() {
         hints.push("Added to this game".to_string());
     } else {
-        hints.push(format!("Default {default}"));
+        hints.push(format!("Default is {default}"));
     }
     if let Some(hint) = &field.hint {
         hints.push(hint.clone());
     }
-    if field.label.to_lowercase().contains("tick") {
-        hints.push("20 ticks per second".into());
-    }
     hints.join(" · ")
+}
+
+fn choice_hint(field: &Field, default: &str, choices: &[&str]) -> String {
+    match (field.path.as_str(), default) {
+        ("/values/numbers/ghosts", "0") => {
+            "By default, Atoll picks one ghost per eight players.".into()
+        }
+        ("/values/numbers/turns", "0") => {
+            "By default, Atoll chooses based on the group size.".into()
+        }
+        _ => default
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| choices.get(i))
+            .map_or_else(|| hint(field, default), |name| format!("Default is {name}")),
+    }
+}
+
+/// A saved custom value is different from an unsaved edit. Restoring one
+/// template default only edits the buffer, just like typing in that field.
+#[component]
+fn Setting(
+    field_id: String,
+    changed: bool,
+    custom: bool,
+    writable: bool,
+    on_reset: EventHandler<()>,
+    children: Element,
+) -> Element {
+    rsx! {
+        div { class:"games-rule", "data-custom":"{custom}",
+            {children}
+            if changed || (custom && writable) {
+                div { class:"ui-row",
+                    if changed { span { class:"games-changed","Changed" } }
+                    if custom && writable {
+                        Button { id:"{field_id}-default",label:"Put it back",variant:ButtonVariant::Link,
+                            size:ControlSize::Small,controls:field_id.clone(),described_by:"{field_id}-hint",
+                            on_press:move |_| { on_reset.call(()); maps::focus(&field_id); } }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -121,11 +169,16 @@ fn Rule(
     let changed = saved != field.value;
     let path = field.path.clone();
     let update = move |value: String| edit.write().form.set(&path, value);
+    let reset = {
+        let path = field.path.clone();
+        let default = default.clone();
+        move |_| edit.write().form.set(&path, default.clone())
+    };
     rsx! {
-        div { class:"games-rule", "data-changed":"{changed}",
+        Setting { field_id:id.clone(),changed,custom:!default.is_empty() && field.value!=default,writable,on_reset:reset,
             if let Some((label,choices)) = options(&field.path) {
                 Select { id, label, value:field.value.clone(), error, disabled:!writable,
-                    hint:default.parse::<usize>().ok().and_then(|i| choices.get(i)).map(|d| format!("Default {d}")),
+                    hint:choice_hint(&field,&default,choices),
                     options:choices.iter().enumerate().map(|(i,name)| Choice::new(i.to_string(),*name)).collect::<Vec<_>>(),
                     on_select:update }
             } else {
@@ -133,7 +186,6 @@ fn Rule(
                     kind:if field.kind==Kind::Number { TextKind::Number } else { TextKind::Text },
                     hint:hint(&field,&default), on_edit:update }
             }
-            if changed { span { class:"games-changed", "Changed" } }
         }
     }
 }
@@ -215,7 +267,8 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
             .flat_map(|group| &group.fields)
             .any(|field| form::error_at(&problems, &field.path).is_some());
     let light = current.form.dynamic_light();
-    let default_light = if template.values["dynamic_light"] == true {
+    let map_light = template.values["dynamic_light"] == true;
+    let default_light = if map_light {
         "As on the map"
     } else {
         "Always bright"
@@ -252,37 +305,40 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                     }
                 }
             }
-            div { class:"games-fields",
-                div { class:"games-rule",
-                    TextField { id:"game-name", label:"Game name", required:true, read_only:!writable, value:current.form.name.clone(),
-                        hint:"Default {template.title}", error:form::error_at(&problems,"/name"),
-                        on_edit:move |value| edit.write().form.name=value }
-                    if current.form.name != saved.name { span { class:"games-changed","Changed" } }
-                }
-            }
             Sections { edit, template:template.clone(), more:false, writable }
             for show_more in [show_more] {
               Details { key:"{show_more}", label:"More rules", open:show_more,
                 remember:(!show_more).then_some("games.rules"),
                 div { class:"games-sections",
                     div { class:"games-fields",
-                        div { class:"games-rule",
+                        Setting { field_id:"game-seed", changed:current.form.seed!=saved.seed,
+                            custom:current.form.seed!="1",writable,on_reset:move |_| edit.write().form.seed="1".into(),
                             TextField { id:"game-seed", label:"Seed", value:current.form.seed.clone(), read_only:!writable,
-                                hint:"Default 1 · Changing it can redraw the map.",error:form::error_at(&problems,"/seed"),
+                                hint:if current.form.template=="ghost-house" { "Default is 1. The seed determines the house and where players start." } else { "Default is 1. Changing it can redraw the map." },error:form::error_at(&problems,"/seed"),
                                 on_edit:move |value| edit.write().form.seed=value }
-                            if current.form.seed!=saved.seed { span { class:"games-changed","Changed" } }
                         }
-                        div { class:"games-rule",
+                        Setting { field_id:"game-light-kind",changed:light!=saved.dynamic_light(),
+                            custom:light!=map_light,writable,on_reset:move |_| edit.write().form.set_dynamic_light(map_light),
                             Select { id:"game-light-kind", label:"Light",options:light_choices(),disabled:!writable,
                                 value:if light { "map" } else { "bright" },
-                                hint:"Default {default_light} · {LIGHT_HINT}",
+                                hint:"Default is {default_light}. {LIGHT_HINT}",
                                 on_select:move |value:String| edit.write().form.set_dynamic_light(value=="map") }
-                            if light!=saved.dynamic_light() { span { class:"games-changed","Changed" } }
                         }
                     }
                     Sections { edit,template:template.clone(),more:true,writable }
                 }
               }
+            }
+            section { class:"games-section",
+                h2 { "Name" }
+                div { class:"games-fields",
+                    Setting { field_id:"game-name", changed:current.form.name!=saved.name, custom:current.form.name!=template.title,
+                        writable,on_reset:{ let title=template.title.clone(); move |_| edit.write().form.name=title.clone() },
+                        TextField { id:"game-name", label:"Game name", required:true, read_only:!writable, value:current.form.name.clone(),
+                            hint:"Default is {template.title}", error:form::error_at(&problems,"/name"),
+                            on_edit:move |value| edit.write().form.name=value }
+                    }
+                }
             }
             if changed {
                 div { class:"games-save",role:"group", aria_label:"Unsaved rules",
@@ -293,6 +349,9 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                     Button { id:"game-save", label:"Save rules", variant:ButtonVariant::Game,
                         disabled:!writable || newer, pending:(actions.pending)().map(str::to_string), on_press:save }
                 }
+            }
+            if template.uses_ticks() {
+                Details { label:"Technical details", p { "There are 20 ticks per second." } }
             }
         }
     }

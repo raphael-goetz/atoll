@@ -18,6 +18,7 @@ use super::{
     actions::{Actions, Change},
     allowed,
     model::{Deployment, Game},
+    template_name,
 };
 use crate::{Route, kraken, workspace::Session};
 
@@ -155,11 +156,10 @@ pub(super) fn use_history(
 }
 
 #[component]
-fn Server(place: Deployment, label: String) -> Element {
+fn PrivateCopy(place: Deployment) -> Element {
     let session = use_context::<Session>();
     let state = match place.state.as_str() {
-        "ready" => "Ready",
-        "playing" => "Running",
+        "ready" | "playing" => "",
         "rolling_out" => "Updating",
         "rolling_back" => "Going back",
         "halted" => "Update stopped",
@@ -171,26 +171,21 @@ fn Server(place: Deployment, label: String) -> Element {
     };
     rsx! {
         div { class:"games-version",
-            div { class:"games-split",
-                strong { "{label} · {state}" }
-                Button { label:"View server", href:Route::group(session.network,place.group_id).to_string(), shell_link:true }
-            }
+            Link { to:Route::group(session.network,place.group_id), "Private server" }
+            if !state.is_empty() { " · {state}" }
             if let Some(host) = &place.host {
-                CopyField { label:"Join address", value:host.clone(), compact:false }
-            }
-            Details { label:"Technical details", open:false,
-                p { "Environment {place.environment} · Server version {place.revision}" }
-                CopyField { label:"Server ID", value:place.group_id.to_string(), compact:false }
-                if let Some(id) = &place.release_id {
-                    CopyField { label:"Content version ID", value:id.clone(), compact:false }
-                }
+                CopyField { label:"Test address", value:host.clone(), compact:false }
             }
         }
     }
 }
 
 #[component]
-pub(super) fn Versions(game: Game, mut history: Resource<Result<History, ApiError>>) -> Element {
+pub(super) fn Versions(
+    game: Game,
+    mut history: Resource<Result<History, ApiError>>,
+    ready_since: Option<Timestamp>,
+) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let live = game.live.as_ref().and_then(|d| d.release_id.as_ref());
@@ -200,20 +195,17 @@ pub(super) fn Versions(game: Game, mut history: Resource<Result<History, ApiErro
         div { class:"games-sections",
             section { class:"games-section",
                 h2 { "For players" }
-                if game.draft_id.is_some() {
-                    p { "Changed, not published"
-                        if let Some(Ok(h)) = &*known {
-                            if let Some(summary) = &h.draft { " · {summary}" }
-                        }
+                p { class:"games-note", "Made from “{template_name(&game.template)}”"
+                    if let Some(Ok(h)) = &*known {
+                        if let Some(at)=&h.made { " " Ago { at:at.clone() } }
                     }
-                }
-                if game.release_id.is_none() {
-                    p { class:"games-note", "After the first publication, you can return to an earlier version here." }
+                    if let Some(at) = ready_since { " · Server ready " Ago { at:at.to_string() } }
                 }
                 match &*known {
                     None => rsx! { Waiting { what:"versions" } },
                     Some(Err(error)) => rsx! { Trouble { title:"Couldn’t load the version history", body:error.message.clone(), on_retry:move |_| history.restart() } },
                     Some(Ok(h)) => rsx! {
+                        if let Some(summary) = &h.draft { p { "Unpublished changes to {summary}" } }
                         if h.versions.is_empty() && game.release_id.is_some() {
                             p { "Published. The history of changes is unavailable." }
                         }
@@ -238,18 +230,17 @@ pub(super) fn Versions(game: Game, mut history: Resource<Result<History, ApiErro
                         }
                     },
                 }
-                if let Some(live) = &game.live { Server { label:"Live", place:live.clone() } }
             }
             section { class:"games-section",
                 div { class:"games-split",
-                    h2 { "Development" }
+                    h2 { "Try it yourself first" }
                     if allowed(session,"game.deploy") {
-                        Button { id:"game-deploy", label:"Deploy to development", disabled:actions.busy(),
+                        Button { id:"game-deploy", label:"Start a private copy", disabled:actions.busy(),
                             on_press:move |_| actions.start.call(Change::Deploy) }
                     }
                 }
-                p { class:"games-note", "Try the game yourself. These rounds stay separate from player results." }
-                if let Some(dev) = &game.development { Server { label:"Development", place:dev.clone() } }
+                p { class:"games-note", "A private copy for your team. Share its address only with them." }
+                if let Some(dev) = &game.development { PrivateCopy { place:dev.clone() } }
                 for (i, build) in game.builds.iter().enumerate() {
                     div { key:"{build.revision}", class:"games-split games-version",
                         div {
@@ -275,12 +266,21 @@ pub(super) fn Versions(game: Game, mut history: Resource<Result<History, ApiErro
             Details { label:"Technical details", open:false,
                 p { if game.pushed { "An author supplied this build." } else { "This build came from the template." } }
                 CopyField { label:"Game key", value:game.key.clone(), compact:false }
-                CopyField { label:"Development build", value:game.component.clone(), compact:false }
+                CopyField { label:"Private build", value:game.component.clone(), compact:false }
                 if let Some(id) = &game.release_id { CopyField { label:"Latest publication", value:id.clone(), compact:false } }
+                for place in game.live.iter().chain(&game.development) {
+                    div { class:"games-version",
+                        p { "Environment {place.environment} · Server version {place.revision}" }
+                        CopyField { label:"Server ID", value:place.group_id.to_string(), compact:false }
+                        if let Some(id) = &place.release_id {
+                            CopyField { label:"Content version ID", value:id.clone(), compact:false }
+                        }
+                    }
+                }
                 for server in &game.servers {
                     div { class:"games-version",
                         p { "{server.phase} · Server version {server.revision}" }
-                        CopyField { label:"Development server", value:server.instance.clone(), compact:false }
+                        CopyField { label:"Private server", value:server.instance.clone(), compact:false }
                         if let Some(component) = &server.component {
                             CopyField { label:"Running build", value:component.clone(), compact:false }
                         }

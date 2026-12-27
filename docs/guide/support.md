@@ -1,7 +1,7 @@
 # Live support
 
 Players write to your team with `/support` in the game. Staff answer in
-Studio on the **Support** page. Each player has one private conversation per
+Studio under **Players → Inbox**. Each player has one private conversation per
 network. It survives server changes, disconnects and restarts.
 
 ## Give people access
@@ -42,13 +42,15 @@ servers is never reached.
 
 ## Answer a player
 
-1. Open **Support** and choose a conversation. Players who wait for an answer
-   come first. The filter shows yours, the unassigned ones, those that wait
-   for staff, or the ended ones.
-2. Press **Claim**. If a colleague was faster, Studio names their account.
-3. Write the answer. Below it you see `Queued` until the player's proxy has
-   shown it, then `Delivered`, and `Read` once the player reacted.
-4. Press **Resolve** when it is solved or **Close** to end it.
+1. Open **Players → Inbox**. **Open** puts the longest waits first.
+   Choose **Mine** for your assignments or **Done** for ended conversations.
+2. Select a conversation and write a reply. **Send** claims an unassigned
+   conversation and sends the reply. If somebody else takes it first, the
+   reply stays in the field. **Claim** reserves it without sending a reply.
+3. A reply is `Queued` until the player's proxy shows it, then `Delivered`,
+   and `Read` once the player responds.
+4. Choose **Solved** after answering. **More actions** includes **Hand over**
+   and **Close** when you can use them.
 
 If the player is offline, the answer waits and is shown at the next login, in
 order. After 14 days an ended conversation no longer reopens on its own.
@@ -61,11 +63,11 @@ To let them write again, reopen the conversation if it has ended, claim it and
 answer. Otherwise they can start a new one 14 days after the end or after earlier deletion.
 
 A conversation stays with an owner who loses the role or whose account is
-disabled. It is visible under **All open**, and someone with `support.assign`
+disabled. It is visible under **Open**, and someone with `support.assign`
 can give it to a colleague.
 
-**Staff notes** have their own panel with a dashed border. Players never see
-them. A privacy export includes the player's own unexpired messages and omits
+Choose **Add a note for the team** to leave a private note. Players never see
+these notes. A privacy export includes the player's own unexpired messages and omits
 staff replies and notes.
 
 Only a person in a staff session can answer, or read and write staff notes. API

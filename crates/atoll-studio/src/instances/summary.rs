@@ -12,13 +12,15 @@ use crate::{
 #[derive(Clone, PartialEq)]
 pub(crate) struct GroupRow {
     pub group: GroupInfo,
+    pub(super) key: String,
     pub replicas: Vec<Replica>,
     pub desired: u32,
 }
 
 impl GroupRow {
     pub(crate) fn new(group: GroupInfo, mut replicas: Vec<Replica>, now: Timestamp) -> Self {
-        // A retired assignment must not take the first active copy's number.
+        // Keep the controller's order within the two sections. Copy names
+        // are independent of this order and of the selected tab.
         replicas.sort_by_key(|r| r.base.phase.terminal());
         let allocated = replicas
             .iter()
@@ -28,10 +30,16 @@ impl GroupRow {
             .target
             .unwrap_or_else(|| control::desired(group.policy, group.manual, allocated, now));
         Self {
+            key: group.name.clone(),
             group,
             replicas,
             desired,
         }
+    }
+
+    pub(super) fn named(mut self, names: &words::ServerNames) -> Self {
+        self.group.name = names.server(self.group.id, &self.key).to_owned();
+        self
     }
 
     pub(super) fn running(&self) -> u32 {
@@ -133,14 +141,12 @@ impl GroupRow {
     }
 
     pub(super) fn name(&self, copy: &Replica) -> String {
-        // Use the full list, including stopped copies, on both routes.
-        let number = self
+        let running = self
             .replicas
             .iter()
-            .position(|r| r.base.id == copy.base.id)
-            .unwrap_or_default()
-            + 1;
-        crate::words::copy(&self.group.name, number)
+            .filter(|r| r.running() && !r.canary && !r.retiring)
+            .map(|r| r.base.id);
+        words::copy_name(&self.group.name, copy.base.id, running)
     }
 }
 

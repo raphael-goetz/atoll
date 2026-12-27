@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 
 use super::{
     GroupInfo, Proposal, Replica, Review, ReviewPanel, Same,
-    detail::History,
     files::FilePanel,
     groups::GroupsPanel,
     health::{Series, readings},
+    history::{History, diagnostics},
     overview::Copies,
     streams::{ConsoleView, Follow, Position, StreamBar, absorb, attach, data_url, export_text},
     summary::GroupRow,
@@ -25,7 +25,13 @@ use super::{
 use crate::Route;
 
 fn render(element: Element) -> String {
-    dioxus::ssr::render_element(element)
+    dioxus::ssr::render_element(rsx! { Inspect { {element} } })
+}
+
+#[component]
+fn Inspect(children: Element) -> Element {
+    use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
+    children
 }
 
 pub(super) fn group(id: GroupId) -> GroupInfo {
@@ -66,6 +72,31 @@ pub(super) fn row() -> GroupRow {
         ],
         Timestamp::now(),
     )
+}
+
+#[test]
+fn copy_names_ignore_stopped_starting_canary_and_retiring_assignments() {
+    let mut row = row();
+    let id = row.group.id;
+    let mut retiring = replica(id, "allocated", Some(report(1)));
+    retiring.retiring = true;
+    let mut canary = replica(id, "ready", Some(report(0)));
+    canary.canary = true;
+    row.replicas.truncate(1);
+    row.replicas.extend([
+        replica(id, "stopped", None),
+        replica(id, "starting", None),
+        retiring,
+        canary,
+    ]);
+    assert_eq!(row.name(&row.replicas[0]), "Lobbies");
+    row.replicas.push(replica(id, "allocated", Some(report(2))));
+    let first = row.name(&row.replicas[0]);
+    let second = row.name(&row.replicas[5]);
+    assert_ne!(first, second);
+    row.replicas.reverse();
+    assert_eq!(first, row.name(&row.replicas[5]));
+    assert_eq!(second, row.name(&row.replicas[0]));
 }
 
 #[test]
@@ -344,7 +375,7 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
                 name: "region".into(),
                 kind: FileKind::Directory,
                 size: 0,
-                modified: None,
+                modified: Some("2026-12-20T12:00:00Z".parse().unwrap()),
             },
             FileEntry {
                 name: "level.dat".into(),
@@ -368,6 +399,15 @@ fn file_browser_lists_entries_and_never_shows_binary_content() {
         })
     };
     let list = html(None, None);
+    assert!(!list.contains("Files in world"));
+    let folder = list
+        .split_once("region/")
+        .unwrap()
+        .1
+        .split_once("</tr>")
+        .unwrap()
+        .0;
+    assert!(!folder.contains("0 B") && !folder.contains("Unavailable"));
     let dir = Route::instance(
         Some(network),
         group,
@@ -545,7 +585,9 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     old.revision = 2;
     let copy_id = old.base.id;
     data.replicas.push(old);
-    let html = render(rsx! {Copies { network, row:data.clone(), copy:None, console:true }});
+    let html = render(
+        rsx! {Copies { network, row:data.clone(), copy:None, console:true, technical:true }},
+    );
     for cue in [
         "33 MB",
         "Console",
@@ -554,9 +596,12 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     ] {
         assert!(html.contains(cue), "{cue} in {html}");
     }
-    let history = render(rsx! { History {row:data,copy:Some(copy_id)} });
-    assert_eq!(history.matches("Generation 2").count(), 2);
-    assert!(history.find("runtime ready").unwrap() < history.find("placement reserved").unwrap());
+    let history = render(rsx! { History {row:data.clone(),copy:Some(copy_id)} });
+    assert!(history.contains("What happened") && !history.contains("Technical details"));
+    assert!(history.find("stopped.").unwrap() < history.find("got a place").unwrap());
+    let details = render(diagnostics(&data, Some(copy_id)));
+    assert_eq!(details.matches("Generation 2").count(), 2);
+    assert!(details.find("runtime ready").unwrap() < details.find("placement reserved").unwrap());
 }
 
 #[test]

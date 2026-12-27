@@ -183,11 +183,32 @@ pub fn CopyField(label: String, value: String, #[props(default)] compact: bool) 
     }
 }
 
+/// Browser preference shared by the account menu and technical disclosures.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TechnicalDetails(pub Signal<bool>);
+
+impl TechnicalDetails {
+    /// Create once at the application root. Unknown preferences are off.
+    pub fn load() -> Self {
+        Self(Signal::new(
+            crate::preferences::read("show", "technical") == Some(1),
+        ))
+    }
+
+    /// Apply immediately, including when browser storage is disabled.
+    pub fn set(mut self, enabled: bool) {
+        self.0.set(enabled);
+        crate::preferences::write("show", "technical", usize::from(enabled));
+    }
+}
+
 /// Optional preference names must be fixed UI keys, never record IDs or text.
+/// Pass `error: true` for diagnostic details needed to resolve a failure.
 #[component]
 pub fn Details(
     label: String,
     #[props(default)] open: bool,
+    #[props(default)] error: bool,
     remember: Option<&'static str>,
     children: Element,
 ) -> Element {
@@ -202,6 +223,12 @@ pub fn Details(
             .filter(|value| *value <= 1)
             .map_or(open, |value| value == 1)
     });
+    if label == "Technical details"
+        && !error
+        && !try_consume_context::<TechnicalDetails>().is_some_and(|show| (show.0)())
+    {
+        return rsx! {};
+    }
     rsx! {
         details { class: "ui-page-details", open: expanded(),
             summary { onclick: move |event| {
@@ -356,7 +383,7 @@ pub fn Trouble(
         section { class: "ui-stack",
             div { role: "alert", h2 { "{title}" } p { "{body}" } }
             if let Some(code) = code {
-                Details { label: "Technical details", CopyField { label: "Error code", value: code } }
+                Details { label: "Technical details", error: true, CopyField { label: "Error code", value: code } }
             }
             div { Button { label: "Try again", icon: Glyph::Retry, on_press: on_retry } }
         }

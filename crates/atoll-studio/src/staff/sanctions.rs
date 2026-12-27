@@ -15,7 +15,7 @@ use serde_json::json;
 use super::{Change, Roster, Workspace, offers};
 use crate::{
     instances::{Proposal, read},
-    support::Workload,
+    support::{Workload, timeline::Decision},
 };
 
 pub(crate) const LENGTHS: [(&str, &str); 5] = [
@@ -148,6 +148,7 @@ pub(crate) fn SanctionForm(
     subject: PlayerRef,
     name: String,
     case: Option<CaseId>,
+    report: Option<Decision>,
     record: Record,
     prefix: String,
 ) -> Element {
@@ -159,7 +160,7 @@ pub(crate) fn SanctionForm(
     let mut length = use_signal(|| "600".to_owned());
     let mut reason = use_signal(String::new);
     let mut opened = use_signal(|| None::<CaseId>);
-    let mut draft = use_signal(|| None::<(Proposal, String)>);
+    let mut draft = use_signal(|| None::<(Proposal, String, Option<Decision>)>);
     let mut saved = use_signal(|| None::<String>);
     let id = opened().or(case);
     let epoch = roster
@@ -196,7 +197,7 @@ pub(crate) fn SanctionForm(
             draft.set(Some((Proposal {
                 title: "Record the report".into(), operation: "moderation.case.open",
                 input: json!({"subject":subject,"reason":reason}), scope, destructive: false,
-            }, format!("Record a report about {name}. You will review the sanction separately. Reason: {reason}"))));
+            }, format!("Record a report about {name}. You will review the sanction separately. Reason: {reason}"), None)));
             return;
         };
         let starts_at = Timestamp::now();
@@ -234,15 +235,33 @@ pub(crate) fn SanctionForm(
             starts_at,
             expires_at,
         };
+        let explanation =
+            format!("{title} · {name} · {length_text}. The player will see “{reason}”.");
+        let (title, explanation) = if let Some(decision) = report {
+            let take = if decision.needs_claim() {
+                "Claim this report."
+            } else {
+                "Check that you own this report."
+            };
+            (
+                format!("{title} and close report"),
+                format!(
+                    "{take} {explanation} Close the report with this sanction and the same reason."
+                ),
+            )
+        } else {
+            (title.to_owned(), explanation)
+        };
         draft.set(Some((
             Proposal {
-                title: title.into(),
+                title,
                 operation: "sanction.issue",
                 input: json!(issue),
                 scope,
                 destructive: true,
             },
-            format!("{title} · {name} · {length_text}. The player will see this reason: {reason}"),
+            explanation,
+            report,
         )));
     };
     rsx! {
@@ -266,8 +285,8 @@ pub(crate) fn SanctionForm(
             Button { id: "{prefix}-review", label: if must_open { "Review report" } else { "Review sanction" },
                 variant: ButtonVariant::Secondary, disabled, on_press: prepare }
             if let Some(message) = saved() { p { role: "status", "{message}" } }
-            if let Some((proposal, explanation)) = draft() {
-                Change { proposal, explanation, on_close: move |_| draft.set(None),
+            if let Some((proposal, explanation, report)) = draft() {
+                Change { proposal, explanation, report, on_close: move |_| draft.set(None),
                     on_applied: move |receipt: serde_json::Value| {
                         if must_open {
                             opened.set(receipt["case_id"].as_str().and_then(|v| v.parse().ok()));

@@ -1,6 +1,6 @@
 //! Durable player rounds. The control plane keeps development results apart
 //! from public bests and caps each list at the newest 256 rows.
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_types::Timestamp;
 use atoll_ui::{
@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::{allowed, form::title};
+use super::allowed;
 use crate::{control, instances::read, workspace::Session};
 
 pub(super) fn clock(seconds: u64) -> String {
@@ -20,6 +20,8 @@ pub(super) fn clock(seconds: u64) -> String {
 
 #[derive(Deserialize)]
 struct ResultRow {
+    #[serde(default)]
+    development: bool,
     recorded_at: String,
     record: Round,
 }
@@ -92,20 +94,108 @@ impl Round {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize, PartialEq)]
 struct Best {
     player: String,
     value: i64,
     recorded_at: String,
 }
 
+fn lowest(stat: &str) -> bool {
+    matches!(stat, "best_ticks" | "deaths" | "falls" | "outs")
+}
+
 fn stat_label(stat: &str) -> String {
     match stat {
         "best_ticks" => "Fastest run".into(),
         "seconds_survived" => "Longest survival".into(),
-        "keys" => "Keys collected".into(),
-        _ => title(stat),
+        "keys" => "Most keys collected".into(),
+        "outs" => "Fewest times knocked out".into(),
+        "ghost_rounds" => "Most rounds as a ghost".into(),
+        "haunted_rounds" => "Most rounds as a haunted player".into(),
+        "ghost_wins" => "Most wins as a ghost".into(),
+        "haunted_wins" => "Most wins as a haunted player".into(),
+        _ => {
+            let direction = if lowest(stat) { "Fewest" } else { "Most" };
+            format!("{direction} {}", stat.replace('_', " "))
+        }
     }
+}
+
+#[derive(Clone, PartialEq)]
+enum Score {
+    FastestEscape(Vec<Best>),
+    Recorded(String),
+}
+
+impl Score {
+    fn choice(&self) -> Choice {
+        match self {
+            Self::FastestEscape(_) => Choice::new("escape", "Fastest escape"),
+            Self::Recorded(stat) => Choice::new(format!("stat-{stat}"), stat_label(stat)),
+        }
+    }
+}
+
+/// Ghost House stops counting survival seconds when a player escapes. A
+/// low survival time alone can also mean a death, so join the two counters
+/// for the same player in the same finished round. The bests operation
+/// handles individual counters across the entire retained history.
+fn scores(rows: &[ResultRow], ghost_house: bool) -> Vec<Score> {
+    let mut stats = BTreeSet::new();
+    let mut fastest = BTreeMap::<String, Best>::new();
+    for row in rows
+        .iter()
+        .rev()
+        .filter(|r| !r.development && r.record.outcome == "finished")
+    {
+        let mut totals = BTreeMap::<String, (i64, i64)>::new();
+        for stat in &row.record.stats {
+            stats.insert(stat.stat.as_str());
+            if ghost_house && matches!(stat.stat.as_str(), "escapes" | "seconds_survived") {
+                let (escapes, seconds) =
+                    totals.entry(stat.player.to_ascii_lowercase()).or_default();
+                let counter = if stat.stat == "escapes" {
+                    escapes
+                } else {
+                    seconds
+                };
+                *counter = counter.saturating_add(stat.delta);
+            }
+        }
+        for (player, (escapes, seconds)) in totals {
+            if escapes > 0 && seconds > 0 && fastest.get(&player).is_none_or(|b| seconds < b.value)
+            {
+                fastest.insert(
+                    player.clone(),
+                    Best {
+                        player,
+                        value: seconds,
+                        recorded_at: row.recorded_at.clone(),
+                    },
+                );
+            }
+        }
+    }
+    let mut choices = Vec::new();
+    if !fastest.is_empty() {
+        let mut bests = fastest.into_values().collect::<Vec<_>>();
+        bests.sort_by(|a, b| {
+            a.value
+                .cmp(&b.value)
+                .then_with(|| a.recorded_at.cmp(&b.recorded_at))
+        });
+        choices.push(Score::FastestEscape(bests));
+    }
+    let mut stats = stats.into_iter().collect::<Vec<_>>();
+    stats.sort_by_key(|stat| match *stat {
+        "best_ticks" | "kills" | "captures" | "rounds_won" => 0,
+        "ghost_rounds" | "haunted_rounds" => 2,
+        name if lowest(name) => 3,
+        _ => 1,
+    });
+    choices.extend(stats.into_iter().map(|name| Score::Recorded(name.into())));
+    choices
 }
 
 fn best_value(stat: &str, value: i64) -> String {
@@ -142,67 +232,85 @@ fn PlayerName(player: String, rank: usize) -> Element {
 }
 
 #[component]
-fn Standings(game_key: String, stat: String, lowest: bool) -> Element {
+fn Standings(game_key: String, stat: String, refresh: Signal<u64>) -> Element {
     let session = use_context::<Session>();
-    let input = json!({"network_id":session.network,"game":game_key,"stat":stat,
-        "order":if lowest { "lowest" } else { "highest" }});
-    let mut result = use_resource(move || {
-        let input = input.clone();
-        async move { control::list::<Best>(&(session.client)(), "game.results.best", input).await }
-    });
-    let mut limit = use_signal(|| 5_usize);
+    let mut result = use_resource(use_reactive(
+        (&stat, &game_key),
+        move |(stat, game)| async move {
+            refresh();
+            let input = json!({"network_id":session.network,"game":game,"stat":stat,
+            "order":if lowest(&stat) { "lowest" } else { "highest" }});
+            let rows = control::list::<Best>(&(session.client)(), "game.results.best", input).await;
+            (stat, rows)
+        },
+    ));
     rsx! {
         match &*result.read() {
+            Some((name, _)) if name!=&stat => rsx! { Waiting { what:"the best scores" } },
+            Some((_,Err(error))) => rsx! { Trouble { title:"Couldn’t load the best scores", body:error.message.clone(), on_retry:move |_| result.restart() } },
+            Some((_,Ok(rows))) if rows.is_empty() => rsx! { p { "No finished round has this score yet." } },
+            Some((_,Ok(rows))) => rsx! { BestRows { stat, rows:rows.clone() } },
             None => rsx! { Waiting { what:"the best scores" } },
-            Some(Err(error)) => rsx! { Trouble { title:"Couldn’t load the best scores", body:error.message.clone(), on_retry:move |_| result.restart() } },
-            Some(Ok(rows)) if rows.is_empty() => rsx! { p { "No finished round has this score yet." } },
-            Some(Ok(rows)) => rsx! {
-                ol { class:"games-bests",
-                    for (i, row) in rows.iter().take(limit()).enumerate() {
-                        li { key:"{row.player}",
-                            strong { PlayerName { player:row.player.clone(), rank:i+1 } }
-                            span { class:"games-note", Ago { at:row.recorded_at.clone() } }
-                            span { "{best_value(&stat, row.value)}" }
-                        }
-                    }
-                }
-                if rows.len() > limit() {
-                    Button { label:"Show more players", variant:ButtonVariant::Quiet, on_press:move |_| limit += 10 }
-                }
-            },
         }
     }
 }
 
 #[component]
-fn BestLists(game_key: String, stats: Vec<String>) -> Element {
-    let mut stat = use_signal(|| stats.first().cloned().unwrap_or_default());
-    let mut lowest = use_signal(|| matches!(stat().as_str(), "best_ticks" | "deaths" | "falls"));
-    let choices = stats
+fn BestRows(stat: String, rows: Vec<Best>) -> Element {
+    let mut limit = use_signal(|| 5_usize);
+    rsx! {
+        ol { class:"games-bests",
+            for (i, row) in rows.iter().take(limit()).enumerate() {
+                li { key:"{row.player}",
+                    strong { PlayerName { player:row.player.clone(), rank:i+1 } }
+                    span { class:"games-note", Ago { at:row.recorded_at.clone() } }
+                    span { "{best_value(&stat, row.value)}" }
+                }
+            }
+        }
+        if rows.len() > limit() {
+            Button { label:"Show more players", variant:ButtonVariant::Quiet, on_press:move |_| limit += 10 }
+        }
+    }
+}
+
+#[component]
+fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>) -> Element {
+    let mut selected = use_signal(String::new);
+    let choices = scores.iter().map(Score::choice).collect::<Vec<_>>();
+    let index = choices
         .iter()
-        .map(|s| Choice::new(s.clone(), stat_label(s)))
-        .collect::<Vec<_>>();
+        .position(|choice| choice.id == *selected.read())
+        .unwrap_or_default();
+    let Some(score) = scores.get(index) else {
+        return rsx! {};
+    };
+    let value = choices[index].id.clone();
     rsx! {
         section { class:"games-section",
             h2 { "Personal bests" }
             div { class:"games-fields",
-                Select { id:"game-stat-kind", label:"Score", value:stat(), options:choices,
-                    on_select:move |value: String| {
-                        lowest.set(matches!(value.as_str(),"best_ticks" | "deaths" | "falls"));
-                        stat.set(value);
-                    }
-                }
-                Select { id:"game-order-kind", label:"Best score", value:if lowest() { "low" } else { "high" },
-                    options:vec![Choice::new("low","Lowest"),Choice::new("high","Highest")],
-                    on_select:move |value:String| lowest.set(value == "low") }
+                Select { id:"game-stat-kind", label:"Score", value, options:choices,
+                    on_select:move |value| selected.set(value) }
             }
-            Standings { key:"{stat}/{lowest}", game_key, stat:stat(), lowest:lowest() }
+            match score {
+                Score::FastestEscape(rows) => rsx! {
+                    p { class:"games-note", "Escape times come from the latest 256 rounds." }
+                    BestRows { stat:"seconds_survived", rows:rows.clone() }
+                },
+                Score::Recorded(stat) => rsx! { Standings { key:"{stat}", game_key, stat:stat.clone(), refresh } },
+            }
         }
     }
 }
 
 #[component]
-pub(super) fn Rounds(game_key: String, full: bool, refresh: Signal<u64>) -> Element {
+pub(super) fn Rounds(
+    game_key: String,
+    ghost_house: bool,
+    full: bool,
+    refresh: Signal<u64>,
+) -> Element {
     let session = use_context::<Session>();
     let mut limit = use_signal(|| 20_usize);
     let mut dev = use_signal(|| false);
@@ -230,26 +338,23 @@ pub(super) fn Rounds(game_key: String, full: bool, refresh: Signal<u64>) -> Elem
     };
     rsx! {
         section { class:"games-section",
-            div { class:"games-split",
-                h2 { if full { "Rounds" } else { "Last rounds" } }
-                if full {
-                    Button { label:if dev() { "Show player rounds" } else { "Show development rounds" },
-                        variant:ButtonVariant::Quiet, on_press:move |_| { dev.toggle(); limit.set(20); } }
-                }
+            if full {
+                Button { label:if dev() { "Show player rounds" } else { "Show private rounds" },
+                    variant:ButtonVariant::Quiet, on_press:move |_| { dev.toggle(); limit.set(20); } }
+            } else {
+                h2 { "Last rounds" }
             }
             match &*result.read() {
                 Some(Ok((game, rows))) if game == &key => {
                     let shown = if full { limit() } else { 3 };
                     let players = rows.iter().take(shown).any(|r| r.record.players().is_some());
                     let lengths = rows.iter().take(shown).any(|r| r.record.duration().is_some());
-                    let stats = rows.iter().flat_map(|r| &r.record.stats)
-                        .map(|s| s.stat.clone()).collect::<BTreeSet<_>>();
                     rsx! {
                         if rows.is_empty() {
-                            p { class:"games-note", if dev() { "No one has played on a development server yet." }
+                            p { class:"games-note", if dev() { "No one has played a private copy yet." }
                                 else { "Finished rounds will appear here when players join. Bot tests stay private." } }
                         } else {
-                            if dev() { p { class:"games-note", "Development rounds don’t count toward personal bests." } }
+                            if dev() { p { class:"games-note", "Private rounds don’t count toward personal bests." } }
                             div { class:"games-results", tabindex:0, role:"region", aria_label:"Round results",
                                 table {
                                     thead { tr {
@@ -264,7 +369,7 @@ pub(super) fn Rounds(game_key: String, full: bool, refresh: Signal<u64>) -> Elem
                                                 td { Ago { at:row.record.recorded_time(&row.recorded_at) } }
                                                 td { "{row.record.winner()}" }
                                                 if players { td { class:"games-number", {row.record.players().map_or_else(|| "Unknown".into(), |n| n.to_string())} } }
-                                                if lengths { td { class:"games-number", {row.record.duration().map_or_else(|| "Unknown".into(), |time| format!("≈{time}"))} } }
+                                                if lengths { td { class:"games-number", {row.record.duration().unwrap_or_else(|| "Unknown".into())} } }
                                             }
                                         }
                                     }
@@ -277,8 +382,8 @@ pub(super) fn Rounds(game_key: String, full: bool, refresh: Signal<u64>) -> Elem
                                 Details { label:"About these results", open:false,
                                     p { "Atoll shows up to 256 recent rounds. Counts include players with a recorded place or score. Length is estimated from the earliest recorded player session to the result." }
                                 }
-                                if !dev() && !stats.is_empty() && allowed(session,"game.results.best") {
-                                    BestLists { game_key:game_key.clone(), stats:stats.into_iter().collect::<Vec<_>>() }
+                                if !dev() && allowed(session,"game.results.best") {
+                                    BestLists { game_key:game_key.clone(), scores:scores(rows,ghost_house), refresh }
                                 }
                             }
                         }
@@ -304,6 +409,78 @@ impl Round {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn result(stats: Value) -> ResultRow {
+        serde_json::from_value(json!({
+            "recorded_at":"2026-01-02T03:04:05Z",
+            "record":{"outcome":"finished","placements":[],"stats":stats}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn fastest_escape_counts_only_the_player_who_got_out_in_that_public_round() {
+        let public = result(json!([
+            {"player":"A","stat":"escapes","delta":1},
+            {"player":"a","stat":"seconds_survived","delta":42},
+            {"player":"a","stat":"seconds_survived","delta":30},
+            {"player":"b","stat":"seconds_survived","delta":4},
+            {"player":"b","stat":"deaths","delta":1},
+            {"player":"c","stat":"escapes","delta":1}
+        ]));
+        let mut private = result(json!([
+            {"player":"a","stat":"escapes","delta":1},
+            {"player":"a","stat":"seconds_survived","delta":10}
+        ]));
+        private.development = true;
+        let mut stopped = result(json!([
+            {"player":"b","stat":"escapes","delta":1},
+            {"player":"b","stat":"seconds_survived","delta":20}
+        ]));
+        stopped.record.outcome = "aborted".into();
+        let other = result(json!([
+            {"player":"c","stat":"seconds_survived","delta":7},
+            {"player":"a","stat":"escapes","delta":1},
+            {"player":"a","stat":"seconds_survived","delta":90}
+        ]));
+        let rows = [public, private, stopped, other];
+        let choices = scores(&rows, true);
+        assert_eq!(choices[0].choice().label, "Fastest escape");
+        let Score::FastestEscape(bests) = &choices[0] else {
+            panic!("missing escape ranking")
+        };
+        assert_eq!(bests.len(), 1);
+        assert_eq!(bests[0].player, "a");
+        assert_eq!(best_value("seconds_survived", bests[0].value), "1:12");
+        assert!(!matches!(
+            scores(&rows, false).first(),
+            Some(Score::FastestEscape(_))
+        ));
+    }
+
+    #[test]
+    fn the_score_choice_also_decides_which_end_wins() {
+        let rows = [result(json!([
+            {"player":"a","stat":"deaths","delta":1},
+            {"player":"b","stat":"kills","delta":1}
+        ]))];
+        let choices = scores(&rows, true);
+        assert_eq!(choices[0].choice().label, "Most kills");
+        assert!(!lowest("kills"));
+        assert_eq!(choices[1].choice().label, "Fewest deaths");
+        assert!(lowest("deaths"));
+        assert!(lowest("best_ticks"));
+        let first = scores(
+            &[result(json!([
+                {"player":"a","stat":"deaths","delta":1},
+                {"player":"a","stat":"haunted_rounds","delta":1},
+                {"player":"a","stat":"seconds_survived","delta":218}
+            ]))],
+            true,
+        );
+        assert_eq!(first[0].choice().label, "Longest survival");
+        assert_eq!(best_value("seconds_survived", 218), "3:38");
+    }
 
     #[test]
     fn places_and_scores_count_each_player_once_and_legacy_results_keep_unknown_lengths() {

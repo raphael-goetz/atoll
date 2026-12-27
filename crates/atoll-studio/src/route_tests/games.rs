@@ -247,18 +247,48 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         }
         .to_string()
     };
-    open(
-        &client,
-        &path_for("map"),
-        &["Open map", "No spawn or marker problems reported"],
-    )
+    for (tab, ready) in [
+        ("map", "Open map"),
+        ("rounds", "Finished rounds will appear"),
+        ("versions", "For players"),
+    ] {
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for(tab)));
+        let mut page = VirtualDom::new(App)
+            .with_root_context(history)
+            .with_root_context(client.clone());
+        page.rebuild_in_place();
+        let html = settle(&mut page, ready, |html| html.contains(ready)).await;
+        assert!(html.contains("Night Watch") && html.contains("Change rules"));
+        assert!(!html.contains("Tested by bots"), "{tab}");
+        if tab == "map" {
+            assert!(html.contains("No spawn or marker problems reported"));
+            assert!(html.contains("The picture of this map is being made."));
+            assert!(!html.contains("0 0 64 34"));
+        } else if tab == "versions" {
+            assert!(
+                html.contains("Try it yourself first") && html.contains("Start a private copy")
+            );
+            assert!(!html.contains("Deploy to development"));
+        }
+    }
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut gallery = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    gallery.rebuild_in_place();
+    let html = settle(&mut gallery, "the new game card", |html| {
+        html.contains("Night Watch") && html.contains("Not open yet")
+    })
     .await;
-    open(
-        &client,
-        &path,
-        &["Night Watch", "Open game", "Not open yet"],
-    )
-    .await;
+    let card = html
+        .split_once("<article")
+        .unwrap()
+        .1
+        .split_once("</article>")
+        .unwrap()
+        .0;
+    assert!(card.contains("href=\"/games/night-watch") && card.contains("Night Watch"));
+    assert!(!card.contains("<button"));
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for("rules")));
     let mut editor = VirtualDom::new(App)
         .with_root_context(history)
@@ -269,7 +299,25 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     })
     .await;
     assert!(!html.contains("Unsaved changes"));
+    assert!(!html.contains("Tested by bots"));
+    let (main_rules, last) = html.split_once("More rules").unwrap();
+    assert!(main_rules.contains("How long") && !main_rules.contains("id=\"game-name\""));
+    assert!(last.contains(">Name</h2>") && last.contains("id=\"game-name\""));
+    assert!(html.contains("Atoll decides") && !html.contains("Ghosts (0 picks"));
+    interact(&mut editor, "game-values-numbers-hide_seconds", Some("60"));
+    let changed = dioxus::ssr::render(&editor);
+    assert_control_references(&changed);
+    assert!(changed.contains("Unsaved changes") && changed.contains("Default is 45"));
+    interact(
+        &mut editor,
+        "game-values-numbers-hide_seconds-default",
+        None,
+    );
+    assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
+    // Ghost House already uses the map's light. Re-selecting it isn't an edit.
     interact(&mut editor, "game-light-kind", Some("map"));
+    assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
+    interact(&mut editor, "game-light-kind", Some("bright"));
     assert!(dioxus::ssr::render(&editor).contains("Unsaved changes"));
     interact(&mut editor, "game-reset", None);
     assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));

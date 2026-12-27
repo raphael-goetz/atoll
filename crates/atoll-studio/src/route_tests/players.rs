@@ -1,4 +1,5 @@
 use super::*;
+mod panel;
 /// The real identity service, the real job worker and the panel together.
 #[tokio::test]
 async fn a_case_shows_its_queued_assessment_and_then_the_result() {
@@ -111,9 +112,10 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
     server.abort();
 }
 
-/// The whole inbox against the real registry: open, claim, answer, note, close.
+/// Send takes the unclaimed conversation, queues one answer and keeps staff
+/// notes private. Closing still requires a separate review.
 #[tokio::test]
-async fn staff_claim_answer_note_and_close_a_support_conversation() {
+async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
     use atoll_moderation::support;
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
@@ -147,30 +149,60 @@ async fn staff_claim_answer_note_and_close_a_support_conversation() {
     })
     .await;
     interact(&mut dom, &entry, None);
-    settle(&mut dom, "the thread before the claim", |html| {
+    let before = settle(&mut dom, "the unclaimed thread ready for a reply", |html| {
         html.contains("I lost my items")
-            && html.contains("Claim the conversation")
-            && html.contains("Players never see these notes.")
+            && html.contains("Nobody has taken this yet")
+            && html.contains("support-claim")
+            && html.contains("Add a note for the team")
     })
     .await;
-    interact(&mut dom, "support-claim", None);
-    settle(&mut dom, "the claimed thread", |html| {
-        !html.contains("support-claim") && !html.contains("Claim the conversation")
-    })
-    .await;
+    for distraction in [
+        "No owner",
+        "Claim the conversation",
+        "Jump to latest",
+        "Pause following",
+        "support-reply-count",
+        "No notes yet.",
+        "class=\"ui-stack studio-support-notes\"",
+    ] {
+        assert!(!before.contains(distraction), "{distraction}");
+    }
     interact(&mut dom, "support-reply", Some("Which\nworld?"));
     interact(&mut dom, "support-reply-send", None);
-    settle(&mut dom, "the queued answer", |html| {
-        html.contains("Which world?") && html.contains("Waiting for the player")
+    let after = settle(&mut dom, "the queued answer and the next step", |html| {
+        html.contains("Which world?")
+            && html.contains("Waiting for the player")
+            && html.contains("Solved")
     })
     .await;
+    assert!(!after.contains("support-claim"));
     interact(&mut dom, "support-note", Some("Known problem"));
     interact(&mut dom, "support-note-add", None);
     settle(&mut dom, "the note", |html| {
-        html.contains("Known problem") && !html.contains("No notes yet.")
+        html.contains("Known problem") && html.contains("Staff only")
     })
     .await;
-    interact(&mut dom, "support-close", None);
+    interact(&mut dom, "support-actions-trigger", None);
+    let menu = settle(
+        &mut dom,
+        "handover and close in the conversation menu",
+        |html| html.contains("aria-label=\"Hand over\"") && html.contains("aria-label=\"Close\""),
+    )
+    .await;
+    let close = menu
+        .split("<button ")
+        .filter_map(|button| button.split_once('>'))
+        .map(|(attrs, _)| attrs)
+        .find(|attrs| attrs.contains("role=\"menuitem\"") && attrs.contains("aria-label=\"Close\""))
+        .and_then(|attrs| {
+            attrs
+                .split_once("id=\"")?
+                .1
+                .split_once('"')
+                .map(|(id, _)| id)
+        })
+        .unwrap();
+    interact(&mut dom, close, None);
     settle(&mut dom, "the question before closing", |html| {
         html.contains("Close the conversation")
     })
@@ -242,24 +274,24 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
         .unwrap();
     let path = format!("/support?network={network}");
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
-    let mut dom = VirtualDom::new(App)
+    let mut dom = VirtualDom::new(DetailedApp)
         .with_root_context(history.clone())
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
-    let html = settle(&mut dom, "the Support tab and search", |html| {
-        html.contains("find-player") && html.contains("No conversations here")
+    let html = settle(&mut dom, "the Inbox tab and search", |html| {
+        html.contains("find-player") && html.contains("The inbox is empty")
     })
     .await;
-    for label in ["Online", "Everyone", "Chat", "Support", "Reports"] {
+    for label in ["Players", "Chat", "Inbox"] {
         assert!(html.contains(label), "{label}");
     }
     assert!(!html.contains("ui-wait-count"));
     find_player(&mut dom, "Windward");
     let html = settle(&mut dom, "the offline player beside the inbox", |html| {
-        html.contains("Last here") && html.contains("Technical details")
+        html.contains("Last here") && html.contains("profile-sanction")
     })
     .await;
-    assert!(html.contains("No conversations here"));
+    assert!(html.contains("The inbox is empty"));
     assert!(!html.contains(">Move<"));
     interact(&mut dom, "profile-sanction", None);
     let form = settle(&mut dom, "sanctions beside the offline player", |html| {
@@ -300,17 +332,11 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
         reference
     );
     let direct = crate::player::permalink(network, reference);
-    assert!(html.contains("Player link") && !direct.contains("Windward"));
+    assert!(html.contains("class=\"players-profile\"") && !direct.contains("Windward"));
     open(
         &owner,
         &direct,
-        &[
-            "Windward",
-            "Last here",
-            "History",
-            "Spent",
-            "World confirmed",
-        ],
+        &["Windward", "Last here", "History", "Spent", "First here"],
     )
     .await;
     server.abort();

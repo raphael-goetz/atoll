@@ -128,10 +128,25 @@ pub(crate) fn NameText(reference: PlayerRef) -> Element {
 }
 
 #[component]
-pub(crate) fn PlayerName(reference: PlayerRef) -> Element {
-    let roster = use_context::<Roster>();
+pub(crate) fn PlayerName(reference: PlayerRef, name: Option<String>) -> Element {
+    let mut roster = use_context::<Roster>();
+    let nav = use_navigator();
+    let scope = dioxus::core::current_scope_id().0;
+    let label = name.clone();
+    // Keep navigation local. A typed router link normalizes away fragments
+    // that are not declared on all five tabs.
     rsx! {
-        Link { class: "players-name", to: roster.profile(reference), NameText { reference } }
+        button { id: "open-player-{scope}", class: "players-name", r#type: "button",
+            onclick: move |_| {
+                if let Some(name) = &label {
+                    roster.searched.set(Some((reference, name.clone())));
+                }
+                if roster.selected().as_deref() != Some(&reference.to_string()) {
+                    nav.push(roster.profile(reference));
+                }
+            },
+            if let Some(name) = name { "{name}" } else { NameText { reference } }
+        }
     }
 }
 
@@ -207,6 +222,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let can = |op| offers(&workspace.catalog.read(), op);
     let client = workspace.client;
     let mut active = use_signal(|| "");
+    let privacy_job = use_signal(|| None::<serde_json::Value>);
     let mut identity = use_resource(move || async move {
         (workload.changes)();
         if !offers(&workspace.catalog.read(), "player.resolve") {
@@ -347,8 +363,8 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                 } else if tickets.is_none() {
                     Waiting { what: "conversations" }
                 } else {
-                    p { role: "alert", "Couldn’t load conversations. Try again in Support." }
-                    Link { to: Tab::Support.href(roster.network), "Open Support" }
+                    p { role: "alert", "Couldn’t load conversations. Try again in the inbox." }
+                    Link { to: Tab::Inbox.href(roster.network), "Open inbox" }
                 }
             }
             if active() == "move" && can_move {
@@ -369,11 +385,12 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     section { class: "ui-stack",
                         h3 { "Waiting for an answer" }
                         Snippet { id: ticket.id }
-                        span { class: "ui-caption", "Waiting since " Ago { at: since.to_string() } }
+                        span { class: "ui-caption", Ago { at: since.to_string() } }
                         Link { class: "players-link", to: ticket_link(roster.network,ticket.id), "Open conversation" }
                     }
                 }
             }
+            if let Some(name) = known.clone() { crate::players_board::VisitInfo { reference, name } }
             History { sessions: data.as_ref().map(|s| s.data.clone()).unwrap_or_default(),
                 player: person.map(|p| p.player), activity: events }
             if let Some(id) = open {
@@ -384,14 +401,13 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             }
             if let Some(latest) = cases.first() {
                 section { class: "ui-stack",
-                    h3 { "Staff notes" }
+                    if cases.iter().any(|row| row.case.notes().next().is_some()) { h3 { "Staff notes" } }
                     for row in cases {
                         for (at, by, text) in row.case.notes() {
                             p { "{text}" br {} span { class: "ui-caption", "{accounts::name(&accounts, by)} · " Ago { at: at.to_string() } } }
                         }
                     }
                     NoteEditor { key: "{latest.case.id}", id: latest.case.id, revision: latest.case.revision, prefix: "profile" }
-                    p { class: "ui-caption", "New notes go on the most recent report." }
                 }
             }
             if let Some(t) = ticket {
@@ -408,15 +424,19 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         h3 { "Linked accounts" }
                         for link in &person.links {
                             p { "{link.account.provider} · " Ago { at: link.linked_at.to_string() }
-                                if link.acts { " · Staff character" } }
+                                if link.acts { " (staff character)" } }
                         }
                     }
                 }
             }
+            if known.is_some() { Privacy { reference, name, job: privacy_job } }
             Details { label: "Technical details",
                 div { class: "ui-stack",
                     CopyField { label: "Player link", value: absolute_link(permalink(roster.network,reference)) }
                     CopyField { label: "Player reference", value: reference.to_string() }
+                    if let Some(id) = privacy_job().and_then(|job| job["job_id"].as_str().map(str::to_owned)) {
+                        CopyField { label: "Job ID", value: id }
+                    }
                     if let Some(person) = person {
                         CopyField { label: "Player UUID", value: person.player.to_string() }
                         for link in &person.links {
@@ -436,7 +456,6 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     }
                 }
             }
-            if known.is_some() { Privacy { reference, name } }
         }
     }
 }
@@ -485,7 +504,7 @@ pub(super) fn PlayerLookup(
     let workspace = use_context::<Workspace>();
     rsx! {
         if let Some(network) = workspace.network {
-            Link { to: Tab::Everyone.href(network), "Find a player" }
+            Link { to: Tab::Players.href(network), "Find a player" }
         }
     }
 }

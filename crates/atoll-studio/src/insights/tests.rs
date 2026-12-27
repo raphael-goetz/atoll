@@ -248,7 +248,7 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     let html = settle(&mut dom, "the owner’s dashboard", |html| {
         html.contains("View unresolved cases")
             && html.contains("Appeal outcomes")
-            && html.contains("harbor")
+            && html.contains("insights-group-trigger")
     })
     .await;
     assert!(
@@ -278,9 +278,16 @@ async fn mounted_route_keeps_case_reads_explicit_and_oversight_separate_from_act
     }
     interact(&mut dom, "insights-cases", None);
     assert!(!dioxus::ssr::render(&dom).contains(&id));
-    interact(&mut dom, "insights-group", Some(&groups[0].id.to_string()));
+    interact(&mut dom, "insights-group-trigger", None);
+    let menu = settle(&mut dom, "server choices", |html| {
+        html.contains("insights-group-menu-item-1")
+    })
+    .await;
+    assert!(menu.contains(&groups[0].name) && !menu.contains(">Refresh<"));
+    interact(&mut dom, "insights-group-menu-item-1", None);
     let html = settle(&mut dom, "the empty server group", |html| {
         html.contains("No player activity in this period")
+            && html.contains("Players and wait times for harbor")
     })
     .await;
     assert!(html.contains("View unresolved cases") && html.contains("Appeal outcomes"));

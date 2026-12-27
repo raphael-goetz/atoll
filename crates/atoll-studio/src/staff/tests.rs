@@ -166,6 +166,54 @@ fn say(pipeline: &mut Pipeline, sender: PlayerRef, audience: &Everyone, text: &s
     assert!(sent.record.delivered > 0);
 }
 
+/// Use the same player in the live directory, public chat, a report and a ticket.
+pub(crate) async fn player_pages(
+    store: &Store,
+) -> (Client, NetworkId, PlayerRef, tokio::task::JoinHandle<()>) {
+    use atoll_moderation::support;
+    use atoll_store::Storage;
+
+    let (host, mut pipeline) = serve(store).await;
+    let network = host.network;
+    host.join("Diver", "00000000-0000-4000-8000-000000000033");
+    let scoped = host
+        .owner
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network));
+    let reference = scoped
+        .read::<PlayerRef>("player.lookup", &json!({"name":"Diver"}))
+        .await
+        .unwrap()
+        .output;
+    say(
+        &mut pipeline,
+        reference,
+        &Everyone(vec![reference, PlayerRef::generate()]),
+        "See you on the pier",
+    );
+    store
+        .write(|tx| {
+            support::send(
+                tx,
+                network,
+                reference,
+                OperationId::generate(),
+                "My boat is gone",
+                support::Via::Game,
+                Timestamp::now(),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    change(
+        &scoped,
+        "moderation.case.open",
+        json!({"subject":reference, "reason":"Check the pier"}),
+    )
+    .await;
+    (host.owner, network, reference, host.server)
+}
+
 #[tokio::test]
 async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view() {
     let tmp = tempfile::tempdir().unwrap();
@@ -177,7 +225,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     let target = host.join("Mariner", "00000000-0000-4000-8000-0000000000d4");
     host.join("Lookout", "00000000-0000-4000-8000-0000000000d5");
 
-    // Players opens Online. The frame test also covers Chat in search.
+    // The legacy online route opens Players. The frame test also covers Chat in search.
     open(
         &host.owner,
         &format!("/overview?network={network}"),
@@ -192,7 +240,7 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
         &supporter,
         &players,
         &[
-            "Online",
+            "player-directory",
             "Mariner",
             "Lookout",
             "Find a player",
@@ -230,18 +278,10 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     open(
         &moderator,
         &profile,
-        &[
-            "Mariner",
-            "Lookout",
-            "harbor_world",
-            "Move",
-            "Technical details",
-            &target.session().epoch.to_string(),
-            "World confirmed",
-        ],
+        &["Mariner", "Lookout", "harbor_world", "Move", "First here"],
     )
     .await;
-    let limited = render(&supporter, &profile, "Technical details").await;
+    let limited = render(&supporter, &profile, "class=\"players-profile\"").await;
     assert!(!limited.contains("harbor_world") && !limited.contains("Kick, mute or ban"));
     assert!(!limited.contains(&target.session().epoch.to_string()));
 
@@ -346,7 +386,7 @@ async fn render(client: &Client, path: &str, wait_for: &str) -> String {
     use std::rc::Rc;
     let history: Rc<dyn dioxus_history::History> =
         Rc::new(dioxus_history::MemoryHistory::with_initial_path(path));
-    let mut dom = VirtualDom::new(crate::App)
+    let mut dom = VirtualDom::new(crate::route_tests::DetailedApp)
         .with_root_context(history)
         .with_root_context(client.clone());
     dom.rebuild_in_place();

@@ -1,117 +1,444 @@
-//! Everyone keeps the aggregate activity chart under the name lookup.
+//! One directory for current and past players. The live feed supplies
+//! destinations and session actions, the retained index supplies visits.
+mod activity;
+mod visits;
+
+use std::collections::BTreeSet;
+
+use atoll_client::Client;
+use atoll_types::{ApiError, CallRequest, Cursor, ErrorCode, Page, Timestamp, players::PlayerRef};
 use atoll_ui::{
-    Button, ButtonVariant, Chart, ChartKind, ChartSeries, SeriesSlot, format_number, page::Details,
+    Button, ButtonVariant,
+    page::{Details, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    instances::read,
-    staff::{Desk, Directory, Tab, offers},
+    player::PlayerName,
+    staff::{Desk, Entry, Listing, Roster, Tab, history::day, listing, offers},
     workspace::Session,
 };
 
-const SUMMARY: &str = "player.summary";
-
-/// Totals as returned by `player.summary`.
-#[derive(Clone, Debug, Default, PartialEq, Deserialize)]
-pub(crate) struct Summary {
-    known: u64,
-    online: u64,
-    sessions_24h: u64,
-    active_24h: u64,
-    hourly_starts: Vec<u64>,
-}
+use activity::{Activity, Sort};
+pub(crate) use visits::VisitInfo;
+use visits::{CachedVisits, visit_date};
 
 #[component]
 pub(crate) fn PlayerStats(network: Option<String>) -> Element {
-    rsx! {
-        Desk { tab: Tab::Everyone,
-            Directory {}
-            Activity {}
-        }
-    }
+    rsx! { Players {} }
 }
 
 #[component]
-fn Activity() -> Element {
-    let session = use_context::<Session>();
-    let client = session.client;
-    let mut summary = use_resource(move || async move {
-        if !offers(&session.catalog.read(), SUMMARY) {
-            return Ok(Summary::default());
-        }
-        read::<Summary>(&client(), SUMMARY, &json!({})).await
+pub(crate) fn Players() -> Element {
+    let cache = use_signal(Vec::new);
+    use_context_provider(|| CachedVisits(cache));
+    rsx! { Desk { tab: Tab::Players, Directory {} } }
+}
+
+#[derive(Clone, Deserialize)]
+struct KnownPlayer {
+    reference: PlayerRef,
+    name: String,
+    online: bool,
+    last_seen: Option<Timestamp>,
+    first_seen: Option<Timestamp>,
+    visits: u64,
+    seconds: u64,
+}
+
+#[component]
+fn Directory() -> Element {
+    let roster = use_context::<Roster>();
+    let prefix = roster.query.read().trim().to_ascii_lowercase();
+    let server = (roster.server_filter)();
+    let sort = use_signal(|| {
+        atoll_ui::preferences::read("sort", "player-directory")
+            .filter(|value| *value < 6)
+            .unwrap_or_default()
     });
-    match &*summary.read() {
-        Some(Err(_)) => {
-            rsx! { Button { label: "Try loading figures again", variant: ButtonVariant::Ghost,
-            on_press: move |_| summary.restart() } }
+    // Changing either filter discards the old cursor stack and cancels any
+    // pending read. Keep these mounted while the side panel opens and closes.
+    rsx! {
+        for key in [format!("{server}:{prefix}")] {
+            Rows { key: "{key}", prefix: prefix.clone(), server: server.clone(), sort: sort() }
         }
-        Some(Ok(data)) if data.known > 0 => board(data),
-        _ => rsx! {},
+        if roster.selected().is_none() {
+            Details { label: "Technical details", remember: "players-figures",
+                Sort { order: sort }
+                Activity {}
+            }
+        }
     }
 }
 
-/// The board for known totals. Pure, so it renders on the server in tests.
-pub(crate) fn board(s: &Summary) -> Element {
-    let hours = s.hourly_starts.len();
-    let timestamps: Vec<String> = (0..hours)
-        .map(|i| match hours - i {
-            1 => "This hour".to_owned(),
-            n => format!("{} h ago", n - 1),
-        })
-        .collect();
-    let series = vec![ChartSeries {
-        slot: SeriesSlot::Circle,
-        name: "Session starts".into(),
-        values: s.hourly_starts.iter().map(|&n| Some(n as f64)).collect(),
-    }];
+fn matches(entry: &Entry, prefix: &str, server: &str) -> bool {
+    (server.is_empty() || entry.server.to_string() == server)
+        && entry.name.to_ascii_lowercase().starts_with(prefix)
+}
+
+fn capped(live: &Listing) -> bool {
+    live.total as usize > live.players.len()
+}
+
+#[derive(Default)]
+struct Retained {
+    // When the live roster was capped, narrow at the source as well.
+    narrowed: Option<Listing>,
+    rows: Vec<KnownPlayer>,
+    next: Option<Cursor>,
+}
+
+// The HTTP adapter binds the continuation to the caller, scope and input.
+// Keep the input stable and pass its signed cursor in the call envelope.
+async fn visit_page(
+    client: &Client,
+    prefix: &str,
+    limit: u16,
+    cursor: Option<Cursor>,
+) -> Result<Page<KnownPlayer>, ApiError> {
+    let request = CallRequest {
+        input: json!({"prefix":prefix,"limit":limit}),
+        cursor,
+        ..CallRequest::default()
+    };
+    let response = client
+        .invoke::<Page<KnownPlayer>>("player.list", &request)
+        .await?;
+    if response.next_cursor.is_some() && response.next_cursor == request.cursor {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "The player list changed. Start the search again.",
+        ));
+    }
+    Ok(Page {
+        items: response.output.items,
+        next_cursor: response.next_cursor,
+    })
+}
+
+async fn retained(
+    client: &Client,
+    live: &Listing,
+    prefix: &str,
+    server: &str,
+    mut cursor: Option<Cursor>,
+    can_list: bool,
+) -> Result<Retained, ApiError> {
+    let mut result = Retained::default();
+    if capped(live) && (!prefix.is_empty() || !server.is_empty()) {
+        result.narrowed = Some(listing(client, prefix, server).await?);
+    }
+    if !server.is_empty() || !can_list {
+        return Ok(result);
+    }
+    let live = result.narrowed.as_ref().unwrap_or(live);
+    let known: BTreeSet<_> = live.players.iter().map(|entry| entry.reference).collect();
+    // A long run of live players must not make the user page through empty
+    // tables. Skip at most the directory's 500 already displayed references.
+    let limit = if known.len() >= 25 { 100 } else { 25 };
+    loop {
+        let page = visit_page(client, prefix, limit, cursor).await?;
+        let visible = page.items.iter().any(|row| !known.contains(&row.reference));
+        result.rows.extend(page.items);
+        result.next = page.next_cursor;
+        if visible || result.next.is_none() || result.rows.len() > known.len() {
+            return Ok(result);
+        }
+        cursor = result.next.clone();
+    }
+}
+
+enum Row<'a> {
+    Here(&'a Entry),
+    Visit(&'a KnownPlayer),
+}
+
+impl Row<'_> {
+    fn reference(&self) -> PlayerRef {
+        match self {
+            Self::Here(entry) => entry.reference,
+            Self::Visit(row) => row.reference,
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Here(entry) => &entry.name,
+            Self::Visit(row) => &row.name,
+        }
+    }
+}
+
+fn merge<'a>(
+    live: &'a Listing,
+    retained: &'a [KnownPlayer],
+    prefix: &str,
+    server: &str,
+    first: bool,
+    sort: usize,
+    location: impl Fn(&Entry) -> String,
+) -> Vec<Row<'a>> {
+    let mut rows = Vec::new();
+    if first {
+        let mut current: Vec<_> = live
+            .players
+            .iter()
+            .filter(|e| matches(e, prefix, server))
+            .collect();
+        current.sort_by(|a, b| {
+            let comparison = match sort / 2 {
+                1 => location(a).cmp(&location(b)),
+                2 => a.online_since.cmp(&b.online_since),
+                _ => a
+                    .name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase()),
+            };
+            if sort % 2 == 1 {
+                comparison.reverse()
+            } else {
+                comparison
+            }
+        });
+        rows.extend(current.into_iter().map(Row::Here));
+    }
+    // A reference appearing in both reads is shown on page one only, with
+    // the live destination. Keep online overflow even without a destination.
+    if server.is_empty() {
+        let mut seen: BTreeSet<_> = live.players.iter().map(|e| e.reference).collect();
+        for online in [true, false] {
+            rows.extend(
+                retained
+                    .iter()
+                    .filter(|row| row.online == online && seen.insert(row.reference))
+                    .map(Row::Visit),
+            );
+        }
+    }
+    rows
+}
+
+#[component]
+fn Rows(prefix: String, server: String, sort: usize) -> Element {
+    let session = use_context::<Session>();
+    let mut roster = use_context::<Roster>();
+    let CachedVisits(mut cache) = use_context();
+    let mut cursors = use_signal(Vec::<Cursor>::new);
+    let search = (prefix.clone(), server.clone());
+    let mut page = use_resource(move || {
+        let (prefix, server) = search.clone();
+        async move {
+            let cursor = cursors.read().last().cloned();
+            let Some(Ok(live)) = (roster.entries)() else {
+                cache.write().clear();
+                return Ok(Retained::default());
+            };
+            #[cfg(target_arch = "wasm32")]
+            if cursor.is_none() && !prefix.is_empty() {
+                crate::live::wait(225).await;
+            }
+            let can_list = offers(&session.catalog.read(), "player.list");
+            let result = retained(
+                &(session.client)(),
+                &live,
+                &prefix,
+                &server,
+                cursor,
+                can_list,
+            )
+            .await;
+            cache.set(
+                result
+                    .as_ref()
+                    .map(|data| data.rows.clone())
+                    .unwrap_or_default(),
+            );
+            result
+        }
+    });
+    let selected = roster.selected();
+    let today = day(Timestamp::now());
+    let pages = cursors.read().len();
+    let entries = roster.entries.read();
+    let live = match &*entries {
+        None => return rsx! { Waiting { what: "players" } },
+        Some(Err(error)) => {
+            return rsx! {
+                Trouble { title: "Couldn’t load players", body: crate::instances::failure(error),
+                    on_retry: move |_| roster.entries.restart() }
+            };
+        }
+        Some(Ok(live)) => live,
+    };
+    let result = page.read();
+    let data = result.as_ref().and_then(|r| r.as_ref().ok());
+    let live = data.and_then(|d| d.narrowed.as_ref()).unwrap_or(live);
+    let rows = merge(
+        live,
+        data.map_or(&[], |d| d.rows.as_slice()),
+        &prefix,
+        &server,
+        pages == 0,
+        sort,
+        |entry| roster.location(entry),
+    );
+    let next = data.and_then(|d| d.next.clone());
+    let busy = page.pending();
     rsx! {
-        Details { label: "Figures", remember: "players-figures", open: false,
-            dl { class: "players-figures",
-                for (title, count) in [("Known players", s.known), ("Online now", s.online),
-                    ("Active in 24 hours", s.active_24h), ("Sessions in 24 hours", s.sessions_24h)] {
-                    div { dt { "{title}" } dd { "{format_number(count)}" } }
+        section { class: "players-directory", aria_label: "Players", aria_busy: "{busy}",
+            if !rows.is_empty() {
+                table { id: "player-directory", class: "players-table", aria_label: "Players",
+                    thead { tr {
+                        th { scope: "col", "Name" }
+                        th { scope: "col", "Where" }
+                    } }
+                    tbody {
+                        for row in rows {
+                            tr { key: "{row.reference()}", class: if selected.as_deref() == Some(&row.reference().to_string()) { "players-selected" },
+                                th { scope: "row", PlayerName { reference: row.reference(), name: row.name().to_owned() } }
+                                match row {
+                                    Row::Here(entry) => rsx! { td { "{roster.location(entry)}" } },
+                                    Row::Visit(player) if player.online => rsx! { td { "Online" } },
+                                    Row::Visit(player) => rsx! { td { class: "players-muted",
+                                        if let Some(at) = player.last_seen {
+                                            "Last here " {visit_date(at, &today)}
+                                        } else { "No visits retained" }
+                                    } },
+                                }
+                            }
+                        }
+                    }
+                }
+                if capped(live) && pages == 0 {
+                    p { class: "ui-caption", "Showing up to 500 live locations. Search by name to narrow the list." }
+                }
+            } else if busy {
+                Waiting { what: "players" }
+            } else if matches!(&*result, Some(Ok(_))) {
+                if pages > 0 {
+                    p { role: "status", "No more players here. Return to the previous page." }
+                } else if prefix.is_empty() && server.is_empty() {
+                    p { role: "status", "Players appear here after their first visit." }
+                } else {
+                    p { role: "status", "No players match these filters." }
+                    Button { label: "Clear filters", variant: ButtonVariant::Ghost, on_press: move |_| {
+                        roster.query.set(String::new());
+                        roster.server_filter.set(String::new());
+                    } }
                 }
             }
-            if s.sessions_24h > 0 {
-            Chart { title: "Session starts per hour", period: "Last 24 hours".to_string(),
-                unit: "sessions".to_string(), time_zone: "Local time".to_string(), kind: ChartKind::Bar,
-                show_data: true, timestamps, series }
+            if let Some(Err(error)) = &*result {
+                Trouble { title: "Couldn’t load all players", body: crate::instances::failure(error),
+                    on_retry: move |_| page.restart() }
+            }
+            if pages > 0 || next.is_some() {
+                nav { class: "ui-row players-pages", aria_label: "Player pages",
+                    Button { id: "players-previous", label: "Previous", disabled: busy || pages == 0,
+                        on_press: move |_| {
+                            if !page.pending() { cursors.write().pop(); }
+                        } }
+                    span { class: "ui-caption", "Page {pages + 1}" }
+                    Button { id: "players-next", label: "Next", disabled: busy || next.is_none(),
+                        on_press: move |_| {
+                            if !page.pending() && let Some(cursor) = &next && !cursors.peek().contains(cursor) {
+                                cursors.write().push(cursor.clone());
+                            }
+                        } }
+                }
             }
         }
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
 mod tests {
     use super::*;
+    use atoll_types::InstanceId;
+
+    fn here(name: &str) -> Entry {
+        Entry {
+            reference: PlayerRef::generate(),
+            name: name.into(),
+            server: InstanceId::generate(),
+            online_since: Timestamp::now(),
+            session: None,
+            actions: Vec::new(),
+        }
+    }
+
+    fn visit(entry: &Entry, online: bool) -> KnownPlayer {
+        KnownPlayer {
+            reference: entry.reference,
+            name: entry.name.clone(),
+            online,
+            first_seen: Some(entry.online_since),
+            last_seen: Some(entry.online_since),
+            visits: 1,
+            seconds: 60,
+        }
+    }
+
+    fn names(rows: Vec<Row<'_>>) -> Vec<String> {
+        rows.into_iter().map(|row| row.name().to_owned()).collect()
+    }
 
     #[test]
-    fn board_renders_known_totals() {
-        let mut hourly = vec![0; 24];
-        hourly[23] = 4;
-        hourly[0] = 2;
-        let summary: Summary = serde_json::from_value(json!({
-            "known": 1250, "online": 37, "sessions_24h": 6, "active_24h": 5,
-            "hourly_starts": hourly
-        }))
-        .unwrap();
-        let html = dioxus::ssr::render_element(board(&summary));
-        for expected in [
-            "Online now",
-            ">37<",
-            "Active in 24 hours",
-            ">5<",
-            ">6<",
-            "1,250",
-            "Session starts per hour",
-            "This hour",
-            "23 h ago",
-        ] {
-            assert!(html.contains(expected), "{expected} missing in {html}");
-        }
+    fn current_locations_win_and_only_appear_once_across_pages() {
+        let first = here("Reef");
+        let later = here("Bay");
+        let live = Listing {
+            players: vec![first.clone(), later.clone()],
+            total: 2,
+        };
+        let records = [
+            visit(&here("Pier"), false),
+            visit(&first, false), // returned just before the latest join
+            visit(&later, true),
+            visit(&here("Shoal"), false),
+        ];
+        let rows = merge(&live, &records, "", "", true, 0, |_| String::new());
+        assert!(matches!(rows[0], Row::Here(_)));
+        assert_eq!(names(rows), ["Bay", "Reef", "Pier", "Shoal"]);
+        let next = merge(&live, &records, "", "", false, 0, |_| String::new());
+        assert_eq!(names(next), ["Pier", "Shoal"]);
+    }
+
+    #[test]
+    fn prefix_and_server_narrow_live_rows_and_a_server_excludes_old_visits() {
+        let wanted = here("Sand");
+        let mut other = here("Island");
+        other.server = wanted.server;
+        let server = wanted.server.to_string();
+        let live = Listing {
+            players: vec![wanted, other, here("Sail")],
+            total: 3,
+        };
+        let records = [visit(&here("Salmon"), false)];
+        let rows = merge(&live, &records, "sa", &server, true, 0, |_| String::new());
+        assert_eq!(names(rows), ["Sand"]);
+        let rows = merge(&live, &records, "sa", "", true, 1, |_| String::new());
+        assert_eq!(names(rows), ["Sand", "Sail", "Salmon"]);
+    }
+
+    #[test]
+    fn the_live_cap_never_hides_an_online_player_from_the_retained_list() {
+        let live = Listing {
+            players: (0..500).map(|i| here(&format!("Diver{i}"))).collect(),
+            total: 501,
+        };
+        assert!(capped(&live));
+        let extra = visit(&here("Whale"), true);
+        let visits = [
+            visit(&here("Eel"), false),
+            extra.clone(),
+            extra,
+            visit(&live.players[0], true),
+        ];
+        let rows = merge(&live, &visits, "", "", true, 0, |_| String::new());
+        assert_eq!(rows.len(), 502);
+        assert_eq!(rows[500].name(), "Whale");
+        assert_eq!(rows[501].name(), "Eel");
     }
 }

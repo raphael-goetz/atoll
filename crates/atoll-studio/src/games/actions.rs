@@ -31,6 +31,7 @@ pub(super) enum Change {
         base: Box<Game>,
     },
     Test,
+    TestBeforeOpening,
     Publish,
     Launch {
         release: Option<String>,
@@ -48,7 +49,7 @@ impl Change {
     fn operation(&self) -> &'static str {
         match self {
             Self::Make { .. } | Self::Save { .. } => MAKE,
-            Self::Test => TEST,
+            Self::Test | Self::TestBeforeOpening => TEST,
             Self::Publish => "game.publish",
             Self::Launch { .. } => LAUNCH,
             Self::Close { .. } => CLOSE,
@@ -61,11 +62,11 @@ impl Change {
         match self {
             Self::Make { .. } => "Make the game",
             Self::Save { .. } => "Save rules",
-            Self::Test => "Test with bots",
+            Self::Test | Self::TestBeforeOpening => "Test with bots",
             Self::Publish => "Publish",
             Self::Launch { .. } => "Open to players",
             Self::Close { .. } => "Close for players",
-            Self::Deploy => "Deploy to development",
+            Self::Deploy => "Start a private copy",
             Self::Rollback(_) => "Use this build",
         }
     }
@@ -74,17 +75,15 @@ impl Change {
         match self {
             Self::Make { .. } => "Game made.",
             Self::Save { .. } => "Rules saved. Test the changes before publishing.",
-            Self::Test => "The bots have started.",
+            Self::Test | Self::TestBeforeOpening => "The bots have started.",
             Self::Publish if output["release_id"].is_null() => {
                 "Sent for review. A reviewer needs to approve this version in Content."
             }
             Self::Publish => "Version published.",
             Self::Launch { .. } => "Opening the game to players.",
-            Self::Close { .. } => {
-                "Closed for players. The server stays available for the next opening."
-            }
-            Self::Deploy => "Starting the development server.",
-            Self::Rollback(_) => "Switching the development server to the chosen build.",
+            Self::Close { .. } => "Closed for players. No one was disconnected.",
+            Self::Deploy => "Starting the private copy.",
+            Self::Rollback(_) => "Switching the private copy to the chosen build.",
         }
     }
 }
@@ -118,6 +117,10 @@ impl Review {
                 "This can replace individual changes made in Content. Test the game again before publishing.".into(),
             ],
             Change::Test => vec!["Bots will play in a private copy for a few minutes. Their scores and rewards won’t count.".into()],
+            Change::TestBeforeOpening => vec![
+                "Atoll has changed since the last test. Bots will check this game in a private copy.".into(),
+                "The game stays closed. When the test passes, choose Open to players to review the address and start the game.".into(),
+            ],
             Change::Publish => vec!["Publish the tested changes, or send them for review if approval is needed. Opening the game to players is a separate step.".into()],
             Change::Launch {release,..} => {
                 let room = &changes["room"];
@@ -136,11 +139,22 @@ impl Review {
                 lines
             }
             Change::Close {host,..} => vec![
-                format!("Remove the waiting room at {host}. Players won’t be able to join this game."),
-                "The server stays running. When you reopen, check the address and room settings again.".into(),
+                format!("Close the waiting room at {host}. No new players can join."),
+                "No one will be disconnected. The room can close only after the queue clears and rounds finish.".into(),
+                "The server stays available. Check the address and room settings when you reopen.".into(),
             ],
-            Change::Deploy => vec!["Start the tested build on a development server. Player rounds stay on the published version.".into()],
-            Change::Rollback(n) => vec![format!("Use build {n} for development. This won’t change the version open to players.")],
+            Change::Deploy => {
+                let mut lines = vec![if changes["component"]["before"].is_null() {
+                    "Start a separate copy for your team.".into()
+                } else {
+                    "Replace the build on your team’s private server.".into()
+                }, "These rounds stay separate from player results and pay no rewards.".into()];
+                if let Some(host) = changes["add_room"]["host"].as_str() {
+                    lines.push(format!("The test address will be {host}. Share it only with your team."));
+                }
+                lines
+            }
+            Change::Rollback(n) => vec![format!("Use build {n} for the private copy. This won’t change the version open to players.")],
         }
     }
 }
@@ -425,7 +439,7 @@ pub(super) fn Feedback() -> Element {
         if let Some(error) = error {
             div { role:"alert", class:"games-error",
                 p { "{read_message(&error)}" }
-                Details { label:"Technical details",
+                Details { label:"Error details",
                     p { "{error.code} · {error.message}" }
                     if let Some(help) = error.guidance() { p { "{help}" } }
                 }
@@ -556,7 +570,7 @@ pub(super) fn Confirmation() -> Element {
             return;
         }
         actions.pending.set(Some("Saving"));
-        let route = route.clone();
+        let mut route = route.clone();
         spawn(async move {
             let result = apply(&(session.client)(), operation, &review.input, &review.plan).await;
             match result {
@@ -584,7 +598,7 @@ pub(super) fn Confirmation() -> Element {
                         feedback.saved("Game made.", &destination);
                         nav.push(destination);
                     }
-                    Change::Test => {
+                    Change::Test | Change::TestBeforeOpening => {
                         actions.job.set(Some(output));
                     }
                     change => {
@@ -595,7 +609,17 @@ pub(super) fn Confirmation() -> Element {
                         if matches!(change, Change::Launch { .. }) {
                             actions.minimum.set(None);
                         }
-                        feedback.saved(change.message(&output), route);
+                        if matches!(change, Change::Close { .. }) {
+                            actions.notice.set(Some(change.message(&output).into()));
+                            if let Route::Game { tab, .. } = &mut route
+                                && tab.take().is_some()
+                            {
+                                nav.replace(route.clone());
+                            }
+                            feedback.saved("Closed for players.", route);
+                        } else {
+                            feedback.saved(change.message(&output), route);
+                        }
                         actions.changed += 1;
                     }
                 },
@@ -703,6 +727,15 @@ mod tests {
     fn closing_removes_only_the_selected_room_and_keeps_the_expected_revision() {
         let network = NetworkId::generate();
         let group = GroupId::generate();
+        let close = Change::Close {
+            group,
+            host: "hill.localhost".into(),
+        };
+        assert!(
+            close
+                .message(&Value::Null)
+                .contains("No one was disconnected")
+        );
         let other = json!({"group":GroupId::generate(),"host":"other.localhost","capacity":4});
         let settings = json!({"revision":7,"policy":{"capacity":64,"rooms":[other,{"group":group,"host":"hill.localhost"}]}});
         assert!(close_input(network, group, "old.localhost", settings.clone()).is_err());

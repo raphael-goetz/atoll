@@ -221,6 +221,84 @@ fn row<'a>(listing: &'a Value, name: &str) -> &'a Value {
 }
 
 #[tokio::test]
+async fn player_list_keeps_a_concealed_staff_character_out_of_every_directory_count() {
+    let f = fixture().await;
+    let login = f.host.auth.login("owner", &f.password, "fixture").unwrap();
+    let owner = f.host.staff(&login);
+    let name = json!({"name":"WardenAlt"});
+    let hidden = f
+        .host
+        .read(&owner, "player.lookup", name.clone())
+        .await
+        .unwrap();
+    f.host
+        .change(
+            &owner,
+            "social.hide",
+            json!({"target":hidden,"hidden":true}),
+        )
+        .await
+        .unwrap();
+
+    for reader in [&f.supporter, &f.moderator] {
+        let live = directory(&f, reader, json!({"limit":1})).await.unwrap();
+        assert_eq!(live["total"], 1);
+        assert_eq!(live["players"][0]["name"], "Suspect");
+        let page = f
+            .host
+            .read(reader, "player.list", json!({"limit":1}))
+            .await
+            .unwrap();
+        assert_eq!(page["items"][0]["name"], "Suspect");
+        assert!(page["next_cursor"].is_null());
+        let summary = f
+            .host
+            .read(reader, "player.summary", json!({}))
+            .await
+            .unwrap();
+        assert_eq!(summary["known"], 1);
+        assert_eq!(summary["online"], 1);
+        assert_eq!(summary["active_24h"], 1);
+        assert_eq!(summary["sessions_24h"], 1);
+        assert_eq!(
+            f.host
+                .read(reader, "player.lookup", name.clone())
+                .await
+                .unwrap_err()
+                .code,
+            ErrorCode::NotFound
+        );
+    }
+
+    f.host
+        .auth
+        .player_disconnect(f.staff.subject(), f.staff.session().epoch)
+        .unwrap();
+    let filter = json!({"prefix":"warden"});
+    let page = f
+        .host
+        .read(&f.supporter, "player.list", filter.clone())
+        .await
+        .unwrap();
+    assert_eq!(page, json!({"items":[],"next_cursor":null}));
+    f.host
+        .change(
+            &owner,
+            "social.hide",
+            json!({"target":hidden,"hidden":false}),
+        )
+        .await
+        .unwrap();
+    let restored = f
+        .host
+        .read(&f.supporter, "player.list", filter)
+        .await
+        .unwrap();
+    assert_eq!(restored["items"][0]["reference"], hidden);
+    assert_eq!(restored["items"][0]["online"], false);
+}
+
+#[tokio::test]
 async fn losing_session_access_blocks_directory_filters_and_observation_retries() {
     use atoll_ops::{Authority, Principal};
     use atoll_store::WriteTx;

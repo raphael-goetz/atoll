@@ -16,13 +16,6 @@ use serde_json::json;
 use std::time::Duration;
 
 #[derive(Deserialize)]
-struct Info {
-    version: String,
-    build: String,
-    uptime_seconds: u64,
-}
-
-#[derive(Deserialize)]
 struct Report {
     config: Option<Config>,
     last_success: Option<Success>,
@@ -73,34 +66,13 @@ pub(super) fn Installation(
 ) -> Element {
     rsx! {
         if system {
-            System { client }
+            crate::overview::AboutInstallation {}
             Details { label: "Data folder",
                 p { "Studio can’t read the host’s data folder path. Check " code { "--data-dir" }
                     " in the startup command. The default is " code { "~/.atoll/control" } "." }
             }
         }
         if backups { Backups { client, create } }
-    }
-}
-
-#[component]
-fn System(client: Signal<Client>) -> Element {
-    let mut data =
-        use_resource(
-            move || async move { read::<Info>(&client(), "system.info", &json!({})).await },
-        );
-    let view = data.read();
-    match view.as_ref() {
-        Some(Ok(info)) => rsx! {
-            p { strong { "Atoll {info.version}" } }
-            p { "Running for " {crate::overview::duration(info.uptime_seconds)} }
-            Details { label: "Technical details", p { "{info.build}" } }
-        },
-        Some(Err(e)) => rsx! {
-            p { role:"alert", {failure(e)} }
-            Button { label:"Try again", on_press:move |_|data.restart() }
-        },
-        None => rsx! { Waiting { what:"Installation" } },
     }
 }
 

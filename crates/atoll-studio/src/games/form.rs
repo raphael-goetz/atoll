@@ -24,6 +24,12 @@ pub(super) struct Template {
 }
 
 impl Template {
+    pub(super) fn uses_ticks(&self) -> bool {
+        self.numbers
+            .iter()
+            .any(|n| n.group == "phase" || n.label.contains("ticks"))
+    }
+
     pub(super) fn description(&self) -> String {
         let sentence = self.summary.split('.').next().unwrap_or_default();
         let min = minimum(&self.values);
