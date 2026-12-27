@@ -789,7 +789,7 @@ fn Lifecycle(
                         if game.release_id.is_none() {
                             "Publish a tested game before opening it to players."
                         } else {
-                            "Open to players uses the latest published release. Draft changes stay private."
+                            "Open to players skips withdrawn releases. The plan warns you if the game is still on trial. Draft changes stay private."
                         }
                     }
                 }
