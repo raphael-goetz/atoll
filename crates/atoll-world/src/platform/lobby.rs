@@ -262,6 +262,44 @@ mod tests {
     use crate::{Cuboid, Manifest, Platform, RegionIndex};
 
     #[test]
+    fn sky_below_the_overworld_cannot_light_a_void_chunk() {
+        use crate::platform::{int, light_arrays, named, string};
+        use daylight::{BOTTOM, ChunkLight, TOP};
+
+        let open = ChunkLight::open();
+        let mut bytes = b"\x0a\0\0".to_vec();
+        int(&mut bytes, "DataVersion", crate::DATA_VERSION);
+        int(&mut bytes, "xPos", 0);
+        int(&mut bytes, "zPos", 0);
+        int(&mut bytes, "yPos", BOTTOM);
+        string(&mut bytes, "Status", "minecraft:full");
+        named(&mut bytes, 1, "isLightOn");
+        bytes.push(1);
+        named(&mut bytes, 9, "sections");
+        bytes.extend([10, 0, 0, 0, 2]);
+        named(&mut bytes, 1, "Y");
+        bytes.push((BOTTOM - 1) as u8);
+        // The only saved array is in padding that the server skips.
+        light_arrays(&mut bytes, BOTTOM, &open);
+        bytes.push(0);
+        named(&mut bytes, 1, "Y");
+        bytes.extend([TOP as u8, 0, 0]);
+
+        let decode = |bytes| {
+            Chunk::decode(bytes, 0, 0, crate::DATA_VERSION, ChunkKind::Terrain)
+                .into_data()
+                .unwrap()
+        };
+        let fixed = decode(bytes).relit(&open).unwrap().unwrap();
+        let chunk = decode(fixed);
+        assert_eq!(
+            chunk.sections[&BOTTOM].sky_light.as_deref(),
+            Some([0xffu8; 2048].as_slice())
+        );
+        assert!(chunk.relit(&open).unwrap().is_none());
+    }
+
+    #[test]
     fn a_stale_full_height_chunk_receives_light_from_the_next_tile() -> Result<()> {
         let root = tempfile::tempdir()?;
         let maps = MapStore::new(atoll_store::Store::open(root.path())?);

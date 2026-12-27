@@ -61,10 +61,11 @@ impl ChunkData {
     }
 
     fn same_light(&self, light: &ChunkLight) -> bool {
-        // A missing array means darkness, except above the last stored sky array.
+        // The reader discards padding below the overworld before it fills
+        // the open sky above the last stored array.
         let saved_top = self
             .sections
-            .iter()
+            .range(BOTTOM..=TOP)
             .rev()
             .find_map(|(&y, section)| section.sky_light.is_some().then_some(y));
         let baked_top = light.sky.keys().next_back().copied();
