@@ -226,11 +226,12 @@ fn Version(
     let attribution = logs.by_manifest.get(key);
     let open = *expanded.read() == release.release_id;
     let id = release.release_id.clone();
+    let generation = release.generation;
     rsx! {
-        button { class: "ui-row kr-choice", id: "kr-version-{release.generation}", r#type: "button",
+        button { class: "ui-row kr-choice", id: "kr-version-{generation}", r#type: "button",
             aria_expanded: open,
             onclick: move |_| expanded.set(if open { String::new() } else { id.clone() }),
-            strong { "Version {release.generation}" }
+            strong { "Version {generation}" }
             if env.active.as_ref() == Some(&release.release_id) { span { "Current" } }
             if let Some(record) = attribution {
                 span { class: "kr-subtle", {publisher(record, &names)} }
