@@ -5,7 +5,27 @@ use dioxus::prelude::*;
 use serde_json::Value;
 
 use super::Workspace;
-use crate::{confirm::Confirm, instances::Proposal};
+use crate::{actions::Feedback, confirm::Confirm, instances::Proposal};
+
+fn receipt_text(operation: &str) -> &'static str {
+    match operation {
+        "support.close" => "Conversation closed.",
+        "support.assign" => "Conversation handed over.",
+        "moderation.case.open" => "Report saved.",
+        "moderation.case.claim" => "Report claimed.",
+        "moderation.case.comment" => "Staff note saved.",
+        "moderation.case.resolve" => "Report resolved.",
+        "moderation.appeal.decide" => "Appeal decided.",
+        "sanction.issue" => "Sanction recorded.",
+        "observe.start" => "Observation requested.",
+        "privacy.export" => "Export requested.",
+        "privacy.erase" => "Erasure requested.",
+        "moderation.staff.remove" => "Staff entry removed.",
+        "moderation.staff.set" => "Staff limits saved.",
+        "moderation.assist.configure" => "Report advice settings saved.",
+        _ => "Change saved.",
+    }
+}
 
 pub(crate) fn problem(error: &ApiError) -> String {
     match error.code {
@@ -32,6 +52,8 @@ pub(crate) fn Change(
 ) -> Element {
     let workspace = use_context::<Workspace>();
     let client = workspace.client;
+    let feedback = use_context::<Feedback>();
+    let router = use_router();
     let planned = proposal.clone();
     let mut review = use_resource(move || {
         let planned = planned.clone();
@@ -45,6 +67,7 @@ pub(crate) fn Change(
             return;
         }
         let proposal = applying.clone();
+        let address = router.full_route_string();
         busy.set(true);
         spawn(async move {
             match client()
@@ -53,6 +76,7 @@ pub(crate) fn Change(
                 .await
             {
                 Ok(receipt) => {
+                    feedback.saved(receipt_text(proposal.operation), address);
                     on_applied.call(receipt.output);
                     on_close.call(());
                 }

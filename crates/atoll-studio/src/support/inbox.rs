@@ -524,6 +524,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     let accounts = use_accounts();
     let roster = use_context::<Roster>();
     let (notes, answers) = (offers(NOTES), offers(REPLY));
+    let feedback = use_context::<crate::actions::Feedback>();
     let mut lines = use_signal(BTreeMap::<u64, Line>::new);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None::<String>);
@@ -600,9 +601,21 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
                 return;
             }
             busy.set(true);
+            let href = ticket_link(roster.network, ticket.id);
             spawn(async move {
-                if let Err(error) = apply(client(), operation, input).await {
-                    problem.set(Some(refused(&error)));
+                match apply(client(), operation, input).await {
+                    Err(error) => problem.set(Some(refused(&error))),
+                    Ok(()) => feedback.saved(
+                        match action {
+                            "claim" => "Conversation claimed.",
+                            "release" => "Conversation released.",
+                            "escalate" => "Conversation escalated.",
+                            "resolve" => "Conversation resolved.",
+                            "reopen" => "Conversation reopened.",
+                            _ => "Waiting status updated.",
+                        },
+                        href,
+                    ),
                 }
                 busy.set(false);
                 changes += 1;
@@ -611,6 +624,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     };
     let send = {
         let id = id.clone();
+        let ticket_id = ticket.id;
         move |text: String| {
             if *sending.peek() {
                 return;
@@ -627,6 +641,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             spawn(async move {
                 match apply(client(), REPLY, input).await {
                     Ok(()) => {
+                        feedback.saved("Reply queued.", ticket_link(roster.network, ticket_id));
                         draft.set(String::new());
                         key.set(None);
                     }
@@ -779,6 +794,8 @@ pub(crate) fn Notes(
 ) -> Element {
     let client = use_context::<Session>().client;
     let mut changes = changes;
+    let feedback = use_context::<crate::actions::Feedback>();
+    let router = use_router();
     let mut draft = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None::<String>);
@@ -804,9 +821,11 @@ pub(crate) fn Notes(
         busy.set(true);
         problem.set(None);
         let input = json!({"id": id, "key": chosen, "body": body});
+        let address = router.full_route_string();
         spawn(async move {
             match apply(client(), "support.note.add", input).await {
                 Ok(()) => {
+                    feedback.saved("Staff note saved.", address);
                     draft.set(String::new());
                     key.set(None);
                 }
