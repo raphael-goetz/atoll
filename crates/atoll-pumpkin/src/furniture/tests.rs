@@ -1039,16 +1039,17 @@ async fn the_list_of_freed_cells_stays_short_while_the_server_runs() -> Result {
         !held.settling.swap(true, Ordering::AcqRel)
     })
     .await?;
-    // The next change writes the shorter list. Then the process dies.
-    around(2, 7).await?;
+    // The next change writes the shorter list and frees two new cells.
+    let earlier = lock(&shared.state).freed.len();
+    assert!(earlier < SAVE_FREED);
+    around(4, 9).await?;
     let left = tempfile::tempdir()?;
     copy(live.path(), left.path())?;
     let listed = store::load(&shared.path)?.freed;
     assert!(!listed.contains(&SPOT));
-    // That change frees two cells of its own.
-    let last = [[2, FLOOR + 1, 7], [3, FLOOR + 1, 7]];
-    let earlier = listed.iter().filter(|cell| !last.contains(cell)).count();
-    assert!(earlier < SAVE_FREED, "{listed:?}");
+    assert!(listed.contains(&[4, FLOOR + 1, 9]), "{listed:?}");
+    assert!(listed.contains(&[5, FLOOR + 1, 9]), "{listed:?}");
+    assert_eq!(listed.len(), earlier + 2, "{listed:?}");
     assert_eq!(restart(left.path()).await?, outcome(0, 1, &[]));
 
     // While the terrain cannot be saved, no change makes the list longer.
