@@ -34,7 +34,6 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
             "Load generated sample",
             "No model loaded",
             "Preview in game",
-            "Spawn actor",
         ],
     )
     .await;
@@ -47,14 +46,14 @@ async fn content_editors_and_the_model_workbench_render_for_staff() {
     open(
         &base,
         &route(entry("atoll.item")),
-        &["3D preview", "Preview model", "Save draft"],
+        &["3D preview", "Preview model", "Entry key"],
     )
     .await;
     open(&base, &route(entry("atoll.block")), &["3D preview"]).await;
     open(
         &base,
         &route(entry("atoll.furniture")),
-        &["3D preview", "Preview model", "Save draft"],
+        &["3D preview", "Preview model", "Entry key"],
     )
     .await;
     server.abort();
@@ -339,24 +338,30 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
     settle(&mut dom, "the editable name", |html| html.contains(name)).await;
     interact(&mut dom, name, Some("Night compass"));
     settle(&mut dom, "the automatic first save", |html| {
-        html.contains("Edit version 1")
+        html.contains("Night compass")
             && html.contains("Saved")
             && history.current_route().contains("draft=")
     })
     .await;
     let draft = saved_id(&*history);
-    interact(&mut dom, "kr-undo", None);
+    interact(&mut dom, "kr-edits-trigger", None);
+    settle(&mut dom, "undo and redo in the editor menu", |html| {
+        html.contains("Undo") && html.contains("Redo") && html.contains("Save draft")
+    })
+    .await;
+    interact(&mut dom, "kr-edits-menu-item-0", None);
     settle(&mut dom, "an undo saved to the same draft", |html| {
-        html.contains("Edit version 2") && html.contains("Saved")
+        html.contains("value=\"Compass\"") && html.contains("Saved")
     })
     .await;
     let read_name = async |draft: &Value| {
         read(&staff,"draft.entry",json!({"draft_id":draft,"id":id})).await["payload"]["display_name"][0]["text"].clone()
     };
     assert_eq!(read_name(&draft).await, "Compass");
-    interact(&mut dom, "kr-redo", None);
+    interact(&mut dom, "kr-edits-trigger", None);
+    interact(&mut dom, "kr-edits-menu-item-1", None);
     settle(&mut dom, "a saved redo", |html| {
-        html.contains("Edit version 3") && html.contains("Saved")
+        html.contains("Night compass") && html.contains("Saved")
     })
     .await;
     assert_eq!(read_name(&draft).await, "Night compass");
@@ -368,7 +373,7 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
         draft: String::new(),
     });
     settle(&mut dom, "item history", |html| {
-        html.contains("View version 1") && html.contains("View version 2")
+        html.contains("Version 1") && html.contains("Version 2 · Latest")
     })
     .await;
     interact(&mut dom, "kr-inspect-1", None);
@@ -416,11 +421,16 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
     settle(
         &mut dom,
         "a deliberate save after the review warning",
-        |html| html.contains("Edit version 2") && html.contains("Saved"),
+        |html| {
+            html.contains("Day compass")
+                && html.contains("Saved")
+                && !html.contains("Saving reopens")
+        },
     )
     .await;
     assert_eq!(read_name(&restored).await, "Day compass");
     let reopened = read(&staff, "draft.get", json!({"draft_id":restored})).await;
     assert!(reopened["candidate"].is_null());
+    assert_eq!(reopened["edit_version"], 2);
     server.abort();
 }

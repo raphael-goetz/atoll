@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{Item, RichText, rich_text::Kind};
-use atoll_ui::{Button, Choice, Select, StructuredView, TextField, TextKind};
+use atoll_ui::{Button, Choice, Select, StructuredView, TextField, TextKind, page::Details};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -114,6 +114,14 @@ fn rendered(result: &Value) -> Element {
                 _ => rsx! { "No preview for this presentation." },
             }
         }
+        if !data.is_null() {
+            Details { label: "Technical details", {measurements(kind, data, motd)} }
+        }
+    }
+}
+
+fn measurements(kind: &str, data: &Value, motd: &Value) -> Element {
+    rsx! {
         div { class: "ui-row ui-field-help",
             if let Some(ticks) = motd["refresh_ticks"].as_u64() { span { "Refresh every {ticks} ticks" } }
             if let Some(order) = data["sort_index"].as_u64() { span { "Sort index {order}" } }
@@ -229,9 +237,20 @@ fn bindings(signature: &Signature, samples: &Samples) -> Result<Value, String> {
 fn SampleEditor(signature: Signature, mut applied: Signal<Value>) -> Element {
     let mut samples = use_signal(|| examples(&signature));
     let values = bindings(&signature, &samples.read());
+    // Cancel a pending refresh when the next character arrives. Rendering
+    // both languages for every keystroke wastes several requests per edit.
+    let _refresh = use_resource(use_reactive((&values,), move |(values,)| async move {
+        if let Ok(values) = values
+            && *applied.peek() != values
+        {
+            #[cfg(target_arch = "wasm32")]
+            crate::live::wait(350).await;
+            applied.set(values);
+        }
+    }));
     rsx! {
         details { class: "ui-disclosure",
-            summary { "Sample bindings" }
+            summary { "Example values" }
             div { class: "k-grid",
                 for (name, kind) in signature {
                     if kind == Kind::Bool {
@@ -249,9 +268,9 @@ fn SampleEditor(signature: Signature, mut applied: Signal<Value>) -> Element {
                     }
                 }
             }
-            if let Err(message) = &values { p { class: "ui-field-error", role: "alert", "{message}" } }
-            Button { label: "Update previews", disabled: values.is_err(),
-                on_press: move |_| if let Ok(values) = &values { applied.set(values.clone()); } }
+            if let Err(message) = &values {
+                p { class: "ui-field-error", role: "alert", "{message} The preview shows the last valid example." }
+            }
         }
     }
 }
@@ -302,7 +321,6 @@ fn Locales(draft: String, id: String, entry: Value, signature: Signature) -> Ele
         .iter()
         .map(|name| Choice::new(name, if name.is_empty() { "Packaged" } else { name }))
         .collect::<Vec<_>>();
-    let key = text(&entry, "key");
     if item.is_some() {
         // Empty locale selects the packaged item name and lore. Reserve a
         // different sentinel for the optional second preview.
@@ -317,21 +335,19 @@ fn Locales(draft: String, id: String, entry: Value, signature: Signature) -> Ele
     compare.insert(0, Choice::new("", "One locale"));
     rsx! {
         div { class: "k-stack",
-            div { class: "ui-row",
-                strong { {crate::kraken::title(key, payload)} }
-                span { class: "kr-subtle", {crate::kraken::kind_name(text(&entry, "schema"))} }
-            }
             if !signature.is_empty() { SampleEditor { signature, applied: samples } }
-            div { class: "k-grid",
-                Select { id: "kr-locale", label: "Language", options, value: selected.clone(), on_select: move |v| first.set(v) }
-                if choices.len() > 1 {
+            if choices.len() > 1 {
+                div { class: "k-grid",
+                    Select { id: "kr-locale", label: "Language", options, value: selected.clone(), on_select: move |v| first.set(v) }
                     Select { id: "kr-compare-locale", label: "Compare with", options: compare, value: second(), on_select: move |v| second.set(v) }
                 }
             }
             div { class: "k-grid",
                 for (index, locale) in [selected, second()].into_iter().enumerate().filter(|(_, l)| !l.is_empty()) {
                     section { key: "{index}/{locale}", class: "kr-stack",
-                        h4 { if locale == "_packaged" { "Packaged" } else { "{locale}" } }
+                        if choices.len() > 1 || locale != "_packaged" {
+                            h4 { if locale == "_packaged" { "Packaged" } else { "{locale}" } }
+                        }
                         if let Some(item) = &item { {tooltip(item, &locale)} }
                         else {
                             LocalePreview { draft: draft.clone(), id: id.clone(), locale, samples }
@@ -343,12 +359,8 @@ fn Locales(draft: String, id: String, entry: Value, signature: Signature) -> Ele
     }
 }
 
-async fn load(cms: Cms, draft: &str, id: &str) -> Result<(Value, Signature), String> {
-    let entry = cms
-        .read("draft.entry", json!({"draft_id":draft,"id":id}))
-        .await
-        .map_err(|e| diagnostic(&e))?;
-    let signature = match text(&entry, "schema") {
+async fn load(cms: Cms, entry: &Value) -> Result<Signature, String> {
+    let signature = match text(entry, "schema") {
         "atoll.message" => entry["payload"]["placeholders"].clone(),
         "atoll.motd" | "atoll.tab_list" | "atoll.sidebar" | "atoll.server_list" => cms
             .read(
@@ -365,32 +377,27 @@ async fn load(cms: Cms, draft: &str, id: &str) -> Result<(Value, Signature), Str
     } else {
         serde_json::from_value(signature).map_err(|_| "Cannot read this binding signature.")?
     };
-    Ok((entry, signature))
+    Ok(signature)
 }
 
 #[component]
-pub(in crate::kraken) fn Preview(draft: String, id: String) -> Element {
+pub(in crate::kraken) fn Preview(draft: String, id: String, entry: Value) -> Element {
     let cms = use_context::<Cms>();
-    let guard = try_consume_context::<super::ReviewPin>();
-    let target = (draft.clone(), id.clone());
+    // The editor and comparison already supply the exact saved revision.
+    // Only the locale renderer resolves a draft ID and must recheck its pin.
+    let target = entry.clone();
     let mut result = use_resource(move || {
-        let (draft, id) = target.clone();
-        async move {
-            let result = load(cms, &draft, &id).await?;
-            super::verify(cms, guard)
-                .await
-                .map_err(|e| diagnostic(&e))?;
-            Ok::<_, String>(result)
-        }
+        let target = target.clone();
+        async move { load(cms, &target).await }
     });
     match &*result.read() {
-        Some(Ok((entry, signature))) => match text(entry, "schema") {
+        Some(Ok(signature)) => match text(&entry, "schema") {
             "atoll.message" | "atoll.motd" | "atoll.tab_list" | "atoll.sidebar"
             | "atoll.server_list" | "atoll.item" => {
                 rsx! { Locales { draft, id, entry: entry.clone(), signature: signature.clone() } }
             }
             _ => rsx! {
-                StructuredView { id: "kr-preview-payload", label: text(entry, "key"),
+                StructuredView { id: "kr-preview-payload", label: text(&entry, "key"),
                     value: entry["payload"].clone(), initially_expanded: true }
             },
         },
@@ -434,9 +441,6 @@ mod tests {
             "Welcome",
             "&#60;a&#62;Visitor",
             "Hidden for this viewer",
-            "Refresh every 5 ticks",
-            "Sort index 4",
-            "Refresh every 20 ticks",
             "12 / 100",
             "--chat-gold",
             "bold",
@@ -447,6 +451,14 @@ mod tests {
         assert!(swatch("#001122;background:red").is_none());
         assert_eq!(swatch("#fcfcfc").unwrap().1, "var(--chat-black)");
         assert_eq!(swatch("#111111").unwrap().1, "var(--chat-white)");
+    }
+
+    #[test]
+    fn preview_timing_and_sort_order_remain_available_in_details() {
+        let data = json!({"sort_index":4, "refresh_ticks":20});
+        let html = dioxus::ssr::render_element(measurements("tab_list", &data, &data));
+        assert!(html.contains("Refresh every 20 ticks"));
+        assert!(html.contains("Sort index 4"));
     }
 
     #[test]
