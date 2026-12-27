@@ -4,6 +4,8 @@ r#"
 .ce-editor > :only-child { grid-column:1/-1 }
 .ce-section > .ui-btn[aria-expanded] { justify-content:start; justify-self:stretch; inline-size:100% }
 .ce-editor .ce-canvas { max-inline-size:100% }
+.ce-removable { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--space-2); align-items:start }
+.ce-removable > .ui-row { margin-block-start:var(--space-6) }
 .ce-preview { position:relative }
 .ce-picture-tools { position:absolute; inset-block-start:var(--space-2); inset-inline-end:var(--space-2); z-index:1 }
 .ce-preview-tools { justify-self:end }

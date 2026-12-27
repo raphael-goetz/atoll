@@ -596,6 +596,8 @@ pub(crate) fn AssetField(
     let (kinds, accept, folder) = kinds_for(&field);
     let mut query = use_signal(String::new);
     let mut search_all = use_signal(|| false);
+    let mut uploading = use_signal(|| None::<bool>);
+    let item_model = !choose_only && texture == "item" && field == "/model";
     let mut assets = use_resource(move || async move {
         let client = (session.client)();
         let term = query();
@@ -617,14 +619,21 @@ pub(crate) fn AssetField(
     let rows = result.as_ref().and_then(|r| r.as_ref().ok());
     let outdated = !hash.is_empty()
         && rows.is_some_and(|rows| rows.iter().any(|a| a.path == path && a.hash != hash));
-    let choices = rows
+    let mut choices = rows
         .into_iter()
         .flatten()
         .map(|a| Choice::new(a.path.clone(), a.path.clone()))
         .collect::<Vec<_>>();
+    // A library path must have a namespace. This action cannot mask a file.
+    const UPLOAD: &str = ":upload";
+    if item_model {
+        choices.insert(0, Choice::new(UPLOAD, "Upload a new file…"));
+    }
     let selected = (!path.is_empty()).then(|| Choice::new(path, file_name(path)));
     let pick = move |choice: String| {
-        if !assets.pending()
+        if item_model && choice == UPLOAD {
+            uploading.set(Some(true));
+        } else if !assets.pending()
             && let Some(Ok(rows)) = assets.peek().as_ref()
             && let Some(asset) = rows.iter().find(|a| a.path == choice)
         {
@@ -637,6 +646,14 @@ pub(crate) fn AssetField(
         Some("Choose a file from the library.".to_owned())
     } else {
         None
+    };
+    let upload = rsx! {
+        AssetUpload { id: "{id}-upload", label: "New file for {label}", accept, folder,
+            texture: texture.clone(),
+            on_done: move |entry: Value| {
+                assets.restart();
+                on_select.call(json!({"path": entry["path"], "hash": entry["hash"]}));
+            } }
     };
     rsx! {
         div { class: "ce-asset-field k-stack",
@@ -673,18 +690,19 @@ pub(crate) fn AssetField(
                     },
                     on_retry: move |_| assets.restart(), on_select: pick }
             }
-            if !choose_only {
-                if !hash.is_empty() && !(texture == "item" && field == "/model") {
-                    {file_details(path, hash)}
+            if item_model {
+                if let Some(open) = uploading() {
+                    div { hidden:!open,
+                        {upload}
+                        Button { label:"Close upload",variant:ButtonVariant::Quiet,on_press:move |_|uploading.set(Some(false)) }
+                    }
                 }
-                Details { label: "Upload a new file", open: false,
-                    AssetUpload { id: "{id}-upload", label: "New file for {label}", accept, folder,
-                        texture: texture.clone(),
-                        on_done: move |entry: Value| {
-                            assets.restart();
-                            on_select.call(json!({"path": entry["path"], "hash": entry["hash"]}));
-                        } }
+                if uploading() != Some(true) && matches!(result.as_ref(),Some(Err(_))) {
+                    Button { label:"Upload a new file",on_press:move |_|uploading.set(Some(true)) }
                 }
+            } else if !choose_only {
+                if !hash.is_empty() { {file_details(path, hash)} }
+                Details { label: "Upload a new file", open: false, {upload} }
             }
         }
     }

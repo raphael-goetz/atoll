@@ -221,6 +221,24 @@ mod library {
         ] {
             assert!(!html.contains(extra), "{extra}");
         }
+        assert!(html.contains("kr-add-trigger"));
+        assert!(!html.contains("Add durability") && !html.contains("File details"));
+        assert_eq!(html.matches(">More options<").count(), 1);
+        interact(&mut dom, "kr-format", None);
+        settle(&mut dom, "formatting for the item name", |html| {
+            html.contains("Name colors and formatting")
+        })
+        .await;
+        interact(
+            &mut dom,
+            "kr-value2f646973706c61795f6e616d652f30-options-trigger",
+            None,
+        );
+        settle(&mut dom, "color and style choices", |html| {
+            html.contains("Color") && html.contains("Bold")
+        })
+        .await;
+        interact(&mut dom, "kr-format", None);
         interact(&mut dom, "ce-tools-trigger", None);
         settle(&mut dom, "the picture menu", |html| {
             [
@@ -258,14 +276,52 @@ mod library {
         let path = new.route(Some(n), "dev").to_string();
         let mut dom = mount(&path);
         let html = settle(&mut dom, "the new item form", |html| {
-            html.contains("Add model")
+            html.contains("kr-add-trigger")
         })
         .await;
         assert!(html.contains("uses the look of"));
         assert!(!html.contains("Choose a file"));
-        interact(&mut dom, "kr-value2f6d6f64656c-add", None);
+        interact(&mut dom, "kr-add-trigger", None);
+        settle(&mut dom, "the optional item fields", |html| {
+            [
+                "Model",
+                "Description",
+                "Durability",
+                "Stack limit",
+                "Rarity",
+            ]
+            .iter()
+            .all(|label| html.contains(label))
+        })
+        .await;
+        interact(&mut dom, "kr-add-menu-item-0", None);
         settle(&mut dom, "the asset picker", |html| {
             html.contains("Choose a file")
+        })
+        .await;
+        interact(&mut dom, "kr-value2f6d6f64656c-remove", None);
+        settle(&mut dom, "the plain item again", |html| {
+            html.contains("uses the look of") && !html.contains("Choose a file")
+        })
+        .await;
+        interact(&mut dom, "kr-add-trigger", None);
+        interact(&mut dom, "kr-add-menu-item-2", None);
+        settle(
+            &mut dom,
+            "the first property without a container step",
+            |html| html.contains("Remove durability") && !html.contains("Remove item properties"),
+        )
+        .await;
+        interact(&mut dom, "kr-edits-trigger", None);
+        interact(&mut dom, "kr-edits-menu-item-0", None);
+        settle(&mut dom, "undo the first property", |html| {
+            !html.contains("Remove durability")
+        })
+        .await;
+        interact(&mut dom, "kr-edits-trigger", None);
+        interact(&mut dom, "kr-edits-menu-item-1", None);
+        settle(&mut dom, "redo the first property", |html| {
+            html.contains("Remove durability")
         })
         .await;
         drop(dom);
