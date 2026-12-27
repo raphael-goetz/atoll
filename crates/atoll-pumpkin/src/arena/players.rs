@@ -428,6 +428,9 @@ impl GamePlayers {
         // another round can start without an intervening idle boundary.
         let between_rounds = owner.is_none() || self.state().inputs.owner != owner;
         for player in world.players.load().iter() {
+            if !crate::scenes::connected(player) {
+                continue;
+            }
             self.expire(player);
             if between_rounds && !player.is_observing() && player.living_entity.is_dead_or_dying() {
                 player.request_respawn();
@@ -458,7 +461,10 @@ impl GamePlayers {
         self.release(world, player);
         if player.is_none() && !*retired {
             for p in world.players.load().iter() {
-                if !p.is_observing() && p.living_entity.is_dead_or_dying() {
+                if crate::scenes::connected(p)
+                    && !p.is_observing()
+                    && p.living_entity.is_dead_or_dying()
+                {
                     p.request_respawn();
                 }
             }
@@ -469,7 +475,10 @@ impl GamePlayers {
     /// Departure or another release also discards the queued move.
     pub(super) fn teleport(&self, world: &World, id: Uuid, at: [f64; 3]) -> bool {
         let retired = lock(&self.retired);
-        let Some(player) = world.get_player_by_uuid(id).filter(|p| !p.is_observing()) else {
+        let Some(player) = world
+            .get_player_by_uuid(id)
+            .filter(|p| !p.is_observing() && crate::scenes::connected(p))
+        else {
             return false;
         };
         if *retired {
@@ -536,7 +545,11 @@ impl GamePlayers {
         if *retired {
             return false;
         }
-        let online = |id| world.get_player_by_uuid(id).filter(|p| !p.is_observing());
+        let online = |id| {
+            world
+                .get_player_by_uuid(id)
+                .filter(|p| !p.is_observing() && crate::scenes::connected(p))
+        };
         // A caught hit leaves one health point. A real death requires the
         // client's respawn handshake, even if a command was queued earlier.
         let alive = |id| online(id).filter(|p| !p.living_entity.is_dead_or_dying());

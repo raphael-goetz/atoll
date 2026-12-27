@@ -28,6 +28,9 @@ use crate::items::game_item_name;
 
 /// Slot changes are predicted locally while the server ignores interactions.
 pub(super) fn sync_selected(player: &Player) {
+    if !crate::scenes::connected(player) {
+        return;
+    }
     let slot = player.inventory.get_selected_slot();
     player.enqueue_set_held_item_packet(&CSetSelectedSlot::new(slot as i8));
 }
@@ -71,7 +74,7 @@ impl Cooldown {
         } else {
             current.remove(&group);
         }
-        if remaining > 0 || !self.expired(now) {
+        if (remaining > 0 || !self.expired(now)) && crate::scenes::connected(player) {
             player.try_send_client_packet(&CItemCooldown::new(group, VarInt(remaining)));
         }
     }

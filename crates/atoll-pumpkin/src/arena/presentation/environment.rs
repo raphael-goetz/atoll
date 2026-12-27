@@ -134,6 +134,9 @@ pub(super) struct Bolt(Option<(i32, u64)>);
 impl Bolt {
     pub(super) fn flash(&mut self, player: &Player, now: u64, [x, y, z]: [f64; 3]) {
         self.clear(player);
+        if !crate::scenes::connected(player) {
+            return;
+        }
         let id = Entity::reserve_ids(1);
         player.try_send_client_packet(&CSpawnEntity::new(
             VarInt(id),

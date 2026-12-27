@@ -93,7 +93,11 @@ impl TickContext<'_> {
         let text = TextComponent::text(message.into());
         let players = world.players.load();
         let mut sent = 0;
-        for player in players.iter().filter(|player| !player.is_observing()) {
+        for player in players.iter().filter(|player| {
+            !player.is_observing()
+                && crate::scenes::connected(player)
+                && player.world().uuid == world.uuid
+        }) {
             player.send_system_message(&text);
             sent += 1;
         }

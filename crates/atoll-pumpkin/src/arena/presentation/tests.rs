@@ -684,7 +684,9 @@ async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
         }),
     }));
     assert!(f.send(Presentation::Lightning { at: [0., 64., 0.] }));
+    assert!(f.send(lantern(viewer, "minecraft:lantern")));
     let opening = collect(&a, &mut peer).await?;
+    assert_eq!(opening.displays.len(), 1);
     assert_eq!(opening.bolts.len(), 1);
     assert_eq!(sounds.active(PlayerId(id)), 1);
     assert_eq!(huds.viewer_count(), 1);
@@ -700,7 +702,7 @@ async fn reconfiguration_drops_claims_without_writing_play_packets() -> Result {
         released.hud.is_empty() && released.audio.is_empty(),
         "{released:?}"
     );
-    assert!(!released.removed.contains(&opening.bolts[0]));
+    assert!(released.removed.is_empty(), "{released:?}");
     a.client.clear_player();
     f.engine.shutdown().await?;
     Ok(())

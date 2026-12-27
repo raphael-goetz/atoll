@@ -37,6 +37,9 @@ impl Dust {
         data[4..].copy_from_slice(&1.0_f32.to_be_bytes());
         let offset = Vector3::new(self.spread, self.spread, self.spread);
         for (pos, size) in self.samples() {
+            if !crate::scenes::connected(player) {
+                break;
+            }
             player.try_send_client_packet(&CParticle::new(
                 false,
                 false,

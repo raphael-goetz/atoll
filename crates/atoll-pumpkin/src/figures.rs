@@ -674,7 +674,7 @@ pub(crate) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
     if let Some(java) = player.client.java() {
         for packet in packets {
             // A full queue closes the connection, which unpairs it next tick.
-            if !java.try_enqueue_packet_data(packet) {
+            if !crate::scenes::connected(player) || !java.try_enqueue_packet_data(packet) {
                 return;
             }
         }
