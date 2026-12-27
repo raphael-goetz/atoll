@@ -84,6 +84,7 @@ pub(crate) struct VerifiedReview {
 pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
     let reference = match name {
         "observe.start" => input.get("target")?.get("reference")?,
+        "social.hide" | "social.inspect" => input.get("target")?,
         "moderation.case.list" => input.get("subject")?,
         "player.resolve"
         | "player.history"

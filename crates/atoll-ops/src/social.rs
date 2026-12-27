@@ -192,9 +192,16 @@ impl<D: Directory, I: Proposal> Mutation for Write<D, I> {
             Change::Preferences(settings) => json!({"preferences":settings}),
             Change::Hide(input) => json!({"hidden":input.hidden}),
         };
+        // Staff act on another person here. The record of the change has to
+        // name them, like every other action on a person.
+        let resources = match &change {
+            Change::Hide(input) => vec![input.target.to_string()],
+            _ => Vec::new(),
+        };
         Ok(Preview {
             observed,
             impact: Impact {
+                resources,
                 changes,
                 ..Impact::default()
             },

@@ -239,6 +239,17 @@ async fn player_list_keeps_a_concealed_staff_character_out_of_every_directory_co
         )
         .await
         .unwrap();
+    let log = f
+        .host
+        .read(
+            &f.host.scoped(&login, None),
+            "audit.query",
+            json!({"operation":"social.hide"}),
+        )
+        .await
+        .unwrap();
+    let person = atoll_ops::audit::resource_target(&[hidden.as_str().unwrap().into()]);
+    assert_eq!(log["items"][0]["target"], json!(person));
 
     for reader in [&f.supporter, &f.moderator] {
         let live = directory(&f, reader, json!({"limit":1})).await.unwrap();
