@@ -3,6 +3,8 @@
 #[cfg(test)]
 mod conformance;
 
+use std::ops::ControlFlow;
+
 use atoll_store::{Error, ReadTransaction, Result, Storage, Store, Table, WriteTransaction};
 
 #[test]
@@ -85,6 +87,74 @@ fn a_group_visit_reads_only_the_keys_of_its_group() -> Result<()> {
     assert_eq!(group("ab")?, [(1, 30)]);
     assert_eq!(group("c")?, []);
     assert!(group("b").is_err());
+    Ok(())
+}
+
+#[test]
+fn a_range_read_decodes_only_the_rows_between_its_start_and_its_end() -> Result<()> {
+    const NAMES: Table<(u8, String), u64> = Table::new("test.names", 1);
+    const RAW: Table<(u8, String), String> = Table::new("test.names", 1);
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let read = |from: Option<&str>, until: &str| {
+        let from = from.map(str::to_owned);
+        store.read(|tx| {
+            let mut seen = Vec::new();
+            tx.visit_group_from(NAMES, &1, from.as_ref(), |key, _| {
+                let last = key == until;
+                seen.push(key);
+                Ok(if last {
+                    ControlFlow::Break(())
+                } else {
+                    ControlFlow::Continue(())
+                })
+            })?;
+            Ok(seen)
+        })
+    };
+    assert!(read(None, "")?.is_empty());
+    store.write(|tx| {
+        // Not numbers: a visit that decoded one of these rows would fail.
+        for key in ["ab", "z"] {
+            tx.put(RAW, &(1, key.to_owned()), &"text".to_owned(), Some(0))?;
+        }
+        for key in ["reef", "reef1", "reef_a"] {
+            tx.put(NAMES, &(1, key.to_owned()), &1, Some(0))?;
+        }
+        tx.put(NAMES, &(2, "reef2".to_owned()), &1, Some(0))?;
+        Ok(())
+    })?;
+    assert_eq!(read(Some("reef"), "reef_a")?, ["reef", "reef1", "reef_a"]);
+    assert_eq!(read(Some("reef0"), "reef1")?, ["reef1"]);
+    assert!(read(Some("reef"), "").is_err());
+    assert!(read(None, "reef").is_err());
+    Ok(())
+}
+
+#[test]
+fn the_state_of_a_table_changes_with_its_rows_and_with_nothing_else() -> Result<()> {
+    const ROWS: Table<str, u64> = Table::new("test.rows", 1);
+    const OTHER: Table<str, u64> = Table::new("test.other", 1);
+    let data = tempfile::tempdir()?;
+    let store = Store::open(data.path())?;
+    let state = || store.read(|tx| tx.table_state(ROWS));
+    let mut seen = vec![state()?];
+    store.write(|tx| tx.put(ROWS, "a", &1, None))?;
+    seen.push(state()?);
+    store.write(|tx| tx.put(ROWS, "a", &1, None))?;
+    seen.push(state()?);
+    store.write(|tx| tx.delete(ROWS, "a", None))?;
+    seen.push(state()?);
+    for (index, state) in seen.iter().enumerate() {
+        assert!(state.is_some() && !seen[..index].contains(state));
+    }
+    store.write(|tx| {
+        tx.put(OTHER, "a", &1, None)?;
+        // Uncommitted rows are no state to remember.
+        assert_eq!(tx.table_state(ROWS)?, None);
+        Ok(())
+    })?;
+    assert_eq!(state()?, seen[3]);
     Ok(())
 }
 

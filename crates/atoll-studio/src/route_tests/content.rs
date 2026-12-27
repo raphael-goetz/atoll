@@ -94,6 +94,17 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     })
     .await;
     assert!(!history.current_route().contains("Moon"));
+    let looks = dioxus::ssr::render(&dom);
+    assert!(looks.contains("Use a picture") && looks.contains("Use a model (.bbmodel or .json)"));
+    interact(&mut dom, "kr-add-trigger", None);
+    interact(&mut dom, "kr-add-menu-item-0", None);
+    let picker = settle(
+        &mut dom,
+        "the empty model picker without a failed save",
+        |html| html.contains("Choose a model or add one.") && html.contains("Saved"),
+    )
+    .await;
+    assert!(!picker.contains("Retry save") && !picker.contains("Check one field"));
     interact(&mut dom, "kr-base-kind", Some("minecraft:iron_sword"));
     settle(
         &mut dom,
@@ -114,6 +125,18 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     let pin = &changes[0]["changes"][0];
     assert_eq!(pin["key"], "studio:moon_sword");
     assert_eq!(changes[0]["edit_version"], 2);
+    let saved = staff
+        .read::<Value>(
+            "kraken.draft.entry",
+            &json!({
+                "draft_id":changes[0]["draft_id"],"id":pin["id"]
+            }),
+        )
+        .await
+        .unwrap()
+        .output;
+    assert!(saved["payload"]["model"].is_null());
+    assert_eq!(saved["payload"]["material"], "minecraft:iron_sword");
     let live = staff
         .read::<Value>("kraken.environment.get", &json!({"environment":"dev"}))
         .await

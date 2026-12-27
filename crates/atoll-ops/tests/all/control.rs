@@ -856,6 +856,29 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         assert_eq!(result["address"], expected);
         assert_eq!(result["local_only"], true);
     }
+    // Where this machine is in its own network is no business of a reader.
+    for bind in ["10.0.0.5:25566", "169.254.1.1:25566", "[fd00::5]:25566"] {
+        let reader = with_proxy(f.network, bind);
+        let result = reader.read(join, json!({})).await;
+        assert!(result["address"].is_null());
+        assert_eq!(
+            (&result["port"], &result["local_only"]),
+            (&json!(25566), &json!(false))
+        );
+        let mut manager = Principal::new("manager", ["network.read", "network.write"]);
+        manager.scope = format!("network:{}", f.network);
+        let ctx = Context::new(manager)
+            .with_service(WriteServices::new(host.store.clone(), Audit))
+            .with_service(control::JavaListener {
+                network: f.network,
+                address: bind.parse().unwrap(),
+            });
+        let registry = &host.registry;
+        let result = Client { registry, ctx }.read(join, json!({})).await;
+        assert_eq!(result["address"], bind);
+    }
+    let public = with_proxy(f.network, "203.0.113.7:25565");
+    assert_eq!(public.read(join, json!({})).await["address"], "203.0.113.7");
     for other in [
         scoped("network.read"),
         with_proxy(NetworkId::generate(), "127.0.0.1:23456"),
@@ -916,6 +939,28 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         "routing.policy.publish",
         json!({
             "network_id": f.network, "expected_revision":1,
+            "policy": {"rules":[
+                {"name":"game","when":{"host":"arena.example.invalid"},
+                    "group":f.group["group_id"]},
+                {"name":"second","when":{"host":"play.example.invalid"}},
+                {"name":"third","when":{"host":"beta.example.invalid"},"selection":"lobby"},
+                {"name":"default"}
+            ]}
+        }),
+    )
+    .await;
+    // The first rule for a lobby wins, with or without a selection, and not
+    // the first name in the alphabet or the name of a game.
+    let ordered = with_proxy(f.network, "0.0.0.0:25565")
+        .read(join, json!({}))
+        .await;
+    assert_eq!(ordered["address"], "play.example.invalid");
+    assert_eq!(ordered["local_only"], false);
+
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":2,
             "policy": {"rules":[{"name":"closed","selection":"deny"}]}
         }),
     )

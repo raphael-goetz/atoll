@@ -17,7 +17,7 @@ use super::console::{STAFF_CODES, withdraw_offer};
 pub(crate) use super::links::verify_request;
 use super::{
     DISCORD_CODES, EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES,
-    REFERENCES, SESSIONS, STAFF_LINKS, Subject,
+    RECENT, REFERENCES, SESSIONS, STAFF_LINKS, Subject, VISITS,
 };
 use crate::{conflict, invalid};
 
@@ -526,7 +526,7 @@ fn profiles() -> PrivacySource {
 fn sessions() -> PrivacySource {
     PrivacySource {
         table: SESSIONS.name,
-        related: &[LIVE.name],
+        related: &[LIVE.name, RECENT.name, VISITS.name],
         discover: |tx, subject| {
             Ok(tx.get(LIVE, &subject)?.is_some() || tx.get(SESSIONS, &subject)?.is_some())
         },
@@ -566,7 +566,7 @@ fn sessions() -> PrivacySource {
             }
             tx.delete(LIVE, &subject, None)?;
             tx.delete(SESSIONS, &subject, None)?;
-            Ok(())
+            super::visits::forget(tx, subject)
         },
         retain: |tx, subject, cutoff, _| {
             if let Some(mut row) = tx.get(SESSIONS, &subject)? {
@@ -575,6 +575,9 @@ fn sessions() -> PrivacySource {
                     tx.delete(SESSIONS, &subject, Some(row.version))?;
                 } else if removed > 0 {
                     tx.put(SESSIONS, &subject, &row.value, Some(row.version))?;
+                }
+                if removed > 0 {
+                    super::visits::refresh(tx, subject)?;
                 }
             }
             Ok(())

@@ -16,6 +16,7 @@ use super::Registry;
 const OTHER: &str = "
     __atoll.catalog __atoll.meta __atoll.migrations __atoll.outbox
     auth.audit_head auth.audit_pruned auth.audit_pruned_through
+    auth.audit_changes auth.audit_changes_from
     auth.roles auth.role_names auth.agent_policy
     privacy.policy privacy.next_sweep privacy.holds privacy.erasure_sequence
     privacy.restore_review_until backup.review_pending
@@ -47,7 +48,7 @@ const OTHER: &str = "
     kraken.schemas kraken.search_version
     packs.archives packs.builds packs.index packs.scopes
     mapgen.cache mapgen.observed mapgen.vanilla_clients
-    ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_render_roots uploads.staged_worlds
+    ops.games ops.lobby_drafts ops.lobby_worlds ops.map_builds ops.map_preview_attempts ops.map_render_roots uploads.staged_worlds
     world.active_instances world.by_scope world.closing world.collection_epoch
     world.instance_pins world.maps world.retained world.scopes
     world.upload_batches world.upload_checks world.uploads world.writers
@@ -118,6 +119,8 @@ const WRITERS: &[(&str, usize, &str)] = &[
         2,
         "benchmark",
     ),
+    // Saves a draft through an operation. The browser writes no file.
+    ("atoll-studio/src/kraken/editor.rs", 1, "draft operations"),
     ("atoll-testkit/src/bin/atoll-bench/procs.rs", 1, "benchmark"),
     ("atoll-world/src/archive.rs", 1, "map import"),
     ("atoll-world/src/player_files.rs", 4, "world"),
@@ -158,7 +161,7 @@ const KINDS: &str = "
     results refused clicks sanctions db store tmp dev lobby
     proxy.prom cpu.max memory.max .rustc_info.json README.md summary.md
     atoll-proxy atoll-server crates docs game-guests src target release
-    game.wasm test_game.wasm test_game_next.wasm legacy.wasm play.wasm examples completions
+    player-data.zip game.wasm test_game.wasm test_game_next.wasm legacy.wasm play.wasm examples completions
     upload offline .atoll-privacy privacy-nodes
     arena.json space.json new.toml unifont.hex
     base published capture.wasm skirmish.wasm parkour.wasm ring.wasm
@@ -296,7 +299,11 @@ impl Found {
         for entry in fs::read_dir(path).unwrap() {
             let path = entry.unwrap().path();
             let name = path.file_name().unwrap().to_str().unwrap();
-            if name == "tests" || name == "tests.rs" || name.ends_with("_tests.rs") {
+            if name == "tests"
+                || name == "tests.rs"
+                || name.ends_with("_tests")
+                || name.ends_with("_tests.rs")
+            {
                 continue;
             }
             if path.is_symlink() {

@@ -58,14 +58,16 @@ checks the epoch again at delivery.
 | `sanction.list` | `moderation.read` | Read a player's decisions and latest subject revision |
 | `sanction.search` | `moderation.read` | Filter by case, issuer, scope and effective instant |
 | `sanction.explain` | `moderation.read` | Compare original terms, ordered reviews and current terms |
-| `sanction.preview` | `moderation.read` | Simulate the final check against current restrictions without consuming an effect |
+| `sanction.preview` | `moderation.read` | Simulate the final check against current restrictions without consuming an effect, now, at a time (`at`) or `duration_seconds` from now |
 | `sanction.issue` | `moderation.sanction` | Warn, kick a specific epoch, mute selected channels, ban or confine |
-| `sanction.reduce` | `moderation.sanction` | Shorten one restriction to an earlier future expiry |
+| `sanction.reduce` | `moderation.sanction` | Shorten one restriction to `duration_seconds` from the confirmation, or to an earlier future expiry |
 | `sanction.revoke` | `moderation.sanction` | Withdraw just one decision |
 
 List and search examine up to 32 issue positions per request. Pass
 `next_after` as `after` until absent, including after an empty filtered page.
-Use the [wire contracts](../atoll-types/src/sanctions.rs) for inputs.
+`sanction.issue` takes `duration_seconds`, null for no end, and starts when it
+is confirmed. It also takes the fixed `starts_at` and `expires_at` of the
+[wire contracts](../atoll-types/src/sanctions.rs), but never both forms at once.
 Select an existing case about the player (`moderation.case.open` creates one), a brief staff reason and an independent
 player-facing explanation. The explanation snapshots localized Kraken message
 markup with resolved substitutions and a packaged fallback. Future CMS edits

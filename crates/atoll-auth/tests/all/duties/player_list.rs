@@ -33,11 +33,10 @@ async fn supporter_search_is_network_scoped_and_audited_without_player_data() {
     assert_eq!(row["reference"], reference);
     assert_eq!(row["name"], "Harbor");
     assert_eq!(row["online"], false);
-    assert_eq!(row["first_seen"], json!(game.session().started_at));
     assert!(row["last_seen"].is_string());
-    assert_eq!(row["visits"], 1);
-    assert!(row["seconds"].is_u64());
-    assert_eq!(row.as_object().unwrap().len(), 7);
+    // How often and how long somebody was here needs a right that a
+    // supporter does not have.
+    assert_eq!(row.as_object().unwrap().len(), 4);
     assert!(page["next_cursor"].is_null());
     for denied in [&admin, &player] {
         let error = f
@@ -98,8 +97,8 @@ async fn continuing_after_erasure_never_skips_or_counts_an_invisible_row() {
         .unwrap();
     assert_eq!(tail["items"][0]["name"], "ReefOne");
     assert_eq!(
-        tail["items"][0]["first_seen"],
-        json!(first.session().started_at)
+        tail["items"][0]["reference"],
+        json!(f.auth.player_context(&first).unwrap().principal.id)
     );
     assert!(tail["next_cursor"].is_null());
     let remaining = f
@@ -135,4 +134,62 @@ async fn continuing_after_erasure_never_skips_or_counts_an_invisible_row() {
         .await
         .unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidInput);
+}
+
+#[tokio::test]
+async fn one_person_is_listed_by_reference_and_named_in_the_record() {
+    let f = Fixture::new().await;
+    let helper = f.staff(&f.helper, Some(f.network));
+    let owner = f.staff(&f.owner, Some(f.network));
+    let game = f.login(subject(f.network, 1), "Harbor");
+    f.login(subject(f.network, 2), "Reef");
+    let reference = f.auth.player_context(&game).unwrap().principal.id;
+    let one = json!({"reference":reference});
+    let page = f.query(&helper, "player.list", one.clone()).await.unwrap();
+    assert_eq!(page["items"].as_array().unwrap().len(), 1);
+    assert_eq!(page["items"][0]["name"], "Harbor");
+    assert!(page["items"][0].get("visits").is_none());
+    let full = f.query(&owner, "player.list", one.clone()).await.unwrap();
+    assert_eq!(full["items"][0]["visits"], 1);
+    assert_eq!(
+        full["items"][0]["first_seen"],
+        json!(game.session().started_at)
+    );
+    assert!(full["items"][0]["seconds"].is_u64());
+
+    // Nobody, and somebody of another network, look the same.
+    let other = f.login(subject(NetworkId::generate(), 1), "Harbor");
+    let other = f.auth.player_context(&other).unwrap().principal.id;
+    let nobody = atoll_types::players::PlayerRef::generate().to_string();
+    for stranger in [&other, &nobody] {
+        let page = f
+            .query(&owner, "player.list", json!({"reference":stranger}))
+            .await
+            .unwrap();
+        assert_eq!(page, json!({"items":[],"next_cursor":null}));
+    }
+    let mixed = json!({"reference":reference, "prefix":"Har"});
+    let error = f.query(&helper, "player.list", mixed).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+
+    // The record says about whom, as it does for a lookup by name.
+    let admin = f.staff(&f.owner, None);
+    let targets = async |operation: &str| {
+        let input = json!({"operation":operation, "actor":helper.principal.id});
+        let log = f.query(&admin, "audit.query", input).await.unwrap();
+        log["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["outcome"] == "success")
+            .map(|row| row["target"].clone())
+            .collect::<Vec<_>>()
+    };
+    f.query(&helper, "player.lookup", json!({"name":"Harbor"}))
+        .await
+        .unwrap();
+    let looked_up = targets("player.lookup").await;
+    assert_eq!(looked_up.len(), 1);
+    assert_ne!(looked_up[0], "player.lookup");
+    assert_eq!(targets("player.list").await, looked_up);
 }

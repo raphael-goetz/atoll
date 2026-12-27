@@ -24,7 +24,7 @@ use an interactive session scoped to that network and the separate
 | `social.party` | `social.write` | An [action](../atoll-types/src/social/party.rs) creates, joins, leaves or manages a party. Accept and decline name the party and the exact invitation. |
 | `social.preferences` | `social.write` | Replace all five visibility and contact settings. |
 | `social.inspect` | `social.inspect` | Staff can bypass ordinary presence preferences. Concealed or unknown targets still return null. |
-| `social.hide` | `social.moderate` | Set or clear staff concealment for `target` with `hidden`. |
+| `social.hide` | `social.moderate` | Set or clear staff concealment for `target` with `hidden`. A concealed person appears in no list and causes no live event, the counts of connections stay true, and only staff who may act on people can still look up the exact name. The audit row records a digest of `target`. |
 
 Use [dry-run, plan and apply](../../docs/architecture/operations.md).
 The [registry adapter](../atoll-ops/src/social.rs) keeps reviews private and

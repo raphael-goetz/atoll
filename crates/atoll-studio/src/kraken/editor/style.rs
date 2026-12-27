@@ -6,6 +6,7 @@ r#"
 .ce-editor .ce-canvas { max-inline-size:100% }
 .ce-removable { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--space-2); align-items:start }
 .ce-removable > .ui-row { margin-block-start:var(--space-6) }
+.ce-editor .ce-picture-pick { color:var(--text); background:var(--surface); border-color:var(--border) }
 .ce-preview { position:relative }
 .ce-picture-tools { position:absolute; inset-block-start:var(--space-2); inset-inline-end:var(--space-2); z-index:1 }
 .ce-preview-tools { justify-self:end }

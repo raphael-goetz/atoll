@@ -52,7 +52,8 @@ is released.
 | `moderation.appeal.mine` | Linked player's `social.read` | Own sanctions, appeal status and reasoned outcomes |
 
 Decide with the appeal `id`, the case `expected_revision`, an `outcome`
-(`uphold`, `lift` or `{"reduce": {"expires_at": ...}}`), a staff `reason`
+(`uphold`, `lift` or `{"reduce": {"duration_seconds": ...}}`, counted from the
+confirmation, or `expires_at` for a fixed end), a staff `reason`
 and a player-facing `response`. The requester must hold the claim on the
 case and have authority to change the sanction under the network policy,
 even to uphold it. A permanent restriction needs `moderation.permanent`
