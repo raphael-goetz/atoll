@@ -1,40 +1,74 @@
-//! Aggregate views. A missing duration is distinct from a wait of zero seconds.
+//! Charts for activity and completed waits. The API returns one histogram
+//! summary per period, so compare durations rather than inventing time points.
 
-use atoll_types::insights::{Activity, Coverage, OversightReport, Range, Timing};
-use atoll_ui::{
-    Card, Chart, ChartSeries, EmptyKind, EmptyState, Reading, SeriesSlot, StatTile, format_number,
-};
+use atoll_types::insights::{Activity, Coverage, Oversight, OversightReport, Range, Timing};
+use atoll_ui::{Chart, ChartSeries, SeriesSlot, format_number, page::Ago};
 use dioxus::prelude::*;
 
-use super::{CaseDisclosure, Period, stamp};
+use super::{CaseDisclosure, Period, local_stamp};
 use crate::overview::duration;
 
 fn window(period: Period, coverage: Coverage) -> Element {
     rsx! {
         p { class: "ui-caption",
-            "Counting since {stamp(coverage.counted_since)} UTC. Updated {stamp(coverage.as_of)} UTC."
             if coverage.from > coverage.requested_from {
-                " The selected range ({period.label}) starts before available data. Figures start at {stamp(coverage.from)} UTC."
+                "Only part of the last {period.label} is available, starting "
+                Ago { at: coverage.from.to_string() }
+                ". "
+            }
+            if coverage.counted_since != coverage.from || coverage.from == coverage.requested_from {
+                "Counting began "
+                Ago { at: coverage.counted_since.to_string() }
+                ". "
+            }
+            "Figures collected "
+            Ago { at: coverage.as_of.to_string() }
+            if period.range == Range::Hours24 {
+                ", including this hour so far."
+            } else {
+                ", including today so far."
             }
         }
     }
 }
 
-fn players(data: &Activity, period: Period, label: &str) -> Element {
-    let hourly = period.range == Range::Hours24;
+// Daily counts are defined by UTC midnight. An hourly point is an instant,
+// so show it on the local clock unless two labels coincide when clocks go
+// back. The plot needs a distinct label for each keyboard and pointer target.
+fn axis(data: &Activity, hourly: bool) -> (Vec<String>, &'static str) {
+    if hourly && cfg!(target_arch = "wasm32") {
+        let local: Vec<_> = data
+            .players
+            .iter()
+            .map(|p| local_stamp(p.start, "%d %b %H:%M"))
+            .collect();
+        if local
+            .iter()
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            == local.len()
+        {
+            return (local, "local time");
+        }
+    }
     let pattern = if hourly { "%d %b %H:%M" } else { "%d %b" };
-    let unit = if hourly { "Hourly" } else { "Daily" };
-    let timestamps: Vec<_> = data
+    let stamps = data
         .players
         .iter()
         .map(|p| p.start.into_jiff().strftime(pattern).to_string())
         .collect();
+    (stamps, "UTC")
+}
+
+fn players(data: &Activity, period: Period) -> Element {
+    let hourly = period.range == Range::Hours24;
+    let (timestamps, time_zone) = axis(data, hourly);
     let mut series = vec![ChartSeries {
         name: "Peak online".into(),
         slot: SeriesSlot::Circle,
         values: data.players.iter().map(|p| Some(p.peak as f64)).collect(),
     }];
-    if !hourly {
+    if !hourly && !data.unique.is_empty() {
         series.push(ChartSeries {
             name: "Unique players (estimate)".into(),
             slot: SeriesSlot::Square,
@@ -56,41 +90,13 @@ fn players(data: &Activity, period: Period, label: &str) -> Element {
         .any(|n| *n > 0.0)
     {
         return rsx! {
-            EmptyState { kind: EmptyKind::NoMatches, compact: true,
-                title: if data.coverage.from > data.coverage.requested_from {
-                    format!("No player activity since {} UTC", stamp(data.coverage.from))
-                } else {
-                    format!("No player activity in {label}")
-                },
-                guidance: "Choose a longer range or check another group." }
+            p { "No player activity in this period. Try a longer range or another server." }
         };
     }
+    let unit = if hourly { "Hourly" } else { "Daily" };
     rsx! {
-        Chart { title: "Players over time", period: "{label} · {unit}",
-            unit: "players", time_zone: "UTC", timestamps, series }
-    }
-}
-
-fn player_count(n: Option<u64>, context: &str) -> Reading {
-    Reading::Available {
-        value: n.map_or_else(|| "No sample".into(), format_number),
-        unit: match n {
-            Some(1) => "player",
-            Some(_) => "players",
-            None => "",
-        }
-        .into(),
-        comparison: context.into(),
-        samples: vec![],
-    }
-}
-
-fn row(label: &str, value: String) -> Element {
-    rsx! {
-        div {
-            dt { "{label}" }
-            dd { "{value}" }
-        }
+        Chart { title: "When do people play?", period: "{period.label} · {unit}",
+            unit: "players", time_zone, timestamps, series }
     }
 }
 
@@ -110,93 +116,187 @@ fn elapsed(seconds: Option<u64>) -> String {
     }
 }
 
-fn timing(label: &str, measure: &str, data: &Timing) -> Element {
-    let count = format_number(data.samples);
+fn bar(label: &str, seconds: Option<u64>, longest: u64) -> Element {
+    let Some(value) = seconds else {
+        return rsx! {};
+    };
+    let width = value as f64 * 100.0 / longest.max(1) as f64;
     rsx! {
-        {row(label, count)}
-        {row(&format!("Median {measure}"), elapsed(data.median_seconds))}
-        {row(&format!("90th percentile · {measure}"), elapsed(data.p90_seconds))}
+        div { class: "trends-bar",
+            span { "{label}" }
+            div { class: "trends-track", aria_hidden: "true",
+                span { style: "inline-size:{width}%" }
+            }
+            strong { "{elapsed(seconds)}" }
+        }
+    }
+}
+
+fn exact(seconds: Option<u64>) -> String {
+    seconds.map_or_else(|| "No sample".into(), |n| format!("{}s", format_number(n)))
+}
+
+fn waits(title: &str, context: &str, times: &[(&str, Timing)]) -> Element {
+    let longest = times
+        .iter()
+        .flat_map(|(_, data)| [data.median_seconds, data.p90_seconds])
+        .flatten()
+        .max();
+    rsx! {
+        figure { class: "trends-waits", aria_label: "{title}",
+            figcaption {
+                h2 { "{title}" }
+                p { class: "ui-caption", "{context}" }
+            }
+            if let Some(longest) = longest {
+                for (name, data) in times {
+                    if data.samples > 0 {
+                        div { key: "{name}", class: "trends-measure",
+                            if times.len() > 1 {
+                                strong { "{name}" }
+                            }
+                            {bar("Half within", data.median_seconds, longest)}
+                            {bar("9 in 10 within", data.p90_seconds, longest)}
+                        }
+                    }
+                }
+                details { class: "ui-chart-data",
+                    summary { "Show the numbers" span { class: "ui-sr-only", " for {title}" } }
+                    div { role: "region", aria_label: "{title} estimates", tabindex: "0", class: "ui-data-scroll",
+                        table { class: "ui-samples",
+                            caption { "Estimated times, rounded up. Only completed waits count." }
+                            thead { tr {
+                                th { scope: "col", "Wait" }
+                                th { scope: "col", "Count" }
+                                th { scope: "col", "Median" }
+                                th { scope: "col", "90th percentile" }
+                            } }
+                            tbody {
+                                for (name, data) in times {
+                                    tr { key: "{name}",
+                                        th { scope: "row", "{name}" }
+                                        td { "{format_number(data.samples)}" }
+                                        td { "{exact(data.median_seconds)}" }
+                                        td { "{exact(data.p90_seconds)}" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
 pub(super) fn activity(data: &Activity, period: Period, cases: bool) -> Element {
-    let label = period.label_for(data.coverage);
-    let unique_label = if data
-        .unique
-        .last()
-        .is_some_and(|point| point.start < data.coverage.counted_since)
-    {
-        format!("Estimate since {} UTC", stamp(data.coverage.counted_since))
-    } else {
-        "Estimate since midnight UTC".to_owned()
-    };
-    let today = data.unique.last().map(|day| day.estimated);
+    let admissions = format!(
+        "{} got in, {} left while waiting.",
+        format_number(data.queue.samples),
+        format_number(data.abandoned),
+    );
+    let queue = data.queue.samples > 0 || data.abandoned > 0;
+    let support = data.first_reply.samples > 0 || data.resolution.samples > 0;
     rsx! {
-        {window(period, data.coverage)}
-        div { class: "studio-metrics",
-            StatTile { label: "Online now", reading: player_count(Some(data.online), "At last update") }
-            StatTile { label: "Peak online", reading: player_count(Some(data.peak), &label) }
-            StatTile { label: "Unique players today", reading: player_count(today, &unique_label) }
-        }
-        {players(data, period, &label)}
-        div { class: "insights-panels",
-            Card { title: "Queue waits · {label}",
-                dl { class: "insights-values",
-                    {timing("Admitted tickets", "wait", &data.queue)}
-                    {row("Abandoned tickets", format_number(data.abandoned))}
+        section { class: "trends-section", aria_label: "Player activity",
+            p {
+                "{format_number(data.online)} online now · Peak of {format_number(data.peak)}"
+                if let Some(day) = data.unique.last() {
+                    " · About {format_number(day.estimated)} "
+                    if day.estimated == 1 { "player since " } else { "players since " }
+                    if day.start < data.coverage.counted_since {
+                        "counting began"
+                    } else {
+                        "midnight UTC"
+                    }
                 }
             }
-            Card { title: "Support · {label}",
-                p { class: "ui-caption", "Entire network" }
-                dl { class: "insights-values",
-                    {timing("First replies", "time to first reply", &data.first_reply)}
-                    {timing("Resolutions", "time to resolution", &data.resolution)}
+            {players(data, period)}
+            {window(period, data.coverage)}
+        }
+        if queue || support {
+            div { class: "trends-columns",
+                if queue {
+                    {waits("How long do they wait?", &admissions, &[("To join", data.queue)])}
+                }
+                if support {
+                    {waits("How quickly does support help?", "Entire network", &[
+                        ("First reply", data.first_reply),
+                        ("Conversation closed", data.resolution),
+                    ])}
                 }
             }
         }
-        p { class: "ui-caption", "Wait and support times are estimates. No sample means no recorded duration." }
-        Card { title: "Unresolved cases now",
-            div { class: "ui-stack",
-                p { class: "ui-caption", "Entire network · Open and claimed cases, including older cases" }
-                dl { class: "insights-values",
-                    {row("Unresolved cases", format_number(data.unresolved))}
-                    {row("Oldest case", elapsed(data.oldest_seconds))}
+        if data.unresolved > 0 {
+            section { class: "trends-section", aria_label: "Unresolved cases",
+                h2 { "Unresolved cases now" }
+                p {
+                    "{format_number(data.unresolved)} open or claimed across the network"
+                    if let Some(seconds) = data.oldest_seconds {
+                        " · Oldest case open for {duration(seconds)}"
+                    }
                 }
-                if cases && data.unresolved > 0 {
+                if cases {
                     CaseDisclosure { key: "{data.coverage.as_of}" }
                 }
             }
+        } else {
+            p { class: "ui-caption", "No unresolved cases on this network." }
+        }
+    }
+}
+
+fn row(label: &str, value: u64) -> Element {
+    rsx! {
+        div {
+            dt { "{label}" }
+            dd { "{format_number(value)}" }
         }
     }
 }
 
 pub(super) fn oversight(report: &OversightReport, period: Period) -> Element {
     let data = &report.counts;
-    let label = period.label_for(report.coverage);
     rsx! {
-        section { class: "ui-stack", aria_label: "Oversight",
-            h2 { "Oversight" }
-            p { class: "ui-caption", "Entire network · {label}" }
-            {window(period, report.coverage)}
-            div { class: "insights-panels",
-                Card { title: "Reports and actions",
-                    dl { class: "insights-values",
-                        {row("Repeat reports", format_number(data.repeat_reports))}
-                        {row("Reversed sanctions", format_number(data.reversals))}
-                        {row("Explicit chat filter overrides", format_number(data.filter_overrides))}
-                        {row("Failed deliveries", format_number(data.delivery_failures))}
-                        {row("Authorized economy adjustments", format_number(data.economy_adjustments))}
-                    }
-                    if data.economy_adjustments == 0 {
-                        p { class: "ui-caption", "Atoll has no built-in economy ledger." }
-                    }
+        section { class: "trends-section", aria_label: "Staff decisions",
+            h2 { "Staff decisions" }
+            p { class: "ui-caption", "Entire network · {period.label}" }
+            if *data == Oversight::default() {
+                p { "No appeals decided or exceptions recorded in this period." }
+                details { class: "ui-chart-data",
+                    summary { "Show the numbers" span { class: "ui-sr-only", " for staff decisions" } }
+                    {decisions(data)}
                 }
-                Card { title: "Appeal outcomes",
-                    dl { class: "insights-values",
-                        {row("Sanctions upheld", format_number(data.upheld))}
-                        {row("Sanctions reduced", format_number(data.reduced))}
-                        {row("Sanctions lifted", format_number(data.lifted))}
-                    }
+            } else {
+                {decisions(data)}
+            }
+            {window(period, report.coverage)}
+        }
+    }
+}
+
+fn decisions(data: &Oversight) -> Element {
+    rsx! {
+        div { class: "trends-columns",
+            div {
+                h3 { "Reports and actions" }
+                dl { class: "trends-values",
+                    {row("Repeat reports", data.repeat_reports)}
+                    {row("Sanctions reversed", data.reversals)}
+                    {row("Chat filter overrides", data.filter_overrides)}
+                    {row("Failed deliveries", data.delivery_failures)}
+                    {row("Approved economy adjustments", data.economy_adjustments)}
+                }
+                if data.economy_adjustments == 0 {
+                    p { class: "ui-caption", "Atoll has no built-in economy ledger." }
+                }
+            }
+            div {
+                h3 { "Appeal outcomes" }
+                dl { class: "trends-values",
+                    {row("Sanctions upheld", data.upheld)}
+                    {row("Sanctions reduced", data.reduced)}
+                    {row("Sanctions lifted", data.lifted)}
                 }
             }
         }
