@@ -290,7 +290,6 @@ fn Canvas(
         canvas { id:id.clone(),class:"ui-pixelated map-picture",role:"img",
             aria_label:if top {"Overhead preview"} else {"Isometric preview"},
             hidden:preview.is_none(), display:if preview.is_none() {"none"} else {"block"},
-            object_fit:if top {"contain"} else {"cover"},
             background_color:preview.as_ref().filter(|_|top).map(|(_,ground)|ground.clone()),
             onmounted:move |_| {
                 #[cfg(target_arch="wasm32")]
