@@ -7,7 +7,7 @@ use std::{
     time::Duration,
 };
 
-use atoll_control::queues::{Attachment, Position};
+use atoll_control::queues::{Attachment, Entrance, Position};
 use atoll_routing::{
     Purpose, RouteRequest,
     seats::{Member, SeatError},
@@ -18,7 +18,7 @@ use tokio::time::Instant;
 use uuid::Uuid;
 
 use crate::{
-    Proxy, ProxyError,
+    Proxy, ProxyError, SwitchError,
     sanctions::{BATCH, Operation},
     transport::Peer,
 };
@@ -91,19 +91,20 @@ impl Waiters {
     }
 }
 
-/// Ask the authority for a place in the queue of this host, or in the one for
-/// a lobby.
+/// A menu changes only the requested line. Use the same trusted routing
+/// permissions and match facts as a player joining through the room address.
 pub(super) async fn enqueue(
     proxy: &Proxy,
     id: Uuid,
     member: Member,
-    host: &str,
-    lobby: bool,
+    entrance: &Entrance,
 ) -> Result<(Attachment, Position), SeatError> {
+    let host = match entrance {
+        Entrance::Address(host) => host.as_str(),
+        Entrance::Menu { .. } => "",
+    };
     let route = proxy.route_request(id, host, Purpose::Join);
-    // No room has an empty host.
-    let host = if lobby { "" } else { host };
-    let owned_host = host.to_owned();
+    let local = entrance.clone();
     let permissions = route.permissions.clone();
     let facts = proxy
         .match_context
@@ -115,13 +116,11 @@ pub(super) async fn enqueue(
         .request(
             || Operation::Enqueue {
                 member,
-                host: host.to_owned(),
+                entrance: entrance.clone(),
                 permissions,
                 facts,
             },
-            move |authority| {
-                authority.enqueue_for_match(member, &owned_host, &route.permissions, facts)
-            },
+            move |authority| authority.enqueue_at(member, &local, &route.permissions, facts),
         )
         .await
 }
@@ -134,10 +133,55 @@ pub(super) enum Pulse {
     Try,
     /// The ticket has expired, or the authority has lost it.
     Lost,
+    /// Cancel or end a game queue selected from a server.
+    Return(QueueEnd),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+pub(super) enum QueueEnd {
+    Cancelled,
+    Expired,
+    Full,
+    Refused,
+    Unavailable,
+}
+
+impl QueueEnd {
+    pub(super) fn message(self, german: bool) -> &'static str {
+        match (self, german) {
+            (Self::Cancelled, false) => "Queue cancelled. Returning to a lobby.",
+            (Self::Cancelled, true) => "Warteschlange verlassen. Du kehrst in eine Lobby zurück.",
+            (Self::Expired, false) => "Your place in the game queue expired. Returning to a lobby.",
+            (Self::Expired, true) => "Dein Platz ist abgelaufen. Du kehrst in eine Lobby zurück.",
+            (Self::Full, false) => "The game queue is full or locked. Returning to a lobby.",
+            (Self::Full, true) => {
+                "Die Warteschlange ist voll oder geschlossen. Du kehrst in eine Lobby zurück."
+            }
+            (Self::Refused, false) => "The arena could not start this round. Returning to a lobby.",
+            (Self::Refused, true) => {
+                "Die Arena konnte diese Runde nicht starten. Du kehrst in eine Lobby zurück."
+            }
+            (Self::Unavailable, false) => {
+                "You cannot join this game right now. Returning to a lobby."
+            }
+            (Self::Unavailable, true) => {
+                "Du kannst diesem Spiel gerade nicht beitreten. Du kehrst in eine Lobby zurück."
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum Line {
+    Address,
+    Menu,
+    Cancelled,
+    Lobby(QueueEnd),
 }
 
 pub(super) struct Waiting<'a> {
     proxy: &'a Proxy,
+    line: Line,
     ticket: Option<Attachment>,
     position: Option<Position>,
     last_message: Option<String>,
@@ -158,12 +202,13 @@ impl<'a> Waiting<'a> {
 
     /// Without a ticket yet: the player gets keep-alives while the authority
     /// takes its time.
-    pub(super) fn new(proxy: &'a Proxy) -> Self {
+    pub(super) fn new(proxy: &'a Proxy, menu: bool) -> Self {
         let count = proxy.waiting.fetch_add(1, Relaxed) + 1;
         proxy.metrics.limbo.set(f64::from(count));
         let now = Instant::now();
         Self {
             proxy,
+            line: if menu { Line::Menu } else { Line::Address },
             ticket: None,
             position: None,
             last_message: None,
@@ -179,6 +224,10 @@ impl<'a> Waiting<'a> {
 
     /// Attach the place that the authority gave.
     pub(super) fn attach(&mut self, (key, position): (Attachment, Position)) {
+        // A reconnect through a lobby address can recover a menu ticket.
+        if self.line == Line::Address && position.menu_host.is_some() {
+            self.line = Line::Menu;
+        }
         self.proxy.waiters.lock().insert(
             key,
             Entry {
@@ -228,6 +277,9 @@ impl<'a> Waiting<'a> {
     pub(super) fn apply(&self, route: &mut RouteRequest) -> Check {
         *route = route.fallback();
         if let Some(position) = &self.position {
+            if let Some(host) = &position.menu_host {
+                route.host.clone_from(host);
+            }
             route.group = position.group.map(|g| g.to_string());
             if let Some((_, target)) = &position.offer {
                 route.purpose = Purpose::PartyMove;
@@ -264,6 +316,9 @@ impl<'a> Waiting<'a> {
         client: &mut Peer,
         locale: &str,
     ) -> Result<Pulse, ProxyError> {
+        if self.cancelled() {
+            return Ok(Pulse::Return(QueueEnd::Cancelled));
+        }
         let Some(key) = self.ticket else {
             return Ok(Pulse::Wait);
         };
@@ -275,13 +330,22 @@ impl<'a> Waiting<'a> {
             .get(&key)
             .and_then(|e| e.position.clone());
         let position = match result {
+            Some(Ok(value)) if value.game_refused && self.menu() => {
+                return Ok(Pulse::Return(QueueEnd::Refused));
+            }
             Some(Ok(value)) => value,
             None => return Ok(Pulse::Wait),
+            Some(Err(_)) if self.menu() => return Ok(Pulse::Return(QueueEnd::Expired)),
             Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;
         if let Some(rank) = position.rank {
-            let text = message(rank, &position, locale.starts_with("de_"));
+            let text = message(
+                rank,
+                &position,
+                locale.starts_with("de_"),
+                !self.returning(),
+            );
             if self.last_message.as_ref() != Some(&text) {
                 client.send(limbo::status(&text)?).await?;
                 self.last_message = Some(text);
@@ -306,7 +370,52 @@ impl<'a> Waiting<'a> {
         self.retain = false;
     }
 
-    pub(super) async fn cancel(&mut self) -> Result<(), ProxyError> {
+    pub(super) fn menu(&self) -> bool {
+        matches!(self.line, Line::Menu | Line::Cancelled)
+    }
+
+    pub(super) fn returning(&self) -> bool {
+        matches!(self.line, Line::Lobby(_))
+    }
+
+    pub(super) fn cancelled(&self) -> bool {
+        self.line == Line::Cancelled
+    }
+
+    /// Let the socket owner abandon any in-flight offer before it changes
+    /// lines. Repeated commands must not cancel the return journey itself.
+    pub(super) fn request_return(&mut self) -> bool {
+        if self.line == Line::Address {
+            return false;
+        }
+        if self.line == Line::Menu {
+            self.line = Line::Cancelled;
+            self.retain = false;
+            self.retry = Some(Instant::now());
+        }
+        true
+    }
+
+    /// Reuse limbo and its outstanding keepalive. Only the line changes.
+    pub(super) async fn leave_game(&mut self, reason: QueueEnd) -> Result<(), SeatError> {
+        self.cancel().await?;
+        self.lost();
+        self.line = Line::Lobby(reason);
+        self.retain = true;
+        self.delay = Duration::from_secs(1);
+        self.next_attempt = Instant::now();
+        Ok(())
+    }
+
+    pub(super) fn enrollment(&self) -> Result<(), SwitchError> {
+        match self.line {
+            Line::Lobby(QueueEnd::Full) => Err(SwitchError::Full),
+            Line::Lobby(_) => Err(SwitchError::Unavailable),
+            _ => Ok(()),
+        }
+    }
+
+    pub(super) async fn cancel(&mut self) -> Result<(), SeatError> {
         self.retain = false;
         if let Some(key) = self.ticket {
             self.proxy
@@ -315,8 +424,7 @@ impl<'a> Waiting<'a> {
                     || Operation::Leave { key, retain: false },
                     move |a| a.leave_queue(key, false),
                 )
-                .await
-                .map_err(|_| ProxyError::Denied)?;
+                .await?;
             self.proxy.waiters.lock().remove(&key);
             self.ticket = None;
         }
@@ -332,7 +440,7 @@ impl<'a> Waiting<'a> {
     }
 }
 
-fn message(rank: u32, position: &Position, german: bool) -> String {
+fn message(rank: u32, position: &Position, german: bool, cancellable: bool) -> String {
     use atoll_routing::matchmaking::Deferred;
     let title = match (position.deferred, german) {
         (Some(Deferred::Party), false) => "Waiting for your party.",
@@ -362,9 +470,19 @@ fn message(rank: u32, position: &Position, german: bool) -> String {
         _ => String::new(),
     };
     if german {
-        format!("{title} Platz {rank}.{clock} Mit /cancel abbrechen.")
+        let hint = if cancellable {
+            " Mit /cancel abbrechen."
+        } else {
+            ""
+        };
+        format!("{title} Platz {rank}.{clock}{hint}")
     } else {
-        format!("{title} Position {rank}.{clock} Use /cancel to leave.")
+        let hint = if cancellable {
+            " Use /cancel to leave."
+        } else {
+            ""
+        };
+        format!("{title} Position {rank}.{clock}{hint}")
     }
 }
 
@@ -376,5 +494,101 @@ impl Drop for Waiting<'_> {
             self.proxy.waiters.lock().remove(&key);
             self.proxy.seats.detach(key, self.retain);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use atoll_control::{
+        admission::Authority,
+        queues::{QueuePolicy, RoomPolicy},
+    };
+    use atoll_types::GroupId;
+
+    use super::*;
+    use crate::{MojangVerifier, Profile, ProxyConfig, StaticDirectory};
+
+    #[tokio::test]
+    async fn a_menu_selects_the_room_host_and_cancel_preserves_limbo_readiness()
+    -> anyhow::Result<()> {
+        let game = GroupId::generate();
+        let lobby = GroupId::generate();
+        let authority = Authority::standalone();
+        authority.configure_queues(QueuePolicy {
+            lobby: Some(lobby),
+            rooms: vec![RoomPolicy {
+                host: "game.example".into(),
+                group: game,
+                minimum: 1,
+                shorten_at: 1,
+                capacity: 1,
+                countdown_seconds: 10,
+                short_seconds: 10,
+                matchmaking: None,
+            }],
+            ..Default::default()
+        })?;
+        let proxy = Proxy::new(
+            ProxyConfig::default(),
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(Vec::new())?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?
+        .with_authority(authority.clone());
+        let profile = Profile::offline("Visitor");
+        let session = proxy.switches().register(&profile)?;
+        let member = session.member()?;
+        let clicked = enqueue(&proxy, profile.id, member, &Entrance::Menu { group: game }).await?;
+        authority.leave_queue(clicked.0, true)?;
+        let place = enqueue(
+            &proxy,
+            profile.id,
+            member,
+            &Entrance::Address("hub.example".into()),
+        )
+        .await?;
+        let mut waiting = Waiting::new(&proxy, false);
+        assert!(!waiting.request_return());
+        waiting.position = Some(place.1.clone());
+        waiting.attach(place);
+        assert!(waiting.menu());
+        let route = || proxy.route_request(profile.id, "hub.example", Purpose::Join);
+        let mut game_route = route();
+        assert_eq!(waiting.apply(&mut game_route), Check::QuickJoin);
+        assert_eq!(game_route.host, "game.example");
+        assert_eq!(game_route.group, Some(game.to_string()));
+        // The outstanding keepalive is still owed by this client. Moving to
+        // the lobby line must not issue a second challenge or forget the first.
+        waiting.challenge = Some(42);
+        assert!(waiting.request_return());
+        assert!(waiting.request_return());
+        assert!(waiting.cancelled());
+        waiting.leave_game(QueueEnd::Cancelled).await?;
+        assert!(waiting.request_return());
+        assert!(!waiting.cancelled());
+        assert!(authority.inspect_queues()?.tickets.is_empty());
+        let lobby_place = enqueue(
+            &proxy,
+            profile.id,
+            member,
+            &Entrance::Address(String::new()),
+        )
+        .await?;
+        let key = lobby_place.0;
+        waiting.position = Some(lobby_place.1.clone());
+        waiting.attach(lobby_place);
+        waiting.reply(42)?;
+        assert!(proxy.waiters.lock()[&key].ready);
+        assert_eq!(proxy.waiters.lock().len(), 1);
+        let mut lobby_route = route();
+        assert_eq!(waiting.apply(&mut lobby_route), Check::Fallback);
+        assert_eq!(lobby_route.host, "hub.example");
+        assert_eq!(lobby_route.group, Some(lobby.to_string()));
+        waiting.cancel().await?;
+        assert!(proxy.waiters.lock().is_empty());
+        Ok(())
     }
 }

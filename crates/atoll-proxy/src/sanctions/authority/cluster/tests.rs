@@ -314,6 +314,80 @@ fn a_player_between_two_worlds_keeps_the_lease() {
 }
 
 #[test]
+fn a_menu_enrolls_only_the_new_limbo_epoch_even_if_the_lobby_retires_late() {
+    use atoll_control::queues::{Position, QueuePolicy, RoomPolicy};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let edge = InstanceId::generate();
+    let game = GroupId::generate();
+    let backend = Backend {
+        group: Some(GroupId::generate()),
+        instance: Some(InstanceId::generate()),
+        ..Backend::ready("test", 1, (Ipv4Addr::LOCALHOST, 25565).into(), 2)
+    };
+    let seats = Authority::standalone();
+    seats
+        .configure_queues(QueuePolicy {
+            lobby: backend.group,
+            rooms: vec![RoomPolicy {
+                host: "game.example".into(),
+                group: game,
+                minimum: 1,
+                shorten_at: 1,
+                capacity: 1,
+                countdown_seconds: 10,
+                short_seconds: 10,
+                matchmaking: None,
+            }],
+            ..Default::default()
+        })
+        .unwrap();
+    let handle = startup(store, network, [edge], seats, backend.clone());
+    let host = &handle.0;
+    let player = PlayerId(Uuid::from_u128(42));
+    let (claim, _, lobby) = occupy(host, &backend, edge, player);
+    let enqueue = |member| Operation::Enqueue {
+        member,
+        entrance: Entrance::Menu { group: game },
+        permissions: Vec::new(),
+        facts: Facts::default(),
+    };
+    assert_eq!(run(host, edge, enqueue(lobby)), Err(SeatError::Stale));
+    host.respond(
+        Principal::new("fixture", [READ]),
+        edge,
+        Request::Transfer {
+            player,
+            epoch: lobby.epoch,
+            server: edge,
+            follow: None,
+            addresses: address_tokens(&[7; 32], network, Ipv4Addr::LOCALHOST.into()),
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(run(host, edge, enqueue(lobby)), Err(SeatError::Stale));
+    let (key, position): (Attachment, Position) =
+        serde_json::from_value(run(host, edge, enqueue(member(host, player))).unwrap()).unwrap();
+    assert_eq!(position.menu_host.as_deref(), Some("game.example"));
+    run(
+        host,
+        edge,
+        Operation::Retire(Retirement {
+            claim,
+            end: End::Release,
+            at: Timestamp::now(),
+        }),
+    )
+    .unwrap();
+    let counts = handle.counts().unwrap();
+    assert_eq!((counts.playing, counts.queued), (0, 1));
+    run(host, edge, Operation::Leave { key, retain: false }).unwrap();
+}
+
+#[test]
 fn a_queue_lease_cannot_be_cancelled_or_renewed_by_another_listener() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path()).unwrap();
@@ -331,7 +405,7 @@ fn a_queue_lease_cannot_be_cancelled_or_renewed_by_another_listener() {
     login(host, edges[0], player).unwrap();
     let enqueue = || Operation::Enqueue {
         member: member(host, player),
-        host: "local".into(),
+        entrance: Entrance::Address("local".into()),
         permissions: Vec::new(),
         facts: Facts::default(),
     };
@@ -464,7 +538,7 @@ async fn migration_preserves_one_queue_ticket_and_fences_old_or_mismatched_cooki
     let session = member(host, player);
     let enqueue = || Operation::Enqueue {
         member: member(host, player),
-        host: virtual_host.into(),
+        entrance: Entrance::Address(virtual_host.into()),
         permissions: Vec::new(),
         facts: Facts::default(),
     };

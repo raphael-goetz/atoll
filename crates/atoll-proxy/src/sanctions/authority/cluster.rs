@@ -10,7 +10,7 @@ use std::{
 use atoll_auth::players::{PlayerSession, recover_edge_sessions};
 use atoll_control::{
     admission::{Authority, Candidate},
-    queues::Attachment,
+    queues::{Attachment, Entrance},
 };
 use atoll_routing::{
     RouteRequest, RuleSet, Target,
@@ -119,7 +119,9 @@ pub(crate) enum Operation {
     Retire(Retirement),
     Enqueue {
         member: Member,
-        host: String,
+        // Address requests keep their original wire representation.
+        #[serde(rename = "host")]
+        entrance: Entrance,
         permissions: Vec<String>,
         facts: Facts,
     },
@@ -654,13 +656,20 @@ impl Cluster {
             }
             Operation::Enqueue {
                 member,
-                host,
+                entrance,
                 permissions,
                 facts,
             } => {
                 member_ok(member)?;
+                if matches!(entrance, Entrance::Menu { .. })
+                    && sessions
+                        .get(&member.player)
+                        .is_none_or(|session| session.session().destination.backend != proxy)
+                {
+                    return Err(SeatError::Stale);
+                }
                 let lease = state.current(proxy, member.player, member.epoch)?;
-                let ticket = seats.enqueue_for_match(member, &host, &permissions, facts)?;
+                let ticket = seats.enqueue_at(member, &entrance, &permissions, facts)?;
                 lease.queued = true;
                 lease.until = Timestamp::now()
                     .checked_add(LEASE)
