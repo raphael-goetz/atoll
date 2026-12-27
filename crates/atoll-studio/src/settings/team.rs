@@ -228,7 +228,7 @@ fn People(client: Signal<Client>) -> Element {
             Invite { request, on_back:move |_|invite.set(false) }
         } else {
             div { class:"ui-row settings-heading",
-                h3 { "People who can sign in" }
+                h2 { "People who can sign in" }
                 Button { id:"team-invite", label:"Invite somebody", variant:ButtonVariant::Game,
                     disabled:!session.connected(), on_press:move |_| {message.set(String::new());invite.set(true);} }
             }
@@ -401,7 +401,7 @@ fn Invite(mut request: Signal<Option<Change>>, on_back: EventHandler<()>) -> Ele
     let mut error = use_signal(|| false);
     let dirty = !name.read().is_empty() || !handle.read().is_empty() || !password.read().is_empty();
     rsx! {
-        section { class:"ui-stack", h3 { "Invite somebody" }
+        section { class:"ui-stack", h2 { "Invite somebody" }
             p { "Create a local sign-in, then give it a role. Share the password privately. Atoll doesn’t send an email." }
             TextField { id:"invite-name", label:"Display name", value:name(), required:true, on_edit:move |v|name.set(v) }
             TextField { id:"invite-handle", label:"Sign-in name", value:handle(), required:true, autocomplete:"off".to_owned(),

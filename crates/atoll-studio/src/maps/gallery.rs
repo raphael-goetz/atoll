@@ -239,7 +239,7 @@ fn Card(
     }));
     let can_make = picture() == Picture::Large && !item.archived && allowed(session, "map.render");
     rsx! {
-        ThingCard { title:item.name.clone(),
+        ThingCard { title:item.name.clone(), top_level:true,
             href:selection.route(session.network, None).to_string(),
             picture:rsx! {
                 Thumbnail { generation:generation(), isometric, map:item.id.clone(),

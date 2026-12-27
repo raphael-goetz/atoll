@@ -5,38 +5,13 @@ use atoll_ui::page::Ago;
 use dioxus::prelude::*;
 use std::future::Future;
 
-#[derive(Clone)]
-struct Last<T> {
-    answer: Option<T>,
-    since: Option<Timestamp>,
-}
+use crate::live::Kept;
 
-impl<T: Clone> Last<T> {
-    fn update(&mut self, result: Result<T, ApiError>) -> Result<T, ApiError> {
-        match result {
-            Ok(answer) => {
-                self.since = None;
-                self.answer = Some(answer.clone());
-                Ok(answer)
-            }
-            Err(error)
-                if matches!(
-                    error.code,
-                    ErrorCode::Unauthorized | ErrorCode::Forbidden | ErrorCode::NotFound
-                ) =>
-            {
-                self.answer = None;
-                self.since = None;
-                Err(error)
-            }
-            Err(error) => {
-                if self.answer.is_some() {
-                    self.since.get_or_insert_with(Timestamp::now);
-                }
-                self.answer.clone().ok_or(error)
-            }
-        }
-    }
+/// Existing forms use Resource::restart and expect either their last good
+/// value or a blocking error. The frame decides when that value expires.
+fn retain<T: Clone>(last: &mut Kept<T>, result: Result<T, ApiError>) -> Result<T, ApiError> {
+    last.update(result.clone());
+    result.or_else(|error| last.value.clone().ok_or(error))
 }
 
 pub(crate) type Stale = Signal<Option<Timestamp>>;
@@ -45,10 +20,7 @@ pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError
     mut fetch: impl FnMut() -> F + 'static,
 ) -> (Resource<Result<T, ApiError>>, Stale) {
     let session = try_consume_context::<crate::workspace::Session>();
-    let mut last = use_signal(|| Last {
-        answer: None,
-        since: None,
-    });
+    let mut last = use_signal(Kept::default);
     let mut stale = use_signal(|| None);
     let read = use_resource(move || {
         let response = fetch();
@@ -61,8 +33,12 @@ pub(crate) fn use_kept<T: Clone + 'static, F: Future<Output = Result<T, ApiError
                 session.expired.call(());
             }
             let mut last = last.write();
-            let result = last.update(response);
-            stale.set(last.since);
+            let result = retain(&mut last, response);
+            if last.stale_since().is_some() {
+                stale.write().get_or_insert_with(Timestamp::now);
+            } else {
+                stale.set(None);
+            }
             result
         }
     });
@@ -83,20 +59,17 @@ mod tests {
     use super::*;
     #[test]
     fn refresh_keeps_the_last_answer_only_while_access_remains() {
-        let mut last = Last {
-            answer: None,
-            since: None,
-        };
+        let mut last = Kept::default();
         let fail = |code| Err(ApiError::new(code, "Refresh failed"));
-        last.update(Ok(7)).unwrap();
-        assert_eq!(last.update(fail(ErrorCode::Unavailable)).unwrap(), 7);
-        let since = last.since.unwrap();
-        assert_eq!(last.update(fail(ErrorCode::RateLimited)).unwrap(), 7);
-        assert_eq!(last.since, Some(since));
-        assert_eq!(last.update(Ok(9)).unwrap(), 9);
-        assert!(last.since.is_none());
-        assert!(last.update(fail(ErrorCode::Forbidden)).is_err());
-        assert!(last.update(fail(ErrorCode::Unavailable)).is_err());
-        assert!(last.answer.is_none());
+        retain(&mut last, Ok(7)).unwrap();
+        assert_eq!(retain(&mut last, fail(ErrorCode::Unavailable)).unwrap(), 7);
+        let since = last.stale_since().unwrap();
+        assert_eq!(retain(&mut last, fail(ErrorCode::RateLimited)).unwrap(), 7);
+        assert_eq!(last.stale_since(), Some(since));
+        assert_eq!(retain(&mut last, Ok(9)).unwrap(), 9);
+        assert!(last.stale_since().is_none());
+        assert!(retain(&mut last, fail(ErrorCode::Forbidden)).is_err());
+        assert!(retain(&mut last, fail(ErrorCode::Unavailable)).is_err());
+        assert!(last.value.is_none());
     }
 }
