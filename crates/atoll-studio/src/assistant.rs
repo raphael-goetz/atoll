@@ -2,17 +2,19 @@
 //! registry, shows the plan they produced and applies it only on request.
 
 use atoll_client::Client;
-use atoll_types::{OperationId, PlanId};
+use atoll_types::{OperationId, Plan};
 use atoll_ui::{
     ASSISTANT_KINDS, ASSISTANT_MODES, ASSISTANT_NAME, AssistantDraft, AssistantExchange,
     AssistantPanel, AssistantPlan, AssistantReply, AssistantRun, AssistantUsage, Button,
-    ButtonVariant, Checkbox, Choice, Drawer, DrawerKind, Select, TextField,
+    ButtonVariant, Checkbox, Choice, Select, TextField,
+    page::{Details, SidePanel},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
 mod insights;
 pub(crate) mod settings;
+mod starters;
 
 /// Follow a local `$ref` such as `#/$defs/Item` inside a schema document.
 fn resolve<'a>(root: &'a Value, schema: &'a Value) -> &'a Value {
@@ -210,16 +212,12 @@ pub(crate) fn reply_view(turn: &Value) -> AssistantReply {
             questions: strings("questions"),
         });
     }
-    AssistantReply::Operation {
-        operation: turn["operation"]["operation"]
+    AssistantReply::Answer(
+        turn["operation"]["summary"]
             .as_str()
-            .unwrap_or_default()
+            .unwrap_or("Check the proposed change below.")
             .to_owned(),
-        summary: turn["operation"]["summary"]
-            .as_str()
-            .unwrap_or_default()
-            .to_owned(),
-    }
+    )
 }
 
 fn usage_view(status: &Value) -> Option<AssistantUsage> {
@@ -582,7 +580,8 @@ fn can_verify(catalog: &[atoll_types::OperationDescriptor]) -> bool {
 /// The Tern drawer opened from the header button.
 #[component]
 pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<()>) -> Element {
-    let on_insights = matches!(use_route::<crate::Route>(), crate::Route::Insights { .. });
+    let route = use_route::<crate::Route>();
+    let on_insights = matches!(route, crate::Route::Insights { .. });
     let mut mode = use_signal(|| "draft".to_owned());
     let mut kind = use_signal(|| "item".to_owned());
     let mut environment = use_signal(|| "dev".to_owned());
@@ -592,6 +591,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let mut prompt = use_signal(String::new);
     let mut exchanges = use_signal(Vec::<AssistantExchange>::new);
     let mut flow = use_signal(Flow::default);
+    let mut reviewing = use_signal(|| false);
     let mut pending = use_signal(|| false);
     let mut applying = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
@@ -630,7 +630,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
     let mut run = move |text: String, scope: String, mut input: Value| {
         // The answer to a turn and the result of an apply both move the flow.
         // Running them at once would mix two proposals.
-        if pending() || applying() {
+        if pending() || applying() || reviewing() {
             return;
         }
         let Some(id) = crate::support::new_key() else {
@@ -729,11 +729,18 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             json!({"mode": "verify", "draft_id": id}),
         );
     };
-    let apply = move |()| {
+    let apply = move |approved: Plan| {
         let Some(current) = flow.read().planned.clone() else {
             return;
         };
-        if applying() || pending() {
+        if applying()
+            || pending()
+            || !reviewing()
+            || session.is_some_and(|s| !s.connected())
+            || !approved.impact.approvals.is_empty()
+            || current["plan"]["plan_id"] != json!(approved.plan_id)
+            || current["plan"]["digest"] != approved.digest
+        {
             return;
         }
         applying.set(true);
@@ -744,20 +751,11 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                 .as_str()
                 .unwrap_or_default()
                 .to_owned();
-            let plan_id: Result<PlanId, _> =
-                serde_json::from_value(current["plan"]["plan_id"].clone());
-            let result = match plan_id {
-                Ok(plan_id) => {
-                    client()
-                        .approval_token(&token)
-                        .apply::<Value>(&operation, &current["input"], plan_id, None)
-                        .await
-                }
-                Err(_) => {
-                    applying.set(false);
-                    return;
-                }
-            };
+            let result = client()
+                .approval_token(&token)
+                .apply::<Value>(&operation, &current["input"], approved.plan_id, None)
+                .await;
+            reviewing.set(false);
             let output = match result {
                 Ok(response) => response.output,
                 Err(e) => {
@@ -801,7 +799,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                         staged_editor(network, &drafted_in(), &current["input"], &staged, &output)
                     }));
                     exchanges.write().push(AssistantExchange {
-                        prompt: format!("Apply {operation}"),
+                        prompt: "Confirm change".into(),
                         mode: "apply".into(),
                         reply: AssistantReply::Answer(note.into()),
                     });
@@ -835,7 +833,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             }
         });
     };
-    let (plan, plan_input) = {
+    let (view, proposal, plan_input) = {
         let flow = flow.read();
         let planned = flow.planned.as_ref();
         let schema = planned
@@ -851,6 +849,7 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
             .unwrap_or_default();
         (
             planned.map(|p| plan_view(p, flow.step(), &schema)),
+            planned.and_then(|p| serde_json::from_value::<Plan>(p["plan"].clone()).ok()),
             planned.and_then(|p| serde_json::to_string_pretty(&p["input"]).ok()),
         )
     };
@@ -864,15 +863,35 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
         }),
         _ => None,
     };
+    let connected = session.is_none_or(|s| s.connected());
+    let status_error = status.read().as_ref().is_some_and(Result::is_err) && !denied;
     rsx! {
-        Drawer { id: "studio-assistant", title: ASSISTANT_NAME, kind: DrawerKind::Assistant, on_dismiss,
+        div { id: "studio-assistant", class: "tern-dock",
+        SidePanel { title: ASSISTANT_NAME, on_close: on_dismiss,
+            if status.read().is_none() {
+                atoll_ui::page::Waiting { what: "Tern" }
+            } else if status_error {
+                p { role: "alert", "Couldn’t load the Tern settings." }
+                Button { label: "Try again", on_press: move |_| status.restart() }
+            } else {
+            if usage.is_some() && exchanges.read().is_empty() && prompt.read().is_empty() {
+                div { class: "tern-starters", role: "group", aria_label: "Things to ask on this page",
+                    for (i, suggestion) in starters::for_page(&route).into_iter().enumerate() {
+                        Button { id: "tern-start-{i}", label: suggestion, variant: ButtonVariant::Quiet,
+                            on_press: move |_| {
+                                mode.set("ask".into());
+                                prompt.set(suggestion.into());
+                            } }
+                    }
+                }
+            }
             AssistantPanel { id: "tern", usage,
                 mode: selected(), can_draft: drafts, on_mode: move |m| mode.set(m),
                 kind: kind(), on_kind: move |k| kind.set(k),
                 environment: environment(), on_environment: move |e| environment.set(e),
                 choices, can_verify: checks,
                 prompt: prompt(), on_edit: move |text| prompt.set(text), on_send: send,
-                exchanges: exchanges(), plan, plan_input, on_apply: apply,
+                exchanges: exchanges(), plan: None, on_apply: |_| {},
                 on_discard: move |_| flow.write().discard(),
                 run: running(), on_cancel: cancel,
                 applying: applying(), pending: pending(), error: error(), denied,
@@ -881,7 +900,53 @@ pub(crate) fn AssistantDrawer(client: Signal<Client>, on_dismiss: EventHandler<(
                     Link { id: "studio-tern-setup", class: "ui-nav-link", to: settings::route(network),
                         onclick: move |_| on_dismiss.call(()), "Set up {ASSISTANT_NAME}" }
                 }) }
+            if let Some(view) = view {
+                section { class: "ui-stack tern-proposal", aria_label: "Proposed change",
+                    h3 { "Proposed change · {view.step}" }
+                    for (name, value) in &view.effects { p { strong { "{name} " } "{value}" } }
+                    if let Some(raw) = plan_input {
+                        Details { label: "Technical details", pre { "{raw}" } }
+                    }
+                    if !view.approvals.is_empty() {
+                        p { "Someone with {view.approvals.join(\", \")} must approve this first." }
+                    } else if pending() {
+                        p { "You can review after Tern has answered." }
+                    } else if proposal.is_none() {
+                        p { role: "alert", "This proposal is incomplete. Ask Tern to try again." }
+                    } else {
+                        p { "Nothing changes until you confirm." }
+                    }
+                    div { class: "ui-row",
+                        Button { id: "tern-review", label: "Review change",
+                            disabled: applying() || pending() || !connected || !view.approvals.is_empty() || proposal.is_none(),
+                            on_press: move |_| reviewing.set(true) }
+                        Button { id: "tern-discard", label: "Discard", disabled: applying() || pending(),
+                            on_press: move |_| flow.write().discard() }
+                    }
+                    if reviewing() {
+                        if let (Some(mut plan), Some(active)) = (proposal, session) {
+                            {
+                                let mut scope = active.scope();
+                                scope.network = crate::networks::label(active.network, &active.networks.read());
+                                scope.target = ASSISTANT_NAME.into();
+                                let action = if view.step == "Change" { "Confirm change".to_owned() } else { view.step.clone() };
+                                let destructive = active.catalog.read().iter().any(|op| op.name == view.operation
+                                    && matches!(op.risk, atoll_types::Risk::Destructive | atoll_types::Risk::Production));
+                                plan.impact.warnings = view.warnings.clone();
+                                let lines = view.effects.iter().map(|(key,value)| format!("{key} · {value}")).collect::<Vec<_>>();
+                                rsx! {
+                                    crate::confirm::Confirm { plan, action, scope, sentences: lines, connected, destructive,
+                                        pending: applying().then(|| "Saving".into()), disabled: pending() || !view.approvals.is_empty(),
+                                        on_cancel: move |_| reviewing.set(false), on_confirm: apply }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             if let Some((to, label)) = editor() { Link { class: "ui-nav-link", to, {label} } }
+            }
+        }
         }
     }
 }

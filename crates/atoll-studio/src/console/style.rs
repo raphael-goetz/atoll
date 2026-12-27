@@ -1,4 +1,4 @@
-r#"
+concat!(r#"
 .studio-console { display:grid; gap:var(--space-6); min-inline-size:0; overflow-wrap:anywhere; grid-template-columns:minmax(0,1fr) }
 .studio-console .ui-code-scroll { max-block-size:32rem }
 .studio-catalog { display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
@@ -15,4 +15,4 @@ r#"
 .op-examples { border-block-start:1px solid var(--border); padding-block-start:var(--space-4) }
 .op-examples[open] summary { margin-block-end:var(--space-4) }
 .op-result { min-inline-size:0 }
-"#
+"#, include!("../assistant/style.rs"))
