@@ -25,8 +25,8 @@ Notifications in Discord and linked Discord accounts are optional. See
 Open **Players** and start typing a name. Players online appear first,
 followed by earlier visitors. Select a row for visit dates and time connected.
 With `players.read` in a network, `player.list` returns retained visits newest
-first. Filter by name `prefix` and pass `next_cursor` back as `cursor` with
-the same prefix and a `limit` of 1–100.
+first. Filter by name `prefix` and use a `limit` of 1–100. Over HTTP, pass
+`next_cursor` as `cursor` on the next request envelope. Keep the input unchanged.
 
 **Players → Inbox** shows reports and appeals alongside support conversations.
 Choose **Nothing wrong** or **Kick, mute or ban** to review and take a report
