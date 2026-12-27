@@ -66,16 +66,16 @@ pub(crate) fn Save(
             };
         }
     };
+    if let Some(message) = uncertain() {
+        return rsx! {
+            crate::console::RetryReview {
+                message: "{message} New credentials can only be shown once.",
+                on_review: move |_| uncertain.set(None), on_cancel: dismiss }
+        };
+    }
     let mut sentences = vec![change.summary];
     if change.op == crate::retention::CHANGE {
         sentences.extend(crate::retention::sentences(&plan.impact.changes));
-    }
-    if let Some(message) = uncertain() {
-        sentences.push(message);
-        sentences.push(
-            "Retry this same request to check the result. New credentials can only be shown once."
-                .into(),
-        );
     }
     let scope = scope.unwrap_or_else(|| Scope {
         network: "This installation".into(),

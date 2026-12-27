@@ -447,10 +447,13 @@ fn Confirmation(
             }
         };
     }
-    let mut sentences = vec![summary];
     if let Some(error) = &state.error {
-        sentences.insert(0, error.clone());
+        return rsx! {
+            RetryReview { message: error.clone(),
+                on_review: move |_| run.write().error = None, on_cancel: move |_| run.write().reset() }
+        };
     }
+    let mut sentences = vec![summary];
     if !plan.impact.resources.is_empty() {
         sentences.push(format!(
             "Affected scope · {}",
@@ -469,6 +472,23 @@ fn Confirmation(
             pending: pending.then(|| "Applying".to_owned()),
             on_confirm: move |_| submit.call(Action::Apply),
             on_cancel: move |_| run.write().reset(),
+        }
+    }
+}
+
+/// The shared review freezes the signed proposal when it opens. Keep a
+/// transport failure separate, then reopen that same review for a retry.
+#[component]
+pub(crate) fn RetryReview(
+    message: String,
+    on_review: EventHandler<()>,
+    on_cancel: EventHandler<()>,
+) -> Element {
+    rsx! {
+        Modal { id: "retry-review", title: "Couldn’t confirm the result", on_dismiss: on_cancel,
+            actions: rsx! { Button { label: "Review again", on_press: on_review } },
+            p { role: "alert", "{message}" }
+            p { "Review the same request before trying again." }
         }
     }
 }

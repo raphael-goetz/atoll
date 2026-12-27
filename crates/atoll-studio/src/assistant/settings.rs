@@ -539,20 +539,22 @@ fn ProviderForm(
                     let mut scope = session.scope();
                     scope.network = crate::networks::label(session.network, &session.networks.read());
                     scope.target = ASSISTANT_NAME.into();
-                    let mut lines = vec![if disabling {
+                    let lines = vec![if disabling {
                         "Turn off Tern and remove any saved key.".to_owned()
                     } else {
                         format!("Use {} for new requests with a budget of {} tokens.", f.model, f.token_budget)
                     }];
-                    if let Some(Notice::Failed(message)) = notice() {
-                        lines.push(format!("{message} Retry this same change to check whether it was saved."));
-                    }
                     rsx! {
-                        crate::confirm::Confirm {
-                            plan: item.plan.clone(), scope, sentences: lines,
-                            action: if disabling { "Turn off Tern" } else { "Save Tern settings" },
-                            destructive: disabling, pending: busy().then(|| "Saving".to_string()),
-                            connected: session.connected(), on_confirm: confirm, on_cancel: move |_| review.set(None),
+                        if let Some(Notice::Failed(message)) = notice() {
+                            crate::console::RetryReview {
+                                message, on_review: move |_| notice.set(None), on_cancel: move |_| review.set(None) }
+                        } else {
+                            crate::confirm::Confirm {
+                                plan: item.plan.clone(), scope, sentences: lines,
+                                action: if disabling { "Turn off Tern" } else { "Save Tern settings" },
+                                destructive: disabling, pending: busy().then(|| "Saving".to_string()),
+                                connected: session.connected(), on_confirm: confirm, on_cancel: move |_| review.set(None),
+                            }
                         }
                     }
                 }
