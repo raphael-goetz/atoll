@@ -82,7 +82,7 @@ fn fixtures(b: &Build) {
     let m = &b.metadata;
     let count = |prefix: &str| m.markers.keys().filter(|id| id.starts_with(prefix)).count();
     assert_eq!(m.players.min, 1);
-    assert_eq!(count("ghost_"), 6);
+    assert_eq!(count("ghost_"), 10);
     assert!(m.spawns.contains_key("arrival_4"));
     assert_eq!(count("haunted_"), 12);
     assert_eq!(count("risk_"), 2);
@@ -236,7 +236,22 @@ fn the_same_seed_is_the_same_playable_revision() -> crate::Result<()> {
     let (starts, doc) = MapStore::restore_arena_metadata(id, objects, &arena)?;
     assert!(arena.join(crate::tree::GENERATOR_SETTINGS).is_file());
     assert_eq!(doc, map.metadata);
-    assert_eq!(starts.len(), 18);
+    assert_eq!(starts.len(), 4 + 12 + 10);
+    for i in 4..=10 {
+        let id = format!("ghost_{i}");
+        let at = position(&doc.markers[&id].position);
+        assert!(starts.contains(&at), "missing outer return {id}");
+        assert_eq!(position(&doc.spawns[&id].position), at);
+    }
+    // Even at the largest 32-block return radius a player can cover
+    // just one corner. Verify the geometry from the restored starts.
+    for i in 7..=10 {
+        let [x, _, z] = position(&doc.spawns[&format!("ghost_{i}")].position);
+        for j in i + 1..=10 {
+            let [u, _, w] = position(&doc.spawns[&format!("ghost_{j}")].position);
+            assert!((x - u).pow(2) + (z - w).pow(2) > 64 * 64);
+        }
+    }
     Ok(())
 }
 

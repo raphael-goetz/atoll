@@ -109,6 +109,12 @@ pub(super) fn place(b: &mut Build) {
             [-28, 64, 20],
             [28, 64, 0],
             [3, 64, -34],
+            // These four clear corners are over two return radii apart.
+            // Two people can cover at most two of them.
+            [-36, 64, -36],
+            [36, 64, -36],
+            [-36, 64, 36],
+            [36, 64, 36],
         ],
     );
     let mut haunted = Vec::new();
