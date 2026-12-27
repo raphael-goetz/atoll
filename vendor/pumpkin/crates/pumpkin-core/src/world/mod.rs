@@ -5449,7 +5449,7 @@ impl World {
         } else {
             None
         };
-        if !player.follow_arrival(checked).await {
+        if !player.follow_arrival(checked, None).await {
             return;
         }
         // Only the old terrain and position became obsolete. Registration and
@@ -6304,7 +6304,10 @@ impl World {
         }
 
         player.finish_destination(&target_world, epoch, position, yaw, pitch);
-        if !player.follow_arrival(Some((&target_world, position))).await {
+        if !player
+            .follow_arrival(Some((&target_world, position)), None)
+            .await
+        {
             return;
         }
         player.world().refresh_java_player_for_bedrock(player).await;

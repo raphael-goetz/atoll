@@ -813,6 +813,9 @@ pub struct Player {
     /// Whether the client has reported that it has loaded.
     pub client_loaded: AtomicBool,
     respawning: Arc<tokio::sync::Mutex<()>>,
+    // Number world changes separately from same-world position updates.
+    // Serialize detach through publication, never a packet writer wait.
+    world_request: tokio::sync::Mutex<u64>,
     /// Only held for the synchronous arena respawn commit or list removal.
     pub(crate) respawn_commit: Mutex<()>,
     respawn_retry: AtomicBool,
@@ -1171,6 +1174,7 @@ impl Player {
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
             respawning: Arc::default(),
+            world_request: tokio::sync::Mutex::new(0),
             respawn_commit: Mutex::new(()),
             respawn_retry: AtomicBool::new(false),
             bedrock_spawned: AtomicBool::new(false),
@@ -6227,6 +6231,21 @@ impl Player {
         }
     }
 
+    async fn transfer_turn(
+        &self,
+        request: u64,
+        world: &World,
+    ) -> Option<tokio::sync::MutexGuard<'_, u64>> {
+        let turn = self.world_request.lock().await;
+        (*turn == request
+            && !self.client.closed()
+            && std::ptr::eq(self.world().as_ref(), world)
+            && world
+                .get_online_player_by_uuid(self.gameprofile.id)
+                .is_some_and(|p| std::ptr::eq(p.as_ref(), self)))
+        .then_some(turn)
+    }
+
     #[expect(clippy::too_many_lines)]
     pub(crate) async fn teleport_world_with_vehicle(
         self: &Arc<Self>,
@@ -6242,9 +6261,14 @@ impl Player {
             missing_respawn_block,
             ..
         } = transition;
-        let (current_world, original_epoch) = {
-            let _sender = self.lock_chunk_sender();
-            (self.world(), self.chunk_send_epoch.load(Ordering::Relaxed))
+        let (current_world, original_epoch, request) = {
+            let mut turn = self.world_request.lock().await;
+            let world = self.world();
+            let Some(epoch) = self.begin_destination(&world) else {
+                return false;
+            };
+            *turn = turn.wrapping_add(1);
+            (world, epoch, *turn)
         };
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.
@@ -6271,7 +6295,9 @@ impl Player {
             };
 
             'after: {
-                // TODO: this is duplicate code from world
+                if !self.owns_destination(&current_world, original_epoch) {
+                    return false;
+                }
                 let position = event.position;
                 let yaw = (requested_yaw.is_some() || event.yaw != current_yaw).then_some(event.yaw);
                 let pitch = (requested_pitch.is_some() || event.pitch != current_pitch)
@@ -6287,17 +6313,17 @@ impl Player {
                 if !self.owns_destination(&current_world, original_epoch) {
                     return false;
                 }
-                if !new_world.can_enter_chunk(self, position).await {
+                let available = new_world.can_enter_chunk(self, position).await;
+                let Some(turn) = self.transfer_turn(request, &current_world).await else {
+                    return false;
+                };
+                if !available {
                     self.fail_destination(&current_world, original_epoch);
                     return false;
                 }
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
-                if !self.owns_destination(&current_world, original_epoch)
-                    || current_world
-                        .get_online_player_by_uuid(self.gameprofile.id)
-                        .is_none()
-                {
+                if !self.owns_destination(&current_world, original_epoch) {
                     return false;
                 }
                 // Vanilla `ServerPlayer.teleportTo`; the bed belongs to the old world.
@@ -6370,6 +6396,7 @@ impl Player {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
+                let mut writing = None;
                 match self.client.as_ref() {
                     ClientPlatform::Java(java) => {
                         let packet = CRespawn::new(
@@ -6387,7 +6414,7 @@ impl Player {
                             CRespawn::KEEP_ALL_DATA,
                         );
                         if let Ok(data) = java.serialize_packet(&packet) {
-                            java.send_packet_now(data).await;
+                            writing = Some(java.queue_world_change(data));
                         }
                     }
                     ClientPlatform::Bedrock(bedrock) => {
@@ -6416,6 +6443,15 @@ impl Player {
                     ClientPlatform::SimulatedPlayer(_) => {}
                 }
 
+                drop(turn);
+                if let Some(writing) = writing {
+                    writing.await;
+                }
+                // A later transfer can finish while the respawn writer is
+                // paused. It owns registration, world info and confirmation.
+                let Some(turn) = self.transfer_turn(request, &new_world).await else {
+                    return false;
+                };
                 self.send_permission_lvl_update();
 
                 let (epoch, position, yaw, pitch) =
@@ -6438,14 +6474,21 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
+                drop(turn);
                 if new_world.send_center_chunk(&player, epoch).await == CenterSend::Unavailable {
                     return false;
                 }
 
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
+                let Some(turn) = self.transfer_turn(request, &new_world).await else {
+                    return false;
+                };
                 player.commit_teleport(Some((&new_world, epoch)), position, event_yaw, event_pitch);
-                if !player.follow_arrival(Some((&new_world, position))).await {
+                drop(turn);
+                if !player.follow_arrival(Some((&new_world, position)), Some(request)).await
+                    || self.transfer_turn(request, &new_world).await.is_none()
+                {
                     return false;
                 }
 
@@ -6975,9 +7018,18 @@ impl Player {
     pub(crate) async fn follow_arrival(
         self: &Arc<Self>,
         checked: Option<(&World, Vector3<f64>)>,
+        transfer: Option<u64>,
     ) -> bool {
         loop {
             let (world, epoch, position) = {
+                let _turn = if let (Some(request), Some((world, _))) = (transfer, checked) {
+                    let Some(turn) = self.transfer_turn(request, world).await else {
+                        return false;
+                    };
+                    Some(turn)
+                } else {
+                    None
+                };
                 let _sender = self.lock_chunk_sender();
                 (
                     self.world(),

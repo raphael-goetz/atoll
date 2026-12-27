@@ -1209,6 +1209,20 @@ impl JavaClient {
         self.send_packet_now_data(packet).await;
     }
 
+    /// Queue the respawn in world-change order, but wait for the writer
+    /// only after releasing the player's transfer lock.
+    pub(crate) fn queue_world_change(&self, data: Bytes) -> impl Future<Output = ()> + '_ {
+        let reentrant = self.writer_in_transform.load(Ordering::Acquire);
+        let queued = self.try_enqueue_tracked(data, None, None, true);
+        async move {
+            if let Enqueued::Tracked(written) = queued
+                && wait_for_write(reentrant, written).await.is_err()
+            {
+                self.close();
+            }
+        }
+    }
+
     /// Enqueues a packet and waits for the writer to write it into the `BufWriter`
     /// before the TCP flush. Returns `false` if enqueueing fails or the writer drops it.
     ///
