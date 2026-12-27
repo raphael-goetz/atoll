@@ -62,7 +62,63 @@ pub struct FollowBlock {
     pub retrying: bool,
 }
 
+// Existing stores have the complete placement message, without a separate
+// cause. Ignore only the quantities printed by Used::shortage. Quoted node
+// names (including numeric ones) and any other diagnostics stay significant.
+fn placement_words(message: &str) -> impl Iterator<Item = &str> {
+    let mut words = message.split(' ').peekable();
+    std::iter::from_fn(move || {
+        let word = words.next()?;
+        Some(
+            if matches!(words.peek().copied(), Some("MiB" | "thousandths"))
+                && word.bytes().all(|b| b.is_ascii_digit() || b == b',')
+            {
+                "<amount>"
+            } else {
+                word
+            },
+        )
+    })
+}
+
+impl FollowBlock {
+    fn placement(&self) -> bool {
+        self.retrying
+            && self.code == ErrorCode::Conflict
+            && self.message.starts_with("Placement blocked:")
+    }
+
+    fn same_placement(&self, other: &Self) -> bool {
+        self.placement()
+            && other.placement()
+            && self.release == other.release
+            && placement_words(&self.message).eq(placement_words(&other.message))
+    }
+}
+
 impl Group {
+    // Overlay current observations only on the network reader's answer.
+    // Feeding them into a planning snapshot would change reviewed effects.
+    pub(crate) fn with_latest_placement(
+        mut self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+    ) -> Result<Self, ApiError> {
+        if let Some(blocked) = self
+            .content
+            .as_mut()
+            .and_then(|policy| policy.blocked.as_mut())
+            && blocked.placement()
+            && let Some(latest) = tx
+                .get(RETRIES, &(network, self.id))?
+                .and_then(|row| row.value.latest_placement)
+            && blocked.same_placement(&latest)
+        {
+            *blocked = latest;
+        }
+        Ok(self)
+    }
+
     pub(crate) fn without_placement_details(mut self) -> Self {
         if let Some(blocked) = self
             .content
@@ -82,6 +138,8 @@ impl Group {
 struct Retry {
     attempts: u32,
     at: Option<Timestamp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    latest_placement: Option<FollowBlock>,
 }
 
 const RETRIES: Table<(NetworkId, GroupId), Retry> = Table::new("control.follow_retries", 1);
@@ -418,7 +476,13 @@ pub fn record_follow(
     if policy.retry && blocked.is_some_and(Blocked::rolled_back) {
         return Ok(());
     }
-    if let Some(b) = blocked.filter(|b| b.retrying) {
+    let blocked = blocked.map(|b| FollowBlock {
+        release: b.release,
+        code: b.error.code,
+        message: b.error.message.clone(),
+        retrying: b.retrying,
+    });
+    if let Some(b) = blocked.as_ref().filter(|b| b.retrying) {
         let key = (network_id, group_id);
         let again = policy
             .blocked
@@ -429,14 +493,20 @@ pub fn record_follow(
             .map_or(0, |row| row.value.attempts)
             .saturating_add(1);
         let at = now.checked_add(pause(attempts));
-        tx.put(RETRIES, &key, &Retry { attempts, at }, None)?;
+        let figures_only = policy
+            .blocked
+            .as_ref()
+            .is_some_and(|old| old != b && old.same_placement(b));
+        let retry = Retry {
+            attempts,
+            at,
+            latest_placement: figures_only.then(|| b.clone()),
+        };
+        tx.put(RETRIES, &key, &retry, None)?;
+        if figures_only {
+            return Ok(());
+        }
     }
-    let blocked = blocked.map(|b| FollowBlock {
-        release: b.release,
-        code: b.error.code,
-        message: b.error.message.clone(),
-        retrying: b.retrying,
-    });
     if policy.blocked == blocked {
         return Ok(());
     }

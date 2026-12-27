@@ -96,7 +96,7 @@ impl Query for ListGroups {
             .map(|group| {
                 let target = crate::scaling::current_target(tx, &s, group, now)?;
                 Ok(ListedGroup {
-                    group: group.clone(),
+                    group: group.clone().with_latest_placement(tx, self.network_id)?,
                     target,
                 })
             })
@@ -126,7 +126,7 @@ impl Query for GroupRef {
         Ok(if matches!(scope, Boundary::Group(_)) {
             group.without_placement_details()
         } else {
-            group
+            group.with_latest_placement(tx, self.network_id)?
         })
     }
 }
