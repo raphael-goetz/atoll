@@ -49,8 +49,10 @@ pub(crate) const CSS: &str = r#"
   font:var(--type-label); letter-spacing:var(--tracking-label); font-size:clamp(16px,1.5vw,24px);
   background:var(--ocean); color:var(--art-foam)
 }
-.site .studio,.site .machine > :is(h2,p) { text-align:center }
-.site .studio p,.site .machine > p { margin-inline:auto }
+@media (width >= 48rem) {
+  .site .studio,.site .make h2,.site .machine > :is(h2,p) { text-align:center }
+  .site .studio p,.site .machine > p { margin-inline:auto }
+}
 .site .studio figure { margin-top:clamp(2rem,4vw,4rem) }
 .site .studio figcaption { margin-top:1rem }
 /* Two 16:10 images stacked with a gap match the height of the large one. */
@@ -60,7 +62,7 @@ pub(crate) const CSS: &str = r#"
 .site .shots img,.site .press .screens img { border:1px solid var(--border) }
 .site .shots a:hover img,.site .press .screens a:hover img { border-color:var(--accent) }
 .shots.full { grid-template-columns:minmax(0,1fr) }
-.site .results { margin-block:clamp(3rem,6vw,6rem) }
+.site .results { align-items:start; margin-block:clamp(3rem,6vw,6rem) }
 .site .chart figcaption { font:var(--type-metric); letter-spacing:var(--tracking-metric); font-size:clamp(2.375rem,4vw,4rem); line-height:.94; text-wrap:balance; margin-bottom:1rem }
 .site .chart dl { margin-block:2rem }
 .chart dl div { display:grid; grid-template-columns:1fr auto; align-items:baseline; gap:8px 1rem; margin-block:1.5rem }
@@ -71,7 +73,7 @@ pub(crate) const CSS: &str = r#"
 .chart dl div:first-child .meter span { background:var(--series-2) }
 .site .note { color:var(--muted); font-size:1rem; line-height:1.55 }
 .site .make { max-width:66rem }
-.site .make h2 { text-align:center; margin-bottom:clamp(2.5rem,5vw,5rem) }
+.site .make h2 { margin-bottom:clamp(2.5rem,5vw,5rem) }
 .make ol { margin:0; padding:0; list-style:none; display:grid; gap:clamp(3rem,5vw,5rem) }
 .make li { display:grid; align-items:center; grid-template-columns:40% 1fr; gap:clamp(1rem,5vw,5rem) }
 .make li:nth-child(even) { grid-template-columns:1fr 40% }
@@ -95,9 +97,7 @@ pub(crate) const CSS: &str = r#"
 .site .command :is(pre,code,samp) { font:clamp(.875rem,1.32vw,1.125rem)/1.65 ui-monospace,monospace }
 .site .command pre span { color:var(--success) }
 .site .command code { font-weight:700 }
-.site .load { text-align:center }
-.site .load p { margin-inline:auto }
-.site .load dl { display:flex; flex-wrap:wrap; justify-content:center; gap:1.5rem clamp(1.5rem,4vw,4rem); margin-block:2rem }
+.site .load dl { display:flex; flex-wrap:wrap; gap:1.5rem clamp(1.5rem,4vw,4rem); margin-block:2rem }
 .site .load dl div { display:flex; flex-direction:column-reverse; gap:8px }
 .load dt { font-size:var(--copy) }
 .load dd { color:var(--promise); font:var(--type-display); letter-spacing:var(--tracking-display); font-size:clamp(4rem,8vw,8rem) }
@@ -148,7 +148,7 @@ pub(crate) const CSS: &str = r#"
   .site .split,.site .questions,.make li,.make li:nth-child(even) { grid-template-columns:minmax(0,1fr) }
   .make li:nth-child(even) img { grid-area:auto }
   .make li img,.make li:last-child img { width:min(78%,16rem) }
-  .site .make h2 { text-align:start; margin-bottom:2rem }
+  .site .make h2 { margin-bottom:2rem }
   .site .night .wrap { max-width:34rem; gap:2rem }
   .site .night h2 { font-size:clamp(3.25rem,14vw,5rem) }
   .site .load dl { column-gap:1.5rem }
