@@ -100,19 +100,7 @@ fn Now(access: Access) -> Element {
             }
         },
     ));
-    actions::use_actions(
-        home.needs
-            .iter()
-            .map(|need| {
-                Action::link(
-                    &need.command,
-                    format!("needs you {} {}", need.button, need.title),
-                    need.icon,
-                    &need.href,
-                )
-            })
-            .collect(),
-    );
+    actions::use_actions(need_actions(&home.needs));
 
     let choose = session.network.is_none();
     let create = matches!(&*session.networks.read(), ReadState::Empty)
@@ -164,6 +152,24 @@ fn Now(access: Access) -> Element {
             }
         }
     }
+}
+
+fn need_actions(needs: &[Need]) -> Vec<Action> {
+    // When names are unavailable, offer the oldest unanswered ticket once.
+    // The full list of individual tickets remains on Home and in the Inbox.
+    let mut replies = std::collections::BTreeSet::new();
+    needs
+        .iter()
+        .filter(|need| need.icon != Glyph::Bell || replies.insert(&need.command))
+        .map(|need| {
+            Action::link(
+                &need.command,
+                format!("needs you {} {}", need.button, need.title),
+                need.icon,
+                &need.href,
+            )
+        })
+        .collect()
 }
 
 #[derive(Clone, Copy, PartialEq)]

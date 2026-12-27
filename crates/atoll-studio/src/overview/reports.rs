@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_client::Client;
 use atoll_types::{
-    ApiError, CaseId, ErrorCode,
+    ApiError, CaseId, ErrorCode, Timestamp,
     players::{Identity, PlayerRef},
 };
 use dioxus::prelude::*;
@@ -66,11 +66,12 @@ pub(super) async fn refresh(
     access: &Access,
     mut facts: Signal<Facts>,
 ) -> Result<(), ApiError> {
-    let rows = facts.peek().reports.clone().unwrap_or_default();
-    if rows.is_empty() || !access.reads.contains("moderation.case.list") {
-        facts.write().report_details.clear();
-        return Ok(());
-    }
+    let rows = facts
+        .peek()
+        .reports
+        .clone()
+        .filter(|_| access.reads.contains("moderation.case.list"))
+        .unwrap_or_default();
     let mut pending = BTreeMap::new();
     for (claimed, status) in [(false, "open"), (true, "claimed")] {
         let ids: BTreeSet<_> = rows
@@ -97,40 +98,85 @@ pub(super) async fn refresh(
         }
     }
 
+    // Tickets can outlive the session in the online directory. Share the
+    // existing lookup budget with reports, including when there are no reports.
+    let mut waiting: Vec<_> = facts
+        .peek()
+        .support
+        .iter()
+        .flatten()
+        .filter_map(|ticket| Some((ticket.waiting_since?, ticket.player.clone())))
+        .collect();
+    waiting.sort();
+    let subjects = waiting
+        .into_iter()
+        .map(|(_, player)| player)
+        .chain(rows.iter().filter_map(|row| {
+            pending
+                .get(&row.id)
+                .map(|report| report.subject.to_string())
+        }));
+    let names = subject_names(client, access, facts, subjects).await?;
+    let mut details = Summaries::new();
+    for row in rows {
+        if let Some(report) = pending.remove(&row.id) {
+            let name = names.get(&report.subject.to_string()).cloned();
+            details.insert(row.id, report.summary(name));
+        }
+    }
+    facts.write().report_details = details;
+    Ok(())
+}
+
+async fn subject_names(
+    client: &Client,
+    access: &Access,
+    mut facts: Signal<Facts>,
+    subjects: impl Iterator<Item = String>,
+) -> Result<BTreeMap<String, String>, ApiError> {
     let mut names: BTreeMap<_, _> = facts
         .peek()
         .directory
         .iter()
         .flat_map(|d| &d.players)
-        .map(|p| (p.reference.clone(), Some(p.name.clone())))
+        .map(|p| (p.reference.clone(), p.name.clone()))
         .collect();
-    let mut details = Summaries::new();
-    // Bound extra lookups for offline subjects, prioritizing the oldest cases.
-    let mut remaining = 5;
-    for row in rows {
-        let Some(report) = pending.remove(&row.id) else {
-            continue;
-        };
-        let key = report.subject.to_string();
-        if remaining > 0 && !names.contains_key(&key) && access.reads.contains("player.resolve") {
-            remaining -= 1;
-            let name = match read::<Identity>(
-                client,
-                "player.resolve",
-                &json!({"reference":report.subject}),
-            )
-            .await
-            {
-                Ok(person) => Some(person.profile.name),
-                Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
-                Err(_) => None,
-            };
-            names.insert(key.clone(), name);
-        }
-        details.insert(row.id, report.summary(names.get(&key).cloned().flatten()));
+    if !access.reads.contains("player.resolve") {
+        facts.write().offline_names.clear();
+        return Ok(names);
     }
-    facts.write().report_details = details;
-    Ok(())
+    let mut seen = BTreeSet::new();
+    let offline: Vec<_> = subjects
+        .filter(|id| !names.contains_key(id) && seen.insert(id.clone()))
+        .take(5)
+        .collect();
+    let now = Timestamp::now();
+    let due = facts
+        .peek()
+        .names_checked
+        .and_then(|at| now.duration_since(at))
+        .is_none_or(|age| age.as_secs() >= 60);
+    let mut kept = facts.peek().offline_names.clone();
+    kept.retain(|id, _| offline.contains(id));
+    if due && !offline.is_empty() {
+        for id in offline {
+            match read::<Identity>(client, "player.resolve", &json!({"reference":id})).await {
+                Ok(person) => {
+                    kept.insert(id, person.profile.name);
+                }
+                Err(error) if error.code == ErrorCode::Unauthorized => return Err(error),
+                Err(error) if error.code == ErrorCode::Forbidden => {
+                    kept.clear();
+                    break;
+                }
+                Err(_) => {}
+            }
+        }
+        facts.write().names_checked = Some(now);
+    }
+    names.extend(kept.clone());
+    facts.write().offline_names = kept;
+    Ok(names)
 }
 
 #[cfg(test)]

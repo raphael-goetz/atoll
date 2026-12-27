@@ -13,8 +13,6 @@ r#"
 .games-story { margin-block:var(--space-6) }
 .games code { user-select:all }
 .games-version-note { color:var(--muted) }
-#game-more-trigger { padding-inline:var(--space-2); min-inline-size:2.25rem }
-#game-more-trigger .ui-btn-text { display:none }
 .games-wizard { gap:var(--space-6); overflow-wrap:anywhere }
 .games-wizard > p:first-child { color:var(--muted) }
 .games-choices { gap:.875rem; grid-template-columns:repeat(auto-fit,minmax(min(100%,10rem),1fr)) }

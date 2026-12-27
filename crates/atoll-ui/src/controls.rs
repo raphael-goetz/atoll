@@ -480,6 +480,12 @@ pub(crate) const CSS: &str = r#"
 .ui-number { flex-wrap:wrap }
 .ui-number .ui-field-box { flex:1 1 4em; min-inline-size:var(--ui-target) }
 .ui-number .ui-field-unit { overflow-wrap:anywhere }
+/* Keep the input still when its pointer controls appear. Native keyboard
+   stepping stays on the input, even on devices without hover. */
+.ui-number:not(:hover, :focus-within) > .ui-btn { visibility:hidden }
+@media (hover:none), (pointer:coarse) {
+  .ui-number > .ui-btn { display:none }
+}
 .ui-text-area { flex:1; display:grid; grid-template-columns:minmax(0,1fr) }
 .ui-text-area textarea, .ui-text-area[data-mirror]::after {
     grid-area:1 / 1; padding-block:calc(var(--space-2) - var(--field-extra)); white-space:pre-wrap; overflow-wrap:anywhere;

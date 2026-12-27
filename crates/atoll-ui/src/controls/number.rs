@@ -80,6 +80,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn step_buttons_are_available_to_hover_and_keyboard_but_absent_on_touch() {
+        assert!(
+            CSS.contains(".ui-number:not(:hover, :focus-within) > .ui-btn { visibility:hidden }")
+        );
+        assert!(CSS.contains(
+            "@media (hover:none), (pointer:coarse) {\n  .ui-number > .ui-btn { display:none }"
+        ));
+    }
+
+    #[test]
     fn step_in_the_requested_direction_and_stop_at_the_last_valid_tick() {
         assert_eq!(adjacent(Some(-2), -5, 6, 2, false), Some(-3));
         assert_eq!(adjacent(Some(-2), -5, 6, 2, true), Some(-1));

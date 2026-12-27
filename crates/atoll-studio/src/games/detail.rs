@@ -394,7 +394,7 @@ fn GameActions(game: Game, history: History, editable: bool, dirty: bool, room: 
             }
         }
         if !items.is_empty() {
-            ContextMenu { id:"game-more",label:"More actions",subject:game.name.clone(),items,
+            ContextMenu { id:"game-more",label:"More actions",icon:atoll_ui::Glyph::More,subject:game.name.clone(),items,
                 on_select:move |value:String| match value.as_str() {
                     "close" => if let Some(live) = &game.live && let Some(host) = &live.host {
                         actions.start.call(Change::Close {group:live.group_id,host:host.clone()});

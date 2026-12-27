@@ -132,7 +132,10 @@ impl Home {
             let Some(since) = ticket.waiting_since else {
                 continue;
             };
-            let player = players.get(ticket.player.as_str()).copied();
+            let player = players
+                .get(ticket.player.as_str())
+                .copied()
+                .or_else(|| data.offline_names.get(&ticket.player).map(String::as_str));
             let name = player.unwrap_or("A player");
             let reply = access.actions.contains("support.reply");
             let mut item = Need::new(
