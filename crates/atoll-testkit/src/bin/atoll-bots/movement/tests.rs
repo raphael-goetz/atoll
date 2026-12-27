@@ -133,7 +133,7 @@ fn a_teleport_reverses_the_route_and_an_edit_stops_the_next_step() -> Result<()>
 
 #[test]
 fn jumps_clear_the_riser_and_falls_start_beyond_the_edge() {
-    let map = |at| Some(u16::from(matches!(at, [0, -1, 0] | [1, 0, 0] | [2, -3, 0])));
+    let map = |at: [i32; 3]| Some(u16::from(matches!(at, [0, -1, 0] | [1, 0, 0] | [2, -3, 0])));
     let path = plan([0; 3], [2, -2, 0], map).unwrap();
     let mut seen_air = [false; 2];
     for (i, step) in path.into_iter().enumerate() {
