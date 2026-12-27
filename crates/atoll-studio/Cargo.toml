@@ -32,6 +32,8 @@ futures-channel.workspace = true
 web-sys = { workspace = true, features = [
     "Window", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
     "AbortController", "AbortSignal", "HtmlCanvasElement", "HtmlElement", "HtmlInputElement", "Storage",
+    "Window", "Performance", "Location", "BroadcastChannel", "Document", "Element", "HtmlDocument",
+    "AbortController", "AbortSignal", "HtmlCanvasElement", "HtmlElement", "Storage",
     "Request", "RequestInit", "Response", "Headers", "MediaQueryList", "DomRect",
     "CanvasRenderingContext2d", "ImageBitmap", "Blob", "ImageData", "File",
     "ClipboardEvent", "DataTransfer",

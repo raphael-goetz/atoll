@@ -6,6 +6,58 @@ use atoll_ui::{
     page::{Ago, CopyField, Details},
 };
 use dioxus::prelude::*;
+use std::time::Duration;
+
+// Both instants come from the server. The plan ID is generated when the
+// expiry is set, even on installations with a custom plan lifetime. The
+// server still checks the exact expiry at apply, including time in transit.
+fn lifetime(plan: &Plan) -> Duration {
+    let issued = plan.plan_id.into_ulid().timestamp_ms();
+    let expires = u64::try_from(plan.expires_at.into_jiff().as_millisecond()).unwrap_or_default();
+    Duration::from_millis(expires.saturating_sub(issued))
+}
+
+#[derive(Clone, Copy)]
+struct ReviewClock {
+    lifetime: Duration,
+    #[cfg(target_arch = "wasm32")]
+    received: f64,
+    #[cfg(not(target_arch = "wasm32"))]
+    received: std::time::Instant,
+    display_until: Timestamp,
+}
+
+#[cfg(target_arch = "wasm32")]
+fn millis() -> f64 {
+    web_sys::window()
+        .and_then(|window| window.performance())
+        .map_or_else(js_sys::Date::now, |performance| performance.now())
+}
+
+impl ReviewClock {
+    fn start(plan: &Plan) -> Self {
+        let lifetime = lifetime(plan);
+        Self {
+            lifetime,
+            #[cfg(target_arch = "wasm32")]
+            received: millis(),
+            #[cfg(not(target_arch = "wasm32"))]
+            received: std::time::Instant::now(),
+            // Only the relative time label uses the browser's wall clock.
+            display_until: Timestamp::now()
+                .checked_add(lifetime)
+                .unwrap_or(plan.expires_at),
+        }
+    }
+
+    fn remaining(self) -> Duration {
+        #[cfg(target_arch = "wasm32")]
+        let elapsed = Duration::from_millis((millis() - self.received) as u64);
+        #[cfg(not(target_arch = "wasm32"))]
+        let elapsed = self.received.elapsed();
+        self.lifetime.saturating_sub(elapsed)
+    }
+}
 
 /// Dioxus compares the server's immutable plan identity, not a reconstruction
 /// from the editor's current fields.
@@ -105,20 +157,24 @@ pub fn Confirm(
     };
     let plan = review.0;
     let busy = pending.is_some();
-    let deadline = plan.expires_at;
-    let mut expired = use_signal(|| deadline <= Timestamp::now());
+    let clock = use_hook(|| ReviewClock::start(&plan));
+    let mut expired = use_signal(|| clock.remaining().is_zero());
     use_future(move || async move {
-        while let Some(left) = deadline.duration_since(Timestamp::now()) {
+        loop {
+            let left = clock.remaining();
+            if left.is_zero() {
+                expired.set(true);
+                break;
+            }
             let millis = left.as_millis().clamp(1, 60_000) as u32;
             crate::live::wait(millis).await;
         }
-        expired.set(true);
     });
     let unavailable = unavailable(
         &plan,
         connected && session.is_none_or(|s| s.connected()),
         changed,
-        expired() || deadline <= Timestamp::now(),
+        expired() || clock.remaining().is_zero(),
     );
     let ready = !disabled && !busy && unavailable.is_none() && error.is_none();
     let failure = unavailable.is_some() || error.is_some();
@@ -138,7 +194,7 @@ pub fn Confirm(
             actions: rsx! {
                 Button { label: action, variant, pending, disabled: !ready,
                     on_press: move |_| {
-                        if deadline <= Timestamp::now() {
+                        if clock.remaining().is_zero() {
                             expired.set(true);
                         } else if ready {
                             on_confirm.call(approved.clone());
@@ -170,7 +226,7 @@ pub fn Confirm(
                 Details { label: "Technical details", error: failure,
                     if implicit_scope { p { "{name} · {scope.environment}" } }
                     if network.is_some() { CopyField { label: "Network ID", value: scope.network } }
-                    p { "Review expires " Ago { at: plan.expires_at.to_string() } }
+                    p { "Review expires " Ago { at: clock.display_until.to_string() } }
                     pre { "{raw}" }
                 }
             }
@@ -182,7 +238,6 @@ pub fn Confirm(
 mod tests {
     use super::*;
     use atoll_types::{Impact, PlanId};
-    use std::time::Duration;
 
     fn plan() -> Plan {
         Plan {
@@ -197,6 +252,21 @@ mod tests {
                 ..Impact::default()
             },
         }
+    }
+
+    #[test]
+    fn the_review_counts_from_receipt_even_if_the_staff_clock_is_ahead() {
+        // A server whose clock is far behind the machine running this test.
+        let mut plan = plan();
+        plan.plan_id = "plan_00000000000000000000000000".parse().unwrap();
+        plan.expires_at = "1970-01-01T00:05:00Z".parse().unwrap();
+        let mut clock = ReviewClock::start(&plan);
+        assert_eq!(lifetime(&plan), Duration::from_secs(300));
+        assert!(!clock.remaining().is_zero());
+        clock.received -= Duration::from_secs(300);
+        assert!(clock.remaining().is_zero());
+        plan.expires_at = "1970-01-01T00:00:00Z".parse().unwrap();
+        assert!(ReviewClock::start(&plan).remaining().is_zero());
     }
 
     #[test]
