@@ -88,6 +88,7 @@ fn status(row: &Value) -> &'static str {
     }
 }
 
+#[derive(PartialEq)]
 struct ReviewData {
     draft: Value,
     changes: Vec<Value>,
@@ -131,11 +132,26 @@ fn selected<'a>(rows: &'a [Value], id: &str) -> Option<&'a Value> {
 #[component]
 pub(super) fn Review(draft: String) -> Element {
     let cms = use_context::<Cms>();
-    let mut listing = use_resource(move || async move {
-        cms.pages("draft.list", json!({"environment":cms.environment()}))
-            .await
-    });
+    // Replace the list and its chosen comparison together. A lost response
+    // halfway through must not unmount the current comment or approval.
     let mut round = use_signal(|| 0u64);
+    let request = draft.clone();
+    let (board, mut listing) = crate::content::use_check(move || {
+        let request = request.clone();
+        let checked = *round.peek();
+        async move {
+            let rows = cms
+                .pages("draft.list", json!({"environment":cms.environment()}))
+                .await?;
+            let review = match selected(&rows, &request) {
+                Some(row) => Some(std::rc::Rc::new(
+                    ReviewData::load(cms, text(row, "draft_id"), row).await?,
+                )),
+                None => None,
+            };
+            Ok((rows, review, checked))
+        }
+    });
     let mut limit = use_signal(|| 10usize);
     let mut submitted = use_signal(|| None::<Value>);
     let mut refresh = move |receipt: Option<Value>| {
@@ -144,16 +160,17 @@ pub(super) fn Review(draft: String) -> Element {
         listing.restart();
     };
     let env = environment_label(cms.env);
-    let result = listing.read();
-    let rows = match result.as_ref() {
-        Some(Ok(rows)) => rows,
-        Some(Err(error)) => {
+    let result = board.read();
+    let refreshing = listing.state().cloned() != UseResourceState::Ready || result.error.is_some();
+    let (rows, review, checked) = match (&result.value, &result.error) {
+        (Some(state), _) => state,
+        (None, Some(error)) => {
             return rsx! {
                 p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
                 Button { label: "Try again", on_press: move |_| refresh(None) }
             };
         }
-        None => return rsx! { p { role: "status", "Finding changes to publish…" } },
+        (None, None) => return rsx! { p { role: "status", "Finding changes to publish…" } },
     };
     let pending = rows
         .iter()
@@ -191,12 +208,16 @@ pub(super) fn Review(draft: String) -> Element {
             if draft.is_empty() {
                 release::DestinationPicker { versions: false }
             }
-            if listing.state().cloned() != UseResourceState::Ready {
+            if let Some(at)=result.stale_since() {
+                crate::live::RefreshNotice { last_success:at,on_retry:move |_|listing.restart() }
+            } else if refreshing {
                 p { role: "status", "Refreshing changes…" }
-            } else if let Some(row) = chosen {
+            }
+            if let (Some(row), Some(review)) = (chosen,review) {
                 for id in [text(row, "draft_id").to_owned()] {
-                    DraftReview { key: "{id}/{round}", draft: id, listed: row.clone(),
-                        open_plan: continue_to_plan(submitted.read().as_ref(), row), on_refresh: refresh }
+                    DraftReview { key: "{pin(row)}/{checked}", draft: id, review:review.clone(), refreshing,
+                        open_plan: continue_to_plan(submitted.read().as_ref(), row), on_refresh: refresh,
+                        on_change:move |_|listing.restart() }
                 }
             } else if !draft.is_empty() {
                 p { role: "alert", "This change is no longer available." }
@@ -230,7 +251,9 @@ pub(super) fn Review(draft: String) -> Element {
 #[component]
 fn DraftReview(
     draft: String,
-    listed: Value,
+    review: std::rc::Rc<ReviewData>,
+    refreshing: bool,
+    on_change: EventHandler<()>,
     open_plan: bool,
     on_refresh: EventHandler<Option<Value>>,
 ) -> Element {
@@ -238,7 +261,7 @@ fn DraftReview(
     let mut published = use_signal(|| None::<Value>);
     let installation = use_hook(crate::origin_client);
     let mut names = use_resource(move || release::staff_names(cms, installation.clone()));
-    let expected = use_signal(|| pin(&listed));
+    let expected = use_signal(|| pin(&review.draft));
     let open_plan = use_signal(|| open_plan);
     let stale = use_signal(|| false);
     let compared = use_signal(|| false);
@@ -248,26 +271,9 @@ fn DraftReview(
         compared,
         open_plan,
     });
-    let target = draft.clone();
-    let mut data = use_resource(move || {
-        let target = target.clone();
-        let listed = listed.clone();
-        async move { ReviewData::load(cms, &target, &listed).await }
-    });
     if let Some(receipt) = published() {
         return rsx! { release::Published { receipt } };
     }
-    let view = data.read();
-    let review = match view.as_ref() {
-        Some(Ok(review)) => review,
-        Some(Err(error)) => {
-            return rsx! {
-                p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
-                Button { label: "Refresh", on_press: move |_| on_refresh.call(None) }
-            };
-        }
-        None => return rsx! { p { role: "status", "Checking what changed…" } },
-    };
     let item = &review.draft;
     let version = &item["edit_version"];
     let immutable = !item["source_release"].is_null() || !item["status"].is_string();
@@ -334,7 +340,9 @@ fn DraftReview(
             }
             {brief(&item["brief"])}
             if delegated && !immutable && !stale() && !review.overlay.is_empty() && cms.can("draft.create") {
-                copy::CopyProposal { draft: item.clone(), changes: review.overlay.clone() }
+                fieldset { class:"k-form-root", disabled:refreshing,
+                    copy::CopyProposal { draft: item.clone(), changes: review.overlay.clone() }
+                }
             }
             if !review.changes.is_empty() {
                 ChangedEntries { draft: draft.clone(), changes: review.changes.clone(),
@@ -353,10 +361,10 @@ fn DraftReview(
         }
         if item["status"].is_string() {
             Decision { key: "{version}/{round}/decide", item: item.clone(),
-                refreshing: data.state().cloned() != UseResourceState::Ready || stale(),
+                refreshing: refreshing || stale(),
                 empty: !immutable && review.changes.is_empty() && review.overlay.is_empty(),
                 effect: changes::player_effect(&review.changes),
-                on_change: move |_| data.restart(), on_submit: on_refresh,
+                on_change, on_submit: on_refresh,
                 on_publish: move |receipt| published.set(Some(receipt)),
                 {details}
             }
@@ -680,9 +688,11 @@ fn Decision(
                 } else {
                     p { "Ask the original author to prepare these changes." }
                 }
-            } else if approved && ready {
-                release::Publication { draft: id.to_owned(), candidate: candidate.to_owned(),
-                    open_plan: guard.open_plan, on_reload: move |_| on_submit.call(None), on_publish }
+            } else if approved && verified && compared && !empty && !busy {
+                fieldset { class:"k-stack k-form-root", disabled:unavailable,
+                    release::Publication { draft: id.to_owned(), candidate: candidate.to_owned(),
+                        open_plan: guard.open_plan, on_reload: move |_| on_submit.call(None), on_publish }
+                }
             } else if !approved && !busy {
                 p { role: "status", "Waiting for approval" }
             }

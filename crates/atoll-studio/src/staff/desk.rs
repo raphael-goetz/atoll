@@ -71,6 +71,8 @@ pub(crate) struct Roster {
     pub network: NetworkId,
     pub tab: Tab,
     pub address: Memo<String>,
+    entries_delay: super::refresh::Delay,
+    servers_delay: super::refresh::Delay,
     pub entries: Resource<Result<Listing, atoll_types::ApiError>>,
     pub servers: Resource<Result<Vec<Server>, atoll_types::ApiError>>,
     pub searched: Signal<Option<(atoll_types::players::PlayerRef, String)>>,
@@ -197,7 +199,7 @@ async fn servers(
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
     let instances = control::list(&client, "instance.list", input).await?;
-    let games = offers(&workspace.catalog.read(), "game.get");
+    let games = offers(&workspace.catalog.peek(), "game.get");
     let names = crate::words::ServerNames::load(
         &client,
         groups
@@ -244,18 +246,23 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     let server_filter = use_signal(String::new);
     let moved = use_signal(|| 0u64);
     let searched = use_signal(|| None);
-    let mut entries = use_resource(move || async move {
-        if !offers(&workspace.catalog.read(), DIRECTORY) {
+    let directory = super::use_allowed(DIRECTORY);
+    let server_access = use_memo(move || {
+        let catalog = workspace.catalog.read();
+        (
+            offers(&catalog, "group.list") && offers(&catalog, "instance.list"),
+            offers(&catalog, "game.get"),
+        )
+    });
+    let (mut entries, entries_delay) = super::refresh::use_kept(move || async move {
+        if !directory() {
             return Ok(Listing::default());
         }
         live::wait_until_visible().await;
         listing(&client(), "", "").await
     });
-    let mut servers = use_resource(move || async move {
-        if !["group.list", "instance.list"]
-            .iter()
-            .all(|op| offers(&workspace.catalog.read(), op))
-        {
+    let (mut servers, servers_delay) = super::refresh::use_kept(move || async move {
+        if !server_access().0 {
             return Ok(Vec::new());
         }
         live::wait_until_visible().await;
@@ -314,8 +321,10 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
     });
     use_future(move || async move {
         loop {
-            live::interval().await;
-            servers.restart();
+            super::minute().await;
+            if !servers.pending() {
+                servers.restart();
+            }
         }
     });
     let names = player::use_names();
@@ -326,7 +335,9 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         tab,
         address,
         entries,
+        entries_delay,
         servers,
+        servers_delay,
         searched,
         query,
         server_filter,
@@ -343,7 +354,9 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
         guidance: "Select a network to see its players.",
         action: rsx! { Button { label: "Choose network", on_press: workspace.switch_network } } } };
     };
+    super::history::use_clock();
     let workload = support::use_workload();
+    let decisions = super::change::use_decisions();
     let (support, reports) = workload.counts();
     let reports = if offers(&workspace.catalog.read(), support::timeline::LIST) {
         reports
@@ -381,10 +394,15 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
             div { class: "players-main",
                 PageHead { title: "Players", actions: search.then(|| rsx! { Search {} }) }
                 if tabs.len() > 1 { PageTabs { label: "Players", current: tab.href(network), tabs } }
+                {decisions.notices(network)}
                 if !allowed {
                     EmptyState { kind: EmptyKind::MissingAccess, title: "{tab.label()} unavailable",
                         guidance: "Ask an administrator for access to this part of Players." }
                 } else {
+                    {super::refresh::warning(roster.entries_delay, "online players")}
+                    {super::refresh::warning(roster.servers_delay, "server names")}
+                    {workload.summary_notice()}
+                    {super::refresh::warning(workload.tickets_delay, "conversations")}
                     {children}
                 }
             }

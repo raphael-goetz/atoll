@@ -8,7 +8,7 @@ mod versions;
 
 use atoll_types::{ApiError, ErrorCode, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, DropdownMenu, MenuItem, Progress, ProgressVariant, Select,
+    Button, ButtonVariant, Choice, ContextMenu, MenuItem, Progress, ProgressVariant, Select,
     Status, StatusPill, TextField, TextKind,
     page::{Ago, CopyField, Details, PageHead},
 };
@@ -270,7 +270,7 @@ pub(super) fn More(on_refresh: EventHandler<()>, #[props(default)] versions: boo
         )
     };
     rsx! {
-        DropdownMenu { id: "kr-publish-options", label: "⋯", subject: if versions { "Versions" } else { "Publish" },
+        ContextMenu { id: "kr-publish-options", label: "More actions", subject: if versions { "Versions" } else { "Publish" },
             items: vec![
                 MenuItem::new("other", page),
                 MenuItem::new("refresh", if versions { "Refresh" } else { "Refresh and run checks again" }),
@@ -296,22 +296,34 @@ pub(super) fn Release(draft: String) -> Element {
 #[component]
 fn Versions() -> Element {
     let cms = use_context::<Cms>();
-    let mut refresh = use_signal(|| 0u64);
+    let (result, mut request) = crate::content::use_check(move || version_board(cms));
+    let state = result.read();
     let mut notice = use_signal(String::new);
     rsx! {
         div { class: "kr-publication",
             PageHead { title: "Versions", back: back(cms),
-                actions: rsx! { More { versions: true, on_refresh: move |_| refresh += 1 } }
+                actions: rsx! { More { versions: true, on_refresh: move |_| request.restart() } }
             }
             DestinationPicker { versions: true }
             if !notice.read().is_empty() {
                 p { role: "status", "{notice}" }
             }
-            for round in [refresh()] {
-                Workspace { key: "{round}", on_change: move |message| {
-                    notice.set(message);
-                    refresh += 1;
-                } }
+            if let Some(at)=state.stale_since() {
+                crate::live::RefreshNotice {last_success:at,on_retry:move |_|request.restart()}
+            }
+            if let (Some((env,history)),Some(checked)) = (&state.value,state.last_success) {
+                fieldset { class:"k-stack k-form-root",
+                    disabled:state.error.is_some() || request.state().cloned() != UseResourceState::Ready,
+                    Workspace { key: "{checked}", env:env.clone(), history:history.clone(), on_change: move |message| {
+                        notice.set(message);
+                        request.restart();
+                    } }
+                }
+            } else if let Some(error)=&state.error {
+                p { class:"ui-field-error", role:"alert", "{error.message}" }
+                Button { label:"Try again", on_press:move |_|request.restart() }
+            } else {
+                p { role:"status", "Loading versions…" }
             }
         }
     }
@@ -331,38 +343,32 @@ async fn gate(cms: Cms, env: &Environment) -> Result<Gate, ApiError> {
     Ok(current)
 }
 
+async fn version_board(cms: Cms) -> Result<(Environment, Vec<Deployment>), ApiError> {
+    let env = Environment::load(cms, cms.env).await?;
+    let history: Vec<Deployment> = cms
+        .pages("release.history", json!({"environment":cms.env}))
+        .await?
+        .into_iter()
+        .map(decode)
+        .collect::<Result<_, _>>()?;
+    if history.first().map(|d| &d.release_id) != env.active.as_ref() {
+        return Err(ApiError::new(
+            ErrorCode::Conflict,
+            "A new version arrived. Refresh before continuing.",
+        ));
+    }
+    Ok((env, history))
+}
+
 #[component]
-fn Workspace(on_change: EventHandler<String>) -> Element {
+fn Workspace(
+    env: Environment,
+    history: Vec<Deployment>,
+    on_change: EventHandler<String>,
+) -> Element {
     let cms = use_context::<Cms>();
     let serial = use_signal(|| 0u64);
     use_context_provider(|| confirm::Sequence(serial));
-    let mut result = use_resource(move || async move {
-        let env = Environment::load(cms, cms.env).await?;
-        let history: Vec<Deployment> = cms
-            .pages("release.history", json!({"environment":cms.env}))
-            .await?
-            .into_iter()
-            .map(decode)
-            .collect::<Result<_, _>>()?;
-        if history.first().map(|d| &d.release_id) != env.active.as_ref() {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "A new version arrived. Refresh before continuing.",
-            ));
-        }
-        Ok((env, history))
-    });
-    let state = result.read();
-    let (env, history) = match state.as_ref() {
-        Some(Ok(board)) => board,
-        Some(Err(error)) => {
-            return rsx! {
-                p { class: "ui-field-error", role: "alert", "{error.message}" }
-                Button { label: "Try again", on_press: move |_| result.restart() }
-            };
-        }
-        None => return rsx! { p { role: "status", "Loading versions…" } },
-    };
     rsx! {
         if history.is_empty() {
             p { "Your first published version will appear here." }

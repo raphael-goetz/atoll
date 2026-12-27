@@ -567,5 +567,19 @@ async fn choosing_a_game_next_to_search_hides_other_items_and_repeated_place_nam
         html.contains("Silver key") && html.contains("Brass compass")
     })
     .await;
+    interact(&mut dom, "kr-find", Some("compass"));
+    interact(&mut dom, "kr-new", None);
+    interact(&mut dom, "kr-new-name", Some("Deep sea compass"));
     server.abort();
+    let _ = server.await;
+    interact(&mut dom, "kr-tools-trigger", None);
+    interact(&mut dom, "kr-tools-menu-item-5", None);
+    let retained = settle(
+        &mut dom,
+        "the last good catalog after a failed refresh",
+        |html| html.contains("Couldn’t refresh"),
+    )
+    .await;
+    assert!(retained.contains("Deep sea compass") && retained.contains("Brass compass"));
+    assert!(!retained.contains("Silver key"));
 }

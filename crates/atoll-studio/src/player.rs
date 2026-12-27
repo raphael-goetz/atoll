@@ -1,5 +1,6 @@
 //! An inspector pinned to a network-local player reference. Resolve names
 //! through authorized reads only. Never fetch an external skin or persist names.
+use crate::staff::history::When;
 use std::collections::{BTreeMap, VecDeque};
 
 use atoll_client::Client;
@@ -9,7 +10,7 @@ use atoll_types::{
 };
 use atoll_ui::{
     Button, ButtonVariant,
-    page::{Ago, CopyField, Details, Mood, StateText, Waiting},
+    page::{CopyField, Details, Mood, StateText, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
@@ -17,10 +18,12 @@ use serde_json::json;
 use crate::{
     control,
     instances::read,
+    players_board::{KnownPlayer, cached_visit, lookup_visit},
     staff::{
         Move, Privacy, Roster, Tab,
-        history::History,
+        history::{Activity, History},
         offers,
+        refresh::{use_kept, warning},
         sanctions::{self, SanctionForm},
     },
     support::{
@@ -50,23 +53,48 @@ fn absolute_link(path: String) -> String {
     path
 }
 
-/// Coalesce repeated authors in a stream. Read at most one offline name at
-/// a time. The queue and the bounded name cache die with the network and tab.
+/// One lookup per offline author, even when the name occurs in several
+/// chat lines and an open profile. Keep the queue local to this desk.
 #[derive(Clone, Copy)]
 pub(crate) struct Names {
-    loaded: Signal<BTreeMap<PlayerRef, Option<String>>>,
-    pending: Signal<VecDeque<PlayerRef>>,
+    loaded: Signal<BTreeMap<PlayerRef, Option<Label>>>,
+    pending: Signal<VecDeque<Lookup>>,
+    deferred: Signal<BTreeMap<PlayerRef, Option<String>>>,
+    access: Memo<(bool, bool)>,
+}
+
+#[derive(Clone, PartialEq)]
+struct Lookup {
+    reference: PlayerRef,
+    hint: Option<String>,
+}
+
+#[derive(Clone)]
+struct Label {
+    name: String,
+    visit: Option<KnownPlayer>,
 }
 
 impl Names {
     pub(crate) fn get(self, reference: PlayerRef) -> Option<String> {
-        self.loaded.read().get(&reference).cloned().flatten()
+        self.loaded
+            .read()
+            .get(&reference)?
+            .as_ref()
+            .map(|label| label.name.clone())
     }
 
-    fn request(mut self, reference: PlayerRef) {
-        if !self.loaded.peek().contains_key(&reference) && !self.pending.peek().contains(&reference)
+    fn visit(self, reference: PlayerRef) -> Option<KnownPlayer> {
+        self.loaded.read().get(&reference)?.as_ref()?.visit.clone()
+    }
+
+    fn request(mut self, reference: PlayerRef, hint: Option<String>) {
+        if (self.access)() != (false, false)
+            && !self.loaded.peek().contains_key(&reference)
+            && !self.deferred.peek().contains_key(&reference)
+            && !self.pending.peek().iter().any(|q| q.reference == reference)
         {
-            self.pending.write().push_back(reference);
+            self.pending.write().push_back(Lookup { reference, hint });
         }
     }
 }
@@ -75,52 +103,114 @@ async fn resolve(client: &Client, reference: PlayerRef) -> Result<Identity, ApiE
     read(client, "player.resolve", &json!({"reference":reference})).await
 }
 
+async fn lookup(
+    client: &Client,
+    request: &Lookup,
+    access: (bool, bool),
+) -> Result<Label, ApiError> {
+    if access.0 {
+        match lookup_visit(client, request.reference, request.hint.as_deref()).await {
+            Ok(visit) => {
+                return Ok(Label {
+                    name: visit.name.clone(),
+                    visit: Some(visit),
+                });
+            }
+            Err(error) if error.code == ErrorCode::InvalidInput && access.1 => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let identity = resolve(client, request.reference).await?;
+    Ok(Label {
+        name: identity.profile.name,
+        visit: None,
+    })
+}
+
 pub(crate) fn use_names() -> Names {
     let workspace = use_context::<Workspace>();
     let mut loaded = use_signal(BTreeMap::new);
-    let mut pending = use_signal(VecDeque::<PlayerRef>::new);
-    let mut revoked = use_signal(|| false);
-    let next = use_memo(move || pending.read().front().copied());
-    use_resource(move || async move {
-        let Some(reference) = next() else { return };
-        if *revoked.peek() || !offers(&workspace.catalog.read(), "player.resolve") {
+    let mut pending = use_signal(VecDeque::<Lookup>::new);
+    let mut deferred = use_signal(BTreeMap::new);
+    let access = use_memo(move || {
+        let catalog = workspace.catalog.read();
+        (
+            offers(&catalog, "player.list"),
+            offers(&catalog, "player.resolve"),
+        )
+    });
+    let mut previous = use_signal(|| access());
+    use_effect(move || {
+        let allowed = access();
+        if allowed != *previous.peek() {
+            previous.set(allowed);
+            loaded.write().clear();
             pending.write().clear();
+            deferred.write().clear();
+        }
+    });
+    let next = use_memo(move || pending.read().front().cloned());
+    use_resource(move || async move {
+        let Some(request) = next() else { return };
+        let allowed = access();
+        if allowed == (false, false) {
             return;
         }
-        let name = match resolve(&(workspace.client)(), reference).await {
-            Ok(identity) => Some(identity.profile.name),
+        let reference = request.reference;
+        let result = lookup(&(workspace.client)(), &request, allowed).await;
+        let label = match result {
+            Ok(label) => Some(label),
+            Err(error) if error.code == ErrorCode::NotFound => None,
             Err(error) if error.code == ErrorCode::Unauthorized => {
                 workspace.expired.call(());
                 return;
             }
-            Err(error) if error.code == ErrorCode::Forbidden => {
-                revoked.set(true);
-                loaded.write().clear();
-                pending.write().clear();
+            Err(error) => {
+                // A failed read is not proof of absence. Do not retry on
+                // every render or catalog heartbeat while the host is busy.
+                deferred.write().insert(reference, request.hint);
+                pending.write().pop_front();
+                if error.code == ErrorCode::Forbidden {
+                    loaded.write().clear();
+                    pending.write().clear();
+                }
                 return;
             }
-            Err(_) => None,
         };
         let mut names = loaded.write();
         if names.len() >= 512 {
             names.pop_first();
         }
-        names.insert(reference, name);
+        names.insert(reference, label);
         pending.write().pop_front();
     });
-    Names { loaded, pending }
+    use_future(move || async move {
+        loop {
+            crate::staff::minute().await;
+            if !deferred.peek().is_empty() {
+                let retry = std::mem::take(&mut *deferred.write());
+                pending.write().extend(
+                    retry
+                        .into_iter()
+                        .map(|(reference, hint)| Lookup { reference, hint }),
+                );
+            }
+        }
+    });
+    Names {
+        loaded,
+        pending,
+        deferred,
+        access,
+    }
 }
 
 #[component]
 pub(crate) fn NameText(reference: PlayerRef) -> Element {
     let roster = use_context::<Roster>();
-    let workspace = use_context::<Workspace>();
     use_effect(use_reactive!(|reference| {
-        if roster.entries.read().is_some()
-            && roster.name(reference).is_none()
-            && offers(&workspace.catalog.read(), "player.resolve")
-        {
-            roster.names.request(reference);
+        if roster.entries.read().is_some() && roster.name(reference).is_none() {
+            roster.names.request(reference, None);
         }
     }));
     let name = roster.name(reference).unwrap_or_else(|| "Player".into());
@@ -171,46 +261,28 @@ fn Head(name: String) -> Element {
     }
 }
 
-#[derive(Clone, Default)]
-struct Sessions {
-    data: Vec<Session>,
-    failed: bool,
-}
-
-fn use_sessions(reference: PlayerRef) -> Resource<Sessions> {
+fn use_sessions(reference: PlayerRef) -> crate::staff::refresh::Read<Vec<Session>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
-    let mut last = use_signal(Vec::<Session>::new);
-    use_resource(move || async move {
+    let allowed = crate::staff::use_allowed("player.sessions");
+    use_kept(move || async move {
         changes();
-        if !offers(&workspace.catalog.read(), "player.sessions") {
-            return Sessions::default();
+        if !allowed() {
+            return Ok(Vec::new());
         }
-        let input = json!({"reference":reference});
-        match control::list(&(workspace.client)(), "player.sessions", input).await {
-            Ok(data) => {
-                last.set(data.clone());
-                Sessions {
-                    data,
-                    failed: false,
-                }
-            }
-            Err(error) => {
-                if error.code == ErrorCode::Unauthorized {
-                    workspace.expired.call(());
-                }
-                if matches!(
-                    error.code,
-                    ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Unauthorized
-                ) {
-                    last.write().clear();
-                }
-                Sessions {
-                    data: last.peek().clone(),
-                    failed: true,
-                }
-            }
+        let result = control::list(
+            &(workspace.client)(),
+            "player.sessions",
+            json!({"reference":reference}),
+        )
+        .await;
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == ErrorCode::Unauthorized)
+        {
+            workspace.expired.call(());
         }
+        result
     })
 }
 
@@ -223,37 +295,60 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let client = workspace.client;
     let mut active = use_signal(|| "");
     let privacy_job = use_signal(|| None::<serde_json::Value>);
-    let mut identity = use_resource(move || async move {
-        (workload.changes)();
-        if !offers(&workspace.catalog.read(), "player.resolve") {
+    let can_resolve = crate::staff::use_allowed("player.resolve");
+    let can_list = crate::staff::use_allowed(timeline::LIST);
+    let (mut identity, identity_delay) = use_kept(move || async move {
+        if !can_resolve() {
             return Ok(None);
         }
         resolve(&client(), reference).await.map(Some)
     });
-    let mut sessions = use_sessions(reference);
-    let mut reports = use_resource(move || async move {
-        (workload.changes)();
-        if !offers(&workspace.catalog.read(), timeline::LIST) {
-            return Ok(vec![]);
+    use_future(move || async move {
+        loop {
+            crate::staff::minute().await;
+            if !identity.pending() {
+                identity.restart();
+            }
         }
-        let mut list = timeline::recent(&client(), None).await?;
-        list.retain(|row| row.case.subject == reference);
-        Ok::<_, ApiError>(list)
     });
-    let mut sanctions = sanctions::use_record(reference);
+    let (mut sessions, sessions_delay) = use_sessions(reference);
+    let (mut reports, reports_delay) = use_kept(move || async move {
+        (workload.changes)();
+        if !can_list() {
+            return Ok(timeline::PlayerReports::default());
+        }
+        timeline::for_player(&client(), reference).await
+    });
+    let (mut sanctions, sanction_delay) = sanctions::use_record(reference);
     let accounts = accounts::use_accounts();
     let identity_view = identity.read();
     let person = identity_view
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .and_then(Option::as_ref);
+    // A reviewer can read a retained name without the separate identity
+    // grant. Use this same reference for both last-seen and visit figures.
+    let can_read_names = crate::staff::use_allowed("player.list");
+    let cached = use_hook(move || cached_visit(reference));
+    let visit = can_read_names()
+        .then(|| cached.or_else(|| roster.names.visit(reference)))
+        .flatten();
+    let hint = roster.name(reference);
+    let needs_visit = visit.is_none() && can_read_names();
+    use_effect(use_reactive!(|needs_visit, hint| {
+        if needs_visit {
+            roster.names.request(reference, hint);
+        }
+    }));
     let known = person
         .map(|p| p.profile.name.clone())
+        .or_else(|| visit.as_ref().map(|row| row.name.clone()))
         .or_else(|| roster.name(reference));
     let name = known.clone().unwrap_or_else(|| "Player".into());
     let entry = roster.entry(reference);
     let data = sessions.read();
-    let last = data.as_ref().and_then(|s| s.data.last());
+    let history = data.as_ref().and_then(|r| r.as_ref().ok());
+    let last = history.and_then(|rows| rows.last());
     let latest = entry.as_ref().and_then(|e| e.session.as_ref()).or(last);
     let tickets = workload.tickets.read();
     let ticket = tickets
@@ -264,7 +359,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let cases = found
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .map(Vec::as_slice)
+        .map(|page| page.rows.as_slice())
         .unwrap_or_default();
     let open = cases
         .iter()
@@ -277,15 +372,20 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         .and_then(Option::as_ref);
     let mut events = cases
         .iter()
-        .flat_map(|v| v.case.history())
+        .flat_map(|view| {
+            view.case.history().map(move |(at, text)| Activity {
+                at,
+                text,
+                report: Some(view.case.id),
+            })
+        })
         .collect::<Vec<_>>();
     if let Some(record) = record {
-        events.extend(
-            record
-                .past
-                .iter()
-                .map(|p| (p.at, format!("{} · {}. {}", p.action, p.status, p.reason))),
-        );
+        events.extend(record.past.iter().map(|p| Activity {
+            at: p.at,
+            text: format!("{} · {}. {}", p.action, p.status, p.reason),
+            report: None,
+        }));
     }
     let nav = use_navigator();
     let toggle = move |action| active.set(if active() == action { "" } else { action });
@@ -312,6 +412,13 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     });
     rsx! {
         div { class: "players-profile",
+            {warning(sessions_delay, "sessions")}
+            {warning(identity_delay, "the profile")}
+            {warning(reports_delay, "reports")}
+            if matches!(&*found, Some(Ok(page)) if page.limited) {
+                p { role: "status", "This server only searches the latest 100 reports. Check the Inbox for older reports." }
+            }
+            {warning(sanction_delay, "earlier sanctions")}
             header { class: "ui-row",
                 Head { name: name.clone() }
                 div {
@@ -319,12 +426,17 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     if let Some(row) = &entry {
                         StateText { mood: Mood::Good, text: roster.location(row) }
                     } else if let Some(end) = last.and_then(|s| s.ended_at) {
-                        span { class: "players-muted", "Last here " Ago { at: end.to_string() } }
+                        span { class: "players-muted", "Last here " When { at: end.to_string() } }
                     } else if let Some(live) = last {
-                        span { class: "players-muted", "Last confirmed on {roster.where_now(live.destination.backend)} " Ago { at: live.backend_confirmed_at.to_string() } }
+                        span { class: "players-muted", "Last confirmed on {roster.where_now(live.destination.backend)} " When { at: live.backend_confirmed_at.to_string() } }
+                    } else if let Some(row) = &visit {
+                        if row.online { span { class: "players-muted", "Online" } }
+                        else if let Some(at) = row.last_seen {
+                            span { class: "players-muted", "Last here " When { at: at.to_string() } }
+                        } else { span { class: "players-muted", "No visits retained" } }
                     } else if data.is_none() {
                         Waiting { what: "sessions" }
-                    } else if can("player.sessions") && !data.as_ref().is_some_and(|s| s.failed) {
+                    } else if can("player.sessions") && history.is_some() {
                         p { class: "ui-caption", "No retained sessions for this player." }
                     }
                 }
@@ -332,8 +444,8 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             if matches!(&*identity_view, Some(Err(_))) {
                 Button { label: "Try loading the profile again", variant: ButtonVariant::Ghost, on_press: move |_| identity.restart() }
             }
-            if data.as_ref().is_some_and(|s| s.failed) {
-                p { role: "alert", "Couldn’t update sessions. Any earlier sessions may be out of date." }
+            if matches!(&*data, Some(Err(_))) {
+                p { role: "alert", "Couldn’t load sessions." }
                 Button { label: "Try again", on_press: move |_| sessions.restart() }
             }
             div { class: "ui-row players-actions",
@@ -385,17 +497,14 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     section { class: "ui-stack",
                         h3 { "Waiting for an answer" }
                         Snippet { id: ticket.id }
-                        span { class: "ui-caption", Ago { at: since.to_string() } }
+                        span { class: "ui-caption", When { at: since.to_string() } }
                         Link { class: "players-link", to: ticket_link(roster.network,ticket.id), "Open conversation" }
                     }
                 }
             }
-            if let Some(name) = known.clone() { crate::players_board::VisitInfo { reference, name } }
-            History { sessions: data.as_ref().map(|s| s.data.clone()).unwrap_or_default(),
+            crate::players_board::VisitInfo { reference, row: visit }
+            History { sessions: history.cloned().unwrap_or_default(),
                 player: person.map(|p| p.player), activity: events }
-            if let Some(id) = open {
-                Link { class: "players-link", to: timeline::link(roster.network,id), "Open report" }
-            }
             if matches!(&*found, Some(Err(_))) {
                 Button { label: "Try loading reports again", on_press: move |_| reports.restart() }
             }
@@ -404,7 +513,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     if cases.iter().any(|row| row.case.notes().next().is_some()) { h3 { "Staff notes" } }
                     for row in cases {
                         for (at, by, text) in row.case.notes() {
-                            p { "{text}" br {} span { class: "ui-caption", "{accounts::name(&accounts, by)} · " Ago { at: at.to_string() } } }
+                            p { "{text}" br {} span { class: "ui-caption", "{accounts::name(&accounts, by)} · " When { at: at.to_string() } } }
                         }
                     }
                     NoteEditor { key: "{latest.case.id}", id: latest.case.id, revision: latest.case.revision, prefix: "profile" }
@@ -423,7 +532,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     section { class: "ui-stack",
                         h3 { "Linked accounts" }
                         for link in &person.links {
-                            p { "{link.account.provider} · " Ago { at: link.linked_at.to_string() }
+                            p { "{link.account.provider} · " When { at: link.linked_at.to_string() }
                                 if link.acts { " (staff character)" } }
                         }
                     }
@@ -448,9 +557,9 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         CopyField { label: "Proxy", value: session.destination.proxy.to_string() }
                         CopyField { label: "Server", value: session.destination.backend.to_string() }
                         CopyField { label: "World", value: session.destination.world.clone() }
-                        p { "Proxy confirmed " Ago { at: session.proxy_confirmed_at.to_string() } }
-                        p { "Server confirmed " Ago { at: session.backend_confirmed_at.to_string() } }
-                        p { "World confirmed " Ago { at: session.world_confirmed_at.to_string() } }
+                        p { "Proxy confirmed " When { at: session.proxy_confirmed_at.to_string() } }
+                        p { "Server confirmed " When { at: session.backend_confirmed_at.to_string() } }
+                        p { "World confirmed " When { at: session.world_confirmed_at.to_string() } }
                     } else if let Some(row) = entry {
                         CopyField { label: "Server", value: row.server.to_string() }
                     }
@@ -467,12 +576,7 @@ fn EarlierConversation(reference: PlayerRef) -> Element {
     let workspace = use_context::<Workspace>();
     let roster = use_context::<Roster>();
     let mut previous = use_resource(move || async move {
-        let rows = control::list::<crate::support::inbox::Ticket>(
-            &(workspace.client)(),
-            crate::support::inbox::LIST,
-            json!({"show":"ended","limit":200}),
-        )
-        .await?;
+        let rows = crate::support::inbox::tickets(&(workspace.client)(), "ended").await?;
         Ok::<_, ApiError>(
             rows.into_iter()
                 .find(|t| t.player == reference)

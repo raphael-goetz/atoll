@@ -2,13 +2,13 @@
 //! after the identity operation has authorized the exact reference.
 use std::collections::BTreeMap;
 
-use atoll_types::{PlayerId, Timestamp, players::Session};
-use atoll_ui::{Button, ButtonVariant, page::Ago};
+use atoll_types::{CaseId, PlayerId, Timestamp, players::Session};
+use atoll_ui::{Button, ButtonVariant};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{Roster, Workspace, offers};
+use super::{Roster, Workspace};
 use crate::{control, support::age};
 
 #[derive(Clone, PartialEq, Deserialize)]
@@ -68,6 +68,10 @@ pub(crate) fn label(day: &str, today: &str) -> String {
     {
         return "Yesterday".into();
     }
+    date(day, today)
+}
+
+fn date(day: &str, today: &str) -> String {
     format!("{day}T00:00:00Z").parse::<Timestamp>().map_or_else(
         |_| day.into(),
         |at| {
@@ -79,6 +83,44 @@ pub(crate) fn label(day: &str, today: &str) -> String {
             at.into_jiff().strftime(pattern).to_string()
         },
     )
+}
+
+#[derive(Clone, Copy)]
+struct Clock(Signal<Timestamp>);
+
+/// One local clock for the whole desk. Reading time never starts a request.
+pub(super) fn use_clock() {
+    let mut now = use_signal(Timestamp::now);
+    use_context_provider(|| Clock(now));
+    use_future(move || async move {
+        loop {
+            super::minute().await;
+            now.set(Timestamp::now());
+        }
+    });
+}
+
+fn elapsed(at: Timestamp, now: Timestamp) -> String {
+    let seconds = now.duration_since(at).map_or(0, |d| d.as_secs());
+    if seconds < 86_400 {
+        atoll_ui::page::relative_time(seconds as i64)
+    } else {
+        date(&day(at), &day(now))
+    }
+}
+
+#[component]
+pub(crate) fn When(at: String) -> Element {
+    let now = try_consume_context::<Clock>().map_or_else(Timestamp::now, |Clock(now)| now());
+    let text = at
+        .parse::<Timestamp>()
+        .map_or_else(|_| at.clone(), |value| elapsed(value, now));
+    #[cfg(target_arch = "wasm32")]
+    let full =
+        String::from(js_sys::Date::new(&js_sys::JsString::from(at.clone()).into()).to_string());
+    #[cfg(not(target_arch = "wasm32"))]
+    let full = at.clone();
+    rsx! { time { datetime: at, title: full.clone(), aria_label: "{text}, {full}", "{text}" } }
 }
 
 fn rounds(rows: &[ResultRow], player: PlayerId) -> Vec<(Timestamp, String)> {
@@ -109,18 +151,68 @@ fn rounds(rows: &[ResultRow], player: PlayerId) -> Vec<(Timestamp, String)> {
         .collect()
 }
 
+/// Combine brief connections before applying the six-line history limit.
+fn stays(
+    sessions: impl IntoIterator<Item = (Timestamp, Option<Timestamp>, Option<String>)>,
+) -> Vec<Activity> {
+    let mut visits = Vec::new();
+    let mut short = BTreeMap::new();
+    for (at, end, server) in sessions {
+        let text = if let Some(end) = end {
+            let seconds = end.duration_since(at).map_or(0, |length| length.as_secs());
+            match seconds {
+                0 => continue,
+                1..60 => {
+                    let (latest, count) = short.entry(day(at)).or_insert((at, 0usize));
+                    *latest = (*latest).max(at);
+                    *count += 1;
+                    continue;
+                }
+                _ => match server {
+                    Some(name) => format!("Was on {name} for {}.", age(seconds)),
+                    None => format!("Was here for {}.", age(seconds)),
+                },
+            }
+        } else {
+            format!("Joined {}.", server.as_deref().unwrap_or("the network"))
+        };
+        visits.push(Activity {
+            at,
+            text,
+            report: None,
+        });
+    }
+    visits.extend(short.into_values().map(|(at, count)| Activity {
+        at,
+        text: format!(
+            "{count} short {}.",
+            if count == 1 { "visit" } else { "visits" }
+        ),
+        report: None,
+    }));
+    visits
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct Activity {
+    pub at: Timestamp,
+    pub text: String,
+    pub report: Option<CaseId>,
+}
+
 #[component]
 pub(crate) fn History(
     sessions: Vec<Session>,
     player: Option<PlayerId>,
-    activity: Vec<(Timestamp, String)>,
+    activity: Vec<Activity>,
 ) -> Element {
     let roster = use_context::<Roster>();
     let workspace = use_context::<Workspace>();
     let client = workspace.client;
     let mut all = use_signal(|| false);
-    let mut results = use_resource(use_reactive!(|player| async move {
-        if player.is_none() || !offers(&workspace.catalog.read(), "game.results.list") {
+    let allowed = super::use_allowed("game.results.list");
+    let (mut results, delay) = super::refresh::use_kept(use_reactive!(|player| async move {
+        if player.is_none() || !allowed() {
             return Ok(vec![]);
         }
         control::list::<ResultRow>(
@@ -132,37 +224,31 @@ pub(crate) fn History(
     }));
     let mut history = activity;
     if let (Some(id), Some(Ok(rows))) = (player, &*results.read()) {
-        history.extend(rounds(rows, id));
+        history.extend(rounds(rows, id).into_iter().map(|(at, text)| Activity {
+            at,
+            text,
+            report: None,
+        }));
     }
-    for session in sessions {
-        let location = roster
-            .server(session.destination.backend)
-            .map(|s| s.name)
-            .unwrap_or_else(|| "the network".into());
-        let sentence = if let Some(length) = session
-            .ended_at
-            .and_then(|end| end.duration_since(session.started_at))
-        {
-            format!("Spent {} on {location}.", age(length.as_secs()))
-        } else {
-            format!("Joined {location}.")
-        };
-        history.push((session.started_at, sentence));
-    }
-    history.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    history.extend(stays(sessions.into_iter().map(|session| {
+        let server = roster.server(session.destination.backend).map(|s| s.name);
+        (session.started_at, session.ended_at, server)
+    })));
+    history.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     let total = history.len();
     let today = day(Timestamp::now());
-    let mut days = Vec::<(String, Vec<(Timestamp, String)>)>::new();
-    for (at, text) in history.into_iter().take(if all() { total } else { 6 }) {
-        let date = day(at);
+    let mut days = Vec::<(String, Vec<Activity>)>::new();
+    for entry in history.into_iter().take(if all() { total } else { 6 }) {
+        let date = day(entry.at);
         if days.last().is_none_or(|(last, _)| *last != date) {
             days.push((date, vec![]));
         }
         if let Some((_, lines)) = days.last_mut() {
-            lines.push((at, text));
+            lines.push(entry);
         }
     }
     rsx! {
+        {super::refresh::warning(delay, "rounds")}
         if !days.is_empty() {
             section { class: "players-history",
                 h3 { "History" }
@@ -170,8 +256,15 @@ pub(crate) fn History(
                     div { key: "{date}", class: "players-day",
                         span { class: "players-muted", "{label(&date, &today)}" }
                         div {
-                            for (at, text) in lines {
-                                p { "{text}" " " span { class: "ui-caption", Ago { at: at.to_string() } } }
+                            for entry in lines {
+                                p {
+                                    if let Some(case) = entry.report {
+                                        Link { to: crate::support::timeline::link(roster.network,case), "{entry.text}" }
+                                    } else {
+                                        "{entry.text}"
+                                    }
+                                    " " span { class: "ui-caption", When { at: entry.at.to_string() } }
+                                }
                             }
                         }
                     }
@@ -192,6 +285,52 @@ pub(crate) fn History(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn visits_skip_zeroes_group_short_stays_per_day_and_preserve_long_and_live_ones() {
+        let start = "2026-01-02T09:00:00Z".parse::<Timestamp>().unwrap();
+        let at = |seconds| {
+            start
+                .checked_add(std::time::Duration::from_secs(seconds))
+                .unwrap()
+        };
+        let rows = stays([
+            (start, Some(start), None),
+            (
+                start,
+                start.checked_add(std::time::Duration::from_millis(999)),
+                None,
+            ),
+            (start, Some(at(1)), None),
+            (at(90), Some(at(149)), Some("lobby".into())),
+            (at(60), Some(at(62)), None),
+            (at(86400), Some(at(86403)), None),
+            (start, Some(at(60)), Some("lobby".into())),
+            (start, Some(at(3600)), None),
+            (start, None, Some("lobby".into())),
+        ]);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].text, "Was on lobby for 1 minute.");
+        assert_eq!(rows[1].text, "Was here for 1 hour.");
+        assert_eq!(rows[2].text, "Joined lobby.");
+        assert_eq!(rows[3].at, at(90));
+        assert_eq!(rows[3].text, "3 short visits.");
+        assert_eq!(rows[4].text, "1 short visit.");
+    }
+
+    #[test]
+    fn recent_visits_use_elapsed_time_even_across_midnight() {
+        let now: Timestamp = "2026-12-27T00:05:00Z".parse().unwrap();
+        assert_eq!(
+            elapsed("2026-12-26T23:44:00Z".parse().unwrap(), now),
+            "21 minutes ago"
+        );
+        assert_eq!(
+            elapsed("2026-12-26T00:05:00Z".parse().unwrap(), now),
+            "26 December"
+        );
+        assert_eq!(elapsed(now, now), "just now");
+    }
 
     #[test]
     fn dates_use_local_days_and_unambiguous_month_names() {

@@ -31,16 +31,12 @@ pub(crate) fn name(accounts: &[Account], id: &str) -> String {
 }
 
 pub(crate) fn use_accounts() -> Vec<Account> {
-    let workspace = use_context::<crate::workspace::Session>();
+    let allowed = crate::staff::use_allowed("account.list");
     let installation = use_hook(crate::origin_client);
     let list = use_resource(move || {
         let installation = installation.clone();
         async move {
-            if workspace
-                .catalog
-                .read()
-                .iter()
-                .any(|op| op.name == "account.list")
+            if allowed()
                 && let Some(client) = installation
                 && let Ok(rows) = crate::control::list(&client, "account.list", json!({})).await
             {

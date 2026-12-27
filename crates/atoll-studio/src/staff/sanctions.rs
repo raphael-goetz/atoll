@@ -1,16 +1,17 @@
 //! A case and the exact subject revision are required for every issue.
 //! Opening a case and issuing a sanction are separate, reviewed decisions.
+use crate::staff::history::When;
 use std::{collections::BTreeSet, time::Duration};
 
 use atoll_types::{
     ApiError, CaseId, ErrorCode, Timestamp,
     moderation::{Explanation, SanctionId, SanctionKind, SanctionScope},
     players::{PlayerRef, SessionEpoch},
-    sanctions::{Issue, SanctionPage},
+    sanctions::SanctionPage,
 };
-use atoll_ui::{Button, ButtonVariant, Choice, Select, TextField, page::Ago};
+use atoll_ui::{Button, ButtonVariant, Choice, Select, TextField};
 use dioxus::prelude::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 use super::{Change, Roster, Workspace, offers};
 use crate::{
@@ -26,9 +27,70 @@ pub(crate) const LENGTHS: [(&str, &str); 5] = [
     ("forever", "For ever"),
 ];
 
-pub(crate) fn expiry(at: Timestamp, length: &str) -> Option<Timestamp> {
+pub(crate) fn seconds(length: &str) -> Option<u64> {
     LENGTHS.iter().find(|(value, _)| *value == length)?;
-    at.checked_add(Duration::from_secs(length.parse().ok()?))
+    length.parse().ok()
+}
+
+pub(crate) fn issue_input(
+    subject: PlayerRef,
+    revision: u64,
+    case: CaseId,
+    reason: &str,
+    kind: SanctionKind,
+    duration: Option<u64>,
+) -> Value {
+    json!({
+        "subject": subject,
+        "expected_revision": revision,
+        "case_id": case,
+        "reason": reason,
+        "address": null,
+        "kind": kind,
+        "scope": SanctionScope::Network,
+        "explanation": Explanation::plain(reason),
+        "duration_seconds": duration
+    })
+}
+
+/// Older servers require absolute times. Translate only before planning,
+/// never after approval, and retain the exact input the server accepted.
+fn legacy_input(operation: &str, input: &Value, now: Timestamp) -> Option<Value> {
+    let mut legacy = input.clone();
+    let terms = match operation {
+        "sanction.issue" => &mut legacy,
+        "moderation.appeal.decide" => legacy.pointer_mut("/outcome/reduce")?,
+        _ => return None,
+    };
+    let duration = terms.as_object_mut()?.remove("duration_seconds")?;
+    if operation == "sanction.issue" {
+        terms["starts_at"] = json!(now);
+    }
+    terms["expires_at"] = if duration.is_null() && operation == "sanction.issue" {
+        Value::Null
+    } else {
+        json!(now.checked_add(Duration::from_secs(duration.as_u64()?))?)
+    };
+    Some(legacy)
+}
+
+pub(crate) async fn plan(
+    client: &atoll_client::Client,
+    operation: &str,
+    input: Value,
+    supports_duration: bool,
+) -> Result<(atoll_types::Plan, Value), ApiError> {
+    match client.plan(operation, &input).await {
+        Ok(plan) => Ok((plan, input)),
+        Err(error) if error.code == ErrorCode::InvalidInput && !supports_duration => {
+            let Some(legacy) = legacy_input(operation, &input, Timestamp::now()) else {
+                return Err(error);
+            };
+            let plan = client.plan(operation, &legacy).await?;
+            Ok((plan, legacy))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -118,12 +180,13 @@ async fn load(client: &atoll_client::Client, subject: PlayerRef) -> Result<Recor
     }
 }
 
-pub(crate) fn use_record(subject: PlayerRef) -> Resource<Result<Option<Record>, ApiError>> {
+pub(crate) fn use_record(subject: PlayerRef) -> super::refresh::Read<Option<Record>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
-    use_resource(move || async move {
+    let allowed = super::use_allowed("sanction.list");
+    super::refresh::use_kept(move || async move {
         changes();
-        if !offers(&workspace.catalog.read(), "sanction.list") {
+        if !allowed() {
             return Ok(None);
         }
         load(&(workspace.client)(), subject).await.map(Some)
@@ -200,13 +263,8 @@ pub(crate) fn SanctionForm(
             }, format!("Record a report about {name}. You will review the sanction separately. Reason: {reason}"), None)));
             return;
         };
-        let starts_at = Timestamp::now();
-        let expires_at = if timed {
-            expiry(starts_at, &length())
-        } else {
-            None
-        };
-        if timed && expires_at.is_none() && length() != "forever" {
+        let duration = if timed { seconds(&length()) } else { None };
+        if timed && duration.is_none() && length() != "forever" {
             return;
         }
         let length_text = if timed {
@@ -223,18 +281,7 @@ pub(crate) fn SanctionForm(
             "kick" => "Kick",
             _ => "Warn",
         };
-        let issue = Issue {
-            subject,
-            expected_revision: record.revision,
-            case_id,
-            reason: reason.clone(),
-            address: None,
-            kind,
-            scope: SanctionScope::Network,
-            explanation: Explanation::plain(&reason),
-            starts_at,
-            expires_at,
-        };
+        let issue = issue_input(subject, record.revision, case_id, &reason, kind, duration);
         let explanation =
             format!("{title} · {name} · {length_text}. The player will see “{reason}”.");
         let (title, explanation) = if let Some(decision) = report {
@@ -256,7 +303,7 @@ pub(crate) fn SanctionForm(
             Proposal {
                 title,
                 operation: "sanction.issue",
-                input: json!(issue),
+                input: issue,
                 scope,
                 destructive: true,
             },
@@ -282,7 +329,7 @@ pub(crate) fn SanctionForm(
             if action() == "kick" && epoch.is_none() {
                 p { role: "alert", "This player is no longer online. Choose another action." }
             }
-            Button { id: "{prefix}-review", label: if must_open { "Review report" } else { "Review sanction" },
+            Button { id: "{prefix}-review", label: if must_open { "Review report" } else { "Next" },
                 variant: ButtonVariant::Secondary, disabled, on_press: prepare }
             if let Some(message) = saved() { p { role: "status", "{message}" } }
             if let Some((proposal, explanation, report)) = draft() {
@@ -293,7 +340,7 @@ pub(crate) fn SanctionForm(
                             saved.set(Some("Report saved. Check the action and reason before continuing.".into()));
                         } else {
                             reason.set(String::new());
-                            saved.set(Some("Sanction recorded. You can review the outcome in Reports.".into()));
+                            saved.set(Some("Sanction recorded. You can review the outcome in Inbox.".into()));
                         }
                         changes += 1;
                     } }
@@ -301,7 +348,7 @@ pub(crate) fn SanctionForm(
             h4 { "Earlier sanctions" }
             if record.past.is_empty() { p { "No earlier sanctions." } }
             for past in record.past {
-                p { key: "{past.id}", strong { "{past.action}" } " · {past.status} · " Ago { at: past.at.to_string() }
+                p { key: "{past.id}", strong { "{past.action}" } " · {past.status} · " When { at: past.at.to_string() }
                     br {} "{past.reason}" }
             }
         }
@@ -319,14 +366,35 @@ mod tests {
             kind("kick", Some(epoch)),
             Some(SanctionKind::Kick { epoch })
         );
-        let now = Timestamp::now();
-        for (index, seconds) in [600, 3600, 86400, 604800].into_iter().enumerate() {
-            assert_eq!(
-                expiry(now, LENGTHS[index].0).unwrap().duration_since(now),
-                Some(Duration::from_secs(seconds))
-            );
+        for (index, expected) in [600, 3600, 86400, 604800].into_iter().enumerate() {
+            assert_eq!(seconds(LENGTHS[index].0), Some(expected));
         }
-        assert!(expiry(now, "forever").is_none());
-        assert!(expiry(now, "30").is_none());
+        assert!(seconds("forever").is_none());
+        assert!(seconds("30").is_none());
+    }
+
+    #[test]
+    fn only_a_legacy_plan_gets_absolute_times() {
+        let at = Timestamp::now();
+        let end = at.checked_add(Duration::from_secs(600)).unwrap();
+        let requested = json!({"duration_seconds":600,"kind":"ban"});
+        assert_eq!(
+            legacy_input("sanction.issue", &requested, at).unwrap(),
+            json!({"kind":"ban","starts_at":at,"expires_at":end})
+        );
+        assert_eq!(requested, json!({"duration_seconds":600,"kind":"ban"}));
+        assert_eq!(
+            legacy_input("sanction.issue", &json!({"duration_seconds":null}), at).unwrap(),
+            json!({"starts_at":at,"expires_at":null})
+        );
+        let reduction = json!({"outcome":{"reduce":{"duration_seconds":600}}});
+        assert_eq!(
+            legacy_input("moderation.appeal.decide", &reduction, at).unwrap(),
+            json!({"outcome":{"reduce":{"expires_at":end}}})
+        );
+        assert!(legacy_input("moderation.case.resolve", &requested, at).is_none());
+        assert!(
+            legacy_input("sanction.issue", &json!({"duration_seconds":"unknown"}), at).is_none()
+        );
     }
 }

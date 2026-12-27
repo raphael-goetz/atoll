@@ -283,6 +283,7 @@ async fn a_single_numbers_control_is_independent_of_team_access_and_cases_stay_i
     let mut dom = mount(owner);
     let html = settle(&mut dom, "the owner’s dashboard", |html| {
         html.contains("How the team is doing")
+            && html.contains("Show the numbers")
             && html.contains("Appeal outcomes")
             && html.contains("insights-group-trigger")
     })

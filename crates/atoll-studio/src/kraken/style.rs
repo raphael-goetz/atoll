@@ -4,6 +4,9 @@ concat!(
   align-content:start; gap:var(--space-6); overflow-wrap:anywhere }
 .kraken > :is(.ui-page-head,.ui-page-tabs) { margin-block-end:0 }
 .kraken .ui-page-head > div { min-inline-size:0 }
+.kraken :is(#kr-tools-trigger,#kr-edits-trigger,#ce-tools-trigger,#kr-publish-options-trigger) {
+  padding-inline:var(--space-2); min-inline-size:2.25rem; color:var(--text) }
+.kraken :is(#kr-tools-trigger,#kr-edits-trigger,#ce-tools-trigger,#kr-publish-options-trigger) .ui-btn-text { display:none }
 .kraken :is(h2,h3) { font:400 1.75rem/1.1 var(--font-display); letter-spacing:normal }
 .kraken :is(fieldset,details,code) { max-inline-size:100% }
 .kraken :is(.ui-field-help,.ui-field-error,.ui-caption) { font:400 .8125rem/1.5 var(--font-body); letter-spacing:normal }

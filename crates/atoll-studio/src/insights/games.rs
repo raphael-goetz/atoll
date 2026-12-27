@@ -155,8 +155,14 @@ mod tests {
             &[("Manor".into(), Some(1)), ("Maze".into(), Some(4))],
             false,
         ));
-        assert!(html.contains(r#"<rect width="25""#));
-        assert!(html.contains(r#"<rect width="100""#));
+        let bars: Vec<_> = html
+            .split("<rect ")
+            .skip(1)
+            .filter_map(|rect| rect.split_once('>').map(|(attributes, _)| attributes))
+            .collect();
+        assert_eq!(bars.len(), 2);
+        assert!(bars[0].contains(r#"width="25""#));
+        assert!(bars[1].contains(r#"width="100""#));
         assert!(!html.contains("style=") && !html.contains("<table"));
     }
 
