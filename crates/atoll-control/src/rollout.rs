@@ -298,6 +298,14 @@ pub struct Rollout {
 }
 
 impl Rollout {
+    /// Automatic arena recovery stopped because no approved release remains.
+    /// An owner can replace the surviving replicas with a fresh game launch.
+    pub fn needs_game_launch(&self) -> bool {
+        self.strategy == Strategy::Surge
+            && self.status == RolloutStatus::Halted
+            && self.restoration.is_none()
+    }
+
     /// Whether batches are still in progress.
     pub fn running(&self) -> bool {
         matches!(
@@ -352,8 +360,10 @@ pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
     group.rollout.as_ref().is_some_and(|r| {
         r.replacement(a)
             || r.restoring(a)
+            || r.needs_game_launch()
             || (r.status == RolloutStatus::RollingBack
-                && (a.revision == r.to
+                && (group.kind == GroupKind::Arena
+                    || a.revision == r.to
                     || r.restoration
                         .as_ref()
                         .is_some_and(|p| p.lifetime.matches(a))))
@@ -1238,8 +1248,13 @@ impl BeginRollout {
                 "Replace proxies with a planned listener replacement",
             ));
         }
+        let reopening = launch.is_some()
+            && group
+                .rollout
+                .as_ref()
+                .is_some_and(Rollout::needs_game_launch);
         if group.canary.is_some()
-            || group.rollout.as_ref().is_some_and(Rollout::pauses_scaling)
+            || (!reopening && group.rollout.as_ref().is_some_and(Rollout::pauses_scaling))
             || group.manual.is_some_and(|m| m.expires_at > now)
         {
             return Err(conflict(
@@ -1326,7 +1341,7 @@ impl BeginRollout {
         if observed.values().any(|i| {
             !i.phase.terminal()
                 && (i.assignment.intent != Intent::Run
-                    || i.assignment.revision != group.revision
+                    || (!reopening && i.assignment.revision != group.revision)
                     || !i.routing_replica(now).ready)
         }) {
             return Err(conflict(
@@ -1378,6 +1393,7 @@ impl BeginRollout {
         start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         effects.reserve_maps(&mut s, &env)?;
         if let Some(launch) = launch {
+            arena::remember(&mut s, &env, &group)?;
             s.desired.arena_launches.insert(self.group_id, launch);
         }
         let mut queues = None;
@@ -1693,11 +1709,19 @@ impl Change for AdvanceRollout {
         if rollout.status == RolloutStatus::RollingBack {
             recovery::advance(&mut s, &env, &group, &observed, &mut rollout, &mut effects)?;
             effects.reserve_maps(&mut s, &env)?;
+            let mut queues = None;
+            if rollout.status == RolloutStatus::RolledBack {
+                group_mut(&mut s, self.group_id)?.revision = rollout.from;
+                queues = arena::activate(&mut s, &env, self.group_id, &mut effects)?;
+            }
             let g = group_mut(&mut s, self.group_id)?;
             g.rollout = Some(rollout);
             let output = g.clone();
             s.dirty |= output != group;
-            return Ok(s.prepare(output.clone(), effects.finish(output.rollout.as_ref())));
+            let impact = effects.finish(output.rollout.as_ref());
+            let mut prepared = s.prepare(output, impact);
+            prepared.queues = queues;
+            return Ok(prepared);
         }
         // A previous batch still serving traffic must remain healthy. Check
         // every lifetime before staging any drain, even while a peer boots.
@@ -1967,6 +1991,11 @@ impl Change for RollbackRollout {
                     .push(json!({"retry_restoration":r.restoration.take()}));
                 group_mut(&mut s, self.group_id)?.rollout = Some(r);
                 s.dirty = true;
+            }
+            Some(r) if r.needs_game_launch() => {
+                return Err(conflict(
+                    "Run game.launch with a different published release",
+                ));
             }
             Some(r) if r.status == RolloutStatus::Halted => {
                 worlds::restore(&mut s, &Env { tx, store, now }, &group, r, &mut effects)?;

@@ -391,7 +391,8 @@ impl Mutation for Launch {
             {
                 if group.rollout.as_ref().is_some_and(|r| {
                     r.running()
-                        || matches!(r.status, RolloutStatus::Halted | RolloutStatus::Restoring)
+                        || (matches!(r.status, RolloutStatus::Halted | RolloutStatus::Restoring)
+                            && !r.needs_game_launch())
                 }) || group
                     .manual
                     .is_some_and(|m| m.expires_at > Timestamp::now())

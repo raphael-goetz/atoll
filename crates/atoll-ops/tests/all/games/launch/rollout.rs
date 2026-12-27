@@ -82,7 +82,9 @@ impl ArenaNode {
                 }),
                 ..Default::default()
             };
-            runtime.capabilities.insert(ARENA_CAPABILITY.into());
+            for capability in ["java", "velocity", ARENA_CAPABILITY] {
+                runtime.capabilities.insert(capability.into());
+            }
             runtime.metrics.tick_count = 2;
             runtime.metrics.tick_ns = 100_000;
             runtime.metrics.rss_bytes = 512;
@@ -142,6 +144,108 @@ async fn publish(f: &Fixture, target: u32) -> Value {
     .await;
     f.test("hill").await;
     f.change("game.publish", json!({"key":"hill"})).await["release_id"].clone()
+}
+
+#[tokio::test]
+async fn rollback_never_restarts_a_withdrawn_arena() {
+    for fallback in [false, true] {
+        let f = Fixture::new().await;
+        let node = ArenaNode::new(&f).await;
+        let first = publish(&f, 4).await;
+        if fallback {
+            f.change(
+                LAUNCH,
+                json!({"key":"hill","replicas":0,"room":{"capacity":2}}),
+            )
+            .await;
+        }
+        let trial = f.trial_publication().await;
+        let opened = f
+            .change(
+                LAUNCH,
+                json!({"key":"hill","release":trial,"replicas":2,"room":{"capacity":4}}),
+            )
+            .await;
+        let group = json!({"network_id":f.network(),"group_id":opened["group_id"]});
+        f.change("group.reconcile", group.clone()).await;
+        node.serve(&f, &group).await;
+        let original = node.poll().await;
+        let olds = original["assignments"].as_array().unwrap();
+        assert_eq!(olds.len(), 2);
+        f.end_untried_publication();
+        publish(&f, 6).await;
+        node.serve(&f, &group).await;
+        f.change(LAUNCH, json!({"key":"hill","replicas":2})).await;
+        node.serve(&f, &group).await;
+        let advance = "group.rollout.advance";
+        f.change(advance, group.clone()).await;
+        node.stop_retiring().await;
+        node.serve(&f, &group).await;
+        let next = f.change(advance, group.clone()).await;
+        node.fail(&next["rollout"]["slots"][1]).await;
+
+        // The first old replica has drained. Replacing it with the same
+        // release would reopen a withdrawn trial under a fresh generation.
+        let step = f.change(advance, group.clone()).await;
+        let rollout = &step["rollout"];
+        assert!(rollout["recovery"].as_str().unwrap().contains("withdrew"));
+        if fallback {
+            assert_eq!(rollout["status"], "rolling_back");
+            assert_eq!(rollout["from"], 1);
+            assert_eq!(f.queue().await["policy"]["rooms"][0]["capacity"], 4);
+            f.change(advance, group.clone()).await;
+        } else {
+            assert_eq!(rollout["status"], "halted");
+            assert!(
+                rollout["recovery"]
+                    .as_str()
+                    .unwrap()
+                    .contains("game.launch")
+            );
+            f.refused("group.reconcile", group.clone()).await;
+        }
+        let work = node.poll().await;
+        let assignments = work["assignments"].as_array().unwrap();
+        assert!(assignments.iter().all(|a| {
+            a["manifest"]["content_release"] != trial
+                || olds
+                    .iter()
+                    .any(|old| old["id"] == a["id"] && old["generation"] == a["generation"])
+        }));
+        assert_eq!(
+            assignments
+                .iter()
+                .any(|a| a["manifest"]["content_release"] == first),
+            fallback
+        );
+        if fallback {
+            // Drive the two surviving replicas through their separate
+            // retirement gates. Every step must advance a concrete state.
+            let mut step = f.read("group.get", group.clone()).await;
+            while step["rollout"]["status"] == "rolling_back" {
+                node.serve(&f, &group).await;
+                let next = f.change(advance, group.clone()).await;
+                assert_ne!(next["rollout"], step["rollout"]);
+                if node.poll().await["assignments"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|a| a["intent"] == "drain")
+                {
+                    node.stop_retiring().await;
+                }
+                step = next;
+            }
+            assert_eq!(step["rollout"]["status"], "rolled_back");
+            assert_eq!(step["revision"], 1);
+            assert_eq!(step["policy"]["ready_buffer"]["ready"], 0);
+            assert_eq!(f.queue().await["policy"]["rooms"][0]["capacity"], 2);
+        } else {
+            // An explicit plan can still replace the mixed surviving fleet.
+            f.change(LAUNCH, json!({"key":"hill","release":first}))
+                .await;
+        }
+    }
 }
 
 #[tokio::test]
