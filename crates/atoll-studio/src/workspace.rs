@@ -21,10 +21,10 @@ use crate::{
     networks,
 };
 
-/// Home fills this network-local signal once the public address is known.
-/// A session or network change discards it with the rest of the workspace.
+/// The join address and its local-only restriction are one network-scoped
+/// answer. Either can change while the other stays the same.
 #[derive(Clone, Default, PartialEq)]
-pub(crate) struct JoinAddress(pub Option<String>);
+pub(crate) struct JoinAddress(pub Option<String>, pub bool);
 
 #[derive(Clone, Copy, PartialEq)]
 struct HomeCount {
@@ -370,7 +370,7 @@ fn ScopedWorkspace(
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
-            home: Route::overview(selected).to_string(), address: address().0,
+            home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1,
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),

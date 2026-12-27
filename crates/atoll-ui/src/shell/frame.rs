@@ -35,6 +35,7 @@ fn Places(
     current: String,
     settings: Destination,
     address: Option<String>,
+    local_only: bool,
     on_follow: EventHandler<()>,
 ) -> Element {
     rsx! {
@@ -46,7 +47,8 @@ fn Places(
             }
             div { class: "ui-settings",
                 if let Some(value) = address.filter(|s| !s.trim().is_empty()) {
-                    CopyField { label: "Players join at", value, compact: true }
+                    CopyField { label: "Players join at", value, compact: true,
+                        hint: local_only.then(|| "Only from this computer.".to_string()) }
                 }
                 NavLink { link: settings, current, on_follow }
             }
@@ -106,6 +108,7 @@ pub fn StudioFrame(
     links: Vec<Destination>,
     settings: Destination,
     address: Option<String>,
+    #[props(default)] local_only: bool,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
     #[props(default)] on_shortcuts: EventHandler<()>,
@@ -155,7 +158,7 @@ pub fn StudioFrame(
                 on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
             div { class: "ui-permanent",
                 Places { links: links.clone(), current: current.clone(), settings: settings.clone(),
-                    address: address.clone(), on_follow: |_| {} }
+                    address: address.clone(), local_only, on_follow: |_| {} }
             }
             div { class: "ui-workspace",
                 main { class: "ui-main", id: "ui-page-title", tabindex: "-1", aria_label: title,
@@ -164,7 +167,7 @@ pub fn StudioFrame(
             if menu() {
                 Drawer { id: "ui-places-drawer", kind: DrawerKind::Navigation, title: "Navigation",
                     on_dismiss: move |_| menu.set(false),
-                    Places { links, current, settings, address, on_follow: move |_| menu.set(false) }
+                    Places { links, current, settings, address, local_only, on_follow: move |_| menu.set(false) }
                 }
             }
             if palette() {
@@ -329,5 +332,23 @@ mod tests {
         assert!(!html.contains("Breadcrumbs") && !html.contains("Connected"));
         assert!(html.find("play.example.org").unwrap() < html.find("href=\"/settings\"").unwrap());
         assert!(html.contains("Copy Players join at"));
+        assert!(!html.contains("Only from this computer."));
+    }
+
+    #[test]
+    fn the_local_join_warning_belongs_to_the_address_and_never_to_the_clipboard_value() {
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                Places { links: vec![], current: "/overview",
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    address: "127.0.0.1:25566", local_only: true, on_follow: |_| {} }
+            }
+        });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
+        assert!(html.contains("<code>127.0.0.1:25566</code>"));
+        let warning = html.find("Only from this computer.").unwrap();
+        assert!(html.find("</code>").unwrap() < warning);
+        assert!(warning < html.find("href=\"/settings\"").unwrap());
     }
 }
