@@ -829,7 +829,7 @@ struct PublishOutput {
 
 struct Publish;
 
-fn input<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
+pub(super) fn input<T: DeserializeOwned>(value: Value) -> Result<T, ApiError> {
     serde_json::from_value(value)
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Cannot prepare the release"))
 }

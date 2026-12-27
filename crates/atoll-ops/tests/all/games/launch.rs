@@ -1,0 +1,375 @@
+use super::*;
+
+const LAUNCH: &str = "game.launch";
+
+impl Fixture {
+    async fn approve_change(&self, name: &str, input: Value) -> Value {
+        let plan: Plan =
+            serde_json::from_value(self.call(name, Mode::Plan, &input).await.unwrap()).unwrap();
+        assert_eq!(plan.impact.approvals, ["ops.production"]);
+        let ctx = self.ctx.fresh().with_approval(&plan, &self.ctx.principal);
+        self.ops
+            .dispatch(
+                &ctx,
+                name,
+                Call {
+                    input,
+                    mode: Mode::Apply,
+                    plan_id: Some(plan.plan_id),
+                },
+            )
+            .await
+            .unwrap()
+    }
+
+    /// Keep the lobby stopped. Launch must find its environment without any
+    /// live servers, and a sleeping arena can roll forward without a node.
+    async fn lobby(&self, environment: &str) {
+        let network = self.network();
+        if environment == "prod" {
+            self.change(
+                "environment.create",
+                json!({"network_id":network,"name":environment}),
+            )
+            .await;
+        }
+        let template = self
+            .change(
+                "template.create",
+                json!({"network_id":network,"name":"hub"}),
+            )
+            .await;
+        self.change(
+            "template.publish",
+            json!({
+                "network_id":network, "template_id":template["id"],
+                "manifest":{
+                    "runtime_digest": self.lab.runtime, "protocol": atoll_control::JAVA_PROTOCOL,
+                    "configuration": self.store.blobs().put(b"lobby").unwrap(),
+                    "distro":"lobby", "capacity":{"players":16},
+                    "resources":{
+                        "steady":{"cpu_millis":200,"memory_mib":256},
+                        "startup":{"cpu_millis":300,"memory_mib":512}
+                    }
+                }
+            }),
+        )
+        .await;
+        let input = json!({
+            "network_id":network, "name":"lobby", "kind":"lobby", "environment":environment,
+            "template_id":template["id"], "revision":1, "policy":{"fixed":{"replicas":0}}
+        });
+        if environment == "prod" {
+            self.approve_change("group.create", input).await;
+        } else {
+            self.change("group.create", input).await;
+        }
+    }
+
+    async fn groups(&self) -> Value {
+        self.read("group.list", json!({"network_id":self.network()}))
+            .await
+    }
+
+    async fn queue(&self) -> Value {
+        self.read("queue.settings.get", json!({"network_id":self.network()}))
+            .await
+    }
+}
+
+#[tokio::test]
+async fn only_a_published_candidate_that_still_passes_can_open() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    let key = json!({"key":"hill"});
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let unpublished = f.refused(LAUNCH, key.clone()).await;
+    assert!(unpublished.guidance().unwrap().contains("game.publish"));
+    f.change("game.publish", key.clone()).await;
+    assert!(
+        f.refused(LAUNCH, key.clone())
+            .await
+            .message
+            .contains("lobby")
+    );
+    f.lobby("dev").await;
+    let wrong = json!({"key":"hill", "release":atoll_types::ReleaseId::generate()});
+    assert!(f.refused(LAUNCH, wrong).await.guidance().is_some());
+    *f.lab.version.lock().unwrap() = "two".into();
+    let stale = f.refused(LAUNCH, key.clone()).await;
+    assert!(stale.guidance().unwrap().contains("game.test"));
+    *f.lab.version.lock().unwrap() = "one".into();
+    *f.lab.finding.lock().unwrap() = Finding {
+        playability: Check::fail("no winner"),
+        ..won()
+    };
+    assert_eq!(f.test("hill").await["passed"], false);
+    assert_eq!(
+        f.refused(LAUNCH, key.clone()).await.code,
+        ErrorCode::Conflict
+    );
+    assert_eq!(f.groups().await.as_array().unwrap().len(), 1);
+    assert_eq!(f.queue().await["policy"]["rooms"], json!([]));
+    *f.lab.finding.lock().unwrap() = won();
+    f.test("hill").await;
+    for room in [
+        json!({"minimum":1}),
+        json!({"capacity":9}),
+        json!({"minimum":4,"capacity":3}),
+        json!({"countdown_seconds":3601}),
+    ] {
+        let invalid = f.refused(LAUNCH, json!({"key":"hill","room":room})).await;
+        assert_eq!(invalid.code, ErrorCode::InvalidInput, "{invalid}");
+    }
+    let too_many = f
+        .refused(LAUNCH, json!({"key":"hill","replicas":4097}))
+        .await;
+    assert_eq!(too_many.code, ErrorCode::InvalidInput);
+    let agent = f.agent();
+    let denied = agent
+        .refused(LAUNCH, json!({"key":"hill","secrets":["other"]}))
+        .await;
+    assert_eq!(denied.code, ErrorCode::Forbidden);
+    let unexpected = f
+        .refused(LAUNCH, json!({"key":"hill","secrets":["other"]}))
+        .await;
+    assert_eq!(unexpected.code, ErrorCode::InvalidInput);
+    agent.confirmed(&f, LAUNCH, key).await;
+}
+
+#[tokio::test]
+async fn every_live_revision_requires_an_explicit_secret_grant() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    let bytes = b"component with an optional credential";
+    f.change(
+        "game.build.push",
+        json!({
+            "key":"hill", "upload":f.upload(bytes).await, "digest":BlobId::digest(bytes),
+            "capabilities":["secrets"], "secrets":["signing","optional"]
+        }),
+    )
+    .await;
+    f.test("hill").await;
+    let key = json!({"key":"hill"});
+    f.change("game.publish", key.clone()).await;
+    let launch = json!({"key":"hill","replicas":0,"secrets":["signing"]});
+    let first = f.change(LAUNCH, launch).await;
+    let next = f.change(LAUNCH, key).await;
+    assert_eq!(next["group_id"], first["group_id"]);
+    let templates = f
+        .read("template.list", json!({"network_id":f.network()}))
+        .await;
+    let arena = templates
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["name"] == "play-hill")
+        .unwrap();
+    assert_eq!(arena["revisions"]["1"]["secrets"], json!(["signing"]));
+    assert!(arena["revisions"]["2"].get("secrets").is_none());
+}
+
+#[tokio::test]
+async fn a_launch_pins_the_published_build_map_light_and_results_name_even_with_a_new_draft() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let key = json!({"key":"hill"});
+    let first = f
+        .change("game.scaffold", capture(json!({"dynamic_light":true})))
+        .await;
+    let original = &first["manifest"];
+    f.test("hill").await;
+    let published = f.change("game.publish", key.clone()).await;
+    let bytes = b"component from the future";
+    f.change(
+        "game.build.push",
+        json!({
+            "key":"hill", "upload":f.upload(bytes).await, "digest":BlobId::digest(bytes)
+        }),
+    )
+    .await;
+    f.change(
+        "game.scaffold",
+        capture(json!({"teams":{"red":1,"blue":1}})),
+    )
+    .await;
+    let plan = f.call(LAUNCH, Mode::DryRun, &key).await.unwrap();
+    let changes = &plan["changes"];
+    assert_eq!(changes["release_id"], published["release_id"]);
+    assert_eq!(changes["world"], original["world"]);
+    assert_eq!(changes["component"], original["component"]);
+    assert_eq!(changes["room"]["minimum"], 2);
+    assert_eq!(changes["room"]["capacity"], 8);
+    assert_eq!(changes["room"]["countdown_seconds"], 2);
+    assert_eq!(changes["dynamic_light"], true);
+    assert_eq!(f.groups().await.as_array().unwrap().len(), 1);
+    assert_eq!(f.queue().await["revision"], 0);
+    let live = f.change(LAUNCH, key).await;
+    assert_eq!(live["group_id"], changes["group_id"]);
+    assert_eq!(live["host"], "play-hill.localhost");
+    assert_eq!(live["release_id"], published["release_id"]);
+    assert_eq!(f.queue().await["policy"]["rooms"], json!([changes["room"]]));
+    let group = f
+        .read(
+            "group.get",
+            json!({
+                "network_id":f.network(), "group_id":live["group_id"]
+            }),
+        )
+        .await;
+    assert_eq!(group["kind"], "arena");
+    assert_eq!(group["policy"]["fixed"]["replicas"], 1);
+    let binding = f.read("map.template.get", json!({
+        "network_id": f.network(), "template_id":group["template_id"], "revision":live["revision"]
+    })).await;
+    let manifest = &binding["template"]["manifest"];
+    assert_eq!(manifest["distro"], "arena");
+    assert_eq!(manifest["content_release"], published["release_id"]);
+    assert_eq!(manifest["game"], original["component"]);
+    assert_eq!(manifest["required_capabilities"], json!(["dynamic_light"]));
+    assert_eq!(binding["roster"]["players"], 8);
+    let guest = manifest["game_manifest"].as_str().unwrap().parse().unwrap();
+    let bytes = f.store.blobs().get(guest).unwrap();
+    let guest: GuestManifest = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(guest.game, "hill");
+}
+
+#[tokio::test]
+async fn a_later_launch_and_rollback_reuse_the_route_and_do_not_need_old_timelines() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let key = json!({"key":"hill"});
+    let mut original = capture(json!({"numbers":{"target":4}}));
+    original["seed"] = json!(42);
+    f.change("game.scaffold", original).await;
+    f.test("hill").await;
+    let first = f.change("game.publish", key.clone()).await;
+    let initial = f
+        .change(
+            LAUNCH,
+            json!({
+                "key":"hill", "replicas":0, "room":{"minimum":3,"capacity":4,"countdown_seconds":9}
+            }),
+        )
+        .await;
+    let mut queue = f.queue().await;
+    let room = &mut queue["policy"]["rooms"][0];
+    assert_eq!(room["minimum"], 3);
+    assert_eq!(room["capacity"], 4);
+    assert_eq!(room["matchmaking"]["team_size"], 4);
+    assert_eq!(room["countdown_seconds"], 9);
+    room["host"] = json!("hill.example");
+    f.change("queue.settings.set", json!({
+        "network_id":f.network(), "expected_revision":queue["revision"], "policy":queue["policy"]
+    })).await;
+    f.change("game.scaffold", capture(json!({"numbers":{"target":5}})))
+        .await;
+    // Evict the first report from the five-entry history.
+    for _ in 0..5 {
+        f.test("hill").await;
+    }
+    let second = f.change("game.publish", key.clone()).await;
+    let next = f.change(LAUNCH, key).await;
+    assert_eq!(next["release_id"], second["release_id"]);
+    assert_eq!(next["group_id"], initial["group_id"]);
+    assert_eq!(next["host"], "hill.example");
+    let back = f
+        .change(
+            LAUNCH,
+            json!({
+                "key":"hill", "release":first["release_id"], "replicas":2
+            }),
+        )
+        .await;
+    assert_eq!(back["release_id"], first["release_id"]);
+    assert_eq!(back["group_id"], initial["group_id"]);
+    assert_eq!(back["revision"], 3);
+    assert_eq!(f.groups().await.as_array().unwrap().len(), 2);
+    let group = f
+        .read(
+            "group.get",
+            json!({
+                "network_id":f.network(), "group_id":back["group_id"]
+            }),
+        )
+        .await;
+    assert_eq!(group["policy"]["fixed"]["replicas"], 2);
+    assert_eq!(group["rollout"]["status"], "completed");
+    let queue = f.queue().await;
+    assert_eq!(queue["policy"]["rooms"].as_array().unwrap().len(), 1);
+    assert_eq!(queue["policy"]["rooms"][0]["matchmaking"]["seed"], 42);
+}
+
+#[tokio::test]
+async fn production_follows_the_lobby_and_needs_its_own_confirmation() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    let key = json!({"key":"hill"});
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", key).await;
+    f.lobby("prod").await;
+    let input = json!({"key":"hill", "replicas":0});
+    assert_eq!(
+        f.refused(LAUNCH, input.clone()).await.code,
+        ErrorCode::Forbidden
+    );
+    let live = f.approve_change(LAUNCH, input).await;
+    let group = f
+        .read(
+            "group.get",
+            json!({
+                "network_id":f.network(), "group_id":live["group_id"]
+            }),
+        )
+        .await;
+    assert_eq!(group["environment"], "prod");
+    assert_eq!(group["policy"]["ready_buffer"], json!({"ready":0,"max":1}));
+}
+
+#[tokio::test]
+async fn stale_or_failed_launch_leaves_neither_a_template_nor_a_room() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let key = json!({"key":"hill"});
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", key.clone()).await;
+    let plan: Plan =
+        serde_json::from_value(f.call(LAUNCH, Mode::Plan, &key).await.unwrap()).unwrap();
+    let network = json!({"network_id":f.network()});
+    let before = f.read("template.list", network.clone()).await;
+    let queues = f
+        .change(
+            "queue.settings.set",
+            json!({
+                "network_id":f.network(), "expected_revision":0, "policy":{"grace_seconds":10}
+            }),
+        )
+        .await;
+    let result = f
+        .ops
+        .dispatch(
+            &f.ctx.fresh(),
+            LAUNCH,
+            Call {
+                input: key,
+                mode: Mode::Apply,
+                plan_id: Some(plan.plan_id),
+            },
+        )
+        .await;
+    assert_eq!(result.unwrap_err().code, ErrorCode::Conflict);
+    let blocked = f.refused(LAUNCH, json!({"key":"hill","replicas":10})).await;
+    assert_eq!(blocked.code, ErrorCode::Conflict, "{blocked}");
+    assert_eq!(f.queue().await, queues);
+    assert_eq!(f.read("template.list", network).await, before);
+    assert_eq!(f.groups().await.as_array().unwrap().len(), 1);
+}

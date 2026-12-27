@@ -1160,6 +1160,33 @@ impl BeginRollout {
         now: Timestamp,
         verified: &VerifiedRollout,
     ) -> Result<Prepared<Group>, ApiError> {
+        self.begin(tx, store, scope, now, verified, None)
+    }
+
+    /// Replace an arena build and optionally change its steady-state policy
+    /// together. Schedule the replicas that actually serve the old build.
+    /// The scaling controller reconciles the new target after the rollout.
+    pub fn preview_arena(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        policy: Option<crate::Policy>,
+    ) -> Result<Prepared<Group>, ApiError> {
+        let inputs = self.verify_inputs(tx, store, scope, |_, _| Ok(false))?;
+        self.begin(tx, store, scope, now, &inputs, policy)
+    }
+
+    fn begin(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+        scope: Boundary,
+        now: Timestamp,
+        verified: &VerifiedRollout,
+        policy: Option<crate::Policy>,
+    ) -> Result<Prepared<Group>, ApiError> {
         scope.network(self.network_id)?;
         self.settings.validate()?;
         let mut s = Snapshot::load(tx, self.network_id)?;
@@ -1317,6 +1344,15 @@ impl BeginRollout {
         let mut unfollowed = None;
         let output = {
             let g = group_mut(&mut s, self.group_id)?;
+            if let Some(policy) = policy {
+                if g.kind != GroupKind::Arena || g.counter.is_some() {
+                    return Err(conflict(
+                        "Set the replica count on a plain arena or keep its scaling policy",
+                    ));
+                }
+                policy.validate()?;
+                g.policy = policy;
+            }
             g.rollout = Some(rollout);
             if self.following.is_some() {
                 if let Some(policy) = &mut g.content {
@@ -1329,6 +1365,9 @@ impl BeginRollout {
         };
         s.dirty = true;
         let mut impact = effects.finish(output.rollout.as_ref());
+        if group.policy != output.policy {
+            impact.changes["policy"] = json!({"before": group.policy, "after": output.policy});
+        }
         if let Some(policy) = unfollowed {
             impact.changes["content"] = json!({"before": policy.follow, "after": null});
             impact.warnings.push(format!(

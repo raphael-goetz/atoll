@@ -7,6 +7,7 @@
 mod bundle;
 mod definition;
 mod deploy;
+mod launch;
 mod operations;
 mod reload;
 mod scenario;
@@ -145,7 +146,7 @@ pub struct Build {
     pub deployed_at: Timestamp,
 }
 
-/// The dev group of a game.
+/// One managed group of a game.
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
 struct Servers {
     template_id: TemplateId,
@@ -161,6 +162,12 @@ struct Published {
     component: BlobId,
     /// What the author of that component stated, for a later restore.
     pushed: Option<Pushed>,
+    /// Old publications can still use their retained test report.
+    #[serde(default)]
+    seed: Option<u64>,
+    /// Keep a passing candidate digest beyond the five recent timelines.
+    #[serde(default)]
+    verified: Option<BlobId>,
 }
 
 /// What an author states about a pushed component.
@@ -214,6 +221,8 @@ struct Record {
     /// Newest first.
     builds: Vec<Build>,
     servers: Option<Servers>,
+    #[serde(default)]
+    live: Option<Servers>,
     /// Newest first.
     published: Vec<Published>,
 }
@@ -297,5 +306,6 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     operations::register(registry)?;
     reload::register(registry)?;
     trial::register(registry)?;
-    deploy::register(registry)
+    deploy::register(registry)?;
+    launch::register(registry)
 }

@@ -516,6 +516,13 @@ pub struct CreateGroup {
     pub follow: Option<String>,
 }
 
+impl CreateGroup {
+    /// Stable route ID for a planned group, before its template exists.
+    pub fn id_for(network: NetworkId, name: &str) -> GroupId {
+        GroupId::from_ulid(child_id(network.into_ulid().into(), "group", name).into())
+    }
+}
+
 impl Change for CreateGroup {
     type Output = Group;
 
@@ -543,9 +550,7 @@ impl Change for CreateGroup {
         scope.network(self.network_id)?;
         name(&self.name)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        let id = GroupId::from_ulid(
-            child_id(self.network_id.into_ulid().into(), "group", &self.name).into(),
-        );
+        let id = Self::id_for(self.network_id, &self.name);
         let manifest = s.desired.manifest(self.template_id, self.revision)?;
         let mut group = Group {
             id,

@@ -418,6 +418,26 @@ pub(super) fn collect(
     game: ContentId,
     edited: &BTreeMap<ContentId, RevisionMetadata>,
 ) -> Result<Rows, ApiError> {
+    collect_from(store, Some(cms), game, edited)
+}
+
+/// A published snapshot must be complete on its own. Never fill gaps from
+/// the author's newer heads, even when an older release is selected.
+pub(super) fn published_rows(
+    store: &Store,
+    key: &str,
+    release: &ReleaseManifest,
+) -> Result<Rows, ApiError> {
+    let id = content_id(&content_key(key, "game")?);
+    collect_from(store, None, id, &release.content)
+}
+
+fn collect_from(
+    store: &Store,
+    cms: Option<&Kraken>,
+    game: ContentId,
+    edited: &BTreeMap<ContentId, RevisionMetadata>,
+) -> Result<Rows, ApiError> {
     let mut rows = Rows::new();
     let mut open = vec![game];
     while let Some(id) = open.pop() {
@@ -425,9 +445,11 @@ pub(super) fn collect(
             continue;
         }
         let head;
-        let (saved, dependencies) = if let Some(saved) = edited.get(&id) {
+        let (saved, dependencies) = if let Some(saved) = edited.get(&id)
+            && (cms.is_some() || !saved.tombstone)
+        {
             (row(store, saved)?, &saved.dependencies)
-        } else {
+        } else if let Some(cms) = cms {
             let Some(found) = cms.get(id, None)? else {
                 // The check of the entry that names it reports the field.
                 continue;
@@ -445,6 +467,11 @@ pub(super) fn collect(
                 },
                 &head.dependencies,
             )
+        } else {
+            return Err(
+                conflict("The release does not contain this game and all its entries")
+                    .with_guidance("Test and publish the game, then select that release."),
+            );
         };
         rows.insert(id, saved);
         if rows.len() > 512 {
@@ -680,7 +707,7 @@ pub(super) fn evidence(record: &Record, now: &Definition) -> Result<(), ApiError
     Err(error.with_guidance("Run game.test for the game as it is now, then publish again. For a change in another draft, give it that draft_id."))
 }
 
-fn definition_digest(rows: &Rows) -> Result<BlobId, ApiError> {
+pub(super) fn definition_digest(rows: &Rows) -> Result<BlobId, ApiError> {
     let used: BTreeMap<_, _> = rows.values().map(|row| (&row.key, row.digest)).collect();
     hash(&used)
 }
@@ -755,6 +782,16 @@ pub(crate) fn note_publication(
             continue;
         };
         let component = blob(&game.component)?;
+        let verified = record
+            .reports
+            .iter()
+            .find(|report| {
+                report.candidate.as_ref().is_some_and(|candidate| {
+                    candidate.definition == definition && candidate.seed == record.seed
+                })
+            })
+            .filter(|report| report.releasable())
+            .map(|report| report.digest);
         record.published.insert(
             0,
             Published {
@@ -762,6 +799,8 @@ pub(crate) fn note_publication(
                 release_id: release.release,
                 component,
                 pushed: record.author(component).cloned(),
+                seed: Some(record.seed),
+                verified,
             },
         );
         record.published.truncate(MAX_BUILDS);
