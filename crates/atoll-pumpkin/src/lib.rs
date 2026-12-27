@@ -286,9 +286,7 @@ impl Engine {
         }
         let server = prepared.load_worlds().await.map_err(setup_error)?;
         let items = items::install(&server);
-        if let Some(policy) = lobby {
-            lobby::install_rescue(&server, policy);
-        }
+        let rescue = lobby.map(|policy| lobby::install_rescue(&server, policy));
         if config.distro == Some(Distro::Build) {
             build::install(&server, build)?;
         }
@@ -373,6 +371,7 @@ impl Engine {
         });
         let mut engine = RunningEngine {
             applied,
+            rescue,
             overlays: (config.distro == Some(Distro::Dev)).then(dev::Overlays::default),
             chat,
             address,
@@ -422,6 +421,7 @@ pub struct OnlinePlayer {
 #[must_use = "keep the handle and await shutdown to finish saving the world"]
 pub struct RunningEngine {
     applied: Arc<std::sync::Mutex<settings::Applied>>,
+    rescue: Option<Arc<lobby::Rescue>>,
     overlays: Option<dev::Overlays>,
     chat: Option<Arc<chat::Chat>>,
     address: SocketAddr,

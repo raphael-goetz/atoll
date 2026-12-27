@@ -274,9 +274,10 @@ capabilities, no player persistence and no built-in commands even in the full
 binary. The three `server.lobby` fields above show the defaults. Spawn is the
 feet block, centered on X and Z. The border width is in blocks, centered on
 spawn, with a minimum of two. Crossing it corrects the client position.
-A player in the air more than 32 blocks below the spawn returns to it at the
-end of the tick, without damage, and looks as on joining; one who stands on the
-ground there, or rides something that does, stays until the next jump or step
+A player in the air more than 40 blocks below the lowest map start returns to
+the shared spawn at the end of the tick, without damage. A lobby without map
+starts uses the original limit of 32 blocks below spawn. A player on solid
+ground or riding something on solid ground stays until the next jump or step
 down. Time is fixed at 0–23999 ticks and the weather stays clear. Players take
 no damage and do not spend food. Block interactions still reach event handlers
 so a sign or button can act as a trigger. The built-in use, placement, break and
