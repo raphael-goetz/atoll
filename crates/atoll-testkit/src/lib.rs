@@ -618,7 +618,21 @@ impl Bot {
         pitch: f32,
         on_ground: bool,
     ) -> Result<(), BotError> {
-        let from = self.position();
+        self.step_from(self.position(), position, yaw, pitch, on_ground)
+            .await
+    }
+
+    /// Send a planned step only if the socket task still has the position
+    /// the planner used. A teleport during planning returns
+    /// [`BotError::MovementInterrupted`] without sending stale movement.
+    pub async fn step_from(
+        &self,
+        from: [f64; 3],
+        position: [f64; 3],
+        yaw: f32,
+        pitch: f32,
+        on_ground: bool,
+    ) -> Result<(), BotError> {
         self.send(
             serverbound::move_look(position, yaw, pitch, on_ground)?,
             Change::Step {

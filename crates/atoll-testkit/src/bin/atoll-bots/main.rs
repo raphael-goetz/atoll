@@ -7,6 +7,7 @@
 //!
 //! See `docs/guide/test-bots.md` for the commands and the printed events.
 
+mod movement;
 mod script;
 mod view;
 
@@ -26,7 +27,7 @@ use atoll_wire::{packs::Status, serverbound::SNEAK};
 use script::{Action, Line, Tail};
 use serde_json::{Value, json};
 use tokio::{
-    sync::{broadcast, mpsc},
+    sync::{broadcast, mpsc, oneshot},
     task::JoinHandle,
     time::{Instant, MissedTickBehavior, interval, sleep, sleep_until, timeout},
 };
@@ -50,6 +51,7 @@ Options (defaults in brackets):
 
 Commands:
   <name|all> say TEXT | command TEXT | look YAW PITCH | walk DX DZ | jump
+  <name|all> go X Y Z [sneak|walk|run]
   <name|all> click SLOT [left|right|shift] | close | hotbar 0-8 | use
   <name|all> face X Y Z | use-on X Y Z | sneak on|off
   <name|all> attack ENTITY | interact ENTITY | answer NUMBER | respawn | leave | join
@@ -216,12 +218,26 @@ fn aim([x, y, z]: [f64; 3], eye: f64, target: [f64; 3]) -> (f32, f32) {
     (yaw as f32, pitch as f32)
 }
 
-/// A connected bot and the task that prints what it sees.
+/// A bot has one writer of commands, so a group can walk concurrently
+/// without two commands ever moving the same bot.
+struct Connection {
+    orders: mpsc::UnboundedSender<Order>,
+    driver: JoinHandle<Result<(), BotError>>,
+    reader: JoinHandle<()>,
+}
+
+struct Order {
+    action: Action,
+    done: oneshot::Sender<Result<()>>,
+}
+
+type Completion = oneshot::Receiver<Result<()>>;
+
 struct Live {
     name: String,
     bot: Bot,
     view: Arc<Mutex<View>>,
-    reader: JoinHandle<()>,
+    load_delay: Duration,
     /// Item uses so far, numbered as a client does.
     uses: i32,
 }
@@ -243,7 +259,7 @@ struct House {
     stores: HashMap<String, PackStore>,
     text_filtering: bool,
     chat_mode: ChatMode,
-    seats: BTreeMap<String, Option<(u64, Live)>>,
+    seats: BTreeMap<String, Option<(u64, Connection)>>,
     /// Names of the bots by profile ID.
     names: HashMap<Uuid, String>,
     connections: u64,
@@ -354,7 +370,7 @@ impl House {
         }
     }
 
-    async fn connect(&self, name: &str, host: &str) -> Result<Live> {
+    async fn connect(&self, name: &str, host: &str) -> Result<Connection> {
         let address: SocketAddr = tokio::net::lookup_host(host)
             .await
             .context("the host is not an address with a port")?
@@ -393,12 +409,19 @@ impl House {
             Arc::clone(&view),
             self.note.clone(),
         ));
-        Ok(Live {
+        let live = Live {
             name: name.to_owned(),
             bot,
             view,
-            reader,
+            load_delay: self.load_delay,
             uses: 0,
+        };
+        let (orders, incoming) = mpsc::unbounded_channel();
+        let driver = tokio::spawn(live.drive(incoming));
+        Ok(Connection {
+            orders,
+            driver,
+            reader,
         })
     }
 
@@ -408,11 +431,14 @@ impl House {
             .get_mut(name)
             .and_then(Option::take)
             .context("the bot is not connected")?;
-        let result = timeout(Duration::from_secs(5), live.bot.disconnect()).await;
+        drop(live.orders);
+        let result = timeout(Duration::from_secs(5), live.driver).await;
         // Print what arrived before the end.
         let _ = timeout(Duration::from_secs(1), live.reader).await;
         emit(name, "left", &json!({}));
-        result.context("the connection did not close in time")??;
+        result
+            .context("the connection did not close in time")?
+            .context("the command task stopped")??;
         Ok(())
     }
 
@@ -496,14 +522,31 @@ impl House {
                     .collect()
             }
         };
+        let mut pending = Vec::new();
         for name in names {
-            if let Err(error) = self.perform(&name, action).await {
-                emit(&name, "error", &json!({"message": format!("{error:#}")}));
+            match self.submit(&name, action).await {
+                Ok(Some(done)) if matches!(action, Action::Go(..)) => pending.push((name, done)),
+                Ok(Some(done)) => Self::finish(&name, done).await,
+                Ok(None) => {}
+                Err(error) => emit(&name, "error", &json!({"message": format!("{error:#}")})),
             }
+        }
+        for (name, done) in pending {
+            Self::finish(&name, done).await;
         }
     }
 
-    async fn perform(&mut self, name: &str, action: &Action) -> Result<()> {
+    async fn finish(name: &str, done: Completion) {
+        if let Err(error) = done
+            .await
+            .context("the bot disconnected")
+            .and_then(|result| result)
+        {
+            emit(name, "error", &json!({"message": format!("{error:#}")}));
+        }
+    }
+
+    async fn submit(&mut self, name: &str, action: &Action) -> Result<Option<Completion>> {
         match action {
             Action::Join => {
                 ensure!(
@@ -512,9 +555,12 @@ impl House {
                 );
                 let host = self.host.clone();
                 self.join(name, &host).await;
-                return Ok(());
+                return Ok(None);
             }
-            Action::Leave => return self.leave(name).await,
+            Action::Leave => {
+                self.leave(name).await?;
+                return Ok(None);
+            }
             _ => {}
         }
         let (_, live) = self
@@ -522,7 +568,14 @@ impl House {
             .get_mut(name)
             .and_then(Option::as_mut)
             .context("the bot is not connected")?;
-        live.perform(action).await
+        let (done, result) = oneshot::channel();
+        live.orders
+            .send(Order {
+                action: action.clone(),
+                done,
+            })
+            .map_err(|_| BotError::Closed)?;
+        Ok(Some(result))
     }
 
     async fn leave_all(&mut self) {
@@ -538,6 +591,18 @@ impl House {
 }
 
 impl Live {
+    async fn drive(mut self, mut orders: mpsc::UnboundedReceiver<Order>) -> Result<(), BotError> {
+        while let Some(Order { action, mut done }) = orders.recv().await {
+            // A signal or --stay can end the file even during a long walk.
+            let result = tokio::select! {
+                () = done.closed() => break,
+                result = self.perform(&action) => result,
+            };
+            let _ = done.send(result);
+        }
+        self.bot.disconnect().await
+    }
+
     fn facing(&self) -> (f32, f32) {
         let view = lock(&self.view);
         (view.yaw, view.pitch)
@@ -578,6 +643,7 @@ impl Live {
             Action::Look(yaw, pitch) => self.turn(*yaw, *pitch).await?,
             Action::Face(block) => self.face(block.map(|v| f64::from(v) + 0.5)).await?,
             Action::Walk(dx, dz) => self.walk(*dx, *dz).await?,
+            Action::Go(block, pace) => self.go(*block, *pace).await?,
             Action::Jump => self.jump().await?,
             Action::Click(slot, button, mode) => {
                 let (window, state) = {

@@ -48,6 +48,9 @@ pub(crate) struct View {
     changed: bool,
     mode: Option<i32>,
     position: [f64; 3],
+    /// Every confirmed teleport invalidates the plan, even to the same block.
+    pub(crate) syncs: u64,
+    placed: Option<Instant>,
     /// State ID and contents by window, 0 for the inventory.
     windows: HashMap<i32, Window>,
     actionbar: Option<String>,
@@ -138,7 +141,7 @@ fn stack(slot: usize, stack: &WindowStack) -> Value {
     json!({"slot": slot, "item": stack.item, "count": stack.count, "name": stack.name})
 }
 
-fn round(position: [f64; 3]) -> [f64; 3] {
+pub(crate) fn round(position: [f64; 3]) -> [f64; 3] {
     position.map(|value| (value * 1000.0).round() / 1000.0)
 }
 
@@ -153,6 +156,10 @@ impl View {
             packs,
             ..Self::default()
         }
+    }
+
+    pub(crate) fn ready(&self, delay: Duration) -> bool {
+        !self.switching && self.placed.is_some_and(|at| at.elapsed() >= delay)
     }
 
     /// State ID to name in a click on this window.
@@ -354,6 +361,8 @@ impl View {
                 pitch,
             } => {
                 self.position = position;
+                self.syncs += 1;
+                self.placed.get_or_insert_with(Instant::now);
                 (self.yaw, self.pitch) = (yaw, pitch);
                 if !self.joined {
                     self.joined = true;
@@ -563,6 +572,7 @@ impl View {
     }
 
     fn leave_world(&mut self) {
+        self.placed = None;
         self.players.clear();
         self.ground = None;
     }
