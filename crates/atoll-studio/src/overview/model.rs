@@ -76,7 +76,7 @@ impl Home {
         match self.needs.as_slice() {
             [one] if matches!(one.priority, Priority::Broken | Priority::Slow) => one.title.clone(),
             [one] if one.priority == Priority::Waiting => "A player needs you".into(),
-            [..] if self.needs.len() > 1 => {
+            [_, _, ..] => {
                 format!("{} things need you", format_number(self.needs.len()))
             }
             [_] => "One thing needs you".into(),
