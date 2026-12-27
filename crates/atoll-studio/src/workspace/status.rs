@@ -23,22 +23,22 @@ fn notice(connected: bool, throttled: bool, age: Option<u64>) -> Option<String> 
 /// A successful catalog refresh is the heartbeat on pages with no event
 /// stream. The subscription cursor is never interpreted as an event time.
 #[component]
-pub(super) fn ConnectionLine(connection: Connection, throttled: bool) -> Element {
-    let session = use_context::<Session>();
+pub(super) fn ConnectionLine(
+    connection: Connection,
+    throttled: bool,
+    heartbeat: Signal<live::Heartbeat>,
+) -> Element {
     let started = use_hook(Timestamp::now);
-    let mut last = use_signal(Timestamp::now);
     let mut now = use_signal(Timestamp::now);
-    use_effect(move || {
-        let _catalog = session.catalog.read();
-        last.set(Timestamp::now());
-    });
     use_future(move || async move {
         loop {
             live::wait(5_000).await;
             now.set(Timestamp::now());
         }
     });
-    let age = now().duration_since(last()).map(|d| d.as_secs());
+    let age = now()
+        .duration_since(heartbeat.read().at.unwrap_or(started))
+        .map(|d| d.as_secs());
     let initial = matches!(&connection, Connection::Reconnecting { .. })
         && now()
             .duration_since(started)

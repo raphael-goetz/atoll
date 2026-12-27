@@ -107,24 +107,21 @@ struct SharedSummary {
 }
 
 /// One subscription to the summary serves both the sidebar and the Inbox.
-/// A catalog heartbeat only restarts it if access actually changes.
-pub(crate) fn use_waiting(session: Session) -> u64 {
-    let mut changes = use_signal(|| 0u64);
+/// The first heartbeat completes the sign-in read. The badge already
+/// loaded on mount, so only subsequent heartbeats need another read.
+pub(crate) fn use_waiting(session: Session, heartbeat: Signal<crate::live::Heartbeat>) -> u64 {
+    let changes = use_signal(|| 0u64);
+    let tick = use_memo(move || heartbeat.read().count.saturating_sub(1));
     let allowed =
         use_memo(move || session.network.is_some() && offers(&session.catalog.read(), SUMMARY));
     let (summary, retry_summary) = use_kept(move || async move {
         changes();
+        tick();
         if !allowed() {
             return Ok(Summary::default());
         }
         crate::live::wait_until_visible().await;
         read(&(session.client)(), SUMMARY, &json!({})).await
-    });
-    use_future(move || async move {
-        loop {
-            crate::live::interval().await;
-            changes += 1;
-        }
     });
     use_context_provider(|| SharedSummary {
         changes,
@@ -142,10 +139,19 @@ pub(crate) fn use_workload() -> Workload {
     let session = use_context::<Session>();
     let client = session.client;
     let SharedSummary {
-        changes,
+        mut changes,
         summary,
         retry_summary,
     } = use_context();
+    // Live Inbox events and staff actions still update immediately. Poll
+    // the open desk independently for changes with no event subscription.
+    use_future(move || async move {
+        loop {
+            crate::live::wait(60_000).await;
+            crate::live::wait_until_visible().await;
+            changes += 1;
+        }
+    });
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
     let tickets = use_resource(move || async move {
         changes();
