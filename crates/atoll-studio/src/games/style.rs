@@ -6,9 +6,7 @@ r#"
 .games-picture { display:block; position:relative; inline-size:100%; aspect-ratio:18/11; overflow:hidden }
 .ui-thing-picture .games-picture { block-size:100%; aspect-ratio:auto }
 .games-picture > :is(canvas,svg) { position:absolute; inset:0; inline-size:100%; block-size:100%; object-fit:cover; image-rendering:pixelated }
-.games-picture canvas[data-preset=overhead] { object-fit:contain }
-.games-picture canvas[data-preset=isometric] { background:var(--art-basalt) }
-.games-picture[hidden],.games-picture canvas[hidden] { display:none }
+.games-picture:has(.games-note) { display:grid; aspect-ratio:auto; border:0 }
 .games-map-link { display:grid; gap:var(--space-2); justify-items:start }
 .games-map-link:hover .games-picture { border-color:var(--accent) }
 #game-map,#game-rounds { scroll-margin-block:5rem }
