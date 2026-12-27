@@ -118,13 +118,27 @@ pub(super) fn label(network: Option<NetworkId>, directory: &Directory) -> String
     "Current network".into()
 }
 
-/// Keep one network as plain text. The manual ID fallback lives in Settings.
+fn header_name(network: Option<NetworkId>, directory: &Directory) -> Option<String> {
+    let selected = network.or_else(|| sole(directory));
+    if let Directory::Ready(items) | Directory::Stale { data: items, .. } = directory
+        && let [only] = items.as_slice()
+        && Some(only.id) == selected
+        && only.name == "default"
+    {
+        return None;
+    }
+    Some(label(selected, directory))
+}
+
+/// Keep one named network as plain text. The manual ID fallback lives in Settings.
 #[component]
 pub(super) fn Menu(disabled: bool, expanded: Signal<bool>) -> Element {
     let session = use_context::<Session>();
     let directory = session.networks.read();
-    let name = label(session.network.or_else(|| sole(&directory)), &directory);
     let route = use_route::<Route>();
+    let Some(name) = header_name(session.network, &directory) else {
+        return rsx! {};
+    };
     let items = match &*directory {
         Directory::Ready(items) | Directory::Stale { data: items, .. } if items.len() > 1 => items,
         _ => return rsx! { span { title: "{name}", "{name}" } },
@@ -239,6 +253,28 @@ pub(super) fn Picker(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_single_unchanged_default_name_disappears_from_the_header() {
+        let id = NetworkId::generate();
+        let default = Network {
+            id,
+            name: "default".into(),
+        };
+        let named = Network {
+            id: NetworkId::generate(),
+            name: "Harbor".into(),
+        };
+        let one = Directory::Ready(vec![default.clone()]);
+        assert_eq!(header_name(Some(id), &one), None);
+        assert_eq!(label(Some(id), &one), "default");
+        let both = Directory::Ready(vec![default, named.clone()]);
+        assert_eq!(header_name(Some(id), &both).as_deref(), Some("default"));
+        assert_eq!(
+            header_name(None, &Directory::Ready(vec![named])).as_deref(),
+            Some("Harbor")
+        );
+    }
 
     #[test]
     fn a_stale_directory_cannot_change_the_current_scope() {

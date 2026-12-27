@@ -190,6 +190,7 @@ pub(crate) const CSS: &str = r#"
 .ui-studio-brand > a { color:var(--text); flex:none }
 .ui-studio-brand .ui-mark { inline-size:1.75rem; block-size:1.75rem }
 .ui-studio-network { padding-inline-start:var(--space-4); border-inline-start:1px solid var(--border); color:var(--muted) }
+.ui-studio-network:empty { display:none }
 .ui-studio-network > span { display:block; white-space:nowrap; text-overflow:ellipsis; overflow:hidden }
 .ui-studio-network .ui-popover-root { display:flex }
 .ui-studio-network .ui-btn { max-inline-size:100% }
@@ -238,8 +239,11 @@ pub(crate) const CSS: &str = r#"
   .ui-studio-row { padding-inline:.5rem; gap:.25rem }
   .ui-studio-brand { gap:.25rem }
   .ui-studio-brand .ui-wordmark { display:none }
-  .ui-studio-tools #studio-assistant-open .ui-btn-text { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
-  .ui-studio-brand .ui-studio-network { padding-inline-start:.5rem }
+  .ui-studio-tools #studio-assistant-open .ui-btn-text,.ui-studio-network .ui-popover-root > button .ui-btn-text {
+    position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
+  .ui-studio-network:not(:has(.ui-popover-root)) { display:none }
+  .ui-studio-brand .ui-studio-network { padding:0; border:0 }
+  .ui-studio-network .ui-popover-root > button { padding:0; inline-size:var(--ui-target); justify-content:center }
   .ui-studio-tools { gap:0 }
   .ui-studio .ui-main { padding-block-start:var(--space-5) }
 }
