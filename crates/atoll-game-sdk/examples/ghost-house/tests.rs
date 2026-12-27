@@ -239,6 +239,19 @@ fn won(g: &mut Game, reason: Verdict, label: &str) {
 }
 
 #[test]
+fn the_ghost_victory_belongs_to_the_side() {
+    let mut g = escape(2);
+    let seats = &state(&g).seats;
+    let expected = atoll_game_sdk::progress::Outcome::team("ghost")
+        .place(seats[0].id, 1, 1)
+        .place(seats[1].id, 2, 0)
+        .summary(Verdict::LockedIn.reason());
+    g.tick(3362);
+    g.tick(state(&g).deadline - 1);
+    assert!(g.mock().take().contains(&Action::Commit(expected)));
+}
+
+#[test]
 fn killing_every_ghost_wins_for_the_haunted() {
     let mut g = escape(2);
     down(&mut g, 0, 1);

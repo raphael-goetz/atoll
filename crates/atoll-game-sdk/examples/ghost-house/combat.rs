@@ -348,7 +348,7 @@ pub(super) fn settle(ctx: &Ctx, round: &mut Round) {
     let Some(v) = round.verdict else {
         return;
     };
-    let mut result = Outcome::winner(v.winner()).summary(v.reason());
+    let mut result = Outcome::team(v.winner()).summary(v.reason());
     for seat in round.seats.iter().filter(|s| s.until.is_none()) {
         let won = seat.ghost == v.ghost_won();
         result = result.place(seat.id, if won { 1 } else { 2 }, i32::from(won));
