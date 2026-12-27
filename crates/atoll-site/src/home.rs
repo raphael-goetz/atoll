@@ -255,12 +255,12 @@ fn Status(has_repository: bool) -> Element {
 #[component]
 fn Questions() -> Element {
     let assistant = format!(
-        "{ASSISTANT_NAME} is off by default. It drafts items, mobs and menus but can’t approve changes or ban players."
+        "{ASSISTANT_NAME} is off by default and needs your own AI provider. It can draft items, mobs and menus, but we have only tested it with a scripted stand-in for the AI. It can’t approve changes or ban players."
     );
     let questions = [
         (
             "What does it cost?",
-            "Atoll costs nothing. You pay for the machine, its traffic and its electricity.",
+            "Atoll costs nothing. You pay for the machine, its traffic and its electricity. The optional AI needs your own provider, which may charge you.",
         ),
         (
             "Do I have to write code?",
