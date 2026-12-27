@@ -494,7 +494,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                     }
                 }
             }
-            div { class: "players-inbox-detail",
+            div { class: if selected.is_none() && initial.is_none() { "players-inbox-figures" } else { "players-inbox-detail" },
                 if initial.is_some() {
                     div { class: "players-inbox-back",
                         Button { id: "inbox-back", label: "Back to inbox", icon: atoll_ui::Glyph::ArrowLeft,

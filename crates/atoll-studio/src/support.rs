@@ -263,12 +263,17 @@ fn Figures() -> Element {
 fn figures(s: &Summary, reports: bool) -> Element {
     let mut rows = Vec::new();
     if reports {
-        let unresolved = s.open + s.claimed;
+        let unresolved = s.open.saturating_add(s.claimed);
         let decided = s.appeals_upheld + s.appeals_reduced + s.appeals_lifted;
-        if unresolved + s.resolved > 0 {
+        if unresolved > 0 || s.resolved > 0 {
             rows.push((
-                "Unresolved",
-                format!("{} open · {} claimed", s.open, s.claimed),
+                "Unresolved cases",
+                format!(
+                    "{} ({} open, {} claimed)",
+                    format_number(unresolved),
+                    format_number(s.open),
+                    format_number(s.claimed)
+                ),
             ));
             rows.push(("High priority", format_number(s.high_priority)));
             if unresolved > 0 {
@@ -365,6 +370,7 @@ mod tests {
         s.claimed = 2;
         s.resolved = 5;
         s.sanctioned = 4;
+        s.oldest_unresolved_seconds = 3_600;
         s.appeals_pending = 2;
         s.appeals_lifted = 1;
         s.oldest_appeal_seconds = 86_400;
@@ -374,7 +380,15 @@ mod tests {
         s.conversations.median_first_reply_seconds = 300;
         assert_eq!(s.waiting(), 5);
         let reports = dioxus::ssr::render_element(figures(&s, true));
-        for part in ["3 open · 2 claimed", "Sanctioned", "1 day", "Lifted"] {
+        for part in [
+            "Unresolved cases",
+            "5 (3 open, 2 claimed)",
+            "Oldest unresolved",
+            "1 hour",
+            "Sanctioned",
+            "1 day",
+            "Lifted",
+        ] {
             assert!(reports.contains(part), "{reports}");
         }
         assert!(!reports.contains("Open conversations"));
