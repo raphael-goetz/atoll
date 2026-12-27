@@ -1,18 +1,69 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    rc::Rc,
+};
 
 use super::*;
 
-#[derive(Deserialize)]
-struct Manifest {
-    release: String,
-    environment: String,
-    digest: String,
+#[derive(Deserialize, PartialEq)]
+pub(super) struct Manifest {
+    pub(super) release: String,
+    pub(super) environment: String,
+    pub(super) digest: String,
+    generation: u64,
+    parent: Option<String>,
     content: BTreeMap<String, Pin>,
     artifacts: BTreeMap<String, String>,
     compatibility: Build,
 }
 
-#[derive(Deserialize)]
+impl Manifest {
+    pub(super) fn deployment(&self) -> Deployment {
+        Deployment {
+            release_id: self.release.clone(),
+            generation: self.generation,
+            parent: self.parent.clone(),
+            digest: self.digest.clone(),
+            entries: self.content.len(),
+            artifacts: self.artifacts.len(),
+        }
+    }
+
+    pub(super) fn names(&self, changes: Option<&Value>) -> String {
+        let names = match changes {
+            None => self
+                .content
+                .values()
+                .take(3)
+                .map(|p| p.key.as_str())
+                .collect::<Vec<_>>(),
+            Some(rows) => rows
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|row| {
+                    if row["kind"] == "revision" {
+                        self.content
+                            .get(row["id"].as_str()?)
+                            .map(|pin| pin.key.as_str())
+                    } else if row["kind"] == "key" && row["after"].is_null() {
+                        row["before"]["value"].as_str()
+                    } else {
+                        None
+                    }
+                })
+                .take(3)
+                .collect(),
+        };
+        names
+            .into_iter()
+            .map(|key| crate::kraken::title(key, &Value::Null))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[derive(Deserialize, PartialEq)]
 struct Pin {
     key: String,
     revision: u64,
@@ -20,7 +71,7 @@ struct Pin {
     schema_version: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Build {
     compiler: String,
     target: String,
@@ -41,129 +92,92 @@ fn overrides(source: &Settings, destination: &Settings) -> String {
     .filter_map(|(changed, name)| changed.then_some(name))
     .collect::<Vec<_>>();
     if differences.is_empty() {
-        "Both environments use the same runtime and approval settings.".into()
+        "Both places use the same runtime and approval settings.".into()
     } else {
-        format!("Destination changes · {}", differences.join(", "))
+        format!("Different here · {}", differences.join(", "))
     }
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum ChoiceOfChanges {
+    All,
+    Some,
+    AnotherEnvironment,
+}
+
 #[component]
-pub(super) fn Transfer(env: Environment, history: Vec<Deployment>) -> Element {
-    let mut selected = use_signal(String::new);
-    let mut restore = use_signal(|| false);
-    let sources = history
+pub(super) fn Transfer(
+    env: Environment,
+    release: Deployment,
+    manifest: Rc<Manifest>,
+    publisher: Option<String>,
+) -> Element {
+    let cms = use_context::<Cms>();
+    let mut choice = use_signal(|| None::<ChoiceOfChanges>);
+    let mut entries = use_signal(BTreeSet::<String>::new);
+    let mut limit = use_signal(|| 30usize);
+    let mut search = use_signal(String::new);
+    let mut destination = use_signal(|| {
+        let suggested = if env.name == "dev" {
+            "staging"
+        } else {
+            "production"
+        };
+        cms.envs
+            .iter()
+            .copied()
+            .filter(|name| *name != env.name)
+            .min_by_key(|name| *name != suggested)
+            .unwrap_or_default()
+            .to_owned()
+    });
+    let build = &manifest.compatibility;
+    let query = search.read().trim().to_lowercase();
+    let mut filtered = manifest
+        .content
         .iter()
-        .filter(|d| !restore() || d.generation < env.generation)
-        .collect::<Vec<_>>();
-    let release = sources
-        .iter()
-        .find(|d| d.release_id == selected())
-        .or_else(|| sources.first())
-        .copied();
-    let options = sources
-        .iter()
-        .map(|d| {
-            Choice::new(
-                &d.release_id,
-                format!(
-                    "Generation {} · {} entries · {} artifacts",
-                    d.generation, d.entries, d.artifacts
-                ),
-            )
+        .filter(|(_, pin)| {
+            query.is_empty()
+                || pin.key.to_lowercase().contains(&query)
+                || crate::kraken::title(&pin.key, &Value::Null)
+                    .to_lowercase()
+                    .contains(&query)
         })
         .collect::<Vec<_>>();
+    filtered.sort_by_key(|(_, pin)| &pin.key);
+    let partial = choice() == Some(ChoiceOfChanges::Some);
+    let full = choice() == Some(ChoiceOfChanges::All);
+    let other = choice() == Some(ChoiceOfChanges::AnotherEnvironment);
+    let mut toggle = move |intent| choice.set((choice() != Some(intent)).then_some(intent));
+    let can_restore = cms.can("release.restore") && release.generation < env.generation;
     rsx! {
-        div { class: "k-stack",
-            atoll_ui::SegmentedControl { id: "kr-transfer", label: "Release action",
-                options: vec![Choice::new("promote", "Promote"), Choice::new("restore", "Restore")],
-                selected: if restore() { "restore" } else { "promote" },
-                on_select: move |name| restore.set(name == "restore")
-            }
-            if let Some(release) = release {
-                Select { id: "kraken-source", label: "Retained release", value: release.release_id.clone(),
-                    options, on_select: move |value| selected.set(value) }
-                for source in [release.clone()] {
-                    Snapshot {
-                        key: "{source.release_id}-{restore}", env: env.clone(),
-                        release: source, restore: restore()
+        div { class: "kr-stack",
+            div { class: "ui-row",
+                if can_restore {
+                    Button { label: "Go back to this version", pressed: full,
+                        on_press: move |_| toggle(ChoiceOfChanges::All) }
+                    if !manifest.content.is_empty() {
+                        Button { label: "Bring back single things", pressed: partial,
+                            on_press: move |_| toggle(ChoiceOfChanges::Some) }
                     }
                 }
-            } else {
-                p { "No earlier release is retained for this environment." }
-            }
-        }
-    }
-}
-
-#[component]
-fn Snapshot(env: Environment, release: Deployment, restore: bool) -> Element {
-    let cms = use_context::<Cms>();
-    let mut partial = use_signal(|| false);
-    let mut entries = use_signal(BTreeSet::<String>::new);
-    let mut destination = use_signal(|| match env.name.as_str() {
-        "dev" => "staging".to_owned(),
-        "staging" => "production".to_owned(),
-        _ => "dev".to_owned(),
-    });
-    let id = release.release_id.clone();
-    let mut load = use_resource(move || {
-        let input = json!({"release_id": id});
-        async move { decode::<Manifest>(cms.read("release.get", input).await?) }
-    });
-    let state = load.read();
-    let manifest = match state.as_ref() {
-        Some(Ok(m))
-            if m.release == release.release_id
-                && m.digest == release.digest
-                && m.environment == env.name =>
-        {
-            m
-        }
-        Some(Ok(_)) => {
-            return rsx! { p { role: "alert", "This release changed. Refresh releases to continue." } };
-        }
-        Some(Err(error)) => {
-            return rsx! {
-                p { role: "alert", class: "ui-field-error", "{error.message}" }
-                Button { label: "Retry manifest", on_press: move |_| load.restart() }
-            };
-        }
-        None => return rsx! { p { role: "status", "Loading pinned content…" } },
-    };
-    let build = &manifest.compatibility;
-    let choices = cms
-        .envs
-        .iter()
-        .copied()
-        .filter(|&name| name != env.name)
-        .map(|name| Choice::new(name, crate::kraken::environment_label(name)))
-        .collect::<Vec<_>>();
-    rsx! {
-        div { class: "k-stack",
-            p { "Source · {env.name} · " code { "{manifest.release}" } }
-            p { "Snapshot " code { "{manifest.digest}" } }
-            details { class: "ui-disclosure",
-                summary { "Pinned entries and artifacts" }
-                div { class: "ui-stack",
-                    p { "Built with {build.compiler} for {build.target}" }
-                    if let Some(allocation) = &build.allocation { p { "Allocation " code { "{allocation}" } } }
-                    for (name, hash) in &manifest.artifacts {
-                        p { key: "{name}", "{name} · " code { "{hash}" } }
-                    }
-                    for (id, pin) in &manifest.content {
-                        p { key: "{id}", "{pin.key} · r{pin.revision} · {pin.schema} v{pin.schema_version}" }
-                    }
+                if cms.can("release.promote") && !destination().is_empty() {
+                    Button { label: "Send to…", pressed: other,
+                        on_press: move |_| toggle(ChoiceOfChanges::AnotherEnvironment) }
                 }
             }
-            if restore {
-                p { "Open a locked restore draft for review in {env.name}. Publishing it advances the generation and preserves intervening history." }
-                Button { label: "Restore selected entries only", pressed: partial(),
-                    on_press: move |_| partial.toggle() }
-                if partial() {
-                    p { "Choose pins to copy. Other entries keep their current revisions." }
-                    div { class: "ui-row", role: "group", aria_label: "Entries to restore",
-                        for (id, pin) in &manifest.content {
-                            Button { key: "{id}", label: "{pin.key} · r{pin.revision}", pressed: entries.read().contains(id),
+            if full || partial {
+                p { "You can check the changes before publishing. Later versions stay in your history." }
+                if partial {
+                    p { "Choose what to bring back. Everything else keeps its current version." }
+                    if manifest.content.len() > 10 {
+                        TextField { id: "kr-restore-find", label: "Find something to bring back", value: search(),
+                            on_edit: move |v| { search.set(v); limit.set(30); } }
+                    }
+                    div { class: "ui-row", role: "group", aria_label: "Things to bring back",
+                        for (id, pin) in filtered.iter().take(limit()).copied() {
+                            Button { key: "{id}", label: crate::kraken::title(&pin.key, &Value::Null),
+                                pressed: entries.read().contains(id),
                                 on_press: {
                                     let id = id.clone();
                                     move |_| {
@@ -174,22 +188,47 @@ fn Snapshot(env: Environment, release: Deployment, restore: bool) -> Element {
                             }
                         }
                     }
+                    if filtered.len() > limit() {
+                        Button { label: "Show more", on_press: move |_| limit += 30 }
+                    }
+                    if filtered.is_empty() { p { "Nothing matches this search." } }
+                    p { role: "status", "{entries.read().len()} selected" }
                 }
-                if partial() && entries.read().is_empty() {
-                    p { class: "ui-field-help", "Select at least one entry." }
-                } else {
+                if !partial || !entries.read().is_empty() {
                     Confirm { target: env.clone(),
-                        action: Action::Restore { release: release.release_id, digest: release.digest,
-                            entries: if partial() { Some(entries()) } else { None } },
+                        action: Action::Restore { release: release.release_id.clone(), digest: release.digest.clone(),
+                            entries: partial.then(|| entries()) },
                         on_done: move |result| open_draft(cms, result)
                     }
                 }
-            } else {
-                Select { id: "kraken-target", label: "Promote to", value: destination(),
-                    options: choices, on_select: move |value| destination.set(value) }
+            } else if other {
+                Select { id: "kraken-target", label: "Where should this version go?", value: destination(),
+                    options: cms.envs.iter().copied().filter(|&name| name != env.name)
+                        .map(|name| Choice::new(name, environment_label(name))).collect(),
+                    on_select: move |value| destination.set(value) }
                 for name in [destination()] {
                     Destination { key: "{name}", name, source: env.clone(), release: release.clone(),
                         target: build.target.clone(), required: build.required_capabilities.clone() }
+                }
+            }
+            details { class: "ui-disclosure",
+                summary { "Technical details" }
+                div { class: "kr-stack",
+                    if let Some(id) = publisher {
+                        CopyField { label: "Published by", value: id, compact: true }
+                    }
+                    CopyField { label: "Version", value: manifest.release.clone(), compact: true }
+                    CopyField { label: "Snapshot", value: manifest.digest.clone(), compact: true }
+                    p { "Built with {build.compiler} for {build.target} · {release.entries} entries · {release.artifacts} artifacts" }
+                    if let Some(allocation) = &build.allocation {
+                        CopyField { label: "Allocation", value: allocation.clone(), compact: true }
+                    }
+                    for (name, hash) in &manifest.artifacts {
+                        p { key: "{name}", "{name} · " code { "{hash}" } }
+                    }
+                    for (id, pin) in &manifest.content {
+                        p { key: "{id}", "{pin.key} · r{pin.revision} · {pin.schema} v{pin.schema_version}" }
+                    }
                 }
             }
         }
@@ -239,12 +278,15 @@ fn Destination(
         .collect::<Vec<_>>();
     rsx! {
         div { class: "k-stack",
-            h4 { "Effective overrides" }
-            p { {overrides(&source.settings, &destination.settings)} }
-            p { "Entry revisions, artifacts and build pins stay unchanged." }
-            div { class: "k-grid",
-                {source.summary()}
-                {destination.summary()}
+            p { "You can check the same content and files before publishing them here." }
+            p { {destination.settings.review.text()} }
+            details { class: "ui-disclosure",
+                summary { "Compare settings" }
+                p { {overrides(&source.settings, &destination.settings)} }
+                div { class: "k-grid",
+                    {source.summary()}
+                    {destination.summary()}
+                }
             }
             if target != destination.settings.target {
                 p { class: "ui-field-error", role: "alert", "This snapshot requires the {target} runtime." }
@@ -257,5 +299,34 @@ fn Destination(
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_summaries_use_the_new_key_and_keep_the_name_of_a_removal() {
+        let manifest: Manifest = decode(json!({
+            "release":"second", "generation":2, "parent":"first", "environment":"dev",
+            "digest":"contents", "artifacts":{},
+            "compatibility":{"compiler":"studio","target":"java","required_capabilities":[]},
+            "content":{"blade":{"key":"reef:moon_blade", "revision":4,
+                "schema":"atoll.item","schema_version":1}}
+        }))
+        .unwrap();
+        let rows = json!([
+            {"kind":"revision", "id":"blade", "after":{"value":4}},
+            {"kind":"key", "id":"blade", "before":{"value":"reef:old_name"}, "after":{"value":"reef:moon_blade"}},
+            {"kind":"revision", "id":"key", "before":{"value":7}, "after":null},
+            {"kind":"key", "id":"key", "before":{"value":"reef:yellow_key"}, "after":null}
+        ]);
+        assert_eq!(manifest.names(None), "Moon blade");
+        assert_eq!(manifest.names(Some(&rows)), "Moon blade, Yellow key");
+        let reference = manifest.deployment();
+        assert_eq!(reference.generation, 2);
+        assert_eq!(reference.parent.as_deref(), Some("first"));
+        assert_eq!(reference.entries, 1);
     }
 }
