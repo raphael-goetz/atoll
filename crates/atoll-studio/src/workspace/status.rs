@@ -4,7 +4,7 @@ use atoll_ui::{Connection, page::relative_time};
 
 fn notice(connected: bool, throttled: bool, age: Option<u64>) -> Option<String> {
     if throttled {
-        return Some("Too many requests. Close unused Studio tabs. Trying again.".into());
+        return Some("Too many requests. Studio will try again shortly.".into());
     }
     if connected && age.is_none_or(|s| s <= 30) {
         return None;
@@ -69,10 +69,9 @@ mod tests {
             notice(false, false, None).as_deref(),
             Some("No connection. Trying again.")
         );
-        assert!(
-            notice(false, true, None)
-                .unwrap()
-                .contains("Too many requests")
+        assert_eq!(
+            notice(false, true, Some(40)).as_deref(),
+            Some("Too many requests. Studio will try again shortly.")
         );
     }
 }

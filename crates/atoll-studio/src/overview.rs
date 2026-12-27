@@ -165,7 +165,7 @@ fn Now(access: Access) -> Element {
                 if !facts.complete {
                     Waiting { what: "your network" }
                 }
-                if !facts.failures.is_empty() && session.connected() {
+                if !facts.failures.is_empty() && live.updates_available() {
                     Trouble {
                         title: "Some information is missing",
                         body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
