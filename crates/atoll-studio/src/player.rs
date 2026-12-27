@@ -18,12 +18,12 @@ use serde_json::json;
 use crate::{
     control,
     instances::read,
+    live::reads::{use_kept, warning},
     players_board::{KnownPlayer, cached_visit, lookup_visit},
     staff::{
         Move, Privacy, Roster, Tab,
         history::{Activity, History},
         offers,
-        refresh::{use_kept, warning},
         sanctions::{self, SanctionForm},
     },
     support::{
@@ -261,7 +261,7 @@ fn Head(name: String) -> Element {
     }
 }
 
-fn use_sessions(reference: PlayerRef) -> crate::staff::refresh::Read<Vec<Session>> {
+fn use_sessions(reference: PlayerRef) -> crate::live::reads::Read<Vec<Session>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
     let allowed = crate::staff::use_allowed("player.sessions");

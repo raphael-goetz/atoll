@@ -32,12 +32,12 @@ use serde_json::{Value, json};
 
 use crate::{
     instances::{Proposal, read},
-    live,
-    player::PlayerName,
-    staff::{
-        Roster, Tab, offers, problem as failure,
-        refresh::{use_kept, use_kept_by, warning},
+    live::{
+        self,
+        reads::{use_kept, use_kept_by, warning},
     },
+    player::PlayerName,
+    staff::{Roster, Tab, offers, problem as failure},
     workspace::Session,
 };
 

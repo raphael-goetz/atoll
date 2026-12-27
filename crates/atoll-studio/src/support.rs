@@ -18,8 +18,8 @@ use serde_json::json;
 use crate::{
     Route,
     instances::read,
-    live::{Kept, RefreshNotice, use_kept},
-    staff::{Desk, Tab, offers, refresh::Delay},
+    live::{Kept, RefreshNotice, reads::Delay, use_kept},
+    staff::{Desk, Tab, offers},
     workspace::Session,
 };
 
@@ -162,7 +162,7 @@ pub(crate) fn use_workload() -> Workload {
         }
     });
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
-    let (tickets, tickets_delay) = crate::staff::refresh::use_kept(move || async move {
+    let (tickets, tickets_delay) = crate::live::reads::use_kept(move || async move {
         changes();
         if !allowed() {
             return Ok(vec![]);
