@@ -103,6 +103,7 @@ fn tab(route: &Route) -> usize {
         Route::Reports { .. } | Route::IntegrationSettings { .. } => 4,
         Route::NetworkSettings { .. } => 5,
         Route::Operations { .. } | Route::Operation { .. } => 6,
+        Route::RetentionSettings { .. } => 7,
         _ => 0,
     }
 }
@@ -353,6 +354,24 @@ mod tests {
             Some(&pages[0])
         );
         assert!(preferred(&pages, Place::Games, saved).is_none());
+    }
+
+    #[test]
+    fn returning_to_data_retention_keeps_its_installation_scope() {
+        let settings = Route::Settings {
+            network: Some(NetworkId::generate().to_string()),
+        };
+        let retention = crate::retention::route();
+        let saved = Some(tab(&retention));
+        let pages = [
+            page("Settings", settings, Glyph::Settings),
+            page("Data retention", retention, Glyph::Clock),
+        ];
+        assert_eq!(preferred(&pages, Place::Settings, saved), Some(&pages[1]));
+        assert_eq!(
+            preferred(&pages[..1], Place::Settings, saved),
+            Some(&pages[0])
+        );
     }
 
     #[test]
