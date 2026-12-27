@@ -76,6 +76,11 @@ pub const MAX_PENDING_ROUNDS: usize = 128;
 
 const INPUT_CALLBACK: &str = "on-input";
 
+// Only host-owned releases can outlive their guest on the same map.
+fn is_cleanup(effect: &Effect) -> bool {
+    matches!(effect, Effect::Clear(_) | Effect::RoundEnded)
+}
+
 fn info(id: u32, seed: u64, build: &GameBuild) -> MatchInfo {
     MatchInfo {
         match_id: id,
@@ -680,7 +685,11 @@ impl GameMatch {
         }
         if !valid {
             self.writes = Arc::new(());
-            self.data_mut().effects.clear();
+            // A start trap can leave claims from an earlier join on this
+            // map. A replaced world already reclaimed its own claims.
+            self.data_mut()
+                .effects
+                .retain(|effect| current && is_cleanup(effect));
             self.completed_effects = None;
             self.reload_due = false;
         } else if std::mem::take(&mut self.reload_due) && self.status == MatchStatus::Running {
@@ -820,8 +829,7 @@ impl GameMatch {
         let data = self.data_mut();
         // The simulator drains this queue too. Neither it nor a new driver
         // may see still-undrained guest writes after a signal stopped play.
-        data.effects
-            .retain(|effect| matches!(effect, Effect::Clear(_) | Effect::RoundEnded));
+        data.effects.retain(is_cleanup);
         data.release(None);
         data.roster.clear();
         data.scores.clear();
@@ -986,7 +994,7 @@ impl GameMatch {
                     return true;
                 }
                 remaining -= 1;
-                matches!(effect, Effect::Clear(_) | Effect::RoundEnded)
+                is_cleanup(effect)
             });
         }
         self.round = self.round.saturating_add(1);
@@ -1160,8 +1168,7 @@ impl GameMatch {
         // Keep those changes and all effects private until replay succeeds.
         let mut data = self.data().clone();
         data.timers.clear();
-        data.effects
-            .retain(|effect| matches!(effect, Effect::Clear(_) | Effect::RoundEnded));
+        data.effects.retain(is_cleanup);
         data.release(None);
         let restart = data.round_active;
         data.round_active = false;
@@ -1595,6 +1602,40 @@ mod tests {
             game.close();
             assert_eq!(game.take_effects(), [Effect::Clear(None)]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn a_start_trap_still_releases_claims_delivered_before_the_start()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::items;
+        let host = GameHost::new(HostPolicy::default())?;
+        // This guest asserts that interception succeeds in round-started.
+        // Leave it ungranted so the provisional callback actually traps.
+        host.activate(
+            GameManifest::new("claims", "1")
+                .with_setting("mode", "unanswered")
+                .with_capability(Capability::Items),
+            &std::fs::read(guests()?.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "claims")?;
+        let player = game
+            .player_joined(Uuid::from_u128(1), "One")
+            .ok_or("join")?;
+        assert!(items::Host::lock(game.store.data_mut(), player, 0, true).is_ok());
+        assert!(matches!(
+            game.take_effects().as_slice(),
+            [Effect::Player(_)]
+        ));
+        game.begin_sample();
+        assert!(!game.start_round());
+        assert!(!game.finish_sample(false));
+        assert!(matches!(
+            game.status(),
+            MatchStatus::Ended(EndReason::Trap { .. })
+        ));
+        assert_eq!(game.take_effects(), [Effect::Clear(None)]);
+        assert!(game.take_effects().is_empty());
         Ok(())
     }
 
