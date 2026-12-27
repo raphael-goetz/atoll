@@ -324,7 +324,14 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                 }
             }
             if active() == "message" && ticket.is_none() {
-                p { role: "status", "To receive a message from staff, the player needs to open a conversation with /support in the game." }
+                if matches!(&*tickets, Some(Ok(_))) {
+                    EarlierConversation { reference }
+                } else if tickets.is_none() {
+                    Waiting { what: "conversations" }
+                } else {
+                    p { role: "alert", "Couldn’t load conversations. Try again in Support." }
+                    Link { to: Tab::Support.href(roster.network), "Open Support" }
+                }
             }
             if active() == "move" && can_move {
                 if let Some(row) = entry.clone() { Move { entry: row } }
@@ -412,6 +419,40 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                 }
             }
             if known.is_some() { Privacy { reference, name } }
+        }
+    }
+}
+
+/// Only a player can initiate a support conversation. Staff can reopen an
+/// eligible ended thread through its normal controls.
+#[component]
+fn EarlierConversation(reference: PlayerRef) -> Element {
+    let workspace = use_context::<Workspace>();
+    let roster = use_context::<Roster>();
+    let mut previous = use_resource(move || async move {
+        let rows = control::list::<crate::support::inbox::Ticket>(
+            &(workspace.client)(),
+            crate::support::inbox::LIST,
+            json!({"show":"ended","limit":200}),
+        )
+        .await?;
+        Ok::<_, ApiError>(
+            rows.into_iter()
+                .find(|t| t.player == reference)
+                .map(|t| t.id),
+        )
+    });
+    match &*previous.read() {
+        None => rsx! { Waiting { what: "earlier conversations" } },
+        Some(Ok(Some(id))) => rsx! {
+            p { "The last conversation ended. Open it to see if you can reopen it and reply." }
+            Link { class: "players-link", to: ticket_link(roster.network,*id), "Open conversation" }
+        },
+        Some(Ok(None)) => rsx! {
+            p { role: "status", "No recent conversation found. Ask the player to send a message with /support in the game." }
+        },
+        Some(Err(_)) => {
+            rsx! { Button { label: "Try loading earlier conversations again", on_press: move |_| previous.restart() } }
         }
     }
 }
