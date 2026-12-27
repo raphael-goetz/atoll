@@ -330,9 +330,9 @@ impl Game for House {
             } else if now.is_multiple_of(SECOND) {
                 screen::clock(ctx, r);
             }
-            if now < r.deadline && r.lights {
-                haunting.tick_lights(ctx, 16);
-            }
+            // Drain the repair queue even if the hunt ended mid-slam
+            // and the lights never came on.
+            haunting.reset(ctx);
             return;
         }
         r.expire(now);
@@ -522,7 +522,9 @@ impl Game for House {
         }
         self.waiting = false;
         self.alone = None;
-        self.haunting = None;
+        if let Some(mut haunting) = self.haunting.take() {
+            haunting.reset(ctx);
+        }
     }
 }
 

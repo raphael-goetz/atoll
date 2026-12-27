@@ -63,6 +63,11 @@ impl Game for Scene {
     fn signal(&mut self, ctx: &Ctx, name: &str, _: &str) {
         match name {
             "fixtures" => self.fixtures_only = true,
+            "reset" => {
+                let mut frame = Frame::new(ctx, 4);
+                self.house.fixtures.reset(&mut frame);
+                self.writes = frame.writes;
+            }
             "knock" => self.house.knock(ctx, at(69.0)),
             "light" => {
                 self.lit = true;
@@ -256,6 +261,9 @@ fn thunder_follows_the_flash_and_the_clock_ends_the_storm() -> Result<(), String
         [Action::Sky(18000, Weather::Clear), Action::Sound(None, clip)] if clip.name == assets::CLOCK
     ));
     game.mock().states.insert(fixtures::LAMP.into(), 42);
+    for x in [1, 4, 10] {
+        game.mock().blocks.insert([x, 64, 0], x as u32);
+    }
     game.tick(due + 1);
     assert_eq!(
         game.game().writes.iter().map(|w| w.0.x).collect::<Vec<_>>(),
@@ -264,6 +272,13 @@ fn thunder_follows_the_flash_and_the_clock_ends_the_storm() -> Result<(), String
     game.tick(due + 2);
     assert_eq!(game.game().writes, [(BlockPos { x: 10, y: 64, z: 0 }, 42)]);
     game.tick(due + 3);
+    assert!(game.game().writes.is_empty());
+    signal(&mut game, "reset");
+    assert_eq!(
+        game.game().writes.iter().map(|w| w.1).collect::<Vec<_>>(),
+        [10, 4, 1]
+    );
+    signal(&mut game, "reset");
     assert!(game.game().writes.is_empty());
     Ok(())
 }
@@ -341,8 +356,11 @@ fn a_frenzied_passage_closes_both_leaves_only_once_the_threshold_is_clear() -> R
     ));
     let states = |s: &Scene| s.writes.iter().map(|w| w.1).collect::<Vec<_>>();
     assert_eq!(states(game.game()), [200, 201, 202, 203]);
-    game.tick(33);
+    // Results arrive before tick 33, the ordinary reopen time.
+    signal(&mut game, "reset");
     assert_eq!(states(game.game()), [100, 101, 102, 103]);
+    game.tick(33);
+    assert!(game.game().writes.is_empty());
     Ok(())
 }
 
@@ -374,5 +392,25 @@ fn sixteen_players_fit_even_with_synchronized_breath_and_pulses() -> Result<(), 
     assert!(game.mock().take().is_empty());
     game.tick(45);
     assert_eq!(pulses(&mut game).len(), 15);
+    Ok(())
+}
+
+#[test]
+fn results_relight_extinguished_candles_across_small_write_budgets() -> Result<(), String> {
+    let mut game = scene(&[(1, 49.0)])?;
+    signal(&mut game, "fixtures");
+    let candle = fixtures::CANDLES[0];
+    game.mock().states.insert(candle.into(), 11);
+    game.mock()
+        .states
+        .insert(candle.replace("=true", "=false"), 12);
+    game.mock().blocks.insert([50, 64, 0], 11);
+    game.tick(1);
+    let at = BlockPos { x: 50, y: 64, z: 0 };
+    assert_eq!(game.game().writes, [(at, 12)]);
+    signal(&mut game, "reset");
+    assert_eq!(game.game().writes, [(at, 11)]);
+    signal(&mut game, "reset");
+    assert!(game.game().writes.is_empty());
     Ok(())
 }

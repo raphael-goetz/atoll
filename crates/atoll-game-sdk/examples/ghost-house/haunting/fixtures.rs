@@ -182,6 +182,7 @@ pub(super) struct Fixtures {
     candles: Vec<Candle>,
     doors: Vec<Door>,
     lamps: Vec<Vec3>,
+    originals: Vec<(BlockPos, u32)>,
     palette: Vec<Switch>,
     styles: Vec<Leaves>,
     warmup: usize,
@@ -228,6 +229,7 @@ impl Fixtures {
                     reopen: None,
                 })
                 .collect(),
+            originals: Vec::with_capacity(lamps.len()),
             lamps,
             palette: Vec::with_capacity(CANDLES.len()),
             styles: Vec::with_capacity(2),
@@ -289,13 +291,28 @@ impl Fixtures {
         }
     }
 
-    pub(super) fn light(&mut self, frame: &mut Frame<'_>) {
+    fn restore_doors_and_candles(&mut self, frame: &mut Frame<'_>) {
         for door in &mut self.doors {
             door.restore(frame, true);
         }
         for candle in &mut self.candles {
             candle.update(frame, &self.palette);
         }
+    }
+
+    pub(super) fn reset(&mut self, frame: &mut Frame<'_>) {
+        self.lights_on();
+        self.restore_doors_and_candles(frame);
+        while let Some(&(pos, state)) = self.originals.last() {
+            if !set(frame, pos, state) {
+                break;
+            }
+            self.originals.pop();
+        }
+    }
+
+    pub(super) fn light(&mut self, frame: &mut Frame<'_>) {
+        self.restore_doors_and_candles(frame);
         if !self.lamps.is_empty() && self.lamp.is_none() {
             self.lamp = frame.view(1, |ctx| ctx.block_state(LAMP));
         }
@@ -304,8 +321,15 @@ impl Fixtures {
                 let Some(&at) = self.lamps.last() else {
                     break;
                 };
-                if !set(frame, block(at), state) {
+                let pos = block(at);
+                let Some(original) = frame.view(1, |ctx| ctx.block(pos)) else {
                     break;
+                };
+                if original != state {
+                    if !set(frame, pos, state) {
+                        break;
+                    }
+                    self.originals.push((pos, original));
                 }
                 self.lamps.pop();
             }

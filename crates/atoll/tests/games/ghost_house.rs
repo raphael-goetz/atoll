@@ -142,9 +142,8 @@ fn crowded_round(cooperative: bool) {
     for &player in &haunted {
         assert_eq!(game.scores()[&("locks".into(), player)], 1);
         assert_eq!(game.loadout(player).unwrap().kit, "escape");
-        game.set_position(player, [0.5, 64.0, 6.5]);
     }
-    check_exit_lights(&mut game, lamps);
+    check_exit_lights(&mut game, lamps, &haunted);
     assert!(!game.round_active());
     assert_eq!(game.pending_timers(), 0);
     let records = game.take_unsettled();
@@ -166,11 +165,11 @@ fn crowded_round(cooperative: bool) {
     }
 }
 
-// Even an immediate mass escape lets the lights reach the whole manor.
-fn check_exit_lights(game: &mut GameMatch, lamps: usize) {
+// Light every room before a mass escape, then restore the mock world.
+fn check_exit_lights(game: &mut GameMatch, lamps: usize, haunted: &[Uuid]) {
     let lit = atoll_pumpkin::game_block_state("minecraft:redstone_lamp[lit=true]").unwrap();
     let mut switched = std::collections::BTreeSet::new();
-    for _ in 0..=80 {
+    for _ in 0..lamps.div_ceil(2) {
         game.tick();
         for effect in frame(game) {
             if let Effect::SetBlock { pos, state } = effect
@@ -181,6 +180,18 @@ fn check_exit_lights(game: &mut GameMatch, lamps: usize) {
         }
     }
     assert_eq!(switched.len(), lamps);
+    for &player in haunted {
+        game.set_position(player, [0.5, 64.0, 6.5]);
+    }
+    for _ in 0..=80 {
+        game.tick();
+        for effect in frame(game) {
+            if let Effect::SetBlock { pos, state: 0 } = effect {
+                assert!(switched.remove(&pos));
+            }
+        }
+    }
+    assert!(switched.is_empty());
 }
 
 // Use the catalog shipped beside the component. The Java socket tests cover

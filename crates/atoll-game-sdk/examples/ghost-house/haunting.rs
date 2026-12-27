@@ -460,6 +460,10 @@ impl Haunting {
         }
     }
 
+    pub(super) fn reset(&mut self, ctx: &Ctx) {
+        self.fixtures.reset(&mut Frame::new(ctx, 16));
+    }
+
     pub(super) fn tick_lights(&mut self, ctx: &Ctx, budget: u8) {
         self.fixtures.light(&mut Frame::new(ctx, budget));
     }
