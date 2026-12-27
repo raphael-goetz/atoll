@@ -37,13 +37,17 @@ pub struct MatchPlayer {
 }
 
 /// Read only already loaded terrain and never keep a retired world alive.
-struct Loaded(Weak<World>);
+struct Loaded(Weak<World>, Weak<()>);
 
-pub(crate) fn view(world: &Arc<World>) -> Arc<dyn WorldView> {
-    Arc::new(Loaded(Arc::downgrade(world)))
+pub(crate) fn view(world: &Arc<World>, lifetime: Weak<()>) -> Arc<dyn WorldView> {
+    Arc::new(Loaded(Arc::downgrade(world), lifetime))
 }
 
 impl WorldView for Loaded {
+    fn current(&self) -> bool {
+        self.1.strong_count() != 0
+    }
+
     fn kit_item(&self, name: &str) -> bool {
         game_kit_item(name)
     }
@@ -101,7 +105,8 @@ impl TickContext<'_> {
 
     /// A generation-specific view for queries on the game worker.
     pub fn game_world(&self, id: MatchId) -> Option<Arc<dyn WorldView>> {
-        Some(view(&self.match_world(id)?))
+        let actions = self.game_actions(id)?;
+        Some(view(&actions.world, actions.lifetime))
     }
 
     /// Read the completed reset count and pin all match actions to that world.

@@ -217,6 +217,8 @@ impl From<CommandError> for ArenaError {
 const READY_TIMEOUT: Duration = Duration::from_secs(10);
 
 struct Entry {
+    // The index owns the only strong reference. Samples never pin a generation.
+    lifetime: Arc<()>,
     players: Arc<players::GamePlayers>,
     presentation: Arc<presentation::GamePresentation>,
     template: MatchTemplate,
@@ -233,6 +235,7 @@ struct Entry {
 #[derive(Clone)]
 pub struct MatchActions<'tick> {
     pub(crate) generation: u64,
+    pub(crate) lifetime: std::sync::Weak<()>,
     players: Arc<players::GamePlayers>,
     pub(crate) world: Arc<World>,
     presentation: Arc<presentation::GamePresentation>,
@@ -381,6 +384,7 @@ impl Arena {
         let entry = matches.get(&id)?;
         Some(MatchActions {
             generation: entry.resets,
+            lifetime: Arc::downgrade(&entry.lifetime),
             players: Arc::clone(&entry.players),
             world: Arc::clone(&entry.world),
             presentation: Arc::clone(&entry.presentation),
@@ -818,6 +822,7 @@ impl RunningEngine {
         };
         let (players, presentation) = arena.game_state(&world);
         let entry = Entry {
+            lifetime: Arc::new(()),
             players,
             presentation,
             template,
@@ -864,7 +869,10 @@ impl RunningEngine {
             if entry.state == MatchState::Resetting {
                 return Err(ArenaError::Busy);
             }
-            (entry.resets, crate::tick::view(&entry.world))
+            (
+                entry.resets,
+                crate::tick::view(&entry.world, Arc::downgrade(&entry.lifetime)),
+            )
         };
         if !start(generation, view) {
             return Err(ArenaError::StartRefused);
@@ -917,6 +925,7 @@ impl RunningEngine {
                         std::mem::replace(&mut entry.players, players),
                         std::mem::replace(&mut entry.presentation, presentation),
                     ));
+                    entry.lifetime = Arc::new(());
                     let old = std::mem::replace(&mut entry.world, world);
                     let old_root = std::mem::replace(&mut entry.root, root);
                     entry.state = MatchState::Ready;
@@ -949,9 +958,12 @@ impl RunningEngine {
     /// Discard a match and free its slot. Placed players are released.
     pub async fn close_match(&self, id: MatchId) -> Result<(), ArenaError> {
         let arena = Arc::clone(self.arena()?);
-        let entry = lock(&arena.matches)
-            .remove(&id)
-            .ok_or(ArenaError::UnknownMatch)?;
+        let entry = {
+            let mut matches = lock(&arena.matches);
+            let mut entry = matches.remove(&id).ok_or(ArenaError::UnknownMatch)?;
+            entry.lifetime = Arc::new(());
+            entry
+        };
         // Preserve the managed guard through teardown. A concurrent login
         // must never fall back to staging after losing the promised world.
         lock(&arena.placements).retain(|_, placed| placed.slot != id || placed.resets.is_some());
@@ -1134,8 +1146,10 @@ mod tests {
         let start = tokio::task::spawn_blocking(move || {
             worker.start_match_if(id, |generation, view| {
                 let state = view.block(at).map(|(state, _)| state);
-                entered.send((generation, state)).is_ok()
-                    && wait.recv_timeout(Duration::from_secs(30)).is_ok()
+                let resumed = entered.send((generation, state)).is_ok()
+                    && wait.recv_timeout(Duration::from_secs(30)).is_ok();
+                assert!(!view.current());
+                resumed
             })
         });
         assert_eq!(observed.await?, (0, Some(1)));

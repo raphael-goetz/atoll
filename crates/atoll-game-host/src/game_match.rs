@@ -53,6 +53,13 @@ pub struct GameMatch {
     progress: Option<Arc<dyn ProgressSink>>,
     /// Sealed rounds not yet accepted by the sink, oldest first.
     outbox: VecDeque<RoundRecord>,
+    // While an engine boundary or provisional start runs, no result may
+    // reach the durable sink until the same world is still authoritative.
+    staged: Option<Vec<RoundRecord>>,
+    writes: Arc<()>,
+    awaiting_world: bool,
+    reload_due: bool,
+    completed_effects: usize,
 }
 
 /// Pause new rounds at this many waiting records. Open rounds can still finish.
@@ -207,6 +214,11 @@ impl GameMatch {
             pending: None,
             progress,
             outbox: VecDeque::new(),
+            staged: None,
+            writes: Arc::new(()),
+            awaiting_world: false,
+            reload_due: false,
+            completed_effects: 0,
         })
     }
 
@@ -310,6 +322,10 @@ impl GameMatch {
     /// Install the read-only, non-loading view of this match generation.
     pub fn set_world(&mut self, view: Arc<dyn WorldView>) {
         self.data_mut().play.view = Some(view);
+        if std::mem::take(&mut self.awaiting_world) && self.status == MatchStatus::Running {
+            self.reload_due = false;
+            self.safe_point();
+        }
     }
 
     /// Record the player's look direction and health at the tick boundary.
@@ -497,6 +513,78 @@ impl GameMatch {
         self.outbox.len()
     }
 
+    /// A pending batch can be delivered only while its guest and round survive.
+    pub fn delivery(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.writes)
+    }
+
+    fn current(&self) -> bool {
+        !self.awaiting_world
+            && self
+                .data()
+                .play
+                .view
+                .as_ref()
+                .is_none_or(|view| view.current())
+    }
+
+    /// Keep a provisional start or a sampled tick private until publication.
+    pub fn begin_sample(&mut self) {
+        debug_assert!(self.staged.is_none());
+        self.staged = Some(Vec::new());
+    }
+
+    /// Publish at the engine's generation check. Rejected starts still use
+    /// their round number, but never award a winner.
+    pub fn finish_sample(&mut self, accepted: bool) -> bool {
+        if !accepted && self.staged.is_some() && self.round_active() {
+            self.end_round(RoundOutcome::Aborted);
+        }
+        let Some(records) = self.staged.take() else {
+            return false;
+        };
+        let valid = accepted && self.current();
+        for record in records {
+            self.publish(record, valid);
+        }
+        if !valid {
+            self.writes = Arc::new(());
+            self.data_mut().effects.clear();
+            self.completed_effects = 0;
+            self.reload_due = false;
+        } else if std::mem::take(&mut self.reload_due) && self.status == MatchStatus::Running {
+            self.safe_point();
+        }
+        valid
+    }
+
+    fn publish(&mut self, mut record: RoundRecord, valid: bool) {
+        if !valid {
+            record.outcome = RoundOutcome::Aborted;
+            record.result = None;
+            record.result_at = None;
+        }
+        self.outbox.push_back(record);
+        self.retry_settlement();
+    }
+
+    /// Release the retired roster before a replacement build can replay it.
+    /// The next view supplies the new map before match-created runs.
+    pub fn retire_world(&mut self) {
+        self.awaiting_world = true;
+        self.writes = Arc::new(());
+        self.end_round(RoundOutcome::Aborted);
+        for player in self.players() {
+            self.player_left(player);
+        }
+        let data = self.data_mut();
+        data.play.view = None;
+        data.timers.clear();
+        data.release(None);
+        data.effects.clear();
+        self.completed_effects = 0;
+    }
+
     /// Seal the round that just ended: its result and statistic changes.
     fn seal_round(&mut self, outcome: RoundOutcome) {
         let data = self.data_mut();
@@ -529,8 +617,11 @@ impl GameMatch {
             result,
             stats,
         };
-        self.outbox.push_back(record);
-        self.retry_settlement();
+        if let Some(records) = self.staged.as_mut() {
+            records.push(record);
+        } else {
+            self.publish(record, self.current());
+        }
     }
 
     /// Pending timers.
@@ -540,6 +631,7 @@ impl GameMatch {
 
     /// Take the effects queued since the last call, in call order.
     pub fn take_effects(&mut self) -> Vec<Effect> {
+        self.completed_effects = 0;
         std::mem::take(&mut self.store.data_mut().data.effects)
     }
 
@@ -577,6 +669,7 @@ impl GameMatch {
             return;
         }
         tracing::warn!(match_id = self.id, %reason, "game match ended");
+        self.writes = Arc::new(());
         self.instance = None;
         if self.data().round_active {
             self.data_mut().round_active = false;
@@ -695,6 +788,19 @@ impl GameMatch {
             );
             return false;
         }
+        if self.round != 0 {
+            self.writes = Arc::new(());
+            // Only already-ended callbacks are stale. A replacement's
+            // match-created and fresh joins still belong to the next start.
+            let mut remaining = std::mem::take(&mut self.completed_effects);
+            self.data_mut().effects.retain(|effect| {
+                if remaining == 0 {
+                    return true;
+                }
+                remaining -= 1;
+                matches!(effect, Effect::Clear(_) | Effect::RoundEnded)
+            });
+        }
         self.round = self.round.saturating_add(1);
         self.data_mut().round_active = true;
         let round = self.round;
@@ -778,7 +884,10 @@ impl GameMatch {
         });
         self.seal_round(outcome);
         self.data_mut().release_round();
-        if delivered {
+        self.completed_effects = self.data().effects.len();
+        if delivered && (self.staged.is_some() || !self.current()) {
+            self.reload_due = true;
+        } else if delivered {
             self.safe_point();
         }
     }
@@ -843,6 +952,8 @@ impl GameMatch {
         // Keep those changes and all effects private until replay succeeds.
         let mut data = self.data().clone();
         data.timers.clear();
+        data.effects
+            .retain(|effect| matches!(effect, Effect::Clear(_) | Effect::RoundEnded));
         data.release(None);
         let restart = data.round_active;
         data.round_active = false;
@@ -902,6 +1013,8 @@ impl GameMatch {
             to = %next.manifest.version,
             "game match reloaded"
         );
+        self.writes = Arc::new(());
+        self.completed_effects = 0;
         self.store = store;
         self.instance = Some(instance);
         self.build = Arc::clone(next);
@@ -921,7 +1034,7 @@ impl GameMatch {
             return;
         }
         self.pending = Some(build);
-        if !self.data().round_active {
+        if !self.data().round_active && self.current() {
             self.safe_point();
         }
     }
@@ -1084,6 +1197,88 @@ mod tests {
             game.close();
             assert_eq!(game.take_effects(), [Effect::Clear(None)]);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn publication_rejects_a_finished_start_and_revokes_writes_on_signal_trap()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let bytes = std::fs::read(guests()?.first)?;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("start", "1").with_setting("mode", "finish-on-start"),
+            &bytes,
+        )?;
+        let mut game = host.create_match(1, 1, "start")?;
+        for accepted in [false, true] {
+            game.begin_sample();
+            assert!(game.start_round());
+            assert!(!game.round_active());
+            assert_eq!(game.unsettled().count(), 0);
+            assert_eq!(game.finish_sample(accepted), accepted);
+            let record = game.take_unsettled().pop().ok_or("lost record")?;
+            assert_eq!(
+                record.outcome,
+                if accepted {
+                    RoundOutcome::Finished
+                } else {
+                    RoundOutcome::Aborted
+                }
+            );
+        }
+        let queued = game.delivery();
+        game.signal("trap-on-signal", "");
+        assert!(matches!(game.status(), MatchStatus::Ended(_)));
+        assert_eq!(queued.strong_count(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn reset_reloads_only_after_the_new_map_is_bound() -> Result<(), Box<dyn std::error::Error>> {
+        struct Map;
+        impl WorldView for Map {
+            fn kit_item(&self, _: &str) -> bool {
+                false
+            }
+            fn state(&self, _: &str) -> Option<u16> {
+                None
+            }
+            fn block(&self, _: [i32; 3]) -> Option<(u16, bool)> {
+                Some((0, true))
+            }
+        }
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        host.activate(
+            GameManifest::new("reset", "1"),
+            &std::fs::read(files.first)?,
+        )?;
+        let mut game = host.create_match(1, 1, "reset")?;
+        game.player_joined(Uuid::from_u128(1), "Old");
+        assert!(game.start_round());
+        let (next, _) = host.activate(
+            GameManifest::new("reset", "2")
+                .with_setting("mode", "setup")
+                .with_capability(Capability::Blocks),
+            &std::fs::read(files.next)?,
+        )?;
+        game.assign(next);
+        game.retire_world();
+        assert_eq!(game.reloads(), 0);
+        assert!(game.players().is_empty());
+        game.set_world(Arc::new(Map));
+        assert_eq!(game.reloads(), 1);
+        assert!(matches!(
+            game.take_effects().as_slice(),
+            [Effect::SetBlock { .. }]
+        ));
+        assert_eq!(
+            game.log()
+                .iter()
+                .filter(|line| line.as_str() == "joined Old")
+                .count(),
+            1
+        );
         Ok(())
     }
 
