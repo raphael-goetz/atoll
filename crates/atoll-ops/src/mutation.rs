@@ -629,11 +629,16 @@ fn plan_digest<O: Mutation>(
     digest((request, &preview.observed, &*impact, expires_at))
 }
 
+const STALE_PLAN: &str = "Plan missing, changed or expired. Create a new plan";
+
 fn conflict() -> ApiError {
-    ApiError::new(
-        ErrorCode::Conflict,
-        "Plan missing, changed or expired. Create a new plan",
-    )
+    ApiError::new(ErrorCode::Conflict, STALE_PLAN)
+}
+
+/// Whether the registry rejected the plan itself before applying its effects.
+/// A controller can inspect current state again before deciding to replan.
+pub fn is_stale_plan(error: &ApiError) -> bool {
+    error.code == ErrorCode::Conflict && error.message == STALE_PLAN
 }
 
 pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Input) -> Response {

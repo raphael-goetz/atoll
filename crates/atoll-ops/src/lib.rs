@@ -62,7 +62,9 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
-pub use mutation::{Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices};
+pub use mutation::{
+    Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices, is_stale_plan,
+};
 pub use plans::{ReviewerAuthority, discard_plan};
 pub use previews::{RenderService, mark_render_roots};
 pub use system::{SystemInfoInput, SystemInfoOutput};

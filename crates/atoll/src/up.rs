@@ -402,6 +402,11 @@ async fn reconcile_startup(
     let Err(error) = reconcile(registry, seed).await else {
         return Ok(LobbyStartup::Requested);
     };
+    if atoll_ops::is_stale_plan(&error) && startup.elapsed() <= Duration::from_secs(90) {
+        // The controller can place a batch between plan and apply. The
+        // next supervision pass checks the assignments before planning again.
+        return Ok(previous);
+    }
     if atoll_control::is_placement_shortage(&error) {
         if previous != LobbyStartup::WaitingForRoom {
             tracing::warn!(reason = %error.message, "Waiting for room to start the lobby. The controller will retry.");

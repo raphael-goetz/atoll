@@ -92,11 +92,13 @@ async fn only_automatic_recovery_starts_a_cold_group_in_batches() {
         let review = op.plan(name, &input).await;
         let error = op.apply(name, input, &review).await.unwrap_err();
         assert!(atoll_control::is_placement_shortage(&error), "{error:?}");
+        assert!(!atoll_ops::is_stale_plan(&error));
         assert_eq!(f.node.poll(&host).await["assignments"], json!([]));
     }
 
     // Both the pass that makes progress and the pass waiting for readiness
     // report the shortage, without requesting the first generation twice.
+    let racing = op.plan("group.reconcile", &f.group).await;
     let id: atoll_types::GroupId = serde_json::from_value(f.group["group_id"].clone()).unwrap();
     for _ in 0..2 {
         let errors = run_once(&host.store, Timestamp::now()).unwrap();
@@ -106,6 +108,13 @@ async fn only_automatic_recovery_starts_a_cold_group_in_batches() {
         assert_eq!(batch.len(), 1);
         assert_eq!(batch[0]["generation"], 2);
     }
+    // The local supervisor can lose this race to the controller. It must
+    // inspect the new assignments instead of treating it as a failed boot.
+    let stale = op
+        .apply("group.reconcile", f.group.clone(), &racing)
+        .await
+        .unwrap_err();
+    assert!(atoll_ops::is_stale_plan(&stale), "{stale:?}");
     f.ready_replica(&host).await;
     tick(&host, Timestamp::now());
     let snapshot = f.node.poll(&host).await;
