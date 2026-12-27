@@ -1321,7 +1321,9 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     .await;
     press(&mut dom, "Release hold");
     settle(&mut dom, "no remaining holds", |html| {
-        html.contains("No records are on hold.")
+        html.contains("retention-review")
+            && !html.contains("What will happen")
+            && !html.contains(&format!("retention-{id}-release"))
     })
     .await;
     assert_eq!(policy().await["protected"], json!([]));
@@ -1329,7 +1331,7 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     open(
         &owner,
         &format!("{path}?network={network}"),
-        &["Open installation settings"],
+        &["retention-review", "retention-export_hours"],
     )
     .await;
     server.abort();
