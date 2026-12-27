@@ -515,6 +515,13 @@ impl GameMatch {
         {
             return false;
         }
+        // Eligibility is decided at admission. A deferred victim may be
+        // seated before replay, but departure purges their queued events.
+        if let MatchInput::Hit { player, .. } | MatchInput::Down { player, .. } = &first
+            && play.watching.contains(player)
+        {
+            return false;
+        }
         if !self.input_room() || !play.deferred.is_empty() {
             if self.resolve_input(first.clone()).is_none()
                 || second
@@ -593,14 +600,14 @@ impl GameMatch {
                 attacker,
                 damage,
             } if damage.is_finite() && damage > 0.0 => InputEvent::Hit(HitInfo {
-                player: handle(player)?,
+                player: self.data().handle(player)?,
                 // A previous event can turn the shooter into a watcher.
                 // Keep the victim's hit and down, without giving kill credit.
                 attacker: attacker.and_then(handle),
                 damage,
             }),
             MatchInput::Down { player, attacker } => InputEvent::Down(DownInfo {
-                player: handle(player)?,
+                player: self.data().handle(player)?,
                 // A disconnected attacker cannot strand a downed player.
                 attacker: attacker.and_then(handle),
             }),
@@ -1563,6 +1570,62 @@ mod tests {
             .and_then(|r| r.result.as_ref())
             .ok_or("missing draw")?;
         assert!(result.winner.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_pending_hit_keeps_its_victim_until_departure() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("seats", "1").with_setting("round_ticks", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        for reconnect in [false, true] {
+            let mut game = host.create_match(1, 1, "seats")?;
+            let player = Uuid::from_u128(1);
+            let attacker = Some(Uuid::from_u128(2));
+            game.player_joined(player, "Runner");
+            game.player_joined(Uuid::from_u128(2), "Chaser");
+            assert!(game.start_round());
+            game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+            let pair = [
+                MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage: 20.,
+                },
+                MatchInput::Down { player, attacker },
+            ];
+            assert_eq!(game.inputs(pair.clone()), pair);
+            game.tick();
+            game.signal("watch", "Runner");
+            assert!(game.data().play.watching.contains(&player));
+            assert!(game.inputs(pair).is_empty());
+            if reconnect {
+                game.player_left(player);
+                game.player_joined(player, "Runner");
+            }
+            game.take_effects();
+            game.tick();
+            let messages: Vec<_> = game
+                .take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Message { player: id, text } if id == player => Some(text),
+                    _ => None,
+                })
+                .collect();
+            if reconnect {
+                assert!(messages.is_empty());
+            } else {
+                assert_eq!(messages, ["hit", "down"]);
+            }
+            let result = game
+                .take_unsettled()
+                .pop()
+                .and_then(|r| r.result)
+                .ok_or("missing verdict")?;
+            assert_eq!(result.winner.as_deref(), (!reconnect).then_some("pursuer"));
+        }
         Ok(())
     }
 
