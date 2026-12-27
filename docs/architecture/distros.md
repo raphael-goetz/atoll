@@ -345,12 +345,15 @@ after ten seconds. `start_match` marks it
 Each match keeps its overlay in memory: changed chunks, block entities,
 entities, scheduled ticks, scoreboard, weather and time. Nothing is written.
 The private match directory holds only empty storage folders and is removed
-with the match. Chunks in the pinned area never unload. Elsewhere, unchanged
-chunks unload as usual. A changed chunk stays in memory when it unloads,
+with the match. Chunks in the pinned area never unload. With map lighting,
+every chunk loaded during the round stays loaded until reset or close.
+With the default brightness, unchanged chunks outside the pinned area
+unload as usual. A changed chunk stays in memory when it unloads,
 together with its block entities, scheduled ticks and entity records, and the
 next load returns it instead of the snapshot.
 Entity records count as changed once their entities were active.
-`MatchInfo::kept_chunks` counts the kept chunks. Matches share the snapshot
+`MatchInfo::kept_chunks` counts changed chunks kept after unload. It excludes
+chunks that have stayed loaded throughout the match. Matches share the snapshot
 files and the operating system's page cache. They do not yet share encoded
 chunk packets. The lobby's packet cache requires frozen terrain.
 
@@ -464,17 +467,23 @@ the same requirement directly. For a standalone Arena set `dynamic_light = true`
 under `[server.capabilities]`. Restart to change the setting for all match slots.
 
 With the default, Arena sends uniform level 15 in both layers and schedules
-no lighting work. With map lighting, the loader reuses populated sky and
-block light. When a layer is incomplete, it computes both layers from the
-chunk and its neighbours before players see it. This runs on the existing
-compute pool and leaves the snapshot alone. The client applies the game's
-time and weather to sky light. A roof blocks the sky even at noon.
+no lighting work. With map lighting, the loader reuses saved sky and block
+light. It rebuilds unmarked chunks and checks dark layers for missing light
+from emitters, open sky and adjacent chunks. Even empty chunks beyond the
+map can receive light. A map that marks incorrect nonzero values as complete
+can still show daylight under a roof. The client applies the game's time
+and weather to sky light.
+
+The loader checks up to eight neighbours on the existing compute pool and
+leaves the snapshot alone. If a neighbour changes during the check, the
+scheduler retries once with light propagation paused before publishing the chunk.
 
 Each match propagates block changes on its own tick budget. Players watching
 the affected chunks receive changed light sections after the block updates.
-Large changes can take several ticks. Kept chunks retain their light, about
-2 KiB per nonuniform section per layer. Reset opens the original map again.
-See [P210–P212](../../vendor/PATCHES.md) and the
+Large changes can take several ticks. Memory grows with the area visited,
+including about 2 KiB per nonuniform section per layer. Keep lit matches on
+bounded maps. Reset opens the original map again.
+See [P210–P214 and P226–P228](../../vendor/PATCHES.md) and the
 [Java bot test](../../crates/atoll-server/tests/all/arena_light.rs).
 
 ## Hosting a build project
