@@ -281,6 +281,9 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     .await;
     assert!(!html.contains("Unsaved changes"));
     assert!(!html.contains("Tested by bots"));
+    let (main_rules, last) = html.split_once("More rules").unwrap();
+    assert!(main_rules.contains("How long") && !main_rules.contains("id=\"game-name\""));
+    assert!(last.contains(">Name</h2>") && last.contains("id=\"game-name\""));
     // Ghost House already uses the map's light. Re-selecting it isn't an edit.
     interact(&mut editor, "game-light-kind", Some("map"));
     assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
