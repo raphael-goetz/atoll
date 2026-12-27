@@ -17,6 +17,13 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .settings-block { margin-block-start:var(--space-4) }
 .settings-person { padding-block-start:var(--space-3); gap:var(--space-2) }
 .settings-heading { justify-content:space-between }
+.settings-facts { margin:0; display:grid; grid-template-columns:max-content minmax(0,1fr); gap:var(--space-3) var(--space-5) }
+.settings-facts dt { color:var(--muted) }
+.settings-facts dd { margin:0 }
+@container settings (width < 27rem) {
+  .settings-facts { grid-template-columns:minmax(0,1fr); gap:var(--space-1) }
+  .settings-facts dd { margin-block-end:var(--space-3) }
+}
 .settings-counts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:var(--space-3) }
 .settings-fields { border:0; padding:0; margin:0 }
 .settings-fields legend { padding:0; padding-block-end:var(--space-4) }

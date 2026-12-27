@@ -1,14 +1,19 @@
 //! Installation facts are loaded on demand in Settings.
 
-use atoll_types::{ErrorCode, OperationDescriptor};
+use atoll_types::{ErrorCode, OperationDescriptor, Timestamp};
 use atoll_ui::{
-    Reading, StatTile, format_number,
-    page::{Trouble, Waiting},
+    Reading, format_number,
+    page::{Ago, Details, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
 
-use crate::{console, instances::read, workspace::Session};
+use crate::{
+    console,
+    instances::read,
+    integrations::settings::kept::{RefreshNotice, use_kept},
+    workspace::Session,
+};
 
 #[derive(Clone, Deserialize, PartialEq)]
 struct Info {
@@ -26,27 +31,25 @@ pub(crate) fn AboutInstallation() -> Element {
         expired,
         ..
     } = use_context::<Session>();
-    let mut information = use_resource(move || async move {
-        if !crate::insights::offers(&catalog.read(), "system.info") {
-            return None;
-        }
+    // The parent gates this component on system.info. Replacing the list
+    // of operations must not restart the information request.
+    let (mut information, since) = use_kept(move || async move {
         let result = read::<Info>(&client(), "system.info", &serde_json::json!({})).await;
         if matches!(&result, Err(error) if error.code == ErrorCode::Unauthorized) {
             expired.call(());
         }
-        Some(result)
+        result
     });
     let view = information.read();
     rsx! {
-        section { class: "ui-stack",
-            h2 { "About this installation" }
+        section { class: "ui-stack settings-block", aria_label:"Installation details",
+            RefreshNotice { since }
             match view.as_ref() {
                 None => rsx! { Waiting { what: "installation details" } },
-                Some(None) => rsx! { p { "You don’t have access to installation details." } },
-                Some(Some(Ok(info))) => rsx! {
+                Some(Ok(info)) => rsx! {
                     InstallationMetrics { info: info.clone(), operations: listing(&catalog.read()) }
                 },
-                Some(Some(Err(error))) => rsx! {
+                Some(Err(error)) => rsx! {
                     Trouble { title: "Can’t read installation details",
                         body: crate::words::error(error.code), on_retry: move |_| information.restart() }
                 },
@@ -73,10 +76,6 @@ pub(crate) fn duration(seconds: u64) -> String {
 
 // The console omits operations that have their own controls. Count the same
 // catalog so both views agree, and name what the authorized total adds.
-#[allow(
-    dead_code,
-    reason = "The Settings worktree mounts AboutInstallation at integration"
-)]
 fn listing(catalog: &[OperationDescriptor]) -> Option<String> {
     if catalog.is_empty() {
         return None;
@@ -108,11 +107,24 @@ pub(crate) fn reading(value: String, comparison: &str) -> Reading {
 #[component]
 fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
     let operations = operations.as_deref().unwrap_or("Visible in this scope");
+    let started = use_hook(|| {
+        Timestamp::now().checked_sub(std::time::Duration::from_secs(info.uptime_seconds))
+    });
     rsx! {
-        div { class: "studio-metrics",
-            StatTile { label: "Control uptime", reading: reading(duration(info.uptime_seconds), "Since the current process started") }
-            StatTile { label: "Authorized operations", reading: reading(format_number(info.operation_count), operations) }
-            StatTile { label: "Atoll version", reading: reading(info.version, &info.build) }
+        dl { class:"settings-facts",
+            dt { "Version" } dd { "{info.version}" }
+            if let Some(at) = started {
+                dt { "Running since" } dd { Ago { at:at.to_string() } }
+            }
+            dt { "Updates" }
+            dd { "Back up local and remote worlds, then follow “Upgrades and backups” on the host." }
+            dt { "Data folder" }
+            dd { code { "~/.atoll/control" } " unless the startup command sets " code { "--data-dir" } "." }
+        }
+        Details {label:"Technical details",
+            p { "Build " code { "{info.build}" } }
+            p { "Control uptime at last check " {duration(info.uptime_seconds)} }
+            p { "Authorized operations " {format_number(info.operation_count)} " · {operations}" }
         }
     }
 }
@@ -157,7 +169,15 @@ mod tests {
         };
         let html =
             dioxus::ssr::render_element(rsx! { InstallationMetrics { info, operations: note } });
-        let tile = html.split_once(">Authorized operations<").unwrap().1;
-        assert!(tile.contains(">3<") && tile.contains("2 in the console, plus sign-out"));
+        for label in [
+            "Version",
+            "Running since",
+            "Updates",
+            "Data folder",
+            "1.2.3",
+        ] {
+            assert!(html.contains(label));
+        }
+        assert!(!html.contains("Authorized operations") && !html.contains("<details"));
     }
 }

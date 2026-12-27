@@ -11,7 +11,7 @@ use atoll_client::Client;
 use atoll_types::Timestamp;
 use atoll_ui::{
     Button, ButtonVariant,
-    page::{Ago, Details, Waiting},
+    page::{Ago, Waiting},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -119,17 +119,7 @@ pub(super) fn Installation(
     });
     rsx! {
         if backups { Backups { client, create } }
-        if system {
-            crate::overview::AboutInstallation {}
-            Details { label: "Updates",
-                p { "Install updates on the host. Check the release’s upgrade instructions and make a backup first. Remote worlds need separate backups." }
-                p { "See “Upgrades and backups” in the Atoll guide." }
-            }
-            Details { label: "Data folder",
-                p { "Studio can’t read the host’s data folder path. Check " code { "--data-dir" }
-                    " in the startup command. The default is " code { "~/.atoll/control" } "." }
-            }
-        }
+        if system { crate::overview::AboutInstallation {} }
     }
 }
 
