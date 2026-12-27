@@ -11691,13 +11691,19 @@ mod tests {
             marker,
         )
         .await?;
-        for (kind, expected) in [(BLOCK_UPDATE, 2), (SECTION_BLOCKS_UPDATE, 1), (LIGHT_UPDATE, 1)] {
+        for (kind, expected) in [
+            (BLOCK_UPDATE, 2),
+            (SECTION_BLOCKS_UPDATE, 1),
+            (LIGHT_UPDATE, 1),
+        ] {
             assert_eq!(
                 packets
                     .iter()
                     .filter(|packet| packet.id == kind.to_id(CURRENT_MC_VERSION))
                     .count(),
-                expected
+                expected,
+                "unexpected number of terrain updates for packet {}",
+                kind.to_id(CURRENT_MC_VERSION),
             );
         }
         player.change_world_chunks(&next.level, &world);
