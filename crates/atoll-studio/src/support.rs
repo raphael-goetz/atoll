@@ -1,15 +1,11 @@
-//! Support page: the inbox of live conversations ([inbox]) and a board of
-//! counts, ages and outcomes. The board reads one aggregate operation that
-//! returns numbers, never text or identities. With a `case`
-//! parameter, as in the links of Discord notifications, the page also shows
-//! that case’s assist annotations or the timeline for case readers without assist access. Accounts that may
-//! manage the moderation staff directory ([staff]) also list and edit it here,
-//! even without access to the cases themselves.
-
-mod assist;
+//! Support conversations, reports and related Settings sections.
+mod accounts;
+pub(crate) mod assist;
 mod inbox;
 pub(crate) use inbox::new_key;
-mod staff;
+pub(crate) mod staff;
+pub(crate) use assist::AssistSettings;
+pub(crate) use staff::StaffDirectory;
 mod timeline;
 
 use atoll_ui::{
@@ -74,9 +70,9 @@ pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element 
         };
     }
     let allowed = |name: &str| session.catalog.read().iter().any(|op| op.name == name);
-    let (counts, directory) = (allowed(SUMMARY), allowed(staff::LIST));
+    let counts = allowed(SUMMARY);
     let inbox = allowed(inbox::LIST);
-    if !counts && !directory && !inbox {
+    if !counts && !inbox {
         return rsx! {
             EmptyState { title: "Support dashboard unavailable", kind: EmptyKind::MissingAccess,
                 guidance: "Ask an administrator for support or moderation read access." }
@@ -88,9 +84,6 @@ pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element 
         }
         if counts {
             Board { case }
-        }
-        if directory {
-            staff::StaffDirectory {}
         }
     }
 }
@@ -109,6 +102,7 @@ fn Board(case: Option<String>) -> Element {
         Some(Ok(summary)) => rsx! {
             {board(summary)}
             if let Some(case) = case.filter(|c| c.starts_with("case_")) {
+                timeline::Timeline { case: case.clone() }
                 assist::CaseAssist { key: "{case}", case }
             }
         },
@@ -132,7 +126,7 @@ pub(crate) fn navigation(
     if network.is_some()
         && catalog
             .iter()
-            .any(|op| [SUMMARY, staff::LIST, inbox::LIST].contains(&op.name.as_str()))
+            .any(|op| [SUMMARY, inbox::LIST].contains(&op.name.as_str()))
     {
         links.insert(
             links.len().saturating_sub(1),
@@ -271,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn directory_managers_without_case_access_find_the_page() {
+    fn only_workload_readers_find_support() {
         let network = Some(atoll_types::NetworkId::generate());
         let links = |name: &str| {
             let descriptor = serde_json::from_value(json!({
@@ -285,7 +279,8 @@ mod tests {
             links
         };
         assert!(links("network.list").is_empty());
-        for operation in [SUMMARY, staff::LIST, inbox::LIST] {
+        assert!(links(staff::LIST).is_empty());
+        for operation in [SUMMARY, inbox::LIST] {
             let found = links(operation);
             assert_eq!(found[0].name, "Support");
             assert!(found[0].href.starts_with("/support"));

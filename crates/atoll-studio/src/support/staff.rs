@@ -4,8 +4,9 @@
 //! grant) also edit and remove entries here. The editor sets network-wide
 //! scope; narrower scopes stay available through `moderation.staff.set`.
 
+use super::accounts::{Account, AccountField, name, use_accounts};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, Checkbox, EmptyKind, EmptyState, Spinner, Tag,
+    Alert, AlertTone, Button, ButtonVariant, Checkbox, EmptyKind, EmptyState, Spinner, Tag,
     TagTone, TextField, TextKind,
 };
 use dioxus::prelude::*;
@@ -179,19 +180,30 @@ pub(crate) fn input(draft: &Draft, revision: u64) -> Result<Value, &'static str>
     }))
 }
 
-/// Studio section on the support page.
+/// Team and rights in Settings.
 #[component]
 pub(crate) fn StaffDirectory() -> Element {
     let session = use_context::<Session>();
+    if session.network.is_none() || !session.catalog.read().iter().any(|op| op.name == LIST) {
+        return rsx! {};
+    }
+    rsx! { DirectoryEditor {} }
+}
+
+#[component]
+fn DirectoryEditor() -> Element {
+    let session = use_context::<Session>();
+    let accounts = use_accounts();
     let manage = session.catalog.read().iter().any(|op| op.name == SET);
     let client = session.client;
     let mut data =
         use_resource(move || async move { read::<Directory>(&client(), LIST, &json!({})).await });
     let mut change = use_signal(|| None::<Proposal>);
     let connected = session.connected();
+    let labels = accounts.clone();
     let mut propose = move |remove: bool, account: String, input: Value| {
         let mut scope = session.scope();
-        scope.target = account;
+        scope.target = name(&labels, &account);
         change.set(Some(Proposal {
             title: if remove {
                 "Remove staff entry".into()
@@ -212,7 +224,7 @@ pub(crate) fn StaffDirectory() -> Element {
                 Alert { title: "Staff directory unavailable", tone: AlertTone::Warning, body: failure(e) }
             },
             Some(Ok(directory)) => rsx! {
-                Panel { directory: directory.clone(), manage, busy: change().is_some(),
+                Panel { directory: directory.clone(), accounts, manage, busy: change().is_some(),
                     on_set: move |input: Value| {
                         let account = input["account_id"].as_str().unwrap_or_default().to_owned();
                         propose(false, account, input);
@@ -235,6 +247,7 @@ pub(crate) fn StaffDirectory() -> Element {
 #[component]
 pub(crate) fn Panel(
     directory: Directory,
+    #[props(default)] accounts: Vec<Account>,
     manage: bool,
     busy: bool,
     on_set: EventHandler<Value>,
@@ -254,10 +267,11 @@ pub(crate) fn Panel(
         }
     };
     rsx! {
-        Card { title: "Moderation staff directory",
+        section { aria_label: "Moderation staff directory",
+            h3 { "Moderation staff directory" }
             div { class: "ui-stack studio-staff-directory",
                 p { class: "ui-caption",
-                    "Roles decide who moderates. This directory narrows how far: rank, longest timed sanction, kinds and scopes."
+                    "Roles decide who moderates. Set limits here on rank, duration, actions and where they apply."
                 }
                 ul { class: "ui-stack", aria_label: "Limits without an entry",
                     li { class: "ui-row",
@@ -277,7 +291,10 @@ pub(crate) fn Panel(
                         for entry in directory.entries.iter() {
                             li { class: "ui-row", key: "{entry.account}",
                                 Tag { label: format!("Rank {}", entry.limits.rank), tone: TagTone::Green }
-                                code { "{entry.account}" }
+                                strong { "{name(&accounts, &entry.account)}" }
+                                details { summary { "Technical details" }
+                                    atoll_ui::page::CopyField { label: "Account ID", value: entry.account.clone(), compact: true }
+                                }
                                 span { "{summary(&entry.limits)}" }
                                 if !entry.characters.is_empty() {
                                     span { class: "ui-caption", "{entry.characters.len()} bound characters" }
@@ -304,8 +321,8 @@ pub(crate) fn Panel(
                     form { class: "ui-stack", aria_label: "Set a staff entry",
                         onsubmit: save,
                         h3 { "Set an entry" }
-                        TextField { id: "staff-account", label: "Staff account ID", value: draft().account,
-                            hint: "From account.create or account.list. It starts with acc_.", disabled: busy, on_edit: move |v| draft.write().account = v }
+                        AccountField { id: "staff-account", accounts, value: draft().account, disabled: busy,
+                            on_edit: move |v| draft.write().account = v }
                         TextField { id: "staff-rank", label: "Rank (1 to 999)", kind: TextKind::Number,
                             value: draft().rank, disabled: busy, on_edit: move |v| draft.write().rank = v }
                         TextField { id: "staff-hours", label: "Longest timed sanction (hours)", kind: TextKind::Number,
