@@ -267,7 +267,14 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
                             if !plan.actions.is_empty()
                                 || group.manual.is_some_and(|m| m.expires_at <= now) =>
                         {
-                            groups.push((network, id));
+                            match crate::maps::MapChanges::for_scaling(
+                                tx, store, &s.desired, group, &plan.actions,
+                            ) {
+                                Ok(maps) => groups.push((network, id, maps)),
+                                Err(error) => {
+                                    errors.insert(id, error);
+                                }
+                            }
                         }
                         Err(error) => {
                             errors.insert(id, error);
@@ -279,9 +286,10 @@ pub fn run_once(store: &Store, now: Timestamp) -> Result<BTreeMap<GroupId, ApiEr
         }
         Ok(groups)
     })?;
-    for (network, id) in groups {
+    for (network, id, maps) in groups {
         let result = store.write(|tx| {
-            let s = Snapshot::load(tx, network)?;
+            let mut s = Snapshot::load(tx, network)?;
+            s.maps = maps;
             let prepared = plan_group(s, tx, store, id, now, super::Mode::Automatic)?;
             prepared.commit(tx)?;
             Ok(())

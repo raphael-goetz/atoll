@@ -360,6 +360,57 @@ fn a_lobby_node_can_fetch_the_planned_lighting_copy_but_not_its_source() {
 }
 
 #[test]
+fn automatic_lobby_start_pins_the_map_current_when_the_override_expires() {
+    use atoll_control::scaling::{SetScalingPolicy, run_once};
+
+    let s = Scenario::new();
+    let network_id = s.network_id;
+    let mut template = s.template(MapSelector::Channel("live".into()));
+    template.template.manifest.distro = "lobby".into();
+    let revision = apply(&s.store, LOCAL, template).unwrap().template.revision;
+    let group_id = s.group_for(GroupKind::Lobby, "entrance", revision, 0);
+    let now = Timestamp::now();
+    let expiry = now.checked_add(std::time::Duration::from_secs(1)).unwrap();
+    let pause = ScaleGroup {
+        network_id,
+        group_id,
+        replicas: 0,
+        expires_at: Some(expiry),
+    };
+    let policy = SetScalingPolicy {
+        network_id,
+        group_id,
+        policy: Policy::Fixed { replicas: 1 },
+        counter: None,
+        dev_idle_seconds: None,
+    };
+    s.store
+        .write(|tx| {
+            pause.preview(tx, &s.store, LOCAL, now)?.commit(tx)?;
+            policy.preview(tx, &s.store, LOCAL, now)?.commit(tx)?;
+            Ok(())
+        })
+        .unwrap();
+    s.point("live", s.next, 1, false);
+    assert!(run_once(&s.store, expiry).unwrap().is_empty());
+    let work = s
+        .store
+        .read(|tx| {
+            Ok(Poll {
+                network_id,
+                node_id: s.node_id,
+                after: 0,
+                world_recovery: true,
+            }
+            .query(tx, Boundary::Node(network_id, s.token))?
+            .assignments)
+        })
+        .unwrap();
+    assert_eq!(work.len(), 1);
+    assert_eq!(work[0].manifest.map, Some(s.second));
+}
+
+#[test]
 fn dev_map_requires_a_match_slot_before_publication() {
     let s = Scenario::new();
     let mut template = s.template(MapSelector::Release(s.original));

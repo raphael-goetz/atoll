@@ -513,9 +513,39 @@ pub(crate) struct MapChanges {
     start: Option<(ResolvedMap, Vec<Lifetime>)>,
     retire: Option<Lifetime>,
     ready: Option<(Lifetime, BlobId)>,
+    automatic: Option<Automatic>,
+}
+
+struct Automatic {
+    key: Key,
+    lobby: Option<ResolvedMap>,
 }
 
 impl MapChanges {
+    // A cold lobby bake can take much longer than placement. Retain only
+    // the selection, never the reader's proposed lifetimes or reservations.
+    pub(crate) fn for_scaling(
+        tx: &impl ReadTransaction,
+        store: &Store,
+        desired: &Desired,
+        group: &crate::Group,
+        actions: &[crate::Action],
+    ) -> Result<Self, ApiError> {
+        let mut maps = Self::default();
+        if group.kind == GroupKind::Lobby
+            && let Some(first) = actions
+                .iter()
+                .find(|a| matches!(a, crate::Action::Start(_)))
+        {
+            maps.reserve(tx, store, desired, std::iter::once(first.assignment()))?;
+        }
+        maps.automatic = Some(Automatic {
+            key: (desired.network.id, group.template_id, group.revision),
+            lobby: maps.start.take().map(|(map, _)| map),
+        });
+        Ok(maps)
+    }
+
     pub(crate) fn reserve<'a>(
         &mut self,
         tx: &impl ReadTransaction,
@@ -530,9 +560,19 @@ impl MapChanges {
         let manifest = desired.manifest(first.template_id, first.revision)?;
         reject_raw_map(manifest)?;
         let runtime = manifest.validate_runtime(store, key.0)?;
-        if let Some(binding) = tx.get(BINDINGS, &key)? {
+        let binding = tx.get(BINDINGS, &key)?;
+        let resolved = if let Some(staged) = self.automatic.take()
+            && manifest.check_profile()? == GroupKind::Lobby
+        {
+            // A binding is immutable for this key. pin_instances checks the
+            // selected map, source revision and channel generation on commit.
+            if staged.key != key || staged.lobby.is_some() != binding.is_some() {
+                return Err(conflict("The lobby map changed while preparing its light"));
+            }
+            staged.lobby
+        } else if let Some(binding) = binding {
             let binding = binding.value;
-            let resolved = select(
+            Some(select(
                 store,
                 tx,
                 manifest,
@@ -540,7 +580,11 @@ impl MapChanges {
                 &binding.sources,
                 &binding.roster,
                 runtime,
-            )?;
+            )?)
+        } else {
+            None
+        };
+        if let Some(resolved) = resolved {
             let lifetimes = std::iter::once(first)
                 .chain(starts)
                 .map(|a| (a.id, a.generation))
