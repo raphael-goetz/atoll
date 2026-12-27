@@ -979,7 +979,11 @@ dependencies = [
  "atoll-ui",
  "base64 0.22.1",
  "dioxus",
+ "png",
  "tempfile",
+ "toml",
+ "url",
+ "zip",
 ]
 
 [[package]]
