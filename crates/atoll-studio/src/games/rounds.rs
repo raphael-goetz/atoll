@@ -308,12 +308,19 @@ fn BestLists(game_key: String, scores: Vec<Score>, refresh: Signal<u64>) -> Elem
 pub(super) fn Rounds(
     game_key: String,
     ghost_house: bool,
-    full: bool,
+    show_all: bool,
+    has_private: bool,
     refresh: Signal<u64>,
 ) -> Element {
     let session = use_context::<Session>();
-    let mut limit = use_signal(|| 20_usize);
+    let mut expanded = use_signal(|| show_all);
     let mut dev = use_signal(|| false);
+    use_effect(use_reactive((&show_all,), move |(show_all,)| {
+        expanded.set(show_all);
+        if show_all {
+            crate::maps::focus("game-rounds");
+        }
+    }));
     let mut result = use_resource({
         let game_key = game_key.clone();
         move || {
@@ -336,23 +343,34 @@ pub(super) fn Rounds(
     } else {
         game_key.clone()
     };
+    let full = expanded();
+    let data = result.read();
+    let can_expand = has_private || matches!(&*data,Some(Ok((_, rows))) if !rows.is_empty());
     rsx! {
-        section { class:"games-section",
-            if full {
-                Button { label:if dev() { "Show player rounds" } else { "Show private rounds" },
-                    variant:ButtonVariant::Quiet, on_press:move |_| { dev.toggle(); limit.set(20); } }
-            } else {
-                h2 { "Last rounds" }
+        section { class:"games-section",id:"game-rounds",tabindex:-1,
+            div { class:"games-split",
+                h2 { if dev() { "Private rounds" } else if full { "All rounds" } else { "Last rounds" } }
+                div { class:"ui-row",
+                    if full {
+                        Button { label:if dev() { "Show player rounds" } else { "Show private rounds" },
+                            variant:ButtonVariant::Quiet, on_press:move |_| dev.toggle() }
+                    }
+                    if can_expand || full {
+                        Button { id:"game-more-rounds",label:if full { "Show fewer" } else { "Show all" },
+                            variant:ButtonVariant::Link,expanded:full,
+                            on_press:move |_| { dev.set(false); expanded.toggle(); } }
+                    }
+                }
             }
-            match &*result.read() {
+            match &*data {
                 Some(Ok((game, rows))) if game == &key => {
-                    let shown = if full { limit() } else { 3 };
+                    let shown = if full { rows.len() } else { 5 };
                     let players = rows.iter().take(shown).any(|r| r.record.players().is_some());
                     let lengths = rows.iter().take(shown).any(|r| r.record.duration().is_some());
                     rsx! {
                         if rows.is_empty() {
                             p { class:"games-note", if dev() { "No one has played a private copy yet." }
-                                else { "Finished rounds will appear here when players join. Bot tests stay private." } }
+                                else { "No player rounds yet. Bot tests stay private." } }
                         } else {
                             if dev() { p { class:"games-note", "Private rounds don’t count toward personal bests." } }
                             div { class:"games-results", tabindex:0, role:"region", aria_label:"Round results",
@@ -376,15 +394,12 @@ pub(super) fn Rounds(
                                 }
                             }
                             if full {
-                                if rows.len() > shown {
-                                    Button { label:"Show more rounds", variant:ButtonVariant::Quiet, on_press:move |_| limit += 20 }
-                                }
                                 Details { label:"About these results", open:false,
                                     p { "Atoll shows up to 256 recent rounds. Counts include players with a recorded place or score. Length is estimated from the earliest recorded player session to the result." }
                                 }
-                                if !dev() && allowed(session,"game.results.best") {
-                                    BestLists { game_key:game_key.clone(), scores:scores(rows,ghost_house), refresh }
-                                }
+                            }
+                            if !dev() && allowed(session,"game.results.best") {
+                                BestLists { game_key:game_key.clone(), scores:scores(rows,ghost_house), refresh }
                             }
                         }
                     }

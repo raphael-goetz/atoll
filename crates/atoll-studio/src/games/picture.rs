@@ -297,7 +297,8 @@ fn Photo(pin: Pin, template: Option<String>, alternate: bool) -> Element {
     let session = use_context::<Session>();
     rsx! {
         if pending {
-            p { class:"games-note", "The picture of this map is being made." }
+            span { class:"games-note", "The picture of this map is being made." }
+            span { "Open map" }
         }
         span { class:"games-picture", aria_hidden:"true", hidden:pending,
             canvas { id:id.clone(), class:"ui-pixelated", hidden:preview.is_none(),

@@ -3,9 +3,7 @@
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use atoll_ui::{
     Button, ButtonVariant, ControlSize, Glyph, TextField, TextKind,
-    page::{
-        Ago, BackLink, Details, Mood, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting,
-    },
+    page::{Ago, BackLink, Details, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
@@ -16,7 +14,7 @@ use super::{
     form::{self, Problem, Template},
     game_route,
     model::{Counts, Game},
-    picture::{Picture, Pin, use_map},
+    picture::{Picture, use_map},
     population::use_population,
     read_message,
     rounds::Rounds,
@@ -120,10 +118,10 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
     }
 }
 
-fn tabs(network: Option<NetworkId>, key: &str, has_rules: bool, has_results: bool) -> Vec<PageTab> {
+fn tabs(network: Option<NetworkId>, key: &str, has_rules: bool) -> Vec<PageTab> {
     super::TABS
         .into_iter()
-        .filter(|&label| (label != "Rules" || has_rules) && (label != "Rounds" || has_results))
+        .filter(|&label| label != "Rules" || has_rules)
         .map(|label| PageTab {
             label: label.into(),
             href: game_route(network, key, &label.to_lowercase()).to_string(),
@@ -143,7 +141,6 @@ fn GamePage(
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let history = use_history(&game, actions.changed);
-    let pin = use_map(&game);
     let mut edit = use_signal(|| Edit::from_game(&game));
     use_effect(use_reactive((&game,), move |(game,)| {
         if edit.peek().base != game && !edit.peek().dirty() {
@@ -156,8 +153,10 @@ fn GamePage(
         .and_then(|h| h.as_ref().ok())
         .cloned()
         .unwrap_or_default();
-    let can_read = allowed(session, "game.results.list");
-    let available = tabs(session.network, &game.key, template.is_some(), can_read);
+    // Older links land on the corresponding section of Overview.
+    let focus_map = tab.eq_ignore_ascii_case("map");
+    let show_all = tab.eq_ignore_ascii_case("rounds");
+    let available = tabs(session.network, &game.key, template.is_some());
     let tab = available
         .iter()
         .find(|t| t.label.eq_ignore_ascii_case(&tab))
@@ -211,16 +210,6 @@ fn GamePage(
             Button { label:"Change rules",href:rules.clone(),shell_link:true }
         }
     };
-    let report = game.current_report().or_else(|| game.reports.first());
-    let previous = game.current_report().is_none()
-        && game.pass_before_update().is_none()
-        && game.candidate.is_some();
-    let picture = pin
-        .read()
-        .as_ref()
-        .and_then(|r| r.as_ref().ok())
-        .cloned()
-        .flatten();
     rsx! {
         PageHead { title:game.name.clone(),back:back(session.network),summary,actions:buttons }
         if template.is_none() {
@@ -237,8 +226,8 @@ fn GamePage(
             TestProgress { game_key:game.key.clone() }
         }
         Feedback {}
-        if !game.problems.is_empty() && tab!="map" {
-            Problems { game:game.clone(),only_map:false }
+        if !game.problems.is_empty() && tab=="overview" {
+            Problems { game:game.clone() }
         }
         if edit.read().dirty() && tab!="rules" {
             p { class:"games-note", "You have unsaved rules. " Link { to:game_route(session.network,&game.key,"rules"), "Return to them" } }
@@ -247,40 +236,43 @@ fn GamePage(
             "rules" => rsx! {
                 if let Some(template)=template { Rules { edit, template, latest:game.clone() } }
             },
-            "map" => rsx! { GameMap { game:game.clone(),pin } },
-            "rounds" => rsx! { Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:true,refresh } },
             "versions" => rsx! { Versions { game:game.clone(),history,ready_since:counts.ready_since } },
-            _ => rsx! {
-                div { class:"games-overview",
-                    div { class:"games-sections",
-                        if let Some(report)=report.filter(|r|!r.passed()) {
-                            Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),report:report.clone(),previous }
-                        }
-                        if can_read {
-                            Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:false,refresh }
-                        } else {
-                            p { "Ask an administrator for access to player results." }
-                        }
-                        if let Some(report)=report.filter(|r|r.passed()) {
-                            Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),report:report.clone(),previous }
-                        }
-                    }
-                    aside { class:"games-entry",
-                        Picture { template:game.template.clone(),pin:picture }
-                        if let Some(host)=game.host() {
-                            p { "Players get in" }
-                            p { class:"games-note", "Join directly at this address or use a gate set up in the lobby." }
-                            atoll_ui::page::CopyField { label:"Game address",value:host.to_string(),compact:false }
-                            if host.ends_with(".localhost") {
-                                p { class:"games-note", "This address works on the host computer only." }
-                            }
-                        } else if allowed(session,"instance.list") {
-                            p { class:"games-note","The join address will appear here when the game opens." }
-                        }
+            _ => rsx! { Overview { game:game.clone(),focus_map,show_all,refresh } },
+        }
+    }
+}
+
+#[component]
+fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -> Element {
+    let session = use_context::<Session>();
+    let current = game.current_report();
+    let before_update = game.pass_before_update().is_some();
+    let previous = current.is_none() && !before_update && game.candidate.is_some();
+    let body = rsx! {
+        div { class:"games-overview",
+            if allowed(session,"game.results.list") {
+                Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",
+                    has_private:game.development.is_some() || !game.builds.is_empty(),show_all,refresh }
+            } else {
+                p { class:"games-note", "Ask an administrator for access to player results." }
+            }
+            aside { class:"games-entry",
+                GameMap { game:game.clone(),focus_map }
+                if let Some(host)=game.host() {
+                    atoll_ui::page::CopyField { label:"Players join at",value:host.to_string(),compact:false }
+                    if host.ends_with(".localhost") {
+                        p { class:"games-note", "This address works on the host computer only." }
                     }
                 }
-            },
+            }
         }
+    };
+    match current.or_else(|| game.reports.first()) {
+        Some(report) => rsx! {
+            Outcome { key:"{report.id}",game_key:game.key.clone(),template:game.template.clone(),
+                report:report.clone(),previous,before_update, {body} }
+        },
+        None => body,
     }
 }
 
@@ -449,71 +441,55 @@ fn map_problem(issue: &Problem) -> bool {
 }
 
 #[component]
-fn Problems(game: Game, only_map: bool) -> Element {
+fn Problems(game: Game) -> Element {
     let session = use_context::<Session>();
-    let problems = game
-        .problems
-        .iter()
-        .filter(|problem| !only_map || map_problem(problem))
-        .collect::<Vec<_>>();
     rsx! {
-        if !problems.is_empty() {
-            section { class:"games-error",role:"alert",
-                h2 { if only_map { "Check the map" } else { "Some game files need repair" } }
-                for problem in problems {
-                    div { class:"games-section",
-                        p {
-                            if problem.path.contains("spawn") { "Check where players start. " }
-                            else if map_problem(problem) { "Check the map markers. " }
-                            "{form::title(problem.message.trim_end_matches('.'))}."
-                        }
-                        div { class:"ui-row",
-                            if problem.entry.is_some() {
-                                Link { to:content(session.network,&game,Some(problem)),"Fix in Content" }
-                            }
-                            if map_problem(problem) && !only_map {
-                                Link { to:game_route(session.network,&game.key,"map"),"Check the map" }
-                            }
-                        }
-                        Details { label:"Technical details", p { "{problem.path}" } }
+        section { class:"games-error",role:"alert",
+            for problem in &game.problems {
+                p {
+                    if problem.path.contains("spawn") { "Check where players start. " }
+                    else if map_problem(problem) { "Check the map markers. " }
+                    "{form::title(problem.message.trim_end_matches('.'))}. "
+                    if problem.entry.is_some() {
+                        Link { to:content(session.network,&game,Some(problem)),"Fix in Content" }
+                    } else if map_problem(problem) && allowed(session,"game.scaffold") {
+                        Link { to:game_route(session.network,&game.key,"rules"),"Check the rules" }
                     }
                 }
+            }
+            Details { label:"Error details",
+                for problem in &game.problems { p { "{problem.path} · {problem.message}" } }
             }
         }
     }
 }
 
 #[component]
-fn GameMap(game: Game, mut pin: Resource<Result<Option<Pin>, ApiError>>) -> Element {
+fn GameMap(game: Game, focus_map: bool) -> Element {
     let session = use_context::<Session>();
+    let mut pin = use_map(&game);
     let pin_read = pin.read();
+    let ready = pin_read.is_some();
+    use_effect(use_reactive((&focus_map, &ready), move |(focus, ready)| {
+        if focus && ready {
+            crate::maps::focus("game-map");
+        }
+    }));
     rsx! {
-        div { class:"games-section games-map",
+        div { id:"game-map",tabindex:-1,
             match &*pin_read {
                 Some(Ok(Some(pin))) => rsx! {
-                    Picture { pin:pin.clone() }
-                    div { Button { label:"Open map",href:pin.route(session.network).to_string(),shell_link:true } }
+                    Link { class:"games-map-link",to:pin.route(session.network),aria_label:"Open map",title:"Open map",
+                        Picture { pin:pin.clone(),template:(!focus_map).then(||game.template.clone()) }
+                    }
                 },
-                Some(Ok(None)) => rsx! { p { "Ask for access to Maps to view this game’s map." } },
+                Some(Ok(None)) if focus_map => rsx! { p { class:"games-note","Ask for access to Maps to view this game’s map." } },
+                Some(Ok(None)) => rsx! { Picture { template:game.template.clone() } },
                 Some(Err(error)) => rsx! {
                     Trouble { title:"Couldn’t load the map",body:read_message(error),on_retry:move |_| pin.restart() }
                     Link { to:Route::maps(session.network), "Look in Maps" }
                 },
                 None => rsx! { Waiting { what:"the map" } },
-            }
-            if game.problems.iter().any(map_problem) {
-                Problems { game:game.clone(),only_map:true }
-            } else if game.candidate.is_some() {
-                StateText { mood:Mood::Good,text:"No spawn or marker problems reported" }
-            }
-            if game.template=="ghost-house" {
-                p { class:"games-note","The seed determines the house and where players start." }
-            } else {
-                p { class:"games-note","Change starting points and markers under More rules." }
-            }
-            if allowed(session,"game.scaffold") {
-                div { Button { label:"Edit map rules",size:ControlSize::Small,
-                    href:game_route(session.network,&game.key,"rules").to_string(),shell_link:true } }
             }
         }
     }

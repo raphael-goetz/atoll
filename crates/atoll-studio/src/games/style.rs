@@ -9,7 +9,10 @@ r#"
 .games-picture canvas[data-preset=overhead] { object-fit:contain }
 .games-picture canvas[data-preset=isometric] { background:var(--art-basalt) }
 .games-picture[hidden],.games-picture canvas[hidden] { display:none }
-.games-map .games-picture { max-inline-size:42rem }
+.games-map-link { display:grid; gap:var(--space-2); justify-items:start }
+.games-map-link:hover .games-picture { border-color:var(--accent) }
+#game-map,#game-rounds { scroll-margin-block:5rem }
+.games-story { margin-block:var(--space-6) }
 .games code { user-select:all }
 .games-wizard { gap:var(--space-6); overflow-wrap:anywhere }
 .games-wizard > p:first-child { color:var(--muted) }

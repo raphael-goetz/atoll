@@ -233,12 +233,19 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         "Open to players",
         "Overview",
         "Rules",
-        "Map",
-        "Rounds",
+        "Last rounds",
         "Versions",
     ] {
         assert!(html.contains(label), "{label}");
     }
+    let tabs = html
+        .split_once("class=\"ui-page-tabs\"")
+        .unwrap()
+        .1
+        .split_once("</nav>")
+        .unwrap()
+        .0;
+    assert!(!tabs.contains("tab=map") && !tabs.contains("tab=rounds"));
     let path_for = |tab: &str| {
         Route::Game {
             network: Some(network.to_string()),
@@ -249,7 +256,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     };
     for (tab, ready) in [
         ("map", "Open map"),
-        ("rounds", "Finished rounds will appear"),
+        ("rounds", "No player rounds yet"),
         ("versions", "For players"),
     ] {
         let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path_for(tab)));
@@ -259,12 +266,17 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
         page.rebuild_in_place();
         let html = settle(&mut page, ready, |html| html.contains(ready)).await;
         assert!(html.contains("Night Watch") && html.contains("Change rules"));
-        assert!(!html.contains("Tested by bots"), "{tab}");
         if tab == "map" {
-            assert!(html.contains("No spawn or marker problems reported"));
+            assert!(!html.contains("No spawn or marker problems reported"));
             assert!(html.contains("The picture of this map is being made."));
             assert!(!html.contains("0 0 64 34"));
+            assert!(html.contains("Last rounds"));
+        } else if tab == "rounds" {
+            assert!(html.contains("All rounds") && html.contains("Show private rounds"));
+            interact(&mut page, "game-more-rounds", None);
+            assert!(dioxus::ssr::render(&page).contains("Last rounds"));
         } else if tab == "versions" {
+            assert!(!html.contains("Tested by bots"));
             assert!(
                 html.contains("Try it yourself first") && html.contains("Start a private copy")
             );
