@@ -6,8 +6,8 @@ use std::{num::NonZeroU32, time::Duration};
 use atoll_kraken::{
     Candidate, DraftEdit, Kraken, ReleaseKind, Schema,
     distribution::{
-        Acknowledgement, ClientMessage, ConsumerKind, Controller, Grant, Hub, Phase, ResetReason,
-        Rollout, ServerMessage, SettleReason, Settled, Snapshot, Subscription,
+        Acknowledgement, ClientMessage, ConsumerKind, Controller, Grant, Hub, Phase, ReleaseTrial,
+        ResetReason, Rollout, ServerMessage, SettleReason, Settled, Snapshot, Subscription,
     },
     history::{Attribution, Reason, Subject},
     operations::{
@@ -92,6 +92,9 @@ async fn distinct_rejections_recover_only_the_canary_and_skip_the_failure_on_rep
         ErrorCode::Conflict
     );
     let failed = cms.publish(canary.draft, canary.digest, actor)?;
+    let trial = |id| store.read(|tx| Ok(cms.release_trial(tx, id)?));
+    assert_eq!(trial(baseline.release)?, ReleaseTrial::Available);
+    assert_eq!(trial(failed.release)?, ReleaseTrial::OnTrial);
     let (mut a, observed) = connect(&hub, grant("a").group("canary")).await?;
     assert_eq!(observed.release, Some(failed.release));
     let (mut b, _) = connect(&hub, grant("b").group("canary")).await?;
@@ -108,6 +111,7 @@ async fn distinct_rejections_recover_only_the_canary_and_skip_the_failure_on_rep
     a.receive(rejection("a")).await?;
     a.receive(rejection("a")).await?;
     assert_eq!(hub.rollout()?.unwrap().rejected.len(), 1);
+    assert_eq!(trial(failed.release)?, ReleaseTrial::OnTrial);
     assert_eq!(cms.environment("dev")?.active, Some(failed.release));
     // Both reach the threshold concurrently. Only one recovery may commit.
     let (b_ack, c_ack) = tokio::join!(b.receive(rejection("b")), c.receive(rejection("c")));
@@ -123,6 +127,8 @@ async fn distinct_rejections_recover_only_the_canary_and_skip_the_failure_on_rep
     let evidence = cms.release_audit(restored.release)?;
     assert_eq!(evidence.kind, ReleaseKind::Rollback(baseline.release));
     assert!(evidence.guard_recovery);
+    assert_eq!(trial(failed.release)?, ReleaseTrial::Withdrawn);
+    assert_eq!(trial(restored.release)?, ReleaseTrial::Available);
     assert_eq!(evidence.automatic_rejections, Some(2));
     assert_eq!(evidence.publisher, actor);
     let history = cms.mutation_history(100, None)?;
@@ -163,6 +169,8 @@ async fn distinct_rejections_recover_only_the_canary_and_skip_the_failure_on_rep
     );
     assert_eq!(hub.status("regular")?.unwrap().desired, 1);
     hub.finish_rollout(2)?;
+    assert_eq!(trial(failed.release)?, ReleaseTrial::Withdrawn);
+    assert_eq!(trial(baseline.release)?, ReleaseTrial::Available);
     assert_eq!(
         timeout(Duration::from_secs(5), regular.next()).await??,
         ServerMessage::Reset(ResetReason::Compacted)
@@ -763,6 +771,29 @@ async fn an_old_gate_ends_although_its_candidate_was_collected() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_manual_replacement_keeps_a_halted_trial_withdrawn() -> TestResult {
+    let bench = Bench::new()?;
+    bench.hub.schedule(Rollout {
+        reject_at: NonZeroU32::MIN,
+        ..plan()
+    })?;
+    bench.publish("failed")?;
+    let failed = bench.cms.active_release("dev")?.unwrap().release;
+    let (mut probe, _) = connect(&bench.hub, grant("probe").group("canary")).await?;
+    probe.receive(rejection("probe")).await?;
+    let trial = |id| bench.store.read(|tx| Ok(bench.cms.release_trial(tx, id)?));
+    assert_eq!(trial(failed)?, ReleaseTrial::Withdrawn);
+    bench.publish("replacement")?;
+    let replacement = bench.cms.active_release("dev")?.unwrap().release;
+    bench.hub.finish_rollout(2)?;
+    assert_eq!(trial(failed)?, ReleaseTrial::Withdrawn);
+    assert_eq!(trial(replacement)?, ReleaseTrial::Available);
+    let audit = bench.cms.release_audit(replacement)?;
+    assert!(audit.replaced_halted && !audit.guard_recovery);
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_mistyped_start_can_be_cancelled_after_the_publication() -> TestResult {
     let bench = Bench::new()?;
     let baseline = bench.cms.active_release("dev")?.unwrap();
@@ -809,6 +840,8 @@ async fn a_mistyped_start_can_be_cancelled_after_the_publication() -> TestResult
     assert_eq!(state["completed"]["reason"], "cancelled");
     assert_eq!(state["completed"]["restored"], json!(head.release));
     assert_eq!(state["generation"], release.generation + 1);
+    let trial = |id| bench.store.read(|tx| Ok(bench.cms.release_trial(tx, id)?));
+    assert_eq!(trial(release.release)?, ReleaseTrial::Withdrawn);
 
     // Nothing blocks a restore or another publication any more.
     let restore = bench.cms.rollback(baseline.release, bench.actor)?;
@@ -816,5 +849,6 @@ async fn a_mistyped_start_can_be_cancelled_after_the_publication() -> TestResult
     bench
         .cms
         .publish(restore.id, candidate.digest, bench.actor)?;
+    assert_eq!(trial(head.release)?, ReleaseTrial::Available);
     bench.publish("next")
 }
