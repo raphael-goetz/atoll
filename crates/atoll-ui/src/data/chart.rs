@@ -616,7 +616,7 @@ pub(crate) const CSS: &str = r#"
 }
 .ui-stat h3,.ui-sample-axis,.ui-chart-data summary,.ui-disclosure > summary {
     margin:0; color:var(--muted); font:var(--type-label);
-    letter-spacing:var(--tracking-label); text-transform:uppercase; font-variant-numeric:tabular-nums
+    letter-spacing:var(--tracking-label); text-transform:none; font-variant-numeric:tabular-nums
 }
 .ui-stat h3 a {color:var(--text)}
 .ui-stat-reading {display:flex; min-inline-size:0; align-items:center; justify-content:space-between; gap:var(--space-2)}

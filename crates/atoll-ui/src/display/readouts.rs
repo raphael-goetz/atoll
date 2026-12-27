@@ -127,7 +127,7 @@ pub(super) const CSS: &str = r#"
     gap:var(--space-1) var(--space-3)
 }
 .ui-readout-label > :first-child {
-    font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; color:var(--muted)
+    font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:none; color:var(--muted)
 }
 .ui-readout-label > :last-child {font:var(--type-code); letter-spacing:var(--tracking-code); color:var(--text)}
 .ui-readout-track {

@@ -95,7 +95,7 @@ pub(crate) const CSS: &str = r#"
 .ui-pagination li { flex:none }
 .ui-pagination a,.ui-page-gap { min-block-size:var(--page-size); min-inline-size:var(--page-size) }
 .ui-pagination a { padding-inline:var(--space-2); color:var(--text); border:var(--stroke-hairline) solid transparent;
-  text-decoration:none; text-transform:uppercase; font:var(--type-label); letter-spacing:var(--tracking-label);
+  text-decoration:none; text-transform:none; font:var(--type-label); letter-spacing:var(--tracking-label);
   font-variant-numeric:tabular-nums }
 .ui-pagination a[aria-current] { border-color:var(--edge); background:var(--raised); text-decoration:underline }
 .ui-page-gap { color:var(--muted) }
