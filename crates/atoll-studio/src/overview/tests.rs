@@ -194,8 +194,20 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
         json!([{"id":AccountId::generate(),"display_name":"Owner",
         "state":"active","assignments":[{"scope":null}]}]),
     ));
+    // Event handlers must be allocated inside the rendering runtime.
+    #[component]
+    fn Setup(items: Vec<steps::Step>) -> Element {
+        rsx! { steps::FirstSteps { items, on_close: |_| {} } }
+    }
     let mut page = home(&facts, network);
     let items = steps::checklist(&facts, &page, network).unwrap();
+    // One blue button on the next step. Opening a game waits for a game.
+    let next = items.clone();
+    let html = dioxus::ssr::render_element(rsx! { Setup { items: next } });
+    assert_eq!(html.matches("ui-game-frame").count(), 1);
+    let make = html.split_once("ui-game-frame").unwrap().1;
+    assert!(make.contains(">Make a game<"), "{html}");
+    assert!(!html.contains("View game") && html.contains("aria-label=\"Close first steps\""));
     assert_eq!(
         items.iter().map(|step| step.done).collect::<Vec<_>>(),
         [true, true, false, false, false]
@@ -203,12 +215,8 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
     let lobby = page.open.iter_mut().find(|p| p.lobby).unwrap();
     lobby.address = Some("localhost".into());
     lobby.local_only = true;
+    page.lobby_visited = false;
     let items = steps::checklist(&facts, &page, network).unwrap();
-    // Event handlers must be allocated inside the rendering runtime.
-    #[component]
-    fn Setup(items: Vec<steps::Step>) -> Element {
-        rsx! { steps::FirstSteps { items, on_close: |_| {} } }
-    }
     let html = dioxus::ssr::render_element(rsx! { Setup { items } });
     assert!(html.contains("Copy address") && html.contains("Only from this computer"));
     facts.games = Some(parse(

@@ -33,6 +33,14 @@ use model::{Counts, Game, Row};
 use picture::{Picture, use_map};
 use population::{Population, use_population};
 
+/// Set by the first steps on Home. The Games page opens its dialog once.
+#[derive(Clone, Copy)]
+pub(crate) struct StartGame(pub Signal<bool>);
+
+pub(crate) fn provide_start() {
+    use_context_provider(|| StartGame(Signal::new(false)));
+}
+
 pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
     ["game.list", "game.get", "game.template.list"]
         .iter()
@@ -241,6 +249,13 @@ fn Gallery() -> Element {
     let choices = templates.read();
     let ready =
         matches!(&*visible, Some(Ok(_))) && matches!(&*choices, Some(Ok(list)) if !list.is_empty());
+    let StartGame(mut asked) = use_context();
+    use_effect(use_reactive((&ready,), move |(ready,)| {
+        if ready && asked() {
+            asked.set(false);
+            start.call(());
+        }
+    }));
     let button = can_make.then(|| {
         rsx! {
             Button { id:"game-new", label:"New game", variant:ButtonVariant::Game,
