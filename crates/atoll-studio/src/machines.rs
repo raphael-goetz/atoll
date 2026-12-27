@@ -11,7 +11,7 @@ use std::time::Duration;
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, NodeId, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Glyph, Meter, ReadState, format_number,
+    Button, ButtonVariant, DropdownMenu, Glyph, MenuItem, Meter, ReadState, format_number,
     page::{Ago, CopyField, Details, PageHead, SidePanel, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -156,6 +156,42 @@ struct Directory {
     machines: Vec<Machine>,
 }
 
+impl Directory {
+    // The bundled node is named "local" even for a remote operator.
+    fn identify_local(&mut self, host: &str) {
+        let host = host.trim_matches(['[', ']']);
+        let local = host.eq_ignore_ascii_case("localhost")
+            || host
+                .parse::<std::net::IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback());
+        if local
+            && let [machine] = self.machines.as_mut_slice()
+            && machine.name == "local"
+        {
+            machine.name = "This computer".into();
+        }
+    }
+
+    fn overall_limit(&self) -> Option<Budget> {
+        let [machine] = self.machines.as_slice() else {
+            return None;
+        };
+        let overall = self.network.budget.after(self.network.headroom);
+        let capacity = machine.capacity.after(machine.headroom);
+        (overall.memory_mib < capacity.memory_mib || overall.cpu_millis < capacity.cpu_millis)
+            .then(|| self.network.clone())
+    }
+}
+
+fn studio_host() -> String {
+    #[cfg(target_arch = "wasm32")]
+    return web_sys::window()
+        .and_then(|w| w.location().hostname().ok())
+        .unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    String::new()
+}
+
 async fn directory(client: &Client, network: NetworkId) -> Result<Directory, ApiError> {
     let mut machines = list::<Machine>(client, "node.list", json!({"network_id":network})).await?;
     machines.sort_by(|a, b| a.name.cmp(&b.name));
@@ -164,7 +200,9 @@ async fn directory(client: &Client, network: NetworkId) -> Result<Directory, Api
         .into_iter()
         .find(|n| n.id == network)
         .ok_or_else(|| ApiError::new(ErrorCode::NotFound, "Choose an available network."))?;
-    Ok(Directory { network, machines })
+    let mut directory = Directory { network, machines };
+    directory.identify_local(&studio_host());
+    Ok(directory)
 }
 
 #[derive(Clone, PartialEq)]
@@ -358,11 +396,13 @@ fn Settings(
             if stale {
                 Trouble { title: "Couldn’t refresh the machine settings", body: "Check the latest limits before making changes.", on_retry: on_reload }
             }
-            div { class: "machine-budget",
-                p { "Atoll can reserve up to {allowance} for all servers together." }
-                if allowed(session, "network.resources.set") {
-                    Button { label: "Network limits", id: "network-limits",
-                        on_press: move |_| panel.set(Some(Panel::Settings(Edit::Network(budget.clone())))) }
+            if directory.machines.len() > 1 {
+                div { class: "machine-budget",
+                    p { "Atoll can reserve up to {allowance} for all servers together." }
+                    if allowed(session, "network.resources.set") {
+                        Button { label: "Network limits", id: "network-limits",
+                            on_press: move |_| panel.set(Some(Panel::Settings(Edit::Network(budget.clone())))) }
+                    }
                 }
             }
             if directory.machines.is_empty() {
@@ -373,6 +413,7 @@ fn Settings(
                 }
             } else {
                 Machines { key: "{network}/{show_servers}", network, machines: directory.machines.clone(), show_servers, connected,
+                    overall: directory.overall_limit(),
                     on_edit: move |request| panel.set(Some(Panel::Settings(request))),
                     on_review: review }
             }
@@ -402,6 +443,7 @@ fn Settings(
 fn Machines(
     network: NetworkId,
     machines: Vec<Machine>,
+    overall: Option<Budget>,
     show_servers: bool,
     connected: bool,
     on_edit: EventHandler<Edit>,
@@ -422,7 +464,7 @@ fn Machines(
         } else if matches!(servers, ReadState::Stale { .. }) {
             Trouble { title: "Couldn’t refresh the server list", body: "Some servers may have moved.", on_retry: move |_| refresh.restart() }
         }
-        for machine in machines {
+        for machine in &machines {
             section { class: "machine", key: "{machine.id}", aria_label: "{machine.name}",
                 div { class: "machine-top",
                     h2 { "{machine.name}" }
@@ -453,11 +495,21 @@ fn Machines(
                         Waiting { what: "servers" }
                     }
                 }
-                MachineActions { network, machine: machine.clone(), connected, on_edit, on_review }
-                Details { label: "Technical details", open: false,
-                    div { class: "ui-stack",
+                if let Some(budget) = &overall {
+                    p { class:"machine-note",
+                        "A separate limit caps all servers together at {budget.budget.after(budget.headroom).allowance()}."
+                    }
+                }
+                MachineActions { network, machine: machine.clone(), connected, on_edit, on_review, overall:overall.clone() }
+            }
+        }
+        Details { label: "Technical details", open: false,
+            div { class:"ui-stack",
+                CopyField { label: "Network ID", value: network.to_string(), compact: true }
+                for machine in &machines {
+                    div { class: "ui-stack", key:"{machine.id}",
+                        if machines.len() > 1 { strong { "{machine.name}" } }
                         CopyField { label: "Machine ID", value: machine.id.to_string(), compact: true }
-                        CopyField { label: "Network ID", value: network.to_string(), compact: true }
                         if let Some(env) = &machine.environment {
                             p { "Environment · {env}" }
                             if machine.pending {
@@ -479,37 +531,47 @@ fn Machines(
 fn MachineActions(
     network: NetworkId,
     machine: Machine,
+    overall: Option<Budget>,
     connected: bool,
     on_edit: EventHandler<Edit>,
     on_review: EventHandler<Proposal>,
 ) -> Element {
     let session = use_context::<Session>();
-    if !["node.resources.set", "node.ports.set", "node.cordon"]
-        .iter()
-        .any(|op| allowed(session, op))
-    {
+    let mut items = Vec::new();
+    if overall.is_some() && allowed(session, "network.resources.set") {
+        items.push(MenuItem::new("overall", "Change overall limit"));
+    }
+    if allowed(session, "node.ports.set") {
+        items.push(MenuItem::new("ports", "Change ports"));
+    }
+    if allowed(session, "node.cordon") {
+        let label = if machine.cordoned {
+            "Allow new servers here"
+        } else {
+            "Put no new servers here"
+        };
+        items.push(MenuItem::new("cordon", label).disabled(!connected));
+    }
+    let limits = allowed(session, "node.resources.set");
+    if !limits && items.is_empty() {
         return rsx! {};
     }
-    let limits = machine.clone();
-    let ports = machine.clone();
-    let label = if machine.cordoned {
-        "Allow new servers here"
-    } else {
-        "Put no new servers here"
-    };
+    let target = machine.clone();
     rsx! {
         div { class: "ui-row",
-            if allowed(session, "node.resources.set") {
+            if limits {
                 Button { label: "Change limits", id: "machine-limits-{machine.id}",
-                    on_press: move |_| on_edit.call(Edit::Machine(limits.clone())) }
+                    on_press: move |_| on_edit.call(Edit::Machine(target.clone())) }
             }
-            if allowed(session, "node.ports.set") {
-                Button { label: "Change ports", id: "machine-ports-{machine.id}",
-                    on_press: move |_| on_edit.call(Edit::Ports(ports.clone())) }
-            }
-            if allowed(session, "node.cordon") {
-                Button { label, id: "machine-cordon-{machine.id}", disabled: !connected,
-                    on_press: move |_| on_review.call(edit::cordon(network, &machine)) }
+            if !items.is_empty() {
+                DropdownMenu { id:"machine-more-{machine.id}", label:"More", subject:machine.name.clone(), items,
+                    on_select:move |item:String| match item.as_str() {
+                        "overall" => if let Some(budget) = &overall { on_edit.call(Edit::Network(budget.clone())); },
+                        "ports" => on_edit.call(Edit::Ports(machine.clone())),
+                        "cordon" if connected => on_review.call(edit::cordon(network, &machine)),
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -601,7 +663,7 @@ fn Enrol(network: NetworkId, can_issue: bool, on_close: EventHandler<()>) -> Ele
                 }
                 li {
                     "Create two tokens for this machine, both with expiry dates. Save their secrets in the service’s credential manager."
-                    Details { label: "Technical details", open: false,
+                    Details { label: "Token settings", open: false,
                         div { class: "ui-stack",
                             p { "Choose node for the kind of both tokens. Limit them to this network." }
                             CopyField { label: "Token scope", value: json!({"network":network}).to_string(), compact: true }
