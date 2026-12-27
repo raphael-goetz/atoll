@@ -1313,7 +1313,7 @@ fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<Game
     let mut values = known.values;
     let (problems, candidate) = match state {
         Ok(now) => {
-            values.dynamic_light = now.dynamic_light;
+            values.dynamic_light = Some(now.dynamic_light);
             (Vec::new(), Some(now.candidate))
         }
         Err(issues) => (issues, None),
