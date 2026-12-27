@@ -1969,6 +1969,30 @@ impl Player {
         true
     }
 
+    /// Once the client has rebuilt its player it needs a position even if
+    /// the original request lost to a teleport during loading. In that case
+    /// keep the winning position and confirm it in the rebuilt world.
+    pub(crate) fn place_after_respawn(
+        &self,
+        world: &World,
+        expected: u32,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) -> (u32, Vector3<f64>, f32, f32) {
+        if self.position_destination(world, expected, position, yaw, pitch) {
+            return (expected, position, yaw, pitch);
+        }
+        let _sender = self.lock_chunk_sender();
+        let (yaw, pitch) = self.rotation();
+        (
+            self.chunk_send_epoch.load(Ordering::Relaxed),
+            self.position(),
+            yaw,
+            pitch,
+        )
+    }
+
     pub fn change_world_chunks(
         &self,
         old_level: &Arc<pumpkin_world::level::Level>,
@@ -6218,7 +6242,10 @@ impl Player {
             missing_respawn_block,
             ..
         } = transition;
-        let current_world = self.living_entity.entity.world.load_full();
+        let (current_world, original_epoch) = {
+            let _sender = self.lock_chunk_sender();
+            (self.world(), self.chunk_send_epoch.load(Ordering::Relaxed))
+        };
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.
         let entity = &self.living_entity.entity;
@@ -6257,12 +6284,16 @@ impl Player {
                 else {
                     return false;
                 };
+                if !self.owns_destination(&current_world, original_epoch) {
+                    return false;
+                }
                 if !new_world.can_enter_chunk(self, position).await {
+                    self.fail_destination(&current_world, original_epoch);
                     return false;
                 }
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
-                if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
+                if !self.owns_destination(&current_world, original_epoch)
                     || current_world
                         .get_online_player_by_uuid(self.gameprofile.id)
                         .is_none()
@@ -6278,6 +6309,10 @@ impl Player {
                 let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
                 let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
 
+                let Some(player) = current_world
+                    .detach_for_transfer(self, original_epoch).await else {
+                    return false;
+                };
                 self.reset_mining();
                 self.set_client_loaded(false);
                 // The client rebuilds its player on respawn, so health, hunger
@@ -6286,9 +6321,6 @@ impl Player {
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
                 self.leave_vehicle_and_passengers_for_world_change();
-                let Some(player) = current_world.remove_player(self, false).await else {
-                    return false;
-                };
                 if missing_respawn_block {
                     self.try_send_client_packet(&CGameEvent::new(GameEvent::NoRespawnBlockAvailable, 0.0));
                 }
@@ -6311,15 +6343,17 @@ impl Player {
                 if confirms_teleport {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
+                self.unload_watched_chunks(&current_world).await;
+                self.change_world_chunks(&current_world.level, &new_world);
+                // Only the world switch itself should advance the epoch. A
+                // concurrent movement during detach keeps its coordinates.
+                let expected = original_epoch.wrapping_add(1);
                 new_world.players.rcu(|current_list| {
                     let mut new_list = (**current_list).clone();
                     new_list.push(player.clone());
                     new_list
                 });
                 new_world.update_sleeping_player_list();
-                self.unload_watched_chunks(&current_world).await;
-
-                let epoch = self.change_world_chunks(&current_world.level, &new_world);
 
                 if new_world.dimension == pumpkin_data::dimension::Dimension::THE_NETHER {
                     self.trigger_advancement(crate::entity::player::advancement::trigger::AdvancementTrigger::EnterDimension {
@@ -6384,9 +6418,13 @@ impl Player {
 
                 self.send_permission_lvl_update();
 
-                if !player.position_destination(&new_world, epoch, position, yaw, pitch) {
-                    return false;
-                }
+                let (epoch, position, yaw, pitch) =
+                    player.place_after_respawn(&new_world, expected, position, yaw, pitch);
+                let (event_yaw, event_pitch) = if epoch == expected {
+                    (event_yaw, event_pitch)
+                } else {
+                    (Some(yaw), Some(pitch))
+                };
 
                 // Registered after positioning, so spawns carry the new position.
                 new_world.add_arriving_player(&player);
@@ -6400,15 +6438,14 @@ impl Player {
                 self.on_screen_handler_opened(&self.player_screen_handler);
 
                 new_world.send_world_info(&player);
-                if new_world.send_center_chunk(&player, epoch).await != CenterSend::Current {
+                if new_world.send_center_chunk(&player, epoch).await == CenterSend::Unavailable {
                     return false;
                 }
 
                 // TODO: a world change fires both `PlayerChangeWorldEvent` and
                 // `PlayerTeleportEvent`, so plugins see two events for one teleport.
-                if !player.commit_teleport(Some((&new_world, epoch)), position, event_yaw, event_pitch) {
-                    return false;
-                }
+                player.commit_teleport(Some((&new_world, epoch)), position, event_yaw, event_pitch);
+                crate::world::chunker::update_position(&player);
 
                 if let Some(vehicle_id) = mount_vehicle_id {
                     new_world.queue_pending_mount(vehicle_id, self.gameprofile.id);

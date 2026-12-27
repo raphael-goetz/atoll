@@ -821,6 +821,7 @@ mod view_tests {
                 .is_some()
         );
         assert!(player.living_entity.health.load() > 0.0);
+        assert!(!player.living_entity.dead.load(Ordering::Relaxed));
         assert!(player.has_played_before.load(Ordering::Relaxed));
 
         let mut positions = 0;
@@ -885,6 +886,97 @@ mod view_tests {
             assert_eq!(joins.load(Ordering::Relaxed), 1);
             server.shutdown().await;
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn respawn_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
+        use crate::plugin::api::events::player::player_respawn::PlayerRespawnEvent;
+
+        for move_body in [true, false] {
+            let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+            world.add_arriving_player(&player);
+            player.has_played_before.store(true, Ordering::Relaxed);
+            player.living_entity.health.store(0.0);
+            player.living_entity.dead.store(true, Ordering::Relaxed);
+            player.set_view_center(Some(Vector2::new(-256, -256)));
+            let respawns = Arc::new(AtomicUsize::new(0));
+            let count = respawns.clone();
+            listen::<PlayerRespawnEvent>(&server, move |event| {
+                event.player.set_view_center(None);
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+            check_arrival(
+                &server,
+                &player,
+                &world,
+                peer,
+                move_body,
+                world.respawn_player(&player, false),
+            )
+            .await?;
+            assert_eq!(respawns.load(Ordering::Relaxed), 1);
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn transfer_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
+        use crate::plugin::api::events::player::player_changed_world::PlayerChangedWorldEvent;
+
+        for move_body in [true, false] {
+            let (_dir, server, old, player, peer) = java_player_in(&Dimension::THE_END).await?;
+            old.add_arriving_player(&player);
+            player.has_played_before.store(true, Ordering::Relaxed);
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let spawn = world.get_spawn_location().0.to_centered_f64();
+            let transfers = Arc::new(AtomicUsize::new(0));
+            let count = transfers.clone();
+            listen::<PlayerChangedWorldEvent>(&server, move |_| {
+                count.fetch_add(1, Ordering::Relaxed);
+            });
+            check_arrival(
+                &server,
+                &player,
+                &world,
+                peer,
+                move_body,
+                player.teleport_world(world.clone(), spawn, None, None),
+            )
+            .await?;
+            assert!(!in_list(&old.players.load(), &player));
+            assert_eq!(transfers.load(Ordering::Relaxed), 1);
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn moving_in_a_transfer_hook_keeps_the_old_world_and_new_coordinates() -> TestResult<()> {
+        let (_dir, server, old, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        old.add_arriving_player(&player);
+        let destination = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let target = Vector3::new(32.5, 65.0, 0.5);
+        listen::<PlayerChangeWorldEvent>(&server, move |event| {
+            event.player.request_teleport(target, 0.0, 0.0);
+        });
+        player
+            .teleport_world(
+                destination.clone(),
+                Vector3::new(0.5, 72.0, 0.5),
+                None,
+                None,
+            )
+            .await;
+        assert!(Arc::ptr_eq(&old, &player.world()));
+        assert!(in_list(&old.players.load(), &player));
+        assert!(!in_list(&destination.players.load(), &player));
+        let positions = received_teleports(&player, peer).await?;
+        assert_eq!(positions.len(), 1);
+        assert_eq!(positions[0].1, target);
+        confirm(&player, positions[0].0, target)?;
+        server.shutdown().await;
         Ok(())
     }
 
