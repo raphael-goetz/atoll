@@ -3,6 +3,7 @@
 mod tokens;
 
 use super::change::{Change, Save};
+use super::kept::{RefreshNotice, use_kept};
 use crate::{
     instances::{failure, read},
     workspace::Session,
@@ -10,7 +11,7 @@ use crate::{
 use atoll_client::Client;
 use atoll_types::{AccountId, NetworkId, Scope, Timestamp};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, ReadState, Select, TextField, TextKind,
+    Button, ButtonVariant, Choice, DropdownMenu, MenuItem, ReadState, Select, TextField, TextKind,
     page::{Ago, Details, Waiting},
 };
 use dioxus::prelude::*;
@@ -41,7 +42,7 @@ struct Role {
 
 fn role_words(role: &str) -> String {
     match role {
-        "owner" => "Owner · controls all settings within this scope",
+        "owner" => "Owner",
         "admin" => "Administrator · manages servers, content and staff",
         "viewer" => "Viewer · checks network and server status",
         "supporter" => "Support · answers players and writes notes",
@@ -60,6 +61,46 @@ fn role_words(role: &str) -> String {
         other => return other.replace(['_', '.'], " "),
     }
     .into()
+}
+
+fn owner(person: &Account) -> bool {
+    person.state == "active"
+        && person
+            .assignments
+            .iter()
+            .any(|a| a.role == "owner" && a.scope.is_none())
+}
+
+// A restored cookie carries no display handle in Studio. In that case
+// anyone with installation-wide account access could be the current caller.
+// Never infer identity from account order, display names or login times.
+fn may_remove(person: &Account, signed_in: Option<&str>, owners: usize, roles: &[Role]) -> bool {
+    if person.state != "active" || (owner(person) && owners <= 1) {
+        return false;
+    }
+    if let Some(handle) = signed_in {
+        return !person.handle.eq_ignore_ascii_case(handle);
+    }
+    !person.assignments.iter().any(|a| {
+        a.scope.is_none()
+            && roles
+                .iter()
+                .find(|r| r.name == a.role)
+                .is_none_or(|role| role.capabilities.iter().any(|cap| cap == "auth.admin"))
+    })
+}
+
+fn rights(assignment: &Assignment, location: &str) -> String {
+    let place = if assignment.scope.is_none() {
+        "all networks"
+    } else {
+        location
+    };
+    if assignment.role == "owner" {
+        format!("May do everything, in {place}.")
+    } else {
+        format!("{} in {place}.", role_words(&assignment.role))
+    }
 }
 
 fn directory(session: Session) -> Vec<crate::networks::Network> {
@@ -139,11 +180,12 @@ pub(super) fn Team(client: Signal<Client>, accounts: bool, tokens: bool, staff: 
 #[component]
 fn People(client: Signal<Client>) -> Element {
     let session = use_context::<Session>();
-    let mut people = use_resource(move || async move {
+    let signed_in = use_context::<Signal<crate::auth::SignedIn>>()().0;
+    let (mut people, people_since) = use_kept(move || async move {
         read::<Vec<Account>>(&client(), "account.list", &json!({})).await
     });
-    let mut roles =
-        use_resource(
+    let (mut roles, roles_since) =
+        use_kept(
             move || async move { read::<Vec<Role>>(&client(), "role.list", &json!({})).await },
         );
     let mut invite = use_signal(|| false);
@@ -167,11 +209,20 @@ fn People(client: Signal<Client>) -> Element {
         .and_then(|r| r.as_ref().ok())
         .cloned()
         .unwrap_or_default();
+    let owners = active.iter().filter(|a| owner(a)).count();
+    let stale = people_since().is_some() || roles_since().is_some();
     let inviting = request
         .read()
         .as_ref()
         .is_some_and(|c| c.op == "account.create");
     rsx! {
+        RefreshNotice { since:if people_since().is_some() {people_since} else {roles_since} }
+        if stale {
+            Button { label:"Try again", on_press:move |_| {
+                if people_since().is_some() { people.restart(); }
+                if roles_since().is_some() { roles.restart(); }
+            } }
+        }
         if !message.read().is_empty() { p { role:"status", "{message}" } }
         if invite() {
             Invite { request, on_back:move |_|invite.set(false) }
@@ -187,7 +238,8 @@ fn People(client: Signal<Client>) -> Element {
             }
             if active.is_empty() { p { "Invite somebody to give them a local sign-in." } }
             for account in active.iter() {
-                Person { key:"{account.id}-{account.assignments.len()}", person:(*account).clone(), roles:options.clone(), request }
+                Person { key:"{account.id}", person:(*account).clone(), roles:options.clone(), request,
+                    may_remove:!stale && may_remove(account,signed_in.as_deref(),owners,&options) }
             }
             if items.len() > active.len() {
                 Details { label:"Disabled sign-ins",
@@ -208,7 +260,12 @@ fn People(client: Signal<Client>) -> Element {
 }
 
 #[component]
-fn Person(person: Account, roles: Vec<Role>, mut request: Signal<Option<Change>>) -> Element {
+fn Person(
+    person: Account,
+    roles: Vec<Role>,
+    may_remove: bool,
+    mut request: Signal<Option<Change>>,
+) -> Element {
     let session = use_context::<Session>();
     let mut selected = use_signal(String::new);
     let target = use_signal(String::new);
@@ -222,6 +279,36 @@ fn Person(person: Account, roles: Vec<Role>, mut request: Signal<Option<Change>>
     let id = person.id;
     let label = person.display_name.clone();
     let ready = session.connected() && request.read().is_none();
+    let mut managing = use_signal(|| false);
+    let mut actions = vec![MenuItem::new(
+        "manage",
+        if managing() {
+            "Close access settings"
+        } else {
+            "Manage access"
+        },
+    )];
+    let mut removals = Vec::new();
+    if may_remove {
+        for item in &person.assignments {
+            let location = scope_name(&item.scope, session);
+            let name = role_words(&item.role);
+            let name = name
+                .split_once(" · ")
+                .map_or(name.as_str(), |(name, _)| name);
+            actions.push(
+                MenuItem::new(
+                    removals.len().to_string(),
+                    format!("Remove {name} ({location})"),
+                )
+                .disabled(!ready),
+            );
+            removals.push(assign(&person, item, location, true));
+        }
+        if !owner(&person) {
+            actions.push(MenuItem::new("disable", "Disable sign-in").disabled(!ready));
+        }
+    }
     let grant = roles
         .iter()
         .find(|role| role.name == selected())
@@ -236,21 +323,32 @@ fn Person(person: Account, roles: Vec<Role>, mut request: Signal<Option<Change>>
         });
     rsx! {
         article { class:"settings-person ui-stack",
-            div { strong { "{person.display_name}" } span { class:"ui-caption", " · {person.handle}" } }
+            div { class:"ui-row settings-heading",
+                div {
+                    strong { "{person.display_name}" }
+                    if !person.display_name.eq_ignore_ascii_case(&person.handle) { span { class:"ui-caption", " · {person.handle}" } }
+                }
+                DropdownMenu { id:"access-{id}", label:"⋯",subject:person.display_name.clone(),items:actions,
+                    on_select:move |action:String| {
+                        if action=="manage" {
+                            managing.toggle();
+                        } else if ready && may_remove {
+                            if action=="disable" {
+                                request.set(Some(Change { op:"account.disable", action:"Disable sign-in".into(),
+                                    summary:format!("{label} will lose access. Existing sessions and credentials will stop working."),
+                                    input:json!({"account_id":id}), destructive:true }));
+                            } else if let Some(change)=action.parse::<usize>().ok().and_then(|i|removals.get(i)) {
+                                request.set(Some(change.clone()));
+                            }
+                        }
+                    } }
+            }
             if person.assignments.is_empty() { p { "No rights yet." } }
             for item in &person.assignments {
-                {
-                    let location = scope_name(&item.scope,session);
-                    let remove = assign(&person,item,location.clone(),true);
-                    rsx! {
-                        div { class:"ui-row settings-heading",
-                            div { p { {role_words(&item.role)} } p { class:"ui-caption", "{location}" } }
-                            Button { label:"Remove role", disabled:!ready, on_press:move |_|request.set(Some(remove.clone())) }
-                        }
-                    }
-                }
+                p { {rights(item,&scope_name(&item.scope,session))} }
             }
-            Details { label:"Manage access",
+            if managing() {
+                if person.display_name.eq_ignore_ascii_case(&person.handle) { p { class:"ui-caption", "Sign-in name {person.handle}" } }
                 if let Some(at) = person.last_login { p { "Last signed in " Ago { at:at.to_string() } } }
                 if !roles.is_empty() {
                     Select { id:"role-{id}", label:"Role", required:true, value:selected(), options,
@@ -270,10 +368,7 @@ fn Person(person: Account, roles: Vec<Role>, mut request: Signal<Option<Change>>
                     }
                     Button { label:"Give role", disabled:!ready || grant.is_none(), on_press:move |_|request.set(grant.clone()) }
                 }
-                Button { label:"Disable sign-in", variant:ButtonVariant::Destructive, disabled:!ready,
-                    on_press:move |_|request.set(Some(Change { op:"account.disable", action:"Disable sign-in".into(),
-                        summary:format!("{label} will lose access. Existing sessions and credentials will stop working."),
-                        input:json!({"account_id":id}), destructive:true })) }
+                Button {label:"Done",on_press:move |_| managing.set(false)}
             }
         }
     }
@@ -333,6 +428,41 @@ fn Invite(mut request: Signal<Option<Change>>, on_back: EventHandler<()>) -> Ele
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn own_sign_in_and_the_last_installation_owner_have_no_removal_action() {
+        let mut person = Account {
+            id: AccountId::generate(),
+            handle: "operator".into(),
+            display_name: "Operator".into(),
+            state: "active".into(),
+            last_login: None,
+            assignments: vec![Assignment {
+                role: "owner".into(),
+                scope: None,
+            }],
+        };
+        assert!(owner(&person));
+        assert_eq!(
+            rights(&person.assignments[0], "All networks"),
+            "May do everything, in all networks."
+        );
+        assert!(!may_remove(&person, Some("another"), 1, &[]));
+        assert!(!may_remove(&person, Some("OPERATOR"), 2, &[]));
+        assert!(may_remove(&person, Some("another"), 2, &[]));
+        assert!(!may_remove(&person, None, 2, &[]));
+        let roles = vec![Role {
+            name: "owner".into(),
+            capabilities: vec!["auth.admin".into()],
+        }];
+        assert!(!may_remove(&person, None, 2, &roles));
+        person.assignments[0].scope = Some(Scope::Network(NetworkId::generate()));
+        assert!(!owner(&person));
+        assert!(may_remove(&person, None, 1, &roles));
+        assert!(!may_remove(&person, Some("operator"), 1, &roles));
+        person.state = "disabled".into();
+        assert!(!may_remove(&person, Some("another"), 1, &roles));
+    }
+
     #[test]
     fn special_duties_explain_the_power_being_granted() {
         for (role, wording) in [

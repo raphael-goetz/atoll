@@ -193,9 +193,10 @@ fn Entry(token: Token, mut request: Signal<Option<Change>>) -> Element {
 #[component]
 pub(super) fn Programs(client: Signal<Client>) -> Element {
     let session = use_context::<Session>();
-    let mut list = use_resource(move || async move {
-        read::<Vec<Token>>(&client(), "token.list", &json!({})).await
-    });
+    let (mut list, since) =
+        use_kept(
+            move || async move { read::<Vec<Token>>(&client(), "token.list", &json!({})).await },
+        );
     let mut adding = use_signal(|| false);
     let change = use_signal(|| None::<Change>);
     let mut issued = use_signal(|| None::<String>);
@@ -207,6 +208,8 @@ pub(super) fn Programs(client: Signal<Client>) -> Element {
         .is_some_and(|c| c.op != "token.revoke");
     rsx! {
         section {class:"ui-stack",
+            RefreshNotice { since }
+            if since().is_some() { Button {label:"Try again",on_press:move |_|list.restart()} }
             p {"These are the tokens you issued. A program can use only the rights you give it until its token expires."}
             if let Some(token)=issued.read().as_ref() {
                 p {role:"status","Save this token securely now. You can’t retrieve it after leaving this page."}

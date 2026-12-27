@@ -33,6 +33,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Route, control,
+    integrations::settings::kept::{RefreshNotice, use_kept},
     map_picture::{MapPicture, Picture},
     workspace::Session,
 };
@@ -322,7 +323,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
         }
     });
     let mut refreshing = use_signal(|| false);
-    let mut refresh_error = use_signal(|| None::<String>);
+    let mut missed = use_signal(|| None::<atoll_types::Timestamp>);
     let mut versions = use_signal(|| false);
     let show_versions = use_callback(move |()| versions.set(true));
     let refresh = use_callback({
@@ -335,14 +336,28 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                 return;
             };
             refreshing.set(true);
-            refresh_error.set(None);
             let client = (session.client)();
             let selection = selection.clone();
             spawn(async move {
                 crate::live::wait_until_visible().await;
                 match data.with_preview(&client, &selection).await {
-                    Ok(updated) => page.set(Some(Ok(updated))),
-                    Err(err) => refresh_error.set(Some(failure(session, err))),
+                    Ok(updated) => {
+                        missed.set(None);
+                        page.set(Some(Ok(updated)));
+                    }
+                    Err(err)
+                        if matches!(
+                            err.code,
+                            ErrorCode::Forbidden | ErrorCode::Unauthorized | ErrorCode::NotFound
+                        ) =>
+                    {
+                        page.set(Some(Err(failure(session, err))));
+                    }
+                    Err(_) => {
+                        missed
+                            .write()
+                            .get_or_insert_with(atoll_types::Timestamp::now);
+                    }
                 }
                 refreshing.set(false);
             });
@@ -415,8 +430,8 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                         on_refresh:refresh }
                 }
             }
-            if let Some(message) = refresh_error() {
-                Alert { title:"Preview refresh failed.", tone:AlertTone::Danger, body:message }
+            if missed().is_some() {
+                RefreshNotice { since:missed }
                 Button { label:"Try again", on_press:refresh, disabled:refreshing() }
             }
             viewport::Viewer { selection, link, page:page_data.clone(),
