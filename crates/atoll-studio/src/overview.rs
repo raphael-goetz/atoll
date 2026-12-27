@@ -285,6 +285,9 @@ fn figures(facts: &Facts, home: &Home, network: Option<NetworkId>) -> Element {
     let trend: Vec<f64> = activity
         .filter(|a| {
             a.players.len() >= 6
+                && a.players
+                    .windows(2)
+                    .any(|pair| pair[0].peak != pair[1].peak)
                 && a.coverage
                     .as_of
                     .duration_since(a.coverage.from)
