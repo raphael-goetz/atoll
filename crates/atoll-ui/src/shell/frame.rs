@@ -201,7 +201,8 @@ pub(crate) const CSS: &str = r#"
 .ui-studio-tools #studio-account-panel .ui-theme-picker { margin-inline-start:0 }
 .ui-studio-tools .ui-notification-center .ui-popover-root > button .ui-btn-text { display:none }
 .ui-studio-tools .ui-notification-center:has(> span:not(:empty)) .ui-popover-root > button:not([aria-label^="0 "])::after {
-  content:""; position:absolute; inline-size:.5rem; block-size:.5rem; inset-inline-end:3px; inset-block-start:5px; background:var(--tag-yellow) }
+  content:""; position:absolute; inline-size:.5rem; block-size:.5rem; inset-inline-end:3px; inset-block-start:5px;
+  background:var(--tag-yellow); color:var(--on-tag-yellow) }
 .ui-find { width:100%; min-block-size:max(36px,var(--ui-target)); gap:.625rem; padding-inline:.75rem;
   font:inherit; text-transform:none; color:var(--muted); background:var(--canvas-band); border:1px solid var(--border) }
 .ui-find:is(:hover,:focus-visible) { color:var(--text); border-color:var(--edge) }

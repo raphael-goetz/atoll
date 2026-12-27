@@ -297,7 +297,7 @@ pub(crate) const CSS: &str = r#"
   position:absolute; inline-size:1px; block-size:1px; padding:0; overflow:hidden; clip-path:inset(50%) }
 .ui-studio .ui-palette input { min-block-size:3.75rem; padding-inline:3.375rem; border:0;
   border-block-end:1px solid var(--border); background:transparent; font:400 1.25rem/1.4 var(--font-body) }
-.ui-studio .ui-palette input:focus-visible { outline-offset:-3px }
+.ui-studio .ui-palette input { margin:var(--space-1); inline-size:calc(100% - var(--space-2)) }
 .ui-studio .ui-palette [role=option],.ui-studio .ui-palette > .ui-row { min-block-size:2.875rem;
   gap:.875rem; padding:.375rem 1.25rem; border:0 }
 .ui-studio .ui-palette [role=option] strong { font-weight:500 }
