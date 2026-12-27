@@ -239,6 +239,95 @@ async fn a_sleeping_arena_reports_placement_and_wakes_only_when_it_fits() {
 }
 
 #[tokio::test]
+async fn withdrawal_fences_retries_before_and_after_a_first_canary_failure() {
+    for before in [true, false] {
+        let f = Fixture::new().await;
+        let node = ArenaNode::new(&f).await;
+        let first = publish(&f, 4).await;
+        let trial = f.trial_publication().await;
+        let opened = f
+            .change(LAUNCH, json!({"key":"hill","release":trial}))
+            .await;
+        let group = json!({"network_id":f.network(),"group_id":opened["group_id"]});
+        node.serve(&f, &group).await;
+        let old = node.poll().await["assignments"][0].clone();
+        f.change(LAUNCH, json!({"key":"hill","release":first}))
+            .await;
+        let rolling = f.read("group.get", group.clone()).await;
+        if before {
+            f.end_untried_publication();
+        }
+        node.fail(&rolling["rollout"]["slots"][0]).await;
+        let state = f.read("group.get", group.clone()).await;
+        if before {
+            assert_eq!(state["rollout"]["status"], "rolling_back");
+            let halted = f.change("group.rollout.advance", group.clone()).await;
+            assert_eq!(halted["rollout"]["status"], "halted");
+            assert!(
+                halted["rollout"]["recovery"]
+                    .as_str()
+                    .unwrap()
+                    .contains("withdrew")
+            );
+        } else {
+            assert_eq!(state["rollout"]["status"], "rolled_back");
+            f.end_untried_publication();
+        }
+        // The existing server stays up for address arrivals. Its later
+        // crash can neither issue a new generation nor trigger a scale-up.
+        let serving = node.poll().await;
+        assert_eq!(serving["assignments"][0]["id"], old["id"]);
+        assert_eq!(serving["assignments"][0]["generation"], old["generation"]);
+        let mut crash = node.reference.clone();
+        crash["instance_id"] = old["id"].clone();
+        crash["generation"] = old["generation"].clone();
+        crash["phase"] = json!("failed");
+        crash["reason"] = json!("process_exited");
+        crash["restart"] = json!(true);
+        node.host.change("node.report", crash).await;
+        assert_eq!(node.poll().await["assignments"], json!([]));
+        if !before {
+            let plan = f.read("group.scaling.plan", group.clone()).await;
+            assert!(
+                plan["plan"]["blocked"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|r| r.as_str().unwrap().contains("withdrew"))
+            );
+        }
+        f.refused("group.reconcile", group.clone()).await;
+
+        // The same controller pass must still replenish another group.
+        let network = serde_json::from_value(f.network()).unwrap();
+        let lobby = atoll_control::CreateGroup::id_for(network, "lobby");
+        f.change(
+            "group.scale",
+            json!({
+                "network_id":network, "group_id":lobby, "replicas":1
+            }),
+        )
+        .await;
+        let serving = node.poll().await["assignments"][0].clone();
+        f.change(
+            "instance.drain",
+            json!({
+                "network_id":network, "group_id":lobby,
+                "instance_id":serving["id"], "generation":serving["generation"]
+            }),
+        )
+        .await;
+        node.report(&serving, "stopped").await;
+        let errors =
+            atoll_control::scaling::run_once(&f.store, atoll_types::Timestamp::now()).unwrap();
+        assert!(errors.keys().all(|id| json!(id) == group["group_id"]));
+        let work = node.poll().await;
+        assert_eq!(work["assignments"].as_array().unwrap().len(), 1);
+        assert_eq!(work["assignments"][0]["group_id"], json!(lobby));
+    }
+}
+
+#[tokio::test]
 async fn rollback_never_restarts_a_withdrawn_arena() {
     for fallback in [false, true] {
         let f = Fixture::new().await;

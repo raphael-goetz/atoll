@@ -404,8 +404,6 @@ pub fn menu_transfer(
     from: GroupId,
     to: GroupId,
 ) -> Result<Option<MenuTransfer>, ApiError> {
-    use atoll_kraken::distribution::ReleaseTrial;
-
     let state = match Snapshot::load(tx, network) {
         Ok(state) => state,
         Err(error) if error.code == ErrorCode::NotFound => return Ok(None),
@@ -420,21 +418,13 @@ pub fn menu_transfer(
     }
     // Close only the lobby route. Players using the room's own address can
     // still reach its serving revision during recovery.
-    if target.kind == GroupKind::Arena
-        && target.content.is_none()
-        && let Some(release) = state
-            .desired
-            .manifest(target.template_id, target.revision)?
-            .content_release
-    {
-        match ReleaseTrial::read(tx, network, release) {
-            Ok(ReleaseTrial::Withdrawn) => return Ok(None),
-            Ok(_) => {}
-            Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Conflict) => {
-                return Ok(None);
-            }
-            Err(error) => return Err(error),
+    match crate::rollout::unavailable_arena(tx, &state.desired, to, target.revision) {
+        Ok(Some(_)) => return Ok(None),
+        Ok(None) => {}
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Conflict) => {
+            return Ok(None);
         }
+        Err(error) => return Err(error),
     }
     let rooms = crate::queues::settings(tx, network)?.policy.rooms;
     Ok(Some(if rooms.iter().any(|room| room.group == to) {

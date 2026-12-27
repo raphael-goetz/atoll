@@ -1105,6 +1105,15 @@ impl Change for Report {
             None
         };
         let mut warnings = Vec::new();
+        if replacement.is_some()
+            && let Some(reason) =
+                crate::rollout::rollback_blocker(tx, &s.desired, a.group_id, a.revision)?
+        {
+            replacement = None;
+            warnings.push(format!(
+                "Restart blocked. {reason} Use game.launch with a different release."
+            ));
+        }
         if let Some(next) = &replacement
             && !s.maps.restart(tx, store, &s.desired, next)?
         {
@@ -1217,6 +1226,7 @@ impl Change for Report {
             s.dirty = true;
         }
         if let Some(rollback) = crate::rollout::check_report(
+            tx,
             &mut s,
             &reported,
             self.phase,

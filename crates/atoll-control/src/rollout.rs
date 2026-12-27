@@ -28,7 +28,7 @@ use crate::{
 
 mod arena;
 mod recovery;
-pub(crate) use arena::ArenaLaunch;
+pub(crate) use arena::{ArenaLaunch, rollback_blocker, unavailable as unavailable_arena};
 pub(crate) mod reload;
 mod worlds;
 
@@ -881,6 +881,7 @@ fn exited(s: &Snapshot, lifetime: Lifetime) -> bool {
 /// Restore the previous revision. A late failure may need a reverse surge
 /// before all target lifetimes can leave admission.
 pub(crate) fn roll_back(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     group_id: GroupId,
     gate: GateFailure,
@@ -909,7 +910,15 @@ pub(crate) fn roll_back(
     if rollout.status == RolloutStatus::Completed {
         worlds::check_owners(s, group_id, &mut rollout)?;
     }
-    let mut recovering = false;
+    // Even a failed first canary must not turn scaling back on for a
+    // withdrawn baseline. The next recovery step selects a safe revision.
+    let mut recovering =
+        if let Some(reason) = arena::unavailable(tx, &s.desired, group_id, rollout.from)? {
+            rollout.recovery = Some(format!("{reason} Checking earlier arena revisions."));
+            true
+        } else {
+            false
+        };
     let mut withdrawn = Vec::new();
     for slot in &mut rollout.slots {
         let Some(new) = slot.new else {
@@ -976,6 +985,7 @@ pub(crate) fn roll_back(
 /// Halt and roll back on the first gate breach of a ready replacement, in the
 /// same transaction as the authenticated observation.
 pub(crate) fn check_heartbeat(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     heartbeat: &Heartbeat,
     now: Timestamp,
@@ -990,7 +1000,7 @@ pub(crate) fn check_heartbeat(
         };
         let group_id = a.group_id;
         let lifetime = Lifetime::of(a);
-        if let Some(summary) = reload::observe(s, health, heartbeat.generation, now)? {
+        if let Some(summary) = reload::observe(tx, s, health, heartbeat.generation, now)? {
             rolled_back.push(summary);
             continue;
         }
@@ -1009,7 +1019,14 @@ pub(crate) fn check_heartbeat(
         if health.ready
             && let Some(failure) = failure
         {
-            rolled_back.push(roll_back(s, group_id, failure.into(), Some(lifetime), now)?);
+            rolled_back.push(roll_back(
+                tx,
+                s,
+                group_id,
+                failure.into(),
+                Some(lifetime),
+                now,
+            )?);
         }
     }
     Ok(rolled_back)
@@ -1017,6 +1034,7 @@ pub(crate) fn check_heartbeat(
 
 /// Roll back when a replacement lifetime fails or exits.
 pub(crate) fn check_report(
+    tx: &impl ReadTransaction,
     s: &mut Snapshot,
     a: &Assignment,
     phase: Phase,
@@ -1060,7 +1078,7 @@ pub(crate) fn check_report(
         } else {
             GateFailure::Exited
         };
-        return roll_back(s, a.group_id, gate, Some(Lifetime::of(a)), now).map(Some);
+        return roll_back(tx, s, a.group_id, gate, Some(Lifetime::of(a)), now).map(Some);
     }
     Ok(None)
 }
@@ -1779,7 +1797,7 @@ impl Change for AdvanceRollout {
             // Discard this step's partial effects. Only the rollback commits.
             let mut s = Snapshot::load(tx, self.network_id)?;
             let mut effects = Effects::new(&s, &group)?;
-            let summary = roll_back(&mut s, self.group_id, gate, lifetime, now)?;
+            let summary = roll_back(tx, &mut s, self.group_id, gate, lifetime, now)?;
             effects.events.push(json!({"rollback": summary}));
             let output = s.desired.group(self.group_id)?.clone();
             let mut impact = effects.finish(output.rollout.as_ref());
@@ -1981,7 +1999,8 @@ impl Change for RollbackRollout {
                 if r.needs_restore() {
                     require_writer_secrets(&mut s, self.group_id, r.from)?;
                 }
-                let summary = roll_back(&mut s, self.group_id, GateFailure::Requested, None, now)?;
+                let summary =
+                    roll_back(tx, &mut s, self.group_id, GateFailure::Requested, None, now)?;
                 effects.events.push(json!({"rollback": summary}));
             }
             Some(mut r) if r.status == RolloutStatus::Halted && r.restoration.is_some() => {

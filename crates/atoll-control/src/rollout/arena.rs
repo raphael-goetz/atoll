@@ -3,12 +3,62 @@
 
 use super::*;
 use crate::queues::{PendingSettings, RoomPolicy};
-use atoll_kraken::{Kraken, distribution::ReleaseTrial};
+use atoll_kraken::distribution::ReleaseTrial;
+use atoll_types::ErrorCode;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub(crate) struct ArenaLaunch {
     pub(crate) room: Option<RoomPolicy>,
     pub(super) policy: Option<crate::Policy>,
+}
+
+/// A withdrawal after a completed rollback must not let the next scale or
+/// node retry silently recreate that rollback's release. Do not disturb
+/// ordinary groups or the lifetimes that are already serving the address.
+pub(crate) fn rollback_blocker(
+    tx: &impl ReadTransaction,
+    desired: &crate::Desired,
+    id: GroupId,
+    revision: u64,
+) -> Result<Option<String>, ApiError> {
+    let group = desired.group(id)?;
+    if group
+        .rollout
+        .as_ref()
+        .is_some_and(|r| r.status == RolloutStatus::RolledBack)
+    {
+        unavailable(tx, desired, id, revision)
+    } else {
+        Ok(None)
+    }
+}
+
+pub(crate) fn unavailable(
+    tx: &impl ReadTransaction,
+    desired: &crate::Desired,
+    id: GroupId,
+    revision: u64,
+) -> Result<Option<String>, ApiError> {
+    let group = desired.group(id)?;
+    if group.kind != GroupKind::Arena || group.content.is_some() {
+        return Ok(None);
+    }
+    let Some(release) = desired
+        .manifest(group.template_id, revision)?
+        .content_release
+    else {
+        return Ok(None);
+    };
+    match ReleaseTrial::read(tx, desired.network.id, release) {
+        Ok(ReleaseTrial::Withdrawn) => Ok(Some(format!("Kraken withdrew release {release}."))),
+        Ok(_) => Ok(None),
+        // A missing receipt closes this recovery, without rejecting the
+        // node's entire inventory or another group's health reports.
+        Err(error) if matches!(error.code, ErrorCode::Conflict | ErrorCode::NotFound) => {
+            Ok(Some(format!("Kraken cannot verify release {release}.")))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 // Never infer a rollback target from the template revision number alone. A
@@ -52,15 +102,12 @@ fn earlier(
     };
     let current = s.desired.manifest(group.template_id, group.revision)?;
     let failed = s.desired.manifest(group.template_id, rollout.to)?;
-    let kraken = Kraken::new(env.store.clone(), network);
     for (&revision, launch) in history.range(..rollout.from).rev() {
         let candidate = s.desired.manifest(group.template_id, revision)?;
-        let Some(release) = candidate.content_release else {
-            continue;
-        };
         // Never grant access to another secret, take a host from a different
         // route, or reintroduce the release that just failed its health gate.
-        if candidate.content_release == failed.content_release
+        if candidate.content_release.is_none()
+            || candidate.content_release == failed.content_release
             || candidate.runtime_digest != current.runtime_digest
             || candidate.game.is_none()
             || candidate
@@ -75,13 +122,13 @@ fn earlier(
                 compatible(group, current, candidate, rollout.settings),
                 Ok(Strategy::Surge)
             )
-            || kraken.release_trial(env.tx, release)? == ReleaseTrial::Withdrawn
+            || unavailable(env.tx, &s.desired, group.id, revision)?.is_some()
         {
             continue;
         }
         match candidate.validate_runtime(env.store, network) {
             Ok(_) => return Ok(Some((revision, launch.clone()))),
-            Err(error) if error.code == atoll_types::ErrorCode::InvalidInput => continue,
+            Err(error) if error.code == ErrorCode::InvalidInput => continue,
             Err(error) => return Err(error),
         }
     }
@@ -98,17 +145,9 @@ pub(super) fn recovery_allowed(
     rollout: &mut Rollout,
     effects: &mut Effects,
 ) -> Result<bool, ApiError> {
-    if group.kind != GroupKind::Arena || group.content.is_some() {
-        return Ok(true);
-    }
-    let manifest = s.desired.manifest(group.template_id, rollout.from)?;
-    let Some(release) = manifest.content_release else {
+    let Some(reason) = unavailable(env.tx, &s.desired, group.id, rollout.from)? else {
         return Ok(true);
     };
-    let kraken = Kraken::new(env.store.clone(), s.desired.network.id);
-    if kraken.release_trial(env.tx, release)? != ReleaseTrial::Withdrawn {
-        return Ok(true);
-    }
     rollout.restoration = None;
     s.desired.arena_launches.remove(&group.id);
     if let Some((revision, launch)) = earlier(s, env, group, rollout)? {
@@ -127,19 +166,15 @@ pub(super) fn recovery_allowed(
             return Err(conflict("Wait for the retiring arena to drain"));
         }
         rollout.from = revision;
-        rollout.recovery = Some(format!(
-            "Kraken withdrew release {release}. Restoring arena revision {revision}."
-        ));
+        rollout.recovery = Some(format!("{reason} Restoring arena revision {revision}."));
         s.desired.arena_launches.insert(group.id, launch);
     } else {
         rollout.status = RolloutStatus::Halted;
         rollout.recovery = Some(format!(
-            "Kraken withdrew release {release}. No earlier eligible arena is available. Run game.launch with a different published release."
+            "{reason} No earlier eligible arena is available. Run game.launch with a different published release."
         ));
     }
-    effects
-        .events
-        .push(json!({"withdrawn":release, "recovery":rollout.recovery}));
+    effects.events.push(json!({"recovery":rollout.recovery}));
     s.dirty = true;
     Ok(false)
 }

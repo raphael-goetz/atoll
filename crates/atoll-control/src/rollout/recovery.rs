@@ -72,10 +72,7 @@ pub(super) fn advance(
         }) {
             slot.state = SlotState::Retiring;
             effects.events.push(json!({"retiring": slot.new}));
-        } else if !pending
-            && (!s.desired.arena_launches.contains_key(&group.id)
-                || arena::recovery_allowed(s, env, group, observed, rollout, effects)?)
-        {
+        } else if !pending && arena::recovery_allowed(s, env, group, observed, rollout, effects)? {
             rollout.status = RolloutStatus::RolledBack;
             effects.events.push(json!({"restored": rollout.from}));
         }

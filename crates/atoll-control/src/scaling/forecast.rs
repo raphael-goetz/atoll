@@ -448,6 +448,12 @@ pub(crate) fn evaluate(
         );
     }
     if plan.after.replicas > plan.before.replicas {
+        if let Some(reason) = crate::rollout::rollback_blocker(tx, &s.desired, id, group.revision)?
+        {
+            plan.blocked.push(format!(
+                "{reason} Use game.launch with a different release."
+            ));
+        }
         if mode == super::Mode::Automatic && quarantine {
             plan.blocked
                 .push("Failed generation requires operator reconciliation".into());
