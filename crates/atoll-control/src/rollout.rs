@@ -354,6 +354,46 @@ impl Rollout {
     }
 }
 
+impl crate::Desired {
+    // The drain and checkpoint can span many controller passes. Derive holds
+    // from the durable rollout, so an abort releases them in the same write.
+    // Once assigned, the replacement holds its own port and startup peak.
+    pub(crate) fn writer_upgrades(&self) -> BTreeMap<InstanceId, u64> {
+        let mut upgrades = BTreeMap::new();
+        for group in self.groups.values() {
+            let Some(r) = &group.rollout else { continue };
+            if r.strategy != Strategy::InPlace || r.status != RolloutStatus::Running {
+                continue;
+            }
+            for slot in &r.slots {
+                if slot.state == SlotState::Replacing
+                    && slot.new.is_none()
+                    && let Some(a) = self.assignments.get(&slot.old.instance)
+                    && slot.old.matches(a)
+                    && a.node_id == slot.node_id
+                    && a.group_id == group.id
+                {
+                    upgrades.insert(a.id, r.to);
+                }
+            }
+        }
+        upgrades
+    }
+
+    pub(crate) fn stopped_writer_ports(
+        &self,
+        observed: &crate::Observed,
+        node: NodeId,
+    ) -> BTreeSet<u16> {
+        self.writer_upgrades()
+            .keys()
+            .filter_map(|id| self.assignments.get(id))
+            .filter(|a| a.node_id == node && a.phase(observed).terminal())
+            .map(|a| a.port)
+            .collect()
+    }
+}
+
 /// Lifetimes of a running rollout never restart automatically. A failure
 /// rolls back instead.
 pub(crate) fn blocks_restart(group: &Group, a: &Assignment) -> bool {
@@ -1615,6 +1655,7 @@ fn start_batch(
         Strategy::InPlace => check_world_recovery(s, env, rollout, &batch)?,
         Strategy::Surge => {}
     }
+    let mut writers = Vec::new();
     for index in batch {
         let slot = rollout
             .slots
@@ -1648,10 +1689,20 @@ fn start_batch(
                 start_replacement(s, env, (group_id, rollout.to), slot, effects)?;
             }
             Strategy::InPlace => {
-                preflight_writer(s, env, slot.old, rollout.to)?;
-                drain(s, group_id, slot.old, Intent::Drain, env.now, effects)?;
                 slot.state = SlotState::Replacing;
+                writers.push(slot.old);
             }
+        }
+    }
+    if !writers.is_empty() {
+        // Check the whole batch before withdrawing anyone. Each restart
+        // excludes itself but must see all its peers' new startup peaks.
+        group_mut(s, group_id)?.rollout = Some(rollout.clone());
+        for &old in &writers {
+            preflight_writer(s, env, old, rollout.to)?;
+        }
+        for old in writers {
+            drain(s, group_id, old, Intent::Drain, env.now, effects)?;
         }
     }
     Ok(())

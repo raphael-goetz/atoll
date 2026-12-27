@@ -148,34 +148,50 @@ fn number(value: u64) -> String {
     digits
 }
 
-// A reservation survives a stop request until the node confirms exit. Always
-// use this generation's pinned revision, including during a rolling upgrade.
+// Most reservations end on confirmed exit. An in-place rollout holds the
+// larger of the live writer and its replacement in each dimension until
+// exit, then just the replacement's peak. The writers never overlap.
 fn held(
     desired: &Desired,
     observed: &Observed,
     a: &Assignment,
+    upgrades: &BTreeMap<InstanceId, u64>,
 ) -> Result<Option<Resources>, ApiError> {
     let phase = a.phase(observed);
+    let upgrade = upgrades
+        .get(&a.id)
+        .map(|&to| {
+            desired
+                .manifest(a.template_id, to)
+                .map(|m| m.resources.startup)
+        })
+        .transpose()?;
     if phase.terminal() {
-        return Ok(None);
+        return Ok(upgrade);
     }
     let profile = desired.manifest(a.template_id, a.revision)?.resources;
-    Ok(Some(match phase {
+    let live = match phase {
         Phase::Pending | Phase::Assigned | Phase::Preparing | Phase::Starting => profile.startup,
         _ => profile.steady,
+    };
+    let next = upgrade.unwrap_or_default();
+    Ok(Some(Resources {
+        cpu_millis: live.cpu_millis.max(next.cpu_millis),
+        memory_mib: live.memory_mib.max(next.memory_mib),
     }))
 }
 
-/// CPU and memory held by live generations, before the proposed headroom.
+/// CPU and memory held by live generations and writer upgrades, before headroom.
 pub(crate) fn reserved(
     desired: &Desired,
     observed: &Observed,
     node: Option<NodeId>,
 ) -> Result<(u64, u64), ApiError> {
     let mut used = Used::default();
+    let upgrades = desired.writer_upgrades();
     for a in desired.assignments.values() {
         if node.is_none_or(|id| id == a.node_id)
-            && let Some(resources) = held(desired, observed, a)?
+            && let Some(resources) = held(desired, observed, a, &upgrades)?
         {
             used.reserve(resources);
         }
@@ -392,6 +408,7 @@ impl<'a> Reservations<'a> {
         }
         let mut domains = BTreeSet::new();
         let mut unknown_domain = false;
+        let upgrades = desired.writer_upgrades();
         for a in desired.assignments.values() {
             // A retry is planned in the exit transaction, while an in-place
             // upgrade follows a confirmed exit. In both cases the next
@@ -399,7 +416,7 @@ impl<'a> Reservations<'a> {
             if Some(a.id) == restart {
                 continue;
             }
-            let Some(reserved) = held(desired, observed, a)? else {
+            let Some(reserved) = held(desired, observed, a, &upgrades)? else {
                 continue;
             };
             let host = nodes

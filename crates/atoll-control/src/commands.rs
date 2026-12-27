@@ -446,6 +446,18 @@ impl Change for SetNodeResources {
     }
 }
 
+fn held_ports(s: &Snapshot, node: NodeId) -> std::collections::BTreeSet<u16> {
+    let mut held = s.desired.stopped_writer_ports(&s.observed, node);
+    held.extend(
+        s.desired
+            .assignments
+            .values()
+            .filter(|a| a.node_id == node && !a.phase(&s.observed).terminal())
+            .map(|a| a.port),
+    );
+    held
+}
+
 /// Replace the port ranges a node may assign to game servers.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -471,13 +483,12 @@ impl Change for SetNodePorts {
         scope.network(self.network_id)?;
         let ports = port_ranges(&self.ports)?;
         let mut s = Snapshot::load(tx, self.network_id)?;
-        if s.desired.assignments.values().any(|a| {
-            a.node_id == self.node_id
-                && !a.phase(&s.observed).terminal()
-                && !ports.iter().any(|r| (r.first..=r.last).contains(&a.port))
-        }) {
+        if held_ports(&s, self.node_id)
+            .iter()
+            .any(|port| !ports.iter().any(|r| (r.first..=r.last).contains(port)))
+        {
             return Err(conflict(
-                "Keep the ports of running instances, or stop those instances first",
+                "Keep ports reserved by running servers and in-place upgrades",
             ));
         }
         let node = s
@@ -1186,13 +1197,7 @@ impl Report {
     // are checked against all live reservations in the writer's snapshot.
     fn spare_port(s: &Snapshot, a: &Assignment, proposal: Option<u16>) -> Option<u16> {
         let node = s.desired.nodes.get(&a.node_id)?;
-        let held: std::collections::BTreeSet<_> = s
-            .desired
-            .assignments
-            .values()
-            .filter(|other| other.node_id == a.node_id && !other.phase(&s.observed).terminal())
-            .map(|other| other.port)
-            .collect();
+        let held = held_ports(s, a.node_id);
         if let Some(port) = proposal {
             return (!held.contains(&port)
                 && node

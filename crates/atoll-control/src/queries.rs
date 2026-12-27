@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     Assignment, Boundary, Environment, Group, GroupKind, Manifest, Network, Node, NodeHealth,
-    Phase, Query, RuntimeReport, Template, Transition, forbidden, invalid,
+    Phase, PortRange, Query, RuntimeReport, Template, Transition, forbidden, invalid,
     repository::{HISTORY, NETWORKS, Snapshot},
 };
 
@@ -376,7 +376,8 @@ pub struct Work {
 /// Full replacement snapshot unless the cursor was already current.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct Assignments {
-    /// Exact host limits, port ranges and deployment boundary.
+    /// Host limits, deployment boundary and ports available to this agent.
+    /// Stopped writers waiting for an in-place replacement retain their ports.
     pub node: Node,
     /// Persist only after applying the complete snapshot.
     pub generation: u64,
@@ -384,6 +385,39 @@ pub struct Assignments {
     pub unchanged: bool,
     /// Nonterminal assignments, empty for an unchanged response.
     pub assignments: Vec<Work>,
+}
+
+// Stopped writers no longer appear in Work. Hide their reserved ports so
+// the agent can find a real spare instead of repeatedly offering one of them.
+fn agent_node(s: &Snapshot, id: NodeId) -> Result<Node, ApiError> {
+    let mut node = s.desired.nodes.get(&id).ok_or_else(forbidden)?.clone();
+    let mut held = s.desired.stopped_writer_ports(&s.observed, id);
+    if held.is_empty() {
+        return Ok(node);
+    }
+    // Older controllers could already have given the port to a live peer.
+    // Keep that instruction valid until it exits. Restart still checks it.
+    for a in s.desired.assignments.values() {
+        if a.node_id == id && !a.phase(&s.observed).terminal() {
+            held.remove(&a.port);
+        }
+    }
+    'ranges: for PortRange { mut first, last } in std::mem::take(&mut node.ports) {
+        for &port in held.range(first..=last) {
+            if first < port {
+                node.ports.push(PortRange {
+                    first,
+                    last: port - 1,
+                });
+            }
+            if port == last {
+                continue 'ranges;
+            }
+            first = port + 1;
+        }
+        node.ports.push(PortRange { first, last });
+    }
+    Ok(node)
 }
 
 impl Query for Poll {
@@ -437,12 +471,7 @@ impl Query for Poll {
             }
         }
         Ok(Assignments {
-            node: s
-                .desired
-                .nodes
-                .get(&self.node_id)
-                .ok_or_else(forbidden)?
-                .clone(),
+            node: agent_node(&s, self.node_id)?,
             generation,
             unchanged,
             assignments,
