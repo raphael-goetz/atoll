@@ -1,10 +1,24 @@
 //! Both sides play the generated manor through the network's game.test job.
 
 use super::*;
-use atoll_wire::hud::HudPacket;
+use atoll_wire::{
+    hud::HudPacket,
+    items::{ItemPacket, SlotStack},
+    packs::Status,
+};
 
 #[tokio::test]
 async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
+    run_manor(false).await
+}
+
+#[tokio::test]
+#[ignore = "Runs two published solo matches with the full hiding, hunting and result clocks"]
+async fn ghost_house_published_solo_plays_two_whole_rounds() -> Result<()> {
+    run_manor(true).await
+}
+
+async fn run_manor(published: bool) -> Result<()> {
     let bytes = ghost_guest::bytes()?;
     let home = tempfile::tempdir()?;
     let games = home.path().join("target/games");
@@ -30,15 +44,13 @@ async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
         .studio(&password)
         .await?
         .with_scope(Scope::Network(ready.network_id));
-    change(
-        &staff,
-        "game.scaffold",
-        json!({
-            "template":"ghost-house", "key":"manor", "name":"Ghost House",
-            "values":{"numbers":{"hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2}}
-        }),
-    )
-    .await?;
+    let mut input = json!({"template":"ghost-house", "key":"manor", "name":"Ghost House"});
+    if !published {
+        input["values"] = json!({"numbers":{
+            "hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2
+        }});
+    }
+    change(&staff, "game.scaffold", input).await?;
     let report = report_for_game(&staff, "manor").await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     let play = report["report"]["levels"][3]["detail"]
@@ -50,9 +62,25 @@ async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
     );
     // Use only the room made by the deploy. A repeat visit must go through
     // matchmaking again, not reclaim the first round's seat.
+    let layers = if published {
+        publish_manor(&staff, &ready).await?
+    } else {
+        Vec::new()
+    };
     let built = change(&staff, "game.deploy", json!({"key":"manor"})).await?;
     game_server(&staff, &ready.network_id, "manor", &built["component"]).await?;
-    play_alone(&ready).await?;
+    for visit in 1..=2 {
+        play_alone(&ready, &staff, &layers)
+            .await
+            .with_context(|| format!("solo visit {visit}"))?;
+        if visit == 1 || published {
+            retired(&staff, &ready).await?;
+        }
+    }
+    network.shutdown().await
+}
+
+async fn retired(staff: &Client, ready: &Ready) -> Result<()> {
     timeout(WAIT * 3, async {
         loop {
             let queues = staff
@@ -70,24 +98,101 @@ async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
         }
     })
     .await
-    .context("waiting for the first solo round to retire")??;
-    play_alone(&ready).await?;
-    network.shutdown().await
+    .context("waiting for the solo round to retire")?
 }
 
-async fn play_alone(ready: &Ready) -> Result<()> {
+async fn publish_manor(staff: &Client, ready: &Ready) -> Result<Vec<Value>> {
+    let game = json!({"key":"manor"});
+    let published = change(staff, "game.publish", game.clone()).await?;
+    let release = &published["release_id"];
+    ensure!(release.is_string(), "{published}");
+    let selection = json!({"release": release});
+    change(staff, "pack.build", selection.clone()).await?;
+    change(staff, "pack.publish", selection.clone()).await?;
+    let plan = staff.plan("game.deploy", &game).await?;
+    ensure!(
+        &plan.impact.changes["content_release"] == release,
+        "deployment would use vanilla gear"
+    );
+    let delivery = staff
+        .read::<Value>("pack.delivery", &selection)
+        .await?
+        .output;
+    let layers = delivery["packs"]
+        .as_array()
+        .context("missing pack layers")?;
+    ensure!(!layers.is_empty(), "{delivery}");
+    // Scripted Java replies alone cannot prove that the archive is served.
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(WAIT)
+        .build()?;
+    for layer in layers {
+        let url = layer["url"].as_str().context("pack URL")?;
+        ensure!(url.starts_with(&format!("{}/packs/", ready.origin())));
+        let zip = client
+            .get(url)
+            .send()
+            .await?
+            .error_for_status()?
+            .bytes()
+            .await?;
+        ensure!(zip.starts_with(b"PK") && layer["digest"] == blake3::hash(&zip).to_string());
+    }
+    Ok(layers.clone())
+}
+
+fn released_key(event: &BotEvent) -> bool {
+    let custom = |stack: &SlotStack| {
+        stack.material == "minecraft:paper"
+            && stack.component("minecraft:custom_data").is_some()
+            && stack.component("minecraft:item_model").is_some()
+    };
+    match event {
+        BotEvent::Item(
+            ItemPacket::Slot {
+                window: 0,
+                slot: 44,
+                stack: Some(stack),
+            }
+            | ItemPacket::Inventory {
+                slot: 8,
+                stack: Some(stack),
+            },
+        ) => custom(stack),
+        BotEvent::Item(ItemPacket::Content { window: 0, slots }) => {
+            slots.get(44).and_then(Option::as_ref).is_some_and(custom)
+        }
+        _ => false,
+    }
+}
+
+async fn play_alone(ready: &Ready, staff: &Client, layers: &[Value]) -> Result<()> {
     let mut solo = Bot::connect(
         ready.public,
         BotOptions {
             host: Some("game-manor.localhost".into()),
+            connect_timeout: WAIT,
+            pack_responses: vec![
+                vec![Status::Accepted, Status::Downloaded, Status::Loaded];
+                layers.len()
+            ],
             ..BotOptions::named("Walker")
         },
     )
     .await?;
     let (mut waiting, mut title, mut subtitle, mut turns) = (false, false, false, false);
+    let mut offered = vec![false; layers.len()];
+    let mut key = layers.is_empty();
     solo.wait_for(
         |event| {
+            key |= released_key(event);
             match event {
+                BotEvent::PackPush { pack, .. } => {
+                    for (i, layer) in layers.iter().enumerate() {
+                        offered[i] |= layer["url"] == pack.url && layer["sha1"] == pack.sha1;
+                    }
+                }
                 BotEvent::SystemMessage(text) => waiting |= text.contains("3 seconds for others"),
                 BotEvent::Hud(HudPacket::Title(text)) => title |= text == "You are alone",
                 BotEvent::Hud(HudPacket::Subtitle(text)) => subtitle |= text == "The house is not",
@@ -98,14 +203,70 @@ async fn play_alone(ready: &Ready) -> Result<()> {
                 }
                 _ => {}
             }
-            waiting && title && subtitle && turns
+            waiting && title && subtitle && turns && key && offered.iter().all(|&v| v)
         },
         WAIT * 3,
     )
     .await
     .with_context(|| {
-        format!("solo opening: waiting={waiting} title={title} subtitle={subtitle} turns={turns}")
+        format!("solo opening: waiting={waiting} title={title} subtitle={subtitle} turns={turns} key={key} packs={offered:?}")
     })?;
+    if !layers.is_empty() {
+        finish_visit(&mut solo, ready, staff).await?;
+    }
     solo.disconnect().await?;
+    Ok(())
+}
+
+// The suite above plays the full escape route. Here a first-time visitor
+// uses the default Trail, then stays in the hall until caught or timed out.
+async fn finish_visit(solo: &mut Bot, ready: &Ready, staff: &Client) -> Result<()> {
+    solo.wait_for(
+        |event| {
+            matches!(event, BotEvent::SystemMessage(text)
+        if text.contains("The hunt begins"))
+        },
+        WAIT * 3,
+    )
+    .await
+    .context("waiting for the hunt")?;
+    solo.select_hotbar(0).await?;
+    solo.use_item(0, 1).await?;
+    solo.wait_for(
+        |event| {
+            matches!(event,
+        BotEvent::Item(ItemPacket::Cooldown { ticks, .. }) if *ticks > 0)
+        },
+        WAIT,
+    )
+    .await
+    .context("using the released Trail item")?;
+    let mut roll = false;
+    let mut verdict = false;
+    solo.wait_for(
+        |event| {
+            match event {
+                BotEvent::SystemMessage(text) => roll |= text.contains("Turns · none"),
+                BotEvent::Hud(HudPacket::Title(text)) => verdict |= text == "The house wins",
+                _ => {}
+            }
+            roll && verdict
+        },
+        WAIT * 12,
+    )
+    .await
+    .with_context(|| format!("waiting for the result, roll={roll} verdict={verdict}"))?;
+    // Stay connected through the result countdown and the transfer home.
+    timeout(WAIT * 3, async {
+        loop {
+            let row = located(staff, "Walker").await?;
+            if ready.lobby.iter().any(|home| home["id"] == row["server"]) {
+                return anyhow::Ok(());
+            }
+            sleep(Duration::from_millis(250)).await;
+        }
+    })
+    .await
+    .context("waiting for the same player in the lobby")??;
     Ok(())
 }
