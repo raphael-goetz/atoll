@@ -224,7 +224,7 @@ pub(crate) fn FilePanel(
                             if entry.kind == FileKind::File {
                                 TableCell::Number(entry.size as f64, size(entry.size))
                             } else {
-                                TableCell::Unavailable
+                                TableCell::Text(String::new())
                             },
                             entry
                                 .modified
@@ -246,7 +246,7 @@ pub(crate) fn FilePanel(
         secondary: true,
     };
     rsx! {
-        div { class: "ui-stack",
+        div { class: "ui-stack server-files",
             nav { class: "ui-row", aria_label: "Workspace path",
                 for (index, (name, link)) in crumbs.into_iter().enumerate() {
                     if index == last {
@@ -259,29 +259,20 @@ pub(crate) fn FilePanel(
                     }
                 }
             }
-            p { class: "ui-caption",
-                if can_read { "Read only. You can open files in this workspace, but links stay closed." }
-                else { "You can browse folders. Ask an administrator for access to read files." }
+            if !can_read {
+                p { class: "ui-caption", "You can browse folders. Ask an administrator for access to read files." }
             }
             if truncated {
                 Alert { tone: AlertTone::Warning, title: "Listing shortened", body: "Only the first 1,000 entries are shown." }
             }
-            DataTable { id: "instance-files", title: "Files in {crumbs_label(&path)}", primary: "Name", shell_links: true,
-                columns: vec![column("Type", false), column("Size", true), column("Modified", false)],
+            DataTable { id: "instance-files", title: "Folder contents", primary: "Name", shell_links: true,
+                columns: vec![column("Type", false), column("Size", true), column("Modified", true)],
                 rows, on_intent: move |intent| if intent == TableIntent::Retry && let Some(retry) = on_retry { retry.call(()); },
                 empty: rsx! { p { "This folder is empty." } } }
             if can_read && let (Some(name), Some(content)) = (file, content) {
                 FileViewer { name, content, changed, on_read_again }
             }
         }
-    }
-}
-
-fn crumbs_label(path: &str) -> String {
-    if path.is_empty() {
-        "the workspace".into()
-    } else {
-        path.to_owned()
     }
 }
 
