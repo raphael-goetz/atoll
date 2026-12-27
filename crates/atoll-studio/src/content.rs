@@ -12,6 +12,7 @@ pub(crate) mod project;
 pub(crate) mod raster;
 pub(crate) mod rig;
 pub(crate) mod sample;
+pub(crate) mod servers;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 pub(crate) mod viewport;

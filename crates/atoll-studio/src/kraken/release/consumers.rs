@@ -40,12 +40,12 @@ impl Consumer {
         }
     }
 
-    fn row(&self) -> Element {
+    fn row(&self, name: Option<&str>) -> Element {
         let (status, label) = self.status();
         rsx! {
             article { key: "{self.consumer}", class: "kr-stack",
                 div { class: "ui-row k-heading",
-                    strong { {self.server.as_ref().map_or("Proxy or app", |s| s.group.as_str())} }
+                    strong { {name.unwrap_or_else(||self.server.as_ref().map_or("Proxy or app", |s|s.group.as_str()))} }
                     if status == Status::Failed {
                         StatusPill { status, label }
                     } else if status != Status::Healthy {
@@ -178,6 +178,58 @@ fn Delivery(environment: String, before: bool) -> Element {
             }
         }
     });
+    // Only the visible game servers need friendly names. Polling a new
+    // acknowledgement does not reload the same directory.
+    let displayed = use_memo(move || {
+        let show = expanded();
+        snapshot
+            .read()
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter_map(|row| {
+                let server = row.server.as_ref()?;
+                (show || row.status().0 == Status::Failed)
+                    .then(|| (row.consumer.clone(), server.generation))
+            })
+            .collect::<Vec<_>>()
+    });
+    let directory = use_resource(move || async move {
+        if displayed().is_empty()
+            || !["group.list", "instance.list"]
+                .iter()
+                .all(|name| cms.session.catalog.read().iter().any(|op| &op.name == name))
+        {
+            return None;
+        }
+        match crate::content::servers::Directory::load(cms.session, cms.network, false).await {
+            Ok(directory) => Some(directory),
+            Err(error) => {
+                if error.code == ErrorCode::Unauthorized {
+                    cms.session.expired.call(());
+                }
+                None
+            }
+        }
+    });
+    let labels = directory.read();
+    let row_view = |row: &Consumer| {
+        let name = labels
+            .as_ref()
+            .and_then(Option::as_ref)
+            .and_then(|directory| {
+                let generation = row.server.as_ref()?.generation;
+                directory
+                    .running
+                    .iter()
+                    .find(|(_, instance)| {
+                        instance["id"] == row.consumer && instance["generation"] == generation
+                    })
+                    .map(|(name, _)| name.as_str())
+            });
+        row.row(name)
+    };
+    let technical =
+        try_consume_context::<atoll_ui::page::TechnicalDetails>().is_some_and(|show| (show.0)());
     let view = snapshot.read();
     rsx! {
         if !error.read().is_empty() {
@@ -204,19 +256,21 @@ fn Delivery(environment: String, before: bool) -> Element {
                     } else {
                         {activation(rows)}
                         for row in rows.iter().take(limit()) {
-                            {row.row()}
+                            {row_view(row)}
                         }
                         if limit() < rows.len() {
                             Button { label: "Show more", on_press: move |_| limit += 25 }
                         }
-                        Details { label: "Technical details",
-                            for row in rows.iter().take(limit()) { {row.steps()} }
+                        if technical {
+                            Details { label: "Delivery steps",
+                                for row in rows.iter().take(limit()) { {row.steps()} }
+                            }
                         }
                     }
                 }
             } else {
                 for row in rows.iter().filter(|row| row.status().0 == Status::Failed) {
-                    {row.row()}
+                    {row_view(row)}
                 }
             }
         } else if error.read().is_empty() {
@@ -244,7 +298,7 @@ mod tests {
                 blocked_reason: None,
                 server: None,
             };
-            rsx! { {consumer.row()} {consumer.steps()} }
+            rsx! { {consumer.row(None)} {consumer.steps()} }
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
@@ -276,7 +330,7 @@ mod tests {
                 }
             }))
             .unwrap();
-            rsx! { {consumer.row()} {consumer.steps()} }
+            rsx! { {consumer.row(None)} {consumer.steps()} }
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
@@ -300,7 +354,7 @@ mod tests {
                 "server":{"group":"survival", "generation":3, "live":false}
             }))
             .unwrap();
-            consumer.row()
+            consumer.row(None)
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);

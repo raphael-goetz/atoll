@@ -741,7 +741,8 @@ async fn a_plan_on_the_models_page_is_fixed_until_it_ends(
     let html = settle(&mut dom, "the plan", |html| {
         html.contains("What will happen")
             && html.contains("Remove actor 1 from this server.")
-            && html.contains("hub 1")
+            && html.contains("hub")
+            && !html.contains("hub 1")
     })
     .await;
     for id in ["ce-group", "ce-instance", "ce-position", "ce-mob"] {
