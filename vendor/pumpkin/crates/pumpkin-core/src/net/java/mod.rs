@@ -2000,10 +2000,11 @@ mod tests {
             handler.release.notify_one();
         };
         let (sent, ()) = timeout(Duration::from_secs(10), async {
-            tokio::join!(world.send_center_chunk(&player), switch)
+            tokio::join!(world.send_center_chunk(&player, 0), switch)
         })
         .await?;
-        assert!(sent && player.chunk_sender.lock().unwrap().is_chunk_ready(&centre));
+        assert_eq!(sent, crate::world::CenterSend::Current);
+        assert!(player.chunk_sender.lock().unwrap().is_chunk_ready(&centre));
         let biomes = chunk_data::section_biomes(&chunk, &world.level);
         let mut current = Vec::new();
         CChunkData::new(&chunk, &biomes, true).write_packet_data(&mut current, &CURRENT_MC_VERSION)?;
@@ -2013,6 +2014,67 @@ mod tests {
             assert_ne!(packets[0], packets[1]);
             assert_eq!(packets[1].as_ref(), current.as_slice());
         }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_superseded_centre_cannot_move_or_kick_the_player()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::world::CenterSend;
+        use pumpkin_util::math::vector3::Vector3;
+
+        #[derive(Default)]
+        struct PauseCentre(Notify, Notify);
+        impl EventRwHandler<PacketSentEvent> for PauseCentre {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION) {
+                        self.0.notify_one();
+                        self.1.notified().await;
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "NewDestination")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.version.store(CURRENT_MC_VERSION);
+        let centre = player.get_entity().chunk_pos.load();
+        world.level.loaded_chunks.insert(centre, ChunkData::empty_sync(centre.x, centre.y));
+        let pause = Arc::new(PauseCentre::default());
+        server.plugin_manager.register_blocking(pause.clone(), EventPriority::Normal, None);
+        let old = player.position();
+        let epoch = player.begin_destination(&world).unwrap();
+        let new = Vector3::new(old.x + 32.0, old.y, old.z);
+        let overtake = async {
+            pause.0.notified().await;
+            player.request_teleport(new, 0.0, 0.0);
+            pause.1.notify_one();
+        };
+        let (result, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(world.send_center_chunk(&player, epoch), overtake)
+        }).await?;
+        assert_eq!(result, CenterSend::Superseded);
+        assert!(!player.finish_destination(&world, epoch, old, 0.0, 0.0));
+        assert!(!player.kick_if_current(
+            crate::net::DisconnectReason::Kicked,
+            &TextComponent::text("Could not load the destination chunk."),
+            Some((&world, epoch)),
+        ));
+        assert_eq!(player.position(), new);
+        assert!(!client.is_closed());
+        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&centre));
+        let epoch = player.begin_destination(&world).unwrap();
+        player.set_view_center(Some(centre));
+        assert_eq!(world.send_center_chunk(&player, epoch).await, CenterSend::Superseded);
         server.shutdown().await;
         Ok(())
     }
@@ -2151,7 +2213,7 @@ mod tests {
         let deadline = Duration::from_secs(3);
         assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
         timeout(deadline, handler.entered.notified()).await?;
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
 
         handler.resume.notify_one();
@@ -2168,11 +2230,11 @@ mod tests {
             BLOCKING_KEEP_ALIVE_ID.to_be_bytes()
         );
 
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
 
         handler.cancel_chunk.store(false, Ordering::Relaxed);
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
         server.shutdown().await;
         Ok(())
@@ -2209,7 +2271,7 @@ mod tests {
         let deadline = Duration::from_secs(3);
         assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
         timeout(deadline, blocker.entered.notified()).await?;
-        timeout(deadline, world.send_center_chunk(&player)).await?;
+        timeout(deadline, world.send_center_chunk(&player, 0)).await?;
         assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
         // The chunk stays pending, so the batch path fires `ChunkSend` for it later.
         assert_eq!(chunk_sends.0.load(Ordering::Relaxed), 0);

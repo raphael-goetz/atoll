@@ -327,6 +327,13 @@ struct PendingPortalTeleport {
     transition: portal::TeleportTransition,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum CenterSend {
+    Current,
+    Superseded,
+    Unavailable,
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -5298,16 +5305,21 @@ impl World {
         };
 
         // Load chunks around the real spawn position before teleporting the client there.
-        player.living_entity.entity.set_pos(position);
-        player.living_entity.entity.set_rotation(yaw, pitch);
-        player.living_entity.entity.last_pos.store(position);
+        let Some(epoch) = player.begin_destination(self) else {
+            return;
+        };
+        if !player.position_destination(self, epoch, position, yaw, pitch) {
+            return;
+        }
         chunker::update_position(player);
-        if !self.send_center_chunk(player).await {
+        if self.send_center_chunk(player, epoch).await != CenterSend::Current {
             return;
         }
 
         debug!("Sending player teleport to {}", player.gameprofile.name);
-        player.request_teleport(position, yaw, pitch);
+        if !player.finish_destination(self, epoch, position, yaw, pitch) {
+            return;
+        }
 
         // Flush the center batch and initial position before pairing the
         // joining client with every other player on a busy static map.
@@ -5758,6 +5770,9 @@ impl World {
 
     #[allow(clippy::too_many_lines)]
     pub async fn respawn_player(self: &Arc<Self>, player: &Arc<Player>, alive: bool) {
+        let Some(mut epoch) = player.begin_destination(self) else {
+            return;
+        };
         let last_death_location = player
             .last_death_location
             .lock()
@@ -5907,7 +5922,7 @@ impl World {
                             return;
                         }
                         player.unload_watched_chunks(self).await;
-                        player.change_world_chunks(&self.level, &destination);
+                        epoch = player.change_world_chunks(&self.level, &destination);
                         destination.players.rcu(|current_list| {
                             let mut new_list = (**current_list).clone();
                             new_list.push(player.clone());
@@ -5963,6 +5978,9 @@ impl World {
         }
 
         // Send respawn packet with target dimension (using send_packet_now to ensure proper order)
+        if !player.owns_destination(&target_world, epoch) {
+            return;
+        }
         player
             .send_client_packet(&CRespawn::new(
                 PlayerSpawnData::new(
@@ -6014,9 +6032,9 @@ impl World {
             player.inventory.clear();
         }
 
-        player.get_entity().set_pos(position);
-        player.get_entity().set_rotation(yaw, pitch);
-        player.get_entity().last_pos.store(position);
+        if !player.position_destination(&target_world, epoch, position, yaw, pitch) {
+            return;
+        }
         // Restore health last so pickups only resume at the respawn position.
         player.living_entity.reset_state();
 
@@ -6051,12 +6069,14 @@ impl World {
 
         // Load chunks and send world info FIRST (before teleport packet)
         target_world.send_world_info(player);
-        if !target_world.send_center_chunk(player).await {
+        if target_world.send_center_chunk(player, epoch).await != CenterSend::Current {
             return;
         }
 
         // Send teleport packet after at least the center chunk was delivered
-        player.request_teleport(position, yaw, pitch);
+        if !player.finish_destination(&target_world, epoch, position, yaw, pitch) {
+            return;
+        }
 
         target_world.refresh_java_player_for_bedrock(player).await;
     }
@@ -6809,22 +6829,31 @@ impl World {
     }
 
     /// Sends the centre chunk ahead of the teleport and records it as held.
-    pub async fn send_center_chunk(&self, player: &Player) -> bool {
-        let ClientPlatform::Java(java_client) = player.client.as_ref() else {
-            return true;
+    pub(crate) async fn send_center_chunk(&self, player: &Player, epoch: u32) -> CenterSend {
+        let center_chunk = {
+            let _sender = player.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !player.owns_destination(self, epoch) {
+                return CenterSend::Superseded;
+            }
+            player.get_entity().chunk_pos.load()
         };
-        let center_chunk = player.get_entity().chunk_pos.load();
-        let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
+        let ClientPlatform::Java(java_client) = player.client.as_ref() else {
+            return CenterSend::Current;
+        };
         let Some(chunk) = self
             .level
             .try_get_or_fetch_chunk(center_chunk, Arc::clone)
             .await
         else {
-            player.kick(
+            return if player.kick_if_current(
                 crate::net::DisconnectReason::Kicked,
                 &TextComponent::text("Could not load the destination chunk."),
-            );
-            return false;
+                Some((self, epoch)),
+            ) {
+                CenterSend::Unavailable
+            } else {
+                CenterSend::Superseded
+            };
         };
         // The writer can stall after encoding. A block update can overtake
         // that packet and a light update can skip this not-yet-held chunk.
@@ -6832,22 +6861,20 @@ impl World {
         // if edits continue. Never wait for the writer under the sender lock.
         for _ in 0..2 {
             let revision = chunk.section.packet_revision();
-            if !java_client
+            let sent = java_client
                 .send_chunks_for(std::slice::from_ref(&chunk), Some((self, epoch)))
                 .await
                 .sent
-                .contains(&center_chunk)
-            {
-                // A cancelled or deferred send stays pending for the batch path.
-                break;
-            }
+                .contains(&center_chunk);
             let mut sender = player
                 .chunk_sender
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if player.chunk_send_epoch.load(Relaxed) != epoch
-                || !std::ptr::eq(player.world().as_ref(), self)
-            {
+            if !player.owns_destination(self, epoch) {
+                return CenterSend::Superseded;
+            }
+            if !sent {
+                // A cancelled or deferred send stays pending for the batch path.
                 break;
             }
             if self.level.read_chunk_sync(&center_chunk, |live| {
@@ -6861,7 +6888,7 @@ impl World {
             // that already removed this position from the pending set.
             sender.enqueue_chunk(center_chunk);
         }
-        true
+        CenterSend::Current
     }
 
     /// Must only be called after the player's own `CLogin` packet has been sent.
