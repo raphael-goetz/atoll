@@ -63,7 +63,7 @@ r#"
 .home-needs .ui-row-text { display:flex; align-items:baseline; gap:var(--space-3) }
 .home-needs .ui-row-text > strong { min-inline-size:0 }
 .home-needs .ui-row-text time { white-space:nowrap }
-.home-needs .home-reason { min-inline-size:0; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.home-needs .home-excerpt,.home-needs .home-reason { min-inline-size:0; max-inline-size:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
 @media (width < 1100px) {
   .home-needs .ui-row-text { flex-wrap:wrap; gap:var(--space-1) var(--space-2) }
   .home-needs .home-reason { white-space:normal }

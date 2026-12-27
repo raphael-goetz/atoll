@@ -1,7 +1,7 @@
 //! A refresh starts independent reads together. Limit the number in flight so
 //! the event streams, operator actions and the rest of the frame keep working.
-//! Retain only the fields Home needs. Don't fetch private evidence, support
-//! messages or secret values to build an attention row.
+//! Retain only the fields Home needs. Don't fetch private evidence, staff
+//! notes or secret values to build an attention row.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -20,7 +20,7 @@ use futures_util::{
 use serde::Deserialize;
 use serde_json::json;
 
-use super::reports;
+use super::{reports, support};
 use crate::{control, instances::read, kraken, workspace::Session};
 
 #[derive(Default)]
@@ -32,6 +32,7 @@ pub(super) struct Facts {
     pub games: Option<Vec<Game>>,
     pub queues: Option<Queues>,
     pub support: Option<Vec<Ticket>>,
+    pub previews: BTreeMap<TicketId, support::Preview>,
     pub reports: Option<Vec<CaseRow>>,
     pub report_details: reports::Summaries,
     pub reviews: Option<Vec<Proposal>>,
@@ -146,12 +147,14 @@ pub(super) struct Player {
     pub name: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(super) struct Ticket {
     pub id: TicketId,
     pub player: String,
     pub waiting_since: Option<Timestamp>,
     pub unanswered: u32,
+    #[serde(default)]
+    pub last: u64,
 }
 
 #[derive(Deserialize)]
@@ -250,6 +253,7 @@ const READS: &[&str] = &[
     "game.list",
     "game.get",
     "support.list",
+    "support.get",
     "insights.cases",
     "moderation.case.list",
     "player.resolve",
@@ -401,7 +405,7 @@ async fn reviews(client: &Client) -> Result<Vec<Proposal>, ApiError> {
     Ok(reviews)
 }
 
-fn record(mut facts: Signal<Facts>, label: &'static str, success: bool) {
+pub(super) fn record(mut facts: Signal<Facts>, label: &'static str, success: bool) {
     if success {
         facts.write().failures.remove(label);
     } else {
@@ -512,6 +516,7 @@ async fn network_reads(
         );
         names.run(1).await?;
     }
+    support::refresh(client, access, facts).await?;
     reports::refresh(client, access, facts).await
 }
 

@@ -7,6 +7,7 @@ mod model;
 mod places;
 mod reports;
 mod steps;
+mod support;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
@@ -352,7 +353,9 @@ fn Needs(items: Vec<Need>) -> Element {
                 div { class: "ui-page-row", key: "{index}/{item.href}",
                     Icon { glyph: item.icon, size: 18 }
                     div { class: "ui-row-text",
-                        if in_heading {
+                        if let Some(excerpt) = &item.excerpt {
+                            span { class: "home-excerpt", strong { "{item.title}: " } "{excerpt}" }
+                        } else if in_heading {
                             span { "{item.detail}" }
                         } else {
                             strong { "{item.title}" }

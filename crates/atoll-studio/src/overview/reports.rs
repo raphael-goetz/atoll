@@ -104,6 +104,13 @@ pub(super) async fn refresh(
         .flat_map(|d| &d.players)
         .map(|p| (p.reference.clone(), Some(p.name.clone())))
         .collect();
+    for preview in facts.peek().previews.values() {
+        if let Some(name) = &preview.name {
+            names
+                .entry(preview.player.clone())
+                .or_insert_with(|| Some(name.clone()));
+        }
+    }
     let mut details = Summaries::new();
     // Bound extra lookups for offline subjects, prioritizing the oldest cases.
     let mut remaining = 5;

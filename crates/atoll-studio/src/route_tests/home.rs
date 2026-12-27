@@ -186,7 +186,8 @@ async fn the_home_report_names_the_subject_and_opens_that_case() {
     let store = Store::open(tmp.path()).unwrap();
     let (owner, server) = serve(&store, Limits::default()).await;
     let network = sample_network(&owner, &store).await;
-    Authenticator::new(store.clone())
+    let auth = Authenticator::new(store.clone());
+    let login = auth
         .player_login(
             Subject {
                 network,
@@ -216,6 +217,24 @@ async fn the_home_report_names_the_subject_and_opens_that_case() {
     )
     .await;
     let case = report["case_id"].as_str().unwrap();
+    let reference = serde_json::from_value(player).unwrap();
+    let ticket = store
+        .write(|tx| {
+            use atoll_moderation::support;
+            let sent = support::send(
+                tx,
+                network,
+                reference,
+                OperationId::generate(),
+                "My best time is missing",
+                support::Via::Game,
+                atoll_types::Timestamp::now(),
+            )?;
+            Ok(sent.ticket)
+        })
+        .unwrap();
+    auth.player_disconnect(login.subject(), login.session().epoch)
+        .unwrap();
     open(
         &owner,
         &format!("/overview?network={network}"),
@@ -223,6 +242,10 @@ async fn the_home_report_names_the_subject_and_opens_that_case() {
             "Guest33 was reported",
             "Advertising in chat",
             &format!("case={case}"),
+            "Guest33:",
+            "My best time is missing",
+            "Answer",
+            &format!("case={ticket}"),
         ],
     )
     .await;
