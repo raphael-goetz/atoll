@@ -197,6 +197,10 @@ pub struct Position {
     /// keeps this distinction on reconnect so cancellation returns to a lobby.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub menu_host: Option<String>,
+    /// The arena could not run this ticket's round. A menu entrant returns
+    /// to a lobby, even if the group has since recovered.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub game_refused: bool,
     /// Last server-verified reason to keep waiting.
     pub deferred: Option<atoll_routing::matchmaking::Deferred>,
     /// One-use claim handoff to an exact generation, only after readiness.

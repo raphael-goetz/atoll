@@ -267,6 +267,12 @@ impl Round<'_> {
             {
                 ticket.offer = None;
                 ticket.reason = Some(Deferred::Preparation);
+                // A game refusal ends only this roster's menu visits. A
+                // missing participant or a lost slot is still retryable.
+                if ticket.menu && lease.view.reason.is_some() {
+                    ticket.game_refused = true;
+                    ticket.ready = false;
+                }
                 if !ticket.ready && ticket.live_until <= self.now {
                     ticket.expires = after(self.now, self.grace);
                 }
@@ -358,7 +364,7 @@ impl Round<'_> {
         }
         // Run the template's game in the created match before seating anyone.
         // A refused assignment (unknown build, no game host) closes the
-        // match; the tickets show `Preparation` and are offered again.
+        // match. Address arrivals keep their place for another attempt.
         // Without an answer the lease ends at its preparation deadline.
         if lease.view.phase == MatchPhase::Preparing
             && let (Some(build), Some(match_id)) = (lease.game, lease.view.slot)

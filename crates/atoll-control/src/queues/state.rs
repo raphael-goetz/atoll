@@ -41,6 +41,8 @@ struct Ticket {
     room: Option<GroupId>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     menu: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    game_refused: bool,
     live_until: Timestamp,
     expires: Timestamp,
     ready: bool,
@@ -232,6 +234,7 @@ impl Book {
             arrived: now,
             room: group,
             menu: false,
+            game_refused: false,
             ready: false,
             rank: None,
             live_until: now,
@@ -478,7 +481,9 @@ impl Book {
             if let Ok(ticket) = self.ticket(key)
                 && ticket.live_until > now
             {
-                ticket.ready |= ready;
+                // A late keepalive cannot enroll a refused player in a
+                // second round before the proxy reads the first result.
+                ticket.ready |= ready && !ticket.game_refused;
                 if ticket.live_until <= after(now, LEASE_SECONDS / 2) {
                     ticket.renew(policy, now);
                 }
@@ -512,6 +517,7 @@ impl Book {
         }
         let room = ticket.room.and_then(|group| self.rooms.get(&group));
         Ok(Position {
+            game_refused: ticket.game_refused,
             menu_host: ticket.room.filter(|_| ticket.menu).and_then(|group| {
                 policy
                     .rooms

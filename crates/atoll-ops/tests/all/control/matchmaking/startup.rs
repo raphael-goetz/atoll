@@ -104,6 +104,92 @@ async fn the_first_arrival_keeps_its_place_when_a_teammate_cannot_connect() {
 }
 
 #[tokio::test]
+async fn a_lost_slot_keeps_menu_entrants_in_line_for_another_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::start(&dir, "arena", None, 2, true).await;
+    let before = room.order();
+    room.advance();
+    room.report_map(Some(1), Some("ready"), "other").await;
+    room.advance();
+    let place = room.seats.queue_position(room.keys[0], true).unwrap();
+    assert_eq!(place.deferred, Some(Deferred::Preparation));
+    assert!(!place.game_refused);
+    assert_eq!(room.order(), before);
+}
+
+#[tokio::test]
+async fn a_refused_game_ends_only_the_menu_tickets_of_that_attempt() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::start(&dir, "arena", Some(b"component"), 2, true).await;
+    let [menu, address] = room.keys;
+    room.advance();
+    room.report(Some(1), Some("ready")).await;
+    room.advance();
+    assert_eq!(room.command().await["action"]["game"]["match_id"], 7);
+    assert!(!room.seats.queue_position(menu, true).unwrap().game_refused);
+    room.refuse(2, Some("ready")).await;
+    room.advance();
+
+    // A reply already in flight cannot put the player in a new roster.
+    let denied = room.seats.queue_position(menu, true).unwrap();
+    assert!(denied.game_refused);
+    assert!(!denied.may_try);
+    assert!(
+        !room
+            .seats
+            .queue_position(address, true)
+            .unwrap()
+            .game_refused
+    );
+    room.report(Some(3), None).await;
+    room.advance();
+    let view = room.seats.inspect_queues().unwrap();
+    assert!(view.matches.is_empty());
+    assert!(!view.tickets[0].ready);
+    assert!(view.tickets[1].ready);
+
+    // The operator's diagnostic survives until success. A fresh click
+    // can still start the next match with the waiting member.
+    room.seats.leave_queue(menu, false).unwrap();
+    let group = denied.group.unwrap();
+    let (fresh, position) = room
+        .seats
+        .enqueue_at(
+            room.players[0],
+            &Entrance::Menu { group },
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+    assert!(!position.game_refused);
+    room.seats.queue_position(fresh, true).unwrap();
+    room.advance();
+    let view = room.seats.inspect_queues().unwrap();
+    assert!(view.failures.contains_key(&group));
+    assert_eq!(view.matches[0].phase, MatchPhase::Preparing);
+}
+
+#[tokio::test]
+async fn a_start_refusal_follows_a_menu_entrant_back_from_the_arena() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::start(&dir, "arena", None, 2, true).await;
+    let claims = room.collect().await;
+    for claim in &claims {
+        room.arrive(claim);
+    }
+    room.advance();
+    room.refuse(2, Some("ready")).await;
+    room.advance();
+    room.seats.release(&claims[0]).unwrap();
+    let (_, place) = room
+        .seats
+        .enqueue_with_position(room.players[0], "lobby.example", &[])
+        .unwrap();
+    assert!(place.game_refused);
+    assert_eq!(place.menu_host.as_deref(), Some("play.example"));
+}
+
+#[tokio::test]
 async fn a_refused_start_returns_both_arrivals_in_their_original_order() {
     let dir = tempfile::tempdir().unwrap();
     let room = Room::new(&dir).await;
