@@ -119,8 +119,15 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
     let network = session.network;
     let local = session.client;
     let catalog = session.catalog.read();
-    let tern = allowed.contains(&Section::Tern) && offers(&catalog, "assistant.status");
-    let discord = allowed.contains(&Section::Integrations) && offers(&catalog, "discord.get");
+    let connections_access = use_memo(move || {
+        let grants = session.catalog.read();
+        let tern = (offers(&grants, "assistant.configure")
+            || offers(&grants, "moderation.assist.configure"))
+            && offers(&grants, "assistant.status");
+        let discord = (offers(&grants, "webhook.list") || offers(&grants, "discord.configure"))
+            && offers(&grants, "discord.get");
+        (network.is_some() && tern, network.is_some() && discord)
+    });
     let accounts = use_resource(move || async move {
         if !accounts {
             return None;
@@ -134,6 +141,8 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
     });
     let connections = use_resource(move || async move {
         let mut lines = Vec::new();
+        let (tern, discord) = connections_access();
+        crate::live::wait_until_visible().await;
         if tern {
             lines.push(
                 match read::<Value>(&local(), "assistant.status", &json!({})).await {
@@ -200,30 +209,31 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
     let InstallationClient(client) = use_context::<InstallationClient>();
     // Keep the address and frame on this network. Only installation controls
     // use the unscoped catalog and client supplied by the signed-in session.
-    let mut catalog = use_signal(Vec::new);
-    let mut access = use_resource(move || async move {
-        let grants = if session.network.is_none() {
-            Ok(session.catalog.read().clone())
-        } else if matches!(
-            section,
-            Section::Tern | Section::Integrations | Section::Appearance
-        ) {
-            Ok(Vec::new())
-        } else {
-            match client().discover().await {
-                Err(error) if error.code == ErrorCode::Forbidden => Ok(Vec::new()),
-                result => result,
-            }
-        };
-        match grants {
+    let mut installation = use_signal(Vec::new);
+    let catalog = if session.network.is_none() {
+        session.catalog
+    } else {
+        installation
+    };
+    let (mut access, since) = kept::use_kept(move || async move {
+        if session.network.is_none()
+            || matches!(
+                section,
+                Section::Tern | Section::Integrations | Section::Appearance
+            )
+        {
+            return Ok(());
+        }
+        match client().discover().await {
             Ok(items) => {
-                catalog.set(items);
+                installation.set(items);
                 Ok(())
             }
-            Err(error) => {
-                catalog.set(Vec::new());
-                Err(error)
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                installation.set(Vec::new());
+                Ok(())
             }
+            Err(error) => Err(error),
         }
     });
     let permissions = access.read();
@@ -272,6 +282,8 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                 PageTabs { label:title, current:links(section), tabs }
             }
             div { class:"settings-body ui-stack",
+                kept::RefreshNotice { since }
+                if since().is_some() { Button { label:"Try again", on_press:move |_|access.restart() } }
                 if matches!(section, Section::Tern | Section::Integrations) {
                     {children}
                 } else if section == Section::Appearance {

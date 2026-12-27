@@ -193,9 +193,10 @@ fn Entry(token: Token, mut request: Signal<Option<Change>>) -> Element {
 #[component]
 pub(super) fn Programs(client: Signal<Client>) -> Element {
     let session = use_context::<Session>();
-    let (mut list, since) = use_kept(move || async move {
-        read::<Vec<Token>>(&client(), "token.list", &json!({})).await
-    });
+    let (mut list, since) =
+        use_kept(
+            move || async move { read::<Vec<Token>>(&client(), "token.list", &json!({})).await },
+        );
     let mut adding = use_signal(|| false);
     let change = use_signal(|| None::<Change>);
     let mut issued = use_signal(|| None::<String>);
