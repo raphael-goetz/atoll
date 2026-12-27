@@ -578,12 +578,7 @@ fn EarlierConversation(reference: PlayerRef) -> Element {
     let workspace = use_context::<Workspace>();
     let roster = use_context::<Roster>();
     let mut previous = use_resource(move || async move {
-        let rows = control::list::<crate::support::inbox::Ticket>(
-            &(workspace.client)(),
-            crate::support::inbox::LIST,
-            json!({"show":"ended","limit":200}),
-        )
-        .await?;
+        let rows = crate::support::inbox::tickets(&(workspace.client)(), "ended").await?;
         Ok::<_, ApiError>(
             rows.into_iter()
                 .find(|t| t.player == reference)

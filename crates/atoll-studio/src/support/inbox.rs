@@ -133,6 +133,29 @@ fn time(at: Timestamp) -> String {
     at.into_jiff().strftime("%H:%M").to_string()
 }
 
+/// List pages are tied to the same revision. A message between two
+/// pages invalidates the first page too, so restart the entire read once.
+async fn coherent_list<F: Future<Output = Result<Vec<Ticket>, ApiError>>>(
+    mut read_all: impl FnMut() -> F,
+) -> Result<Vec<Ticket>, ApiError> {
+    match read_all().await {
+        Err(error) if error.code == ErrorCode::Conflict => read_all().await,
+        result => result,
+    }
+}
+
+pub(crate) async fn tickets(client: &Client, filter: &str) -> Result<Vec<Ticket>, ApiError> {
+    coherent_list(|| crate::control::list(client, LIST, json!({"show":filter,"limit":200}))).await
+}
+
+fn list_problem(error: &ApiError) -> String {
+    if error.code == ErrorCode::Conflict {
+        "The inbox changed while loading. Try again for the latest conversations.".into()
+    } else {
+        failure(error)
+    }
+}
+
 fn refused(error: &ApiError) -> String {
     match error.code {
         ErrorCode::Conflict => {
@@ -304,8 +327,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             if filter == "open" || revoked() || !tickets_allowed() {
                 return Ok(vec![]);
             }
-            crate::control::list::<Ticket>(&client(), LIST, json!({"show":filter,"limit":200}))
-                .await
+            tickets(&client(), &filter).await
         },
     );
     let (mut reports, reports_delay) = use_kept_by(
@@ -446,7 +468,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                         body: "Your permission to read support conversations was removed." }
                 }
                 if let Some(Err(error)) = tickets {
-                    Trouble { title: "Couldn’t load conversations", body: refused(error), on_retry: move |_| list.restart() }
+                    Trouble { title: "Couldn’t load conversations", body: list_problem(error), on_retry: move |_| list.restart() }
                 }
                 if let Some(Err(error)) = cases {
                     Trouble { title: "Couldn’t load reports", body: failure(error), on_retry: move |_| reports.restart() }
@@ -968,6 +990,32 @@ pub(crate) fn NotesPanel(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_changed_page_restarts_the_whole_conversation_list_once() {
+        let conflict = || Err(ApiError::new(ErrorCode::Conflict, "Changed list"));
+        let mut complete = vec![thread().ticket; 101];
+        let last = TicketId::generate();
+        complete[100].id = last;
+        let mut pages = [conflict(), Ok(complete)].into_iter();
+        let data = coherent_list(|| std::future::ready(pages.next().unwrap()))
+            .await
+            .unwrap();
+        assert_eq!(data.len(), 101);
+        assert_eq!(data[100].id, last);
+
+        let mut again = [conflict(), conflict(), Ok(vec![])].into_iter();
+        let error = coherent_list(|| std::future::ready(again.next().unwrap()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Conflict);
+        assert!(!list_problem(&error).contains("owner"));
+        let mut denied = [Err(ApiError::new(ErrorCode::Forbidden, "Access removed"))].into_iter();
+        let error = coherent_list(|| std::future::ready(denied.next().unwrap()))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
 
     pub(super) fn thread() -> Thread {
         let at = "2026-12-23T15:31:00Z";

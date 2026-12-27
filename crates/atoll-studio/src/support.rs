@@ -163,7 +163,7 @@ pub(crate) fn use_workload() -> Workload {
             return Ok(vec![]);
         }
         crate::live::wait_until_visible().await;
-        crate::control::list(&client(), inbox::LIST, json!({"show":"open","limit":200})).await
+        inbox::tickets(&client(), "open").await
     });
     use_context_provider(|| Workload {
         changes,
