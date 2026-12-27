@@ -51,6 +51,18 @@ impl Page {
         }
     }
 
+    fn description(self) -> &'static str {
+        match self {
+            Self::Press => {
+                "Descriptions, facts, logos and pictures for people who write about Atoll."
+            }
+            Self::Numbers => {
+                "How we tested Atoll with bots, how it compared with Paper and Velocity in one round, and what the tests leave out."
+            }
+            _ => INTRO,
+        }
+    }
+
     pub(crate) fn canonical(self, config: &Publish) -> String {
         if self == Self::Home {
             format!("{}/", config.address)
@@ -124,7 +136,7 @@ pub(crate) fn render(
         "system"
     };
     let heading = escape(page.title());
-    let description = escape(INTRO);
+    let description = escape(page.description());
     let links = metadata(page, publish);
     let prefix = escape(&prefix);
     let style = match inline {

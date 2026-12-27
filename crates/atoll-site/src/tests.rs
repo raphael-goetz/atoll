@@ -459,6 +459,14 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
             assert!(html.contains(text), "{} needs {text}", page.file());
         }
     }
+    let mut descriptions = Vec::new();
+    for page in [Page::Home, Page::Press, Page::Numbers] {
+        let html = read(page.file())?;
+        descriptions.extend(attributes(&html, "name=\"description\" content=\"").map(str::to_owned));
+    }
+    descriptions.sort();
+    descriptions.dedup();
+    assert_eq!(descriptions.len(), 3);
     let error = read("404.html")?;
     assert_eq!(error.matches("<a ").count(), 1);
     assert!(error.contains("href=\"/atoll/index.html\""));
