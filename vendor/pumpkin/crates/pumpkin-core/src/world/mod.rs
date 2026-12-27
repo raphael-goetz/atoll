@@ -6794,23 +6794,40 @@ impl World {
             );
             return false;
         };
-        // A cancelled or deferred center send keeps the chunk pending. The batch path
-        // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
-        if java_client
-            .send_chunks(&[chunk])
-            .await
-            .sent
-            .contains(&center_chunk)
-        {
+        // The writer can stall after encoding. A block update can overtake
+        // that packet and a light update can skip this not-yet-held chunk.
+        // Replay both together, once immediately, then through normal batches
+        // if edits continue. Never wait for the writer under the sender lock.
+        for _ in 0..2 {
+            let revision = chunk.section.packet_revision();
+            if !java_client
+                .send_chunks(std::slice::from_ref(&chunk))
+                .await
+                .sent
+                .contains(&center_chunk)
+            {
+                // A cancelled or deferred send stays pending for the batch path.
+                break;
+            }
             let mut sender = player
                 .chunk_sender
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // A world change resets the sender under this lock, after bumping the epoch,
-            // so the chunk of the old world is not recorded in the new world's sender
-            if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
-                sender.mark_sent_out_of_band(center_chunk);
+            if player.chunk_send_epoch.load(Relaxed) != epoch
+                || !std::ptr::eq(player.world().as_ref(), self)
+            {
+                break;
             }
+            if self.level.read_chunk_sync(&center_chunk, |live| {
+                Arc::ptr_eq(live, &chunk) && live.section.packet_revision() == revision
+            }) == Some(true)
+            {
+                sender.mark_sent_out_of_band(center_chunk);
+                break;
+            }
+            // Also covers a cancelled replay and an intervening ordinary batch
+            // that already removed this position from the pending set.
+            sender.enqueue_chunk(center_chunk);
         }
         true
     }

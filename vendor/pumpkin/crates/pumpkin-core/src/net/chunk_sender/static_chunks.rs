@@ -176,6 +176,7 @@ impl StaticChunks {
                     self.packet(&candidate.chunk, level, batch.target_version, compression)?;
                 Some(EncodedChunk {
                     position: candidate.position,
+                    revision: candidate.chunk.section.packet_revision(),
                     payload: packet.payload,
                     frame: Some(packet.frame),
                     chunk_ref: Arc::downgrade(&candidate.chunk),

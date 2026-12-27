@@ -222,6 +222,8 @@ pub struct ChunkSections {
     // Set before a static chunk becomes visible to readers. This is separate
     // from the dirty flag and also covers writes that bypass World callbacks.
     frozen: AtomicBool,
+    /// Blocks and propagated light in the Java terrain packet. Never persisted.
+    pub(crate) packet_revision: AtomicU64,
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
@@ -528,6 +530,16 @@ impl Default for ChunkHeightmaps {
 }
 
 impl ChunkSections {
+    /// A snapshot taken before encoding is current only while this value is unchanged.
+    #[must_use]
+    pub fn packet_revision(&self) -> u64 {
+        self.packet_revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn invalidate_packet(&self) {
+        self.packet_revision.fetch_add(1, Ordering::Release);
+    }
+
     pub(crate) fn freeze(&self) {
         self.frozen.store(true, Ordering::Relaxed);
     }
@@ -574,6 +586,7 @@ impl ChunkSections {
 
         Self {
             frozen: AtomicBool::new(false),
+            packet_revision: AtomicU64::new(0),
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -600,6 +613,7 @@ impl ChunkSections {
 
         Self {
             frozen: AtomicBool::new(false),
+            packet_revision: AtomicU64::new(0),
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
@@ -786,6 +800,7 @@ impl ChunkSections {
             if replaced_block_state_id == block_state_id {
                 return Some(replaced_block_state_id);
             }
+            self.invalidate_packet();
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
                 && random_tick_sections_guard.is_none()
@@ -1047,6 +1062,7 @@ impl ChunkData {
         }
 
         if modified {
+            self.section.invalidate_packet();
             self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
         }
 

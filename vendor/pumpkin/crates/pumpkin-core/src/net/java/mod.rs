@@ -1891,6 +1891,99 @@ mod tests {
     use std::time::Duration;
     use tokio::{sync::Notify, time::timeout};
 
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn centre_replays_light_changed_between_encoding_and_delivery()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{Block, block_properties::RedstoneOreLikeProperties};
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::chunk::format::LightContainer;
+
+        #[derive(Default)]
+        struct PauseFirstChunk {
+            packets: std::sync::Mutex<Vec<Bytes>>,
+            encoded: Notify,
+            release: Notify,
+        }
+
+        impl EventRwHandler<PacketSentEvent> for PauseFirstChunk {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION) {
+                        let first = {
+                            let mut packets = self.packets.lock().unwrap();
+                            packets.push(event.payload.clone());
+                            packets.len() == 1
+                        };
+                        if first {
+                            self.encoded.notify_one();
+                            self.release.notified().await;
+                        }
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "CentreLight")?;
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.version.store(CURRENT_MC_VERSION);
+        let centre = player.get_entity().chunk_pos.load();
+        let make_chunk = |x| {
+            let chunk = ChunkData::empty_sync(x, centre.y);
+            {
+                let mut light = chunk.light_engine.lock().unwrap();
+                light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
+                light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
+            }
+            world.level.loaded_chunks.insert(Vector2::new(x, centre.y), chunk.clone());
+            chunk
+        };
+        let chunk = make_chunk(centre.x);
+        let west = make_chunk(centre.x - 1);
+        let handler = Arc::new(PauseFirstChunk::default());
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        let switch = async {
+            handler.encoded.notified().await;
+            assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&centre));
+            // Only the adjacent chunk's block changes. The centre needs a
+            // fresh packet solely because the flood crossed the boundary.
+            let mut lamp = RedstoneOreLikeProperties::default(&Block::REDSTONE_LAMP);
+            lamp.lit = true;
+            west.set_block_absolute_y(15, 64, 8, lamp.to_state_id(&Block::REDSTONE_LAMP));
+            let at = BlockPos::new(centre.x * 16 - 1, 64, centre.y * 16 + 8);
+            world.level.light_engine.update_lighting_at(at);
+            let changed = world.level.light_engine.drain_queued(&world.level);
+            assert!(changed.contains_key(&centre));
+            assert_eq!(chunk.light_engine.lock().unwrap().block_light[8].get(0, 0, 8), 14);
+            handler.release.notify_one();
+        };
+        let (sent, ()) = timeout(Duration::from_secs(10), async {
+            tokio::join!(world.send_center_chunk(&player), switch)
+        })
+        .await?;
+        assert!(sent && player.chunk_sender.lock().unwrap().is_chunk_ready(&centre));
+        let biomes = chunk_data::section_biomes(&chunk, &world.level);
+        let mut current = Vec::new();
+        CChunkData::new(&chunk, &biomes, true).write_packet_data(&mut current, &CURRENT_MC_VERSION)?;
+        {
+            let packets = handler.packets.lock().unwrap();
+            assert_eq!(packets.len(), 2);
+            assert_ne!(packets[0], packets[1]);
+            assert_eq!(packets[1].as_ref(), current.as_slice());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
     const BLOCKING_KEEP_ALIVE_ID: i64 = 1;
 
     struct CenterChunkHandler {

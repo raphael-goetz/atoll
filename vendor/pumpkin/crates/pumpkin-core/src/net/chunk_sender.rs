@@ -145,6 +145,7 @@ pub struct PreparedBatch {
 #[derive(Clone)]
 pub struct EncodedChunk {
     pub position: Vector2<i32>,
+    pub(crate) revision: u64,
     pub payload: Bytes,
     pub(crate) frame: Option<Bytes>,
     pub chunk_ref: Weak<ChunkData>,
@@ -157,7 +158,9 @@ impl EncodedChunk {
             return false;
         };
 
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
+        self.position == candidate.position
+            && Arc::ptr_eq(&held, &candidate.chunk)
+            && held.section.packet_revision() == self.revision
     }
 }
 
@@ -564,6 +567,7 @@ impl ChunkSender {
                 }
 
                 let chunk = &candidate.chunk;
+                let revision = chunk.section.packet_revision();
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
                 if chunk_buf
                     .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
@@ -586,6 +590,7 @@ impl ChunkSender {
 
                 Some(EncodedChunk {
                     position: pos,
+                    revision,
                     payload: Bytes::from(chunk_buf),
                     frame: None,
                     chunk_ref: Arc::downgrade(chunk),
@@ -619,6 +624,7 @@ impl ChunkSender {
                 }
 
                 let chunk = &candidate.chunk;
+                let revision = chunk.section.packet_revision();
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
                 if chunk_buf
                     .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
@@ -641,6 +647,7 @@ impl ChunkSender {
 
                 let encoded = EncodedChunk {
                     position: pos,
+                    revision,
                     payload: Bytes::from(chunk_buf),
                     frame: None,
                     chunk_ref: Arc::downgrade(chunk),
@@ -697,6 +704,16 @@ impl ChunkSender {
         };
 
         for chunk in encoded_chunks {
+            // Still under the sender lock. A later flood will see a sent
+            // chunk, an earlier one leaves the position pending for re-encode.
+            if chunk.frame.is_none()
+                && !batch.loaded_chunks.get(&chunk.position).is_some_and(|live| {
+                    live.section.packet_revision() == chunk.revision
+                        && chunk.chunk_ref.ptr_eq(&Arc::downgrade(live.value()))
+                })
+            {
+                continue;
+            }
             if !self.pending_chunks.remove(&chunk.position) {
                 continue;
             }
