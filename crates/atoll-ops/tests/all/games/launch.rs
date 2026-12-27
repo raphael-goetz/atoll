@@ -240,6 +240,42 @@ async fn a_launch_pins_the_published_build_map_light_and_results_name_even_with_
 }
 
 #[tokio::test]
+async fn game_get_shows_both_deployments_to_a_network_reader() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let key = json!({"key":"hill"});
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.deploy", key.clone()).await;
+    let published = f.change("game.publish", key.clone()).await;
+    let arena = f.change(LAUNCH, json!({"key":"hill","replicas":0})).await;
+    let view = f.read("game.get", key.clone()).await;
+    let dev = &view["development"];
+    let live = &view["live"];
+    assert_eq!(dev["group_id"], view["group_id"]);
+    assert_eq!(dev["environment"], "dev");
+    assert_eq!(dev["state"], "starting");
+    assert_eq!(dev["revision"], view["servers"][0]["revision"]);
+    assert!(dev["release_id"].is_null());
+    assert_ne!(live["group_id"], dev["group_id"]);
+    assert_eq!(live["group_id"], arena["group_id"]);
+    assert_eq!(live["host"], arena["host"]);
+    assert_eq!(live["release_id"], published["release_id"]);
+    assert_eq!(live["state"], "waiting");
+
+    let mut reader = f.agent();
+    reader.ctx.principal = Principal::new(AccountId::generate().to_string(), ["content.read"])
+        .authenticated(PrincipalKind::Staff, TokenId::generate(), TestHost);
+    reader.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let limited = reader.read("game.get", key).await;
+    assert_eq!(limited["release_id"], published["release_id"]);
+    assert!(limited["development"].is_null());
+    assert!(limited["live"].is_null());
+    assert_eq!(limited["servers"], json!([]));
+}
+
+#[tokio::test]
 async fn a_later_launch_and_rollback_reuse_the_route_and_do_not_need_old_timelines() {
     let f = Fixture::new().await;
     f.servers(false).await;
