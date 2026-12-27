@@ -342,40 +342,23 @@ fn Needs(items: Vec<Need>) -> Element {
 }
 
 fn latest(facts: &Facts, snapshot: &Snapshot) -> Element {
-    let accounts = facts.accounts.as_deref().unwrap_or_default();
-    let mut items: Vec<_> = facts
-        .changes
-        .iter()
-        .flatten()
-        .map(|change| (change.sentence(accounts), change.timestamp))
-        .collect();
-    if items.is_empty() {
-        items.extend(snapshot.events.iter().rev().filter_map(|(cursor, name)| {
-            Some((
-                format!("Someone {}", changes::action(name)),
-                *snapshot.occurred.get(cursor)?,
-            ))
-        }));
+    if facts.can_audit {
+        return rsx! {
+            changes::History { key: "{facts.can_name_actors}", can_name: facts.can_name_actors }
+        };
     }
-    if items.is_empty() {
+    let items = snapshot.events.iter().rev().filter_map(|(cursor, name)| {
+        Some((changes::action(name), *snapshot.occurred.get(cursor)?))
+    });
+    let mut items = items.peekable();
+    if items.peek().is_none() {
         return rsx! {};
     }
-    let audit = facts.changes.is_some();
     rsx! {
-        section {
-            h2 { "Latest changes" }
-            for (action, at) in items.iter().take(5) {
-                div { class: "home-change", span { "{action}" } Ago { at: at.to_string() } }
-            }
-            if audit {
-                changes::History { accounts: accounts.to_vec() }
-            } else if items.len() > 5 {
-                details { class: "ui-page-details",
-                    summary { "All changes" }
-                    for (action, at) in items.iter().skip(5) {
-                        div { class: "home-change", span { "{action}" } Ago { at: at.to_string() } }
-                    }
-                }
+        details { class: "ui-page-details",
+            summary { "Recent changes" }
+            for (action, at) in items {
+                div { class: "home-change", span { "Someone {action}" } Ago { at: at.to_string() } }
             }
         }
     }

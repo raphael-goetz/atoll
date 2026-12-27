@@ -189,7 +189,7 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
 }
 
 #[test]
-fn latest_changes_limit_replay_and_never_expose_cursors_or_raw_names() {
+fn recent_changes_keep_the_whole_replay_behind_one_disclosure_without_raw_names() {
     let mut snapshot = Snapshot::default();
     for cursor in 1..=7 {
         snapshot.events.insert(
@@ -203,14 +203,8 @@ fn latest_changes_limit_replay_and_never_expose_cursors_or_raw_names() {
         snapshot.occurred.insert(cursor, Timestamp::now());
     }
     let html = dioxus::ssr::render_element(latest(&Facts::default(), &snapshot));
-    assert_eq!(
-        html.split("All changes")
-            .next()
-            .unwrap()
-            .matches("published a game")
-            .count(),
-        5
-    );
+    assert!(html.contains("<summary>Recent changes</summary>"));
+    assert_eq!(html.matches("published a game").count(), 6);
     assert!(html.contains("created a role"));
     assert!(!html.contains("role.create") && !html.contains("Cursor"));
 }

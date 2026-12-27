@@ -173,10 +173,10 @@ async fn closing_first_steps_shows_the_scoped_readings_without_installation_tile
             && !html.contains("Control uptime")
             && !html.contains("Authorized operations")
     );
-    assert!(html.contains("added a server template") && html.contains("All changes"));
+    assert!(!html.contains("added a server template") && html.contains("All changes"));
     interact(&mut dom, "home-all-changes", None);
     let history = settle(&mut dom, "the network’s change history", |html| {
-        html.matches("added a server template").count() == 2
+        html.contains("added a server template")
     })
     .await;
     assert!(history.contains("home-history"));
