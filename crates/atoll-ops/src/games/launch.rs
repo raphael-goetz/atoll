@@ -555,10 +555,13 @@ impl Mutation for Launch {
                 scope,
                 time,
                 input.replicas.map(|_| opening.policy),
+                opening.change.as_ref(),
             )?
             .commit(tx)?,
         };
-        if let Some(change) = &opening.change {
+        if opening.previous.is_none()
+            && let Some(change) = &opening.change
+        {
             change.preview(tx, store, scope, time)?.commit(tx)?;
         }
         let mut known = record(tx, network_id, &input.key)?;

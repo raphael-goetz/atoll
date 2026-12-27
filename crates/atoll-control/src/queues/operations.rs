@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Book, MatchPhase, QueuePolicy, QueueSettings, QueueView};
+use super::{Book, MatchPhase, QueuePolicy, QueueSettings, QueueView, RoomPolicy};
 use crate::{
     Boundary, Change, GroupKind, Prepared, Query, conflict, invalid, repository::Snapshot,
     routing::authorize,
@@ -115,16 +115,56 @@ pub(crate) struct PendingSettings {
     next: QueueSettings,
     previous_lobby: Option<GroupId>,
     at: Timestamp,
+    reset: Option<GroupId>,
+}
+
+fn replace_room(policy: &mut QueuePolicy, room: RoomPolicy) {
+    if let Some(old) = policy.rooms.iter_mut().find(|r| r.group == room.group) {
+        *old = room;
+    } else {
+        policy.rooms.push(room);
+    }
 }
 
 impl PendingSettings {
+    /// Only the launch's own room changes. Keep later edits to other lines
+    /// and the place of every player who joined during the rollout.
+    pub(crate) fn activate_room(
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        room: RoomPolicy,
+        at: Timestamp,
+    ) -> Result<Self, ApiError> {
+        let (version, mut next) = tx
+            .get(SETTINGS, &network)?
+            .map(|r| (r.version, r.value))
+            .unwrap_or_default();
+        let reset = Some(room.group);
+        replace_room(&mut next.policy, room);
+        next.policy.validate()?;
+        next.revision = next
+            .revision
+            .checked_add(1)
+            .ok_or_else(|| conflict("Queue revisions exhausted"))?;
+        Ok(Self {
+            version,
+            previous_lobby: next.policy.lobby,
+            next,
+            at,
+            reset,
+        })
+    }
+
     pub(crate) fn commit(&self, tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError> {
-        if self.previous_lobby != self.next.policy.lobby {
+        if self.previous_lobby != self.next.policy.lobby || self.reset.is_some() {
             // A drained queue may still contain expired grace tickets.
             // Count them against the lobby to which they belonged.
             let original = load(tx, network)?;
             let mut book = original.clone();
             book.expire(self.at);
+            if let Some(group) = self.reset {
+                book.reset_room(group);
+            }
             book.commit(tx, network, &original, self.previous_lobby, self.at, None)?;
         }
         tx.put(SETTINGS, &network, &self.next, Some(self.version))?;
@@ -193,6 +233,22 @@ impl Change for SetQueueSettings {
             return Err(conflict("Queue policy changed. Refresh its revision"));
         }
         if current.policy.rooms != self.policy.rooms || current.policy.lobby != self.policy.lobby {
+            // A launch already reviewed its target. Protect that room and
+            // reserve its name and slot without freezing unrelated settings.
+            let mut eventual = self.policy.clone();
+            for (id, launch) in &state.desired.arena_launches {
+                if current.policy.rooms.iter().find(|r| r.group == *id)
+                    != self.policy.rooms.iter().find(|r| r.group == *id)
+                {
+                    return Err(conflict(
+                        "Wait for the arena rollout before editing its room",
+                    ));
+                }
+                if let Some(room) = &launch.room {
+                    replace_room(&mut eventual, room.clone());
+                }
+            }
+            eventual.validate()?;
             load(tx, self.network_id)?
                 .inspect(now)
                 .check_destinations(&current.policy, &self.policy)?;
@@ -259,6 +315,7 @@ impl Change for SetQueueSettings {
             next,
             previous_lobby: current.policy.lobby,
             at: now,
+            reset: None,
         }));
         Ok(prepared)
     }
@@ -381,6 +438,7 @@ mod tests {
                     },
                     previous_lobby: old,
                     at: now,
+                    reset: None,
                 }
                 .commit(tx, network)?;
                 Ok(())

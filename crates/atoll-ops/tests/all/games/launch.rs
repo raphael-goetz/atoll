@@ -1,5 +1,7 @@
 use super::*;
 
+mod rollout;
+
 const LAUNCH: &str = "game.launch";
 
 impl Fixture {

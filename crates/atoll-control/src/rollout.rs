@@ -26,7 +26,9 @@ use crate::{
     repository::Snapshot,
 };
 
+mod arena;
 mod recovery;
+pub(crate) use arena::ArenaLaunch;
 pub(crate) mod reload;
 mod worlds;
 
@@ -875,6 +877,9 @@ pub(crate) fn roll_back(
     lifetime: Option<Lifetime>,
     now: Timestamp,
 ) -> Result<Value, ApiError> {
+    // Neither the room nor the scale target has changed while the old
+    // revision served. Discard its proposed replacement with the failed build.
+    s.desired.arena_launches.remove(&group_id);
     let group = group_mut(s, group_id)?;
     let mut rollout = group
         .rollout
@@ -1163,9 +1168,8 @@ impl BeginRollout {
         self.begin(tx, store, scope, now, verified, None)
     }
 
-    /// Replace an arena build and optionally change its steady-state policy
-    /// together. Schedule the replicas that actually serve the old build.
-    /// The scaling controller reconciles the new target after the rollout.
+    /// Keep the reviewed room and replica target with the proposed build.
+    /// They become active together when the serving revision changes.
     pub fn preview_arena(
         &self,
         tx: &impl ReadTransaction,
@@ -1173,9 +1177,34 @@ impl BeginRollout {
         scope: Boundary,
         now: Timestamp,
         policy: Option<crate::Policy>,
+        change: Option<&crate::queues::SetQueueSettings>,
     ) -> Result<Prepared<Group>, ApiError> {
         let inputs = self.verify_inputs(tx, store, scope, |_, _| Ok(false))?;
-        self.begin(tx, store, scope, now, &inputs, policy)
+        let room = if let Some(change) = change {
+            if change.network_id != self.network_id {
+                return Err(crate::forbidden());
+            }
+            change.preview(tx, store, scope, now)?;
+            Some(
+                change
+                    .policy
+                    .rooms
+                    .iter()
+                    .find(|r| r.group == self.group_id)
+                    .ok_or_else(|| conflict("The launch needs a waiting room for this arena"))?
+                    .clone(),
+            )
+        } else {
+            None
+        };
+        self.begin(
+            tx,
+            store,
+            scope,
+            now,
+            &inputs,
+            Some(ArenaLaunch { room, policy }),
+        )
     }
 
     fn begin(
@@ -1185,12 +1214,24 @@ impl BeginRollout {
         scope: Boundary,
         now: Timestamp,
         verified: &VerifiedRollout,
-        policy: Option<crate::Policy>,
+        launch: Option<ArenaLaunch>,
     ) -> Result<Prepared<Group>, ApiError> {
         scope.network(self.network_id)?;
         self.settings.validate()?;
         let mut s = Snapshot::load(tx, self.network_id)?;
         let group = s.desired.group(self.group_id)?.clone();
+        if let Some(launch) = &launch {
+            if group.kind != GroupKind::Arena
+                || (launch.policy.is_some() && group.counter.is_some())
+            {
+                return Err(conflict(
+                    "Set the replica count on a plain arena or keep its scaling policy",
+                ));
+            }
+            if let Some(policy) = launch.policy {
+                policy.validate()?;
+            }
+        }
         if matches!(group.kind, GroupKind::Proxy | GroupKind::Limbo) {
             return Err(invalid(
                 "group_id",
@@ -1336,23 +1377,19 @@ impl BeginRollout {
         let mut effects = Effects::new(&s, &group)?;
         start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         effects.reserve_maps(&mut s, &env)?;
+        if let Some(launch) = launch {
+            s.desired.arena_launches.insert(self.group_id, launch);
+        }
+        let mut queues = None;
         if rollout.batches.is_empty() {
             // Nothing runs, so the next start uses the new revision directly.
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = self.revision;
+            queues = arena::activate(&mut s, &env, self.group_id, &mut effects)?;
         }
         let mut unfollowed = None;
         let output = {
             let g = group_mut(&mut s, self.group_id)?;
-            if let Some(policy) = policy {
-                if g.kind != GroupKind::Arena || g.counter.is_some() {
-                    return Err(conflict(
-                        "Set the replica count on a plain arena or keep its scaling policy",
-                    ));
-                }
-                policy.validate()?;
-                g.policy = policy;
-            }
             g.rollout = Some(rollout);
             if self.following.is_some() {
                 if let Some(policy) = &mut g.content {
@@ -1391,7 +1428,9 @@ impl BeginRollout {
         impact
             .recovery
             .push("Plan group.rollout.rollback to return to the previous revision".into());
-        Ok(s.prepare(output, impact))
+        let mut prepared = s.prepare(output, impact);
+        prepared.queues = queues;
+        Ok(prepared)
     }
 }
 
@@ -1750,9 +1789,11 @@ impl Change for AdvanceRollout {
             start_batch(&mut s, &env, self.group_id, &mut rollout, &mut effects)?;
         }
         effects.reserve_maps(&mut s, &env)?;
+        let mut queues = None;
         if rollout.batch as usize >= rollout.batches.len() {
             rollout.status = RolloutStatus::Completed;
             group_mut(&mut s, self.group_id)?.revision = rollout.to;
+            queues = arena::activate(&mut s, &env, self.group_id, &mut effects)?;
             effects.events.push(json!({"completed": rollout.to}));
             effects.impact.recovery.push(if rollout.completed_irreversible() {
                 "Plan group.rollout.rollback to stop the writers before restoring their checkpoints".into()
@@ -1771,7 +1812,9 @@ impl Change for AdvanceRollout {
             s.dirty = true;
         }
         let impact = effects.finish(output.rollout.as_ref());
-        Ok(s.prepare(output, impact))
+        let mut prepared = s.prepare(output, impact);
+        prepared.queues = queues;
+        Ok(prepared)
     }
 }
 

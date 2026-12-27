@@ -36,10 +36,14 @@ impl Round<'_> {
         let mut unplayable = None;
         let pressure = ledger.pressure(&[], self.now);
         let snapshot = Snapshot::load(tx, self.network)?;
+        // A ready replacement can still fail its gates. Allocate only on
+        // the revision whose room is serving, including during a rollback.
+        let group = snapshot.desired.group(self.room.group)?;
         for instance in self.instances {
             let a = &instance.assignment;
             if instance.retiring
                 || !self.accepting(instance)
+                || (group.kind == GroupKind::Arena && a.revision != group.revision)
                 || book.leases.values().any(|lease| {
                     lease.view.instance == a.id
                         && (!lease.arena() || lease.view.phase != MatchPhase::Running)

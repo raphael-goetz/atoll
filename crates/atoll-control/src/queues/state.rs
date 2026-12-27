@@ -103,6 +103,16 @@ pub(crate) struct Book {
 }
 
 impl Book {
+    // Keep ticket order and age, but discard the previous build's countdown
+    // and matchmaking decisions before applying its successor's thresholds.
+    pub(crate) fn reset_room(&mut self, group: GroupId) {
+        self.rooms.remove(&group);
+        self.failures.remove(&group);
+        for ticket in self.entries.values_mut().filter(|t| t.room == Some(group)) {
+            ticket.reason = None;
+        }
+    }
+
     // A ticket survives retries, reattachments and failed holds. Only its
     // removal closes a wait. The original ID distinguishes expiry followed
     // by a new arrival from a reconnect under the same player key.
