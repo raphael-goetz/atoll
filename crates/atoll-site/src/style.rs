@@ -101,7 +101,11 @@ pub(crate) const CSS: &str = r#"
 .questions summary:hover { color:var(--accent) }
 .questions details[open] svg { transform:rotate(180deg) }
 .site .questions p { margin-block:0 1.5rem; max-width:60ch }
-.site .ui-footer-legal { font-size:1rem }
+.site .ui-footer { background:var(--canvas) }
+.site .ui-footer .ui-section-container { inline-size:min(calc(100% - var(--gutter) * 2),72rem) }
+.site .ui-footer .ui-reveal,.site .ui-footer-brand { display:flex; flex-wrap:wrap; align-items:center; gap:1.5rem 2rem }
+.site .ui-footer .ui-reveal { justify-content:space-between }
+.site .ui-footer-legal { margin:0; padding:0; border:0; font-size:1rem; color:var(--muted) }
 .site .preview { display:grid; width:1200px; height:630px; align-items:center; grid-template-columns:44% 56%; padding:0 44px 0 60px }
 .site .preview h1 { font-size:76px; margin-top:3rem }
 .site .preview p { margin-bottom:0; font-size:22px }
@@ -120,6 +124,7 @@ pub(crate) const CSS: &str = r#"
   .site .hero h1 { font-size:clamp(2.5rem,13.55vw,5.25rem) }
   .site .hero { padding-block:2.5rem 3.5rem; gap:2rem }
   .site .hero .sea { width:calc(100% + var(--gutter)); max-width:100vw }
+  .site .hero .sea figcaption span { padding:0 4px 2px; line-height:1 }
   .site .opening p { margin-block:1.25rem 1.5rem }
   .site .actions { column-gap:1rem }
   .site .actions .ui-game-face { padding-inline:1rem }
