@@ -842,6 +842,7 @@ pub struct Player {
     pub chunk_listener: Mutex<Receiver<(Vector2<i32>, Weak<ChunkData>)>>,
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
+    destination_changed: tokio::sync::Notify,
     pub has_played_before: AtomicBool,
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
@@ -1207,6 +1208,7 @@ impl Player {
             chunk_listener: Mutex::new(world.level.chunk_listener.add_global_chunk_listener()),
             held_chunk_tickets: Mutex::new(None),
             chunk_send_epoch: AtomicU32::new(0),
+            destination_changed: tokio::sync::Notify::new(),
             last_sent_xp: AtomicI32::new(-1),
             last_sent_health: AtomicI32::new(-1),
             last_sent_food: AtomicU8::new(0),
@@ -1938,14 +1940,41 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
+    fn advance_destination(&self) -> u32 {
+        let previous = self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        self.destination_changed.notify_waiters();
+        previous.wrapping_add(1)
+    }
+
+    /// Subscribe before checking the epoch so a move cannot slip past the wait.
+    /// Dropping an obsolete or stalled fetch releases its force ticket.
+    pub(crate) async fn arrival_chunk(
+        &self,
+        world: &World,
+        epoch: u32,
+        pos: Vector2<i32>,
+    ) -> Option<Arc<ChunkData>> {
+        let fetch = world.level.try_get_or_fetch_chunk(pos, Arc::clone);
+        let Some(java) = self.client.java() else {
+            return fetch.await;
+        };
+        let changed = self.destination_changed.notified();
+        if self.chunk_send_epoch.load(Ordering::Relaxed) != epoch {
+            return None;
+        }
+        tokio::select! {
+            biased;
+            () = changed => None,
+            () = java.await_close_interrupt() => None,
+            () = tokio::time::sleep(Duration::from_secs(30)) => None,
+            chunk = fetch => chunk,
+        }
+    }
+
     /// Reserve a same-world destination before waiting for terrain or plugins.
     pub(crate) fn begin_destination(&self, world: &World) -> Option<u32> {
         let _sender = self.lock_chunk_sender();
-        std::ptr::eq(self.world().as_ref(), world).then(|| {
-            self.chunk_send_epoch
-                .fetch_add(1, Ordering::Relaxed)
-                .wrapping_add(1)
-        })
+        std::ptr::eq(self.world().as_ref(), world).then(|| self.advance_destination())
     }
 
     /// Check under the sender lock when committing a position or a packet.
@@ -2009,10 +2038,7 @@ impl Player {
         let entity = &self.living_entity.entity;
         entity.prepare_world_change(new_world);
         let mut sender = self.lock_chunk_sender();
-        let epoch = self
-            .chunk_send_epoch
-            .fetch_add(1, Ordering::Relaxed)
-            .wrapping_add(1);
+        let epoch = self.advance_destination();
         sender.reset();
         entity.world.store(new_world.clone());
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
@@ -6313,7 +6339,7 @@ impl Player {
                 if !self.owns_destination(&current_world, original_epoch) {
                     return false;
                 }
-                let available = new_world.can_enter_chunk(self, position).await;
+                let available = new_world.can_enter_chunk(self, original_epoch, position).await;
                 let Some(turn) = self.transfer_turn(request, &current_world).await else {
                     return false;
                 };
@@ -6740,7 +6766,7 @@ impl Player {
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;
         }
-        self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+        self.advance_destination();
         let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
         let entity = &self.living_entity.entity;
@@ -7054,11 +7080,7 @@ impl Player {
             }
             let centre = BlockPos::floored_v(position).chunk_position();
             let ticket = world.arrival_ticket(self, centre);
-            let loaded = tokio::select! {
-                () = java.await_close_interrupt() => return false,
-                loaded = world.can_enter_chunk(self, position) => loaded,
-            };
-            if loaded {
+            if world.can_enter_chunk(self, epoch, position).await {
                 let mut sender = self.lock_chunk_sender();
                 if !self.owns_destination(&world, epoch) {
                     continue;
@@ -7084,6 +7106,9 @@ impl Player {
         let _sender = self.lock_chunk_sender();
         if !self.owns_destination(world, epoch) {
             return false;
+        }
+        if self.client.closed() {
+            return true;
         }
         self.client.try_kick(
             DisconnectReason::Kicked,

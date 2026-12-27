@@ -956,6 +956,70 @@ mod view_tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn a_stalled_arrival_yields_to_a_move_or_disconnects_at_the_deadline() -> TestResult<()> {
+        use pumpkin_protocol::java::client::play::CPlayDisconnect;
+
+        for redirected in [true, false] {
+            let (_dir, server, world, player, peer) = java_player_with_peer().await?;
+            let java = player.client.java().ok_or("not a Java client")?;
+            java.version.store(CURRENT_MC_VERSION);
+            // Keep the real fetch listener and tickets, but give the scheduler
+            // no chance to reply before we move or advance the clock.
+            world.level.chunk_loading.lock().unwrap().sender = Arc::default();
+            let stalled = Vector2::new(256, 0);
+            player.request_teleport(Vector3::new(4096.5, 72.0, 0.5), 0.0, 0.0);
+            tokio::time::pause();
+            let mut arrival = Box::pin(player.follow_arrival(None, None));
+            tokio::select! {
+                biased;
+                _ = &mut arrival => panic!("missing terrain did not hold the arrival"),
+                () = std::future::ready(()) => {}
+            }
+            let fetching = || {
+                world
+                    .level
+                    .chunk_loading
+                    .lock()
+                    .unwrap()
+                    .high_priority
+                    .contains(&stalled)
+            };
+            assert!(fetching());
+            if redirected {
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+                player.request_teleport(Vector3::new(0.5, 72.0, 0.5), 0.0, 0.0);
+            } else {
+                tokio::time::advance(Duration::from_secs(31)).await;
+            }
+            assert_eq!(
+                tokio::time::timeout(Duration::from_secs(1), arrival).await?,
+                redirected
+            );
+            assert!(!fetching());
+            tokio::time::resume();
+            if redirected {
+                assert!(!java.is_closed());
+                java.close();
+            } else {
+                let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+                let disconnect = CPlayDisconnect::to_id(CURRENT_MC_VERSION);
+                let reason = b"Could not load the destination chunk.";
+                assert!(packets_through(&mut decoder, disconnect).await?.iter().any(
+                    |(id, data)| {
+                        *id == disconnect && data.windows(reason.len()).any(|part| part == reason)
+                    }
+                ));
+                assert!(java.is_closed());
+            }
+            server.shutdown().await;
+        }
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn respawn_finishes_when_movement_or_a_camera_overtakes_the_centre() -> TestResult<()> {
         use crate::plugin::api::events::player::player_respawn::PlayerRespawnEvent;
@@ -1126,6 +1190,7 @@ mod view_tests {
         // Poll each to its actual fetch ticket, then supply the two storage
         // replies in order. Neither request has detached the player yet.
         for (request, world) in [(&mut older, &middle), (&mut newer, &last)] {
+            world.level.chunk_loading.lock().unwrap().sender = Arc::default();
             tokio::select! {
                 biased;
                 () = request => panic!("transfer did not wait for terrain"),
