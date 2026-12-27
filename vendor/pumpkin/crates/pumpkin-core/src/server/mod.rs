@@ -1768,6 +1768,10 @@ impl Server {
         if let Some(done) = self.ticker_done.get() {
             done.cancelled().await;
         }
+        // Joining players may still be waiting for terrain. They exit before world shutdown.
+        for world in self.worlds.load().iter() {
+            world.level.stop_fetches.cancel();
+        }
     }
 
     pub async fn shutdown(&self) {

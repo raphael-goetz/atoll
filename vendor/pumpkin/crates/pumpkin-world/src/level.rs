@@ -260,6 +260,8 @@ pub struct Level {
     pub chunk_system_tasks: TaskTracker,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
+    /// Cancel terrain waiters before joining players, without stopping world saves.
+    pub stop_fetches: CancellationToken,
 
     pub shut_down_chunk_system: AtomicBool,
     pub should_save: AtomicBool,
@@ -781,6 +783,7 @@ impl Level {
             rt_handle,
             chunk_system_tasks: TaskTracker::new(),
             cancel_token: CancellationToken::new(),
+            stop_fetches: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
             should_save: AtomicBool::new(false),
             checkpoints,
@@ -883,6 +886,7 @@ impl Level {
         let world_id = self.level_folder.root_folder.display();
         info!("Saving level ({})...", world_id);
         self.cancel_token.cancel();
+        self.stop_fetches.cancel();
         self.shut_down_chunk_system.store(true, Ordering::Relaxed);
         self.level_channel.notify();
 
@@ -1383,7 +1387,7 @@ impl Level {
 
         let _ticket = FetchTicket { level: self, pos };
         // The scheduler drops listeners for chunks waiting on a plugin.
-        recv.await
+        self.stop_fetches.run_until_cancelled(recv).await?
             .ok()?
             .inspect_err(|err| {
                 error!("Failed to fetch chunk ({}, {}): {err}", pos.x, pos.y);
@@ -2025,6 +2029,35 @@ mod tests {
     use pumpkin_nbt::compound::NbtCompound;
     use std::time::Duration;
     use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn stopping_fetches_releases_a_join_ticket_before_world_shutdown() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        ).unwrap();
+        let pos = Vector2::new(12, 12);
+        // Hold the read behind a pending write until after the player has left.
+        level.io_lock.0.lock().unwrap().insert(pos, 1);
+        let fetch = level.try_get_or_fetch_chunk(pos, Arc::clone);
+        tokio::pin!(fetch);
+        tokio::select! {
+            biased;
+            _ = &mut fetch => panic!("read overtook the write"),
+            () = std::future::ready(()) => {}
+        }
+        assert!(level.is_chunk_retained(&pos));
+        level.stop_fetches.cancel();
+        let result = tokio::time::timeout(Duration::from_secs(5), fetch).await;
+        level.io_lock.0.lock().unwrap().remove(&pos);
+        level.io_lock.1.notify_waiters();
+        assert!(result.unwrap().is_none());
+        assert!(!level.is_chunk_retained(&pos));
+        level.shutdown().await;
+    }
 
     #[tokio::test]
     async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {
