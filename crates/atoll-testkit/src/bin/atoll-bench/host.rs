@@ -578,6 +578,25 @@ async fn start(args: &Args, dir: &Path) -> Result<Network> {
     let mut login = atoll(&program, &home);
     login.args(["auth", "login", "--server", &control.server]);
     with_password(login, &password).await?;
+    // Keep the four-server scenario comparable across machines. The bundled
+    // lobby is the only reservation while we set both ceilings.
+    let budget = json!({"cpu_millis": 2_500, "memory_mib": 2_304});
+    let headroom = json!({"cpu_millis": 500, "memory_mib": 256});
+    control
+        .change(
+            "network.resources.set",
+            json!({"network_id": control.network, "budget": budget, "headroom": headroom}),
+        )
+        .await?;
+    control
+        .change(
+            "node.resources.set",
+            json!({
+                "network_id": control.network, "node_id": text("node_id")?,
+                "capacity": budget, "headroom": headroom,
+            }),
+        )
+        .await?;
     Ok(Network {
         entry: text("public")?.parse()?,
         node: ready["node_pid"]
