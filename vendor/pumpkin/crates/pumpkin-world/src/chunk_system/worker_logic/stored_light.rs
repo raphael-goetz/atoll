@@ -1,6 +1,6 @@
 //! Lighting for a disposable level without a terrain generation stage.
 //! No tickets or recursive scheduler work: read at most eight neighbours
-//! through the same file manager and run one pass on the compute pool.
+//! through the same file manager and check the bake on the compute pool.
 
 use crate::ProtoChunk;
 use crate::chunk::ChunkData;
@@ -16,6 +16,13 @@ use std::sync::{Arc, PoisonError, atomic::Ordering::Relaxed};
 
 type Rim = HashMapType<ChunkPos, SyncChunk>;
 
+fn dark(layer: &LightContainer) -> bool {
+    match layer {
+        LightContainer::Empty(level) => *level == 0,
+        LightContainer::Full(data) => data.iter().all(|&b| b == 0),
+    }
+}
+
 /// Absent NBT layers decode as dark. That is valid below an opaque roof,
 /// but not when light can enter through the section above or below.
 fn missing_layer(
@@ -24,10 +31,6 @@ fn missing_layer(
     index: usize,
     sky: bool,
 ) -> bool {
-    let dark = |layer: &LightContainer| match layer {
-        LightContainer::Empty(level) => *level == 0,
-        LightContainer::Full(data) => data.iter().all(|&b| b == 0),
-    };
     if !dark(&layers[index]) {
         return false;
     }
@@ -62,7 +65,7 @@ fn missing_layer(
 
 /// Complex block light alone is not evidence that the sky pass ran. A
 /// marked, populated overworld chunk may legitimately have no emitters.
-pub(super) fn complete(chunk: &ChunkData) -> bool {
+fn locally_complete(chunk: &ChunkData) -> bool {
     if !chunk.light_populated.load(Relaxed) {
         return false;
     }
@@ -105,6 +108,32 @@ pub(super) fn complete(chunk: &ChunkData) -> bool {
     })
 }
 
+/// A missing array and an intentionally dark layer have the same encoding.
+/// Sky can enter from a neighbouring column at any height. Block light can
+/// reach only the source section or one above or below it, even diagonally.
+fn could_have_spill(chunk: &ChunkData, rim: &Rim) -> bool {
+    let light = chunk
+        .light_engine
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
+    if light.sky_light.iter().any(dark) {
+        return true;
+    }
+    let near_dark = |source: &ChunkData| {
+        source.section.with_blocks(|blocks| {
+            blocks.iter().enumerate().any(|(i, palette)| {
+                if palette.max_luminance() == 0 {
+                    return false;
+                }
+                source.section.min_y != chunk.section.min_y
+                    || (i.saturating_sub(1)..=i + 1)
+                        .any(|n| light.block_light.get(n).is_some_and(dark))
+            })
+        })
+    };
+    near_dark(chunk) || rim.values().any(|source| near_dark(source))
+}
+
 pub(super) async fn neighbours(level: &Level, center: ChunkPos) -> Result<Rim, Box<str>> {
     let mut rim = Rim::default();
     let mut missing = Vec::with_capacity(8);
@@ -123,7 +152,8 @@ pub(super) async fn neighbours(level: &Level, center: ChunkPos) -> Result<Rim, B
             super::wait_for_write(&level.io_lock, &pos).await;
             if let Some(chunk) = level.kept_chunk(&pos) {
                 rim.insert(pos, chunk);
-            } else {
+            } else if !level.level_folder.managed || level.level_folder.base_dimension.is_some() {
+                // A disposable world without a base has no on-disk terrain.
                 missing.push(pos);
             }
         }
@@ -157,19 +187,28 @@ pub struct Prepared {
     level: Arc<Level>,
     rim: Rim,
     revisions: HashMapType<ChunkPos, u64>,
+    stored: bool,
+    repaired: bool,
 }
 
 impl Prepared {
-    pub(super) fn new(level: Arc<Level>, chunk: &ChunkData, rim: Rim) -> Self {
-        let revisions = rim
+    pub(super) fn new(level: Arc<Level>, chunk: &ChunkData, rim: Rim, stored: bool) -> Self {
+        let revisions: HashMapType<_, _> = rim
             .iter()
             .map(|(&pos, source)| (pos, source.section.packet_revision()))
             .collect();
-        initialize(&level, chunk, &rim);
+        // A live edit can also remove light from an otherwise complete bake.
+        // The map's saved arrays cannot describe that newer neighbourhood.
+        let force = revisions.values().any(|&revision| revision != 0)
+            || (stored && !locally_complete(chunk));
+        let repaired = (force || could_have_spill(chunk, &rim))
+            && initialize(&level, chunk, &rim, force);
         Self {
             level,
             rim,
             revisions,
+            stored,
+            repaired,
         }
     }
 
@@ -205,15 +244,17 @@ impl Prepared {
             // One bounded retry from the latest blocks. Later edits can
             // enqueue, but cannot finish a flood until the centre is public.
             if stale {
-                initialize(&self.level, chunk, &self.rim);
+                initialize(&self.level, chunk, &self.rim, true);
             }
-            self.level.work.stored_relights.fetch_add(1, Relaxed);
+            if self.stored && (self.repaired || stale) {
+                self.level.work.stored_relights.fetch_add(1, Relaxed);
+            }
             publish()
         })
     }
 }
 
-fn initialize(level: &Level, chunk: &ChunkData, rim: &Rim) {
+fn initialize(level: &Level, chunk: &ChunkData, rim: &Rim, force: bool) -> bool {
     let generator = level.world_gen.load();
     let sky = generator.dimension().has_skylight;
     let mut cache = Cache::new(chunk.x - 1, chunk.z - 1, 3);
@@ -241,10 +282,25 @@ fn initialize(level: &Level, chunk: &ChunkData, rim: &Rim) {
     LightEngine::new().light_stored(&mut cache, sky);
     let center = cache.chunks[4].get_proto_chunk_mut();
     let light = std::mem::take(&mut center.light);
-    *chunk
+    let mut saved = chunk
         .light_engine
         .lock()
-        .unwrap_or_else(PoisonError::into_inner) = light;
+        .unwrap_or_else(PoisonError::into_inner);
+    // Keep an intact bake byte for byte. Only replace an ambiguous layer
+    // when the private flood actually brings light into the darkness.
+    if !force
+        && !saved
+            .block_light
+            .iter()
+            .chain(saved.sky_light.iter())
+            .zip(light.block_light.iter().chain(light.sky_light.iter()))
+            .any(|(old, new)| dark(old) && !dark(new))
+    {
+        return false;
+    }
+    *saved = light;
+    drop(saved);
     SkyLightHeightMigration::discard_persisted(chunk);
     chunk.light_populated.store(true, Relaxed);
+    true
 }

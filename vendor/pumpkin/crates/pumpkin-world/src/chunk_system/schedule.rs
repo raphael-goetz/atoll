@@ -1413,7 +1413,7 @@ impl GenerationSchedule {
                 schedule.publish_chunk(pos, data.clone())
             }),
             #[cfg(feature = "dynamic-light")]
-            RecvChunk::Repaired(chunk, prepared) => {
+            RecvChunk::MatchLight(chunk, prepared) => {
                 self.receive_io(pos, Chunk::Level(chunk), |schedule, data| {
                     prepared.publish(data, || schedule.publish_chunk(pos, data.clone()))
                 });

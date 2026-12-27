@@ -29,7 +29,7 @@ mod stored_light;
 pub enum RecvChunk {
     IO(Chunk),
     #[cfg(feature = "dynamic-light")]
-    Repaired(Arc<ChunkData>, Box<stored_light::Prepared>),
+    MatchLight(Arc<ChunkData>, Box<stored_light::Prepared>),
     MissingCustomBiome(Box<str>),
     Generation(Cache),
     NoiseFailed(
@@ -142,32 +142,39 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
-async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -> RecvChunk {
-    if level.missing_chunks != MissingChunkPolicy::Generate && chunk.status != ChunkStatus::Full {
-        return RecvChunk::Refused("Stored chunk requires terrain generation".into());
-    }
+#[cfg(feature = "dynamic-light")]
+async fn prepare_match_light(level: &Arc<Level>, chunk: Arc<ChunkData>, stored: bool) -> RecvChunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
-    #[cfg(feature = "dynamic-light")]
-    let rim = if level.keeps_match_light() && !stored_light::complete(&chunk) {
-        match stored_light::neighbours(level, pos).await {
-            Ok(rim) => Some(rim),
-            Err(error) => return RecvChunk::Refused(error),
-        }
-    } else {
-        None
+    let rim = match stored_light::neighbours(level, pos).await {
+        Ok(rim) => rim,
+        Err(error) => return RecvChunk::Refused(error),
     };
     let worker_level = level.clone();
     let work = move || {
-        #[cfg(feature = "dynamic-light")]
-        if let Some(rim) = rim {
+        if stored {
             refresh_heightmaps(&chunk);
-            let prepared = stored_light::Prepared::new(worker_level, &chunk, rim);
-            return RecvChunk::Repaired(chunk, Box::new(prepared));
         }
-        RecvChunk::IO(process_loaded_chunk(chunk, &worker_level))
+        let prepared = stored_light::Prepared::new(worker_level, &chunk, rim, stored);
+        RecvChunk::MatchLight(chunk, Box::new(prepared))
     };
+    run_cpu(&level.executors, work)
+        .await
+        .unwrap_or_else(|err| RecvChunk::Refused(err.to_string().into()))
+}
+
+async fn decode_chunk(level: &Arc<Level>, chunk: Arc<ChunkData>) -> RecvChunk {
+    if level.missing_chunks != MissingChunkPolicy::Generate && chunk.status != ChunkStatus::Full {
+        return RecvChunk::Refused("Stored chunk requires terrain generation".into());
+    }
+    #[cfg(feature = "dynamic-light")]
+    if level.keeps_match_light() && chunk.status == ChunkStatus::Full {
+        return prepare_match_light(level, chunk, true).await;
+    }
+    let pos = ChunkPos::new(chunk.x, chunk.z);
+    let worker_level = level.clone();
+    let work = move || process_loaded_chunk(chunk, &worker_level);
     match run_cpu(&level.executors, work).await {
-        Ok(processed) => processed,
+        Ok(processed) => RecvChunk::IO(processed),
         Err(err)
             if level.level_folder.managed
                 || level.missing_chunks != MissingChunkPolicy::Generate =>
@@ -182,7 +189,7 @@ async fn decode_chunk(level: &Arc<Level>, chunk: Arc<crate::chunk::ChunkData>) -
     }
 }
 
-fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
+async fn missing_chunk(level: &Arc<Level>, pos: ChunkPos) -> RecvChunk {
     match level.missing_chunks {
         #[cfg(not(feature = "worldgen"))]
         MissingChunkPolicy::Generate => RecvChunk::Refused("Terrain generation is disabled".into()),
@@ -210,6 +217,11 @@ fn missing_chunk(level: &Level, pos: ChunkPos) -> RecvChunk {
                 light_populated: std::sync::atomic::AtomicBool::new(true),
                 ..ChunkData::empty(pos.x, pos.y)
             };
+            drop(generator);
+            #[cfg(feature = "dynamic-light")]
+            if level.keeps_match_light() {
+                return prepare_match_light(level, Arc::new(chunk), false).await;
+            }
             RecvChunk::IO(Chunk::Level(Arc::new(chunk)))
         }
         MissingChunkPolicy::Reject => {
@@ -324,7 +336,7 @@ pub async fn io_read_work(
                     }
                 }
                 LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                    if send.send((pos, missing_chunk(&level, pos))).is_err() {
+                    if send.send((pos, missing_chunk(&level, pos).await)).is_err() {
                         break;
                     }
                 }
@@ -554,7 +566,7 @@ mod tests {
         let sample = || center.light_engine.lock().unwrap().block_light[8].get(0, 0, 8);
         let mut rim = HashMapType::default();
         rim.insert(pos, west.clone());
-        let prepared = stored_light::Prepared::new(level.clone(), &center, rim);
+        let prepared = stored_light::Prepared::new(level.clone(), &center, rim, true);
         assert_eq!(sample(), 14);
 
         // The worker has handed back its result. Complete the removal flood
