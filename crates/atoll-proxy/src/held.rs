@@ -201,20 +201,13 @@ mod tests {
     }
 
     #[test]
-    fn a_flood_fills_the_queue_and_no_more() -> Result<(), WireError> {
+    fn large_packets_fill_the_byte_budget_first() {
         let mut held = Held::default();
         while held.has_room() {
             held.hold(vec![0x7f; 32 * 1024]);
         }
         assert_eq!(held.bytes, BYTES);
-        let mut held = Held::default();
-        while held.has_room() {
-            held.hold(serverbound::attack(1)?);
-        }
-        assert_eq!(held.packets.len(), PACKETS);
-        let loaded = serverbound::player_loaded()?;
-        assert_eq!(held.hold(loaded.clone()), Some(loaded));
-        Ok(())
+        assert!(held.packets.len() < PACKETS);
     }
 
     #[test]

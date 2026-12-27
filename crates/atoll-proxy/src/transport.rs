@@ -312,10 +312,16 @@ impl Peer {
         }
     }
 
-    pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
+    /// Wait for a batch without consuming its first packet.
+    pub(crate) async fn fill_pending(&mut self) -> Result<(), ProxyError> {
         if self.pending.is_empty() {
             self.pending = self.receive_batch().await?;
         }
+        Ok(())
+    }
+
+    pub(crate) async fn receive(&mut self) -> Result<Vec<u8>, ProxyError> {
+        self.fill_pending().await?;
         Ok(self
             .pending
             .pop_front()
