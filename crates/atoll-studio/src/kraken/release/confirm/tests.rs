@@ -83,7 +83,10 @@ fn promotion_binds_scope_exact_snapshot_head_and_settings() {
         review.request.action.input(&review.request.target.name),
         json!({"release_id":"pinned-release","environment":"production"})
     );
-    review.plan.expires_at = "2001-01-01T00:00:00Z".parse().unwrap();
+    review.plan.plan_id = "plan_00000000000000000000000000".parse().unwrap();
+    review.plan.expires_at = "1970-01-01T00:05:00Z".parse().unwrap();
+    assert!(review.current(&review.request, 2));
+    review.plan.expires_at = "1970-01-01T00:00:00Z".parse().unwrap();
     assert!(!review.current(&review.request, 2));
 }
 
@@ -105,10 +108,9 @@ fn dialog(request: &Request, plan: &Plan) -> String {
 fn confirmation_displays_scope_policy_and_effect_before_submission() {
     let review = promotion();
     let html = dialog(&review.request, &review.plan);
+    assert!(!html.contains(&format!("{} · Staging", review.request.network)));
     for text in [
         "Cancel",
-        &review.request.network,
-        "Staging",
         "Prepare for Live",
         "Version 5",
         "1 independent approval",

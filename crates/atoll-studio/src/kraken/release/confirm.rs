@@ -363,7 +363,11 @@ impl Review {
     }
 
     fn current(&self, request: &Request, serial: u64) -> bool {
-        self.serial == serial && &self.request == request && self.plan.expires_at > Timestamp::now()
+        // PlanDialog owns the ticking deadline. Check the original server
+        // interval here, never the staff computer’s absolute time.
+        self.serial == serial
+            && &self.request == request
+            && !crate::confirm::lifetime(&self.plan).is_zero()
     }
 
     fn confirms(&self, receipt: &Value) -> bool {

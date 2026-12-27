@@ -2,9 +2,7 @@
 //! perform them after review. Never repeat an issue to repair a failed close.
 
 use atoll_client::Client;
-use atoll_types::{
-    ApiError, CaseId, ErrorCode, Plan, Timestamp, players::PlayerRef, sanctions::Receipt,
-};
+use atoll_types::{ApiError, CaseId, ErrorCode, Plan, players::PlayerRef, sanctions::Receipt};
 use serde_json::{Value, json};
 
 use super::{CLAIM, RESOLVE, View, problem};
@@ -110,7 +108,9 @@ impl Decision {
         plan: &Plan,
     ) -> Result<Value, String> {
         let issue = operation == "sanction.issue";
-        if plan.expires_at <= Timestamp::now() {
+        // The shared dialog checks elapsed time immediately before dispatch.
+        // Reject an invalid server interval before any dependent claim.
+        if crate::confirm::lifetime(plan).is_zero() {
             return Err(problem(&changed()));
         }
         if issue {

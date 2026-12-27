@@ -2,7 +2,7 @@ use atoll_api::Limits;
 use atoll_auth::{Authenticator, players::Subject};
 use atoll_store::Store;
 use atoll_types::{
-    InstanceId, NetworkId, Scope,
+    InstanceId, NetworkId, Scope, Timestamp,
     moderation::{Explanation, SanctionKind, SanctionScope},
     players::{Destination, Profile},
     sanctions::Issue,
@@ -104,6 +104,14 @@ async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
     .await;
     let input = clear.dismiss();
     let plan = client.plan(RESOLVE, &input).await.unwrap();
+    let mut expired = plan.clone();
+    expired.expires_at = "1970-01-01T00:00:00Z".parse().unwrap();
+    assert!(
+        clear
+            .apply(&client, RESOLVE, &input, &expired)
+            .await
+            .is_err()
+    );
     let mut unexpected = plan.clone();
     unexpected.impact.approvals.push("ops.production".into());
     assert!(
