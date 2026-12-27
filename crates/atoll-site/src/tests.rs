@@ -181,6 +181,8 @@ fn the_portable_page_embeds_every_asset_and_keeps_its_font_notices() -> Result<(
     let html = fs::read_to_string(path)?;
     check_document(&html);
     assert!(!html.contains("rel=\"stylesheet\""));
+    // The handout cannot link to the method, so it carries the main limits.
+    assert!(html.contains("bots in flat worlds") && html.contains("the gap was smaller"));
     assert!(
         attributes(&html, "href=\"")
             .all(|href| href.starts_with('#') || href.starts_with("data:") || href == PUMPKIN)
@@ -224,7 +226,7 @@ fn chart_uses_the_same_scale_and_load_figures_include_their_units() {
     let html = page::render(Page::Home, None, None).unwrap();
     assert!(html.contains("less than half the processor time"));
     assert!(html.contains(&format!(
-        "One round on the same computer, {COMPARISON_DATE}."
+        "One round with bots in flat worlds, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
     )));
     for value in [ATOLL_MS, PAPER_MS] {
         assert!(html.contains(&format!("{value} ms")));

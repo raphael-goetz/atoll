@@ -6,6 +6,7 @@ use crate::facts::*;
 
 pub(crate) fn numbers() -> Element {
     let memory = memory_gib();
+    let (unread_low, unread_high) = UNREAD_PERCENT;
     rsx! {
         main { class: "wrap methods", id: "main", tabindex: "-1",
             h1 { "How we measured" }
@@ -53,10 +54,13 @@ pub(crate) fn numbers() -> Element {
                 }
             }
             p {
-                "Paper {PAPER_BUILD} came from the alpha channel. We used Velocity {VELOCITY_VERSION} and Java {JAVA_RUNTIME}. Paper ran on Peaceful and Atoll on Normal. Atoll bots moved more often and respawned. Velocity compressed traffic more heavily. Bots couldn’t read some packets from Paper and Velocity."
+                "With {FEWER_BOTS} bots the gap was smaller: {FEWER_ATOLL_MS} ms for Atoll and {FEWER_PAPER_MS} ms for Paper with Velocity. Paper’s ticks were then shorter on every server, and with {COMPARISON_BOTS} bots still in the arena."
             }
             p {
-                "Java reserved its heap up front. A longer warm-up could lower its CPU use. Memory totals can count shared pages more than once. Studio used a test bundle and stayed closed."
+                "Paper {PAPER_BUILD} came from the alpha channel. We used Velocity {VELOCITY_VERSION} and Java {JAVA_RUNTIME}. Paper ran on Peaceful and Atoll on Normal. Atoll bots moved more often and respawned. Velocity compressed traffic more heavily, which costs CPU time. Bots couldn’t read {unread_low} to {unread_high} % of the packets from Paper and Velocity. A longer warm-up could lower Java’s CPU use."
+            }
+            p {
+                "We started Java with a fixed heap, so memory is no comparison. Memory totals can count shared pages more than once. The test ran on Linux under WSL 2 on Windows. Studio used a test bundle and stayed closed."
             }
         }
     }
@@ -113,5 +117,13 @@ mod tests {
         assert!(rows[2].contains(IDLE_BUILD));
         assert!(rows[2].contains(&format!("{IDLE_MIB} MiB after {IDLE_TIME}")));
         assert!(html.contains(&format!("Paper {PAPER_BUILD} came from the alpha channel")));
+        for limit in [
+            format!("{FEWER_ATOLL_MS} ms for Atoll and {FEWER_PAPER_MS} ms for Paper"),
+            "Paper’s ticks were then shorter on every server".to_owned(),
+            "couldn’t read 26 to 30 % of the packets".to_owned(),
+            "under WSL 2".to_owned(),
+        ] {
+            assert!(html.contains(&limit), "{limit}");
+        }
     }
 }

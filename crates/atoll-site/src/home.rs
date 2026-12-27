@@ -184,7 +184,7 @@ fn Machine(single: bool) -> Element {
                         }
                     }
                     p { class: "note",
-                        "One round on the same computer, {COMPARISON_DATE}."
+                        "One round with bots in flat worlds, {COMPARISON_DATE}. With {FEWER_BOTS} bots the gap was smaller."
                         if !single {
                             " " a { href: "numbers.html", "How we measured" }
                         }

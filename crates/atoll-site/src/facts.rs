@@ -11,6 +11,10 @@ pub(crate) const AVAILABLE_MEMORY: &str = "24 GB";
 pub(crate) const COMPARISON_BOTS: u16 = 100;
 pub(crate) const ATOLL_MS: f64 = 8.9;
 pub(crate) const PAPER_MS: f64 = 21.3;
+pub(crate) const FEWER_BOTS: u16 = 20;
+pub(crate) const FEWER_ATOLL_MS: f64 = 9.2;
+pub(crate) const FEWER_PAPER_MS: f64 = 14.8;
+pub(crate) const UNREAD_PERCENT: (u8, u8) = (26, 30);
 pub(crate) const VIEW_DISTANCE: u8 = 4;
 pub(crate) const COMPARISON_BUILD: &str = "c7d5ec09";
 
@@ -95,6 +99,42 @@ mod tests {
         assert!(comparison.contains("a longer warm-up can lower its numbers further"));
         assert!(comparison.contains("The least memory they could run with was not measured"));
         assert!(comparison.contains("and Velocity did not decode"));
+    }
+
+    #[test]
+    fn results_that_favour_paper_match_the_comparison() {
+        let comparison = PERFORMANCE
+            .split_once("## Atoll against Paper and Velocity")
+            .unwrap()
+            .1
+            .split_once("## Method")
+            .unwrap()
+            .0;
+        // The first total of each setup is the run with fewer bots.
+        let total = |setup: &str| -> f64 {
+            comparison
+                .split_once(&format!("| `{setup}` | {FEWER_BOTS} | proxy |"))
+                .unwrap()
+                .1
+                .split_once("| **all** | **")
+                .unwrap()
+                .1
+                .split_once("**")
+                .unwrap()
+                .0
+                .parse()
+                .unwrap()
+        };
+        assert_eq!(format!("{:.1}", total("atoll-proxy")), FEWER_ATOLL_MS.to_string());
+        assert_eq!(format!("{:.1}", total("velocity")), FEWER_PAPER_MS.to_string());
+        let prose = comparison.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(prose.contains(&format!(
+            "With {FEWER_BOTS} bots Paper's ticks were shorter on every server"
+        )));
+        assert!(prose.contains("and in the lobby, Paper's in the arena"));
+        assert!(prose.contains("Between 25.8 and 30.2 % of the packets from Paper and Velocity"));
+        assert_eq!(UNREAD_PERCENT, (26, 30));
+        assert!(BENCHMARKS.contains("under WSL 2"));
     }
 
     #[test]
