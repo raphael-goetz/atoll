@@ -463,6 +463,118 @@ mod tests {
         Ok(())
     }
 
+    // One uncompressed Anvil sector with a torch, a sideways log and a chest.
+    fn populated_retrogen_region() -> Vec<u8> {
+        use crate::platform::{int, named, parse_state, section, string, text};
+
+        let mut bytes = b"\x0a\0\0".to_vec();
+        int(&mut bytes, "DataVersion", crate::DATA_VERSION);
+        int(&mut bytes, "xPos", 0);
+        int(&mut bytes, "zPos", 0);
+        string(&mut bytes, "status", "noise_biomes");
+        named(&mut bytes, 10, "retrogen");
+        string(&mut bytes, "target_status", "full");
+        bytes.push(0);
+        named(&mut bytes, 9, "block_entities");
+        bytes.extend([10, 0, 0, 0, 1]);
+        string(&mut bytes, "id", "minecraft:chest");
+        int(&mut bytes, "x", 4);
+        int(&mut bytes, "y", 64);
+        int(&mut bytes, "z", 0);
+        string(&mut bytes, "unknown", "keep this");
+        bytes.push(0);
+        named(&mut bytes, 9, "sections");
+        bytes.extend([10, 0, 0, 0, 1]);
+        let states = [
+            "minecraft:air",
+            "minecraft:torch",
+            "minecraft:oak_log[axis=x]",
+            "minecraft:chest[facing=west,type=single,waterlogged=false]",
+        ]
+        .map(|state| parse_state(state).unwrap());
+        let mut blocks = [0; 4096];
+        blocks[0] = 1;
+        blocks[2] = 2;
+        blocks[4] = 3;
+        section(
+            &mut bytes,
+            4,
+            &blocks,
+            &states,
+            &daylight::ChunkLight::default(),
+        );
+        assert_eq!(bytes.pop(), Some(0));
+        for key in ["biomes", "noise_biomes"] {
+            named(&mut bytes, 10, key);
+            named(&mut bytes, 9, "palette");
+            bytes.extend([8, 0, 0, 0, 1]);
+            text(&mut bytes, "minecraft:forest");
+            bytes.push(0);
+        }
+        bytes.extend([0, 0]);
+
+        assert!(bytes.len() + 5 <= 4096);
+        let mut region = vec![0; 8192];
+        region[..4].copy_from_slice(&[0, 0, 2, 1]);
+        region.extend((bytes.len() as u32 + 1).to_be_bytes());
+        region.push(3);
+        region.extend(bytes);
+        region.resize(12288, 0);
+        region
+    }
+
+    #[test]
+    fn populated_retrogen_survives_import_build_lighting_and_restore() -> Result<()> {
+        use std::fs;
+
+        let root = tempfile::tempdir()?;
+        let maps = MapStore::new(atoll_store::Store::open(root.path().join("store"))?);
+        let upload = root.path().join("upload");
+        fs::create_dir_all(upload.join("region"))?;
+        fs::write(
+            upload.join("level.dat"),
+            crate::platform::level([0, 64, 0])?,
+        )?;
+        fs::write(upload.join("region/r.0.0.mca"), populated_retrogen_region())?;
+        let imported = maps.stage_directory(&upload)?.id();
+        let terrain = |revision| -> Result<ChunkData> {
+            Ok(maps
+                .chunk(revision, DIMENSION, ChunkKind::Terrain, 0, 0)?
+                .into_data()
+                .unwrap())
+        };
+        let before = terrain(imported)?;
+        assert_eq!(before.status.as_deref(), Some("minecraft:noise_biomes"));
+        assert!(before.terrain_complete().unwrap());
+        assert_eq!(before.records().count(), 1);
+        let blocks = before.sections[&4].blocks.as_ref().unwrap();
+        assert_eq!(blocks.get(2, 0, 0).unwrap().properties["axis"], "x");
+        // Build wraps the qualified Java document in a native frame.
+        let build = root.path().join("build");
+        maps.export(imported, &build)?;
+        let reviewed = maps.stage_tree(&build, Some(imported), None, None)?.id();
+        assert_eq!(terrain(reviewed)?, before);
+        let delivery = maps.lobby_revision(reviewed, false)?;
+        assert_ne!(delivery, reviewed);
+        maps.with_lobby_copy(reviewed, delivery, || {
+            let restored = root.path().join("restored");
+            maps.export(delivery, &restored)?;
+            let saved = maps.stage_tree(&restored, Some(delivery), None, None)?.id();
+            let after = terrain(saved)?;
+            assert_eq!(after.status, before.status);
+            assert!(after.terrain_complete().unwrap());
+            assert!(after.records().eq(before.records()));
+            let lit = &after.sections[&4];
+            assert_eq!(lit.blocks, before.sections[&4].blocks);
+            assert_eq!(lit.biomes, before.sections[&4].biomes);
+            assert_eq!(lit.noise_biomes, before.sections[&4].noise_biomes);
+            // The first two nibbles hold the torch and its neighbouring air.
+            assert_eq!(lit.block_light.as_ref().unwrap()[0], 0xde);
+            assert_eq!(maps.lobby_revision(saved, false)?, saved);
+            Ok(())
+        })
+    }
+
     #[test]
     fn sky_below_the_overworld_cannot_light_a_void_chunk() {
         use crate::platform::{int, light_arrays, named, string};
