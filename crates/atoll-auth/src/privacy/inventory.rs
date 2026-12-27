@@ -16,6 +16,7 @@ use super::Registry;
 const OTHER: &str = "
     __atoll.catalog __atoll.meta __atoll.migrations __atoll.outbox
     auth.audit_head auth.audit_pruned auth.audit_pruned_through
+    auth.audit_changes auth.audit_changes_from
     auth.roles auth.role_names auth.agent_policy
     privacy.policy privacy.next_sweep privacy.holds privacy.erasure_sequence
     privacy.restore_review_until backup.review_pending
