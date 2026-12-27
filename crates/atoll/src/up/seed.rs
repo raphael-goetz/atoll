@@ -314,10 +314,14 @@ async fn provision_on(
     // default.
     let owner = auth.bootstrap_owner()?;
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
-    let node = local_node(registry, &setup, &network, credential_id, budget).await?;
+    let (node, registered) = local_node(registry, &setup, &network, credential_id, budget).await?;
     let node_id = node.id;
     node_config(&node_dir, network_id, node_id)?;
-    if let Err(error) = ports::upgrade(registry, &setup, store, network_id, &node, budget).await {
+    // A fresh pair means probing already ran out of ports. Leave the upgrade
+    // pending for the next start instead of probing and warning twice.
+    if (!registered || node.ports.len() > 2)
+        && let Err(error) = ports::upgrade(registry, &setup, store, network_id, &node, budget).await
+    {
         tracing::warn!(%error, "Could not finish local port setup. Continuing with the saved ports.");
     }
     if let Some(target) = measured
@@ -412,7 +416,7 @@ async fn local_node(
     network: &Network,
     credential_id: TokenId,
     target: Resources,
-) -> Result<Node, ApiError> {
+) -> Result<(Node, bool), ApiError> {
     let network_id = network.id;
     let scope = json!({"network_id": network_id});
     let environments: Vec<Environment> =
@@ -437,7 +441,7 @@ async fn local_node(
                 && node.environment.as_deref() == Some(ENVIRONMENT)
                 && node.enrollment_id.is_none() =>
         {
-            Ok(node)
+            Ok((node, false))
         }
         Some(_) => Err(conflicting_installation()),
         None => {
@@ -448,7 +452,7 @@ async fn local_node(
             } else {
                 target
             };
-            apply(
+            let node = apply(
                 registry,
                 setup,
                 "node.register",
@@ -464,7 +468,8 @@ async fn local_node(
                     monthly_cost_cents: None,
                 },
             )
-            .await
+            .await?;
+            Ok((node, true))
         }
     }
 }
