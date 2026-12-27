@@ -273,11 +273,12 @@ pub(super) fn Picture(
     pin: Option<Pin>,
     #[props(default)] alternate: bool,
 ) -> Element {
-    if let Some(pin) = pin {
-        return rsx! { Photo { key:"{pin.map}/{pin.revision}", pin, template, alternate } };
-    }
+    // Keep the key inside a fragment so a new revision replaces the canvas
+    // and cancels any in-flight download for the preceding revision.
     rsx! {
-        if let Some(template)=template {
+        if let Some(pin)=pin {
+            Photo { key:"{pin.map}/{pin.revision}", pin, template, alternate }
+        } else if let Some(template)=template {
             span { class:"games-picture", aria_hidden:"true", Art { template, alternate } }
         }
     }
@@ -370,6 +371,33 @@ fn Art(template: String, alternate: bool) -> Element {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_new_revision_requests_a_new_canvas_but_a_refresh_keeps_the_picture() {
+        use dioxus::core::Mutation;
+        let mut dom = VirtualDom::new(|| {
+            let revision = if dioxus::core::generation() == 0 {
+                "first"
+            } else {
+                "next"
+            };
+            let pin = Pin {
+                map: "house".parse().unwrap(),
+                branch: "main".parse().unwrap(),
+                revision: revision.parse().unwrap(),
+            };
+            rsx! { Picture { pin } }
+        });
+        dom.rebuild_in_place();
+        let mut mounts_canvas = || {
+            dom.mark_dirty(ScopeId::APP);
+            dom.render_immediate_to_vec().edits.iter().any(|change| {
+                matches!(change, Mutation::NewEventListener { name, .. } if name == "mounted")
+            })
+        };
+        assert!(mounts_canvas());
+        assert!(!mounts_canvas());
+    }
 
     #[test]
     fn the_pinned_revision_chooses_isometric_then_overhead_without_guessing() {
