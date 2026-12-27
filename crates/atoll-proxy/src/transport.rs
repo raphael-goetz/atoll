@@ -5,7 +5,7 @@ use atoll_wire::{
     ChunkCache, FrameReader, FrameWriter, RelayFrame, WireError, exchange::SessionKeys, serverbound,
 };
 use tokio::{
-    io::BufReader,
+    io::{AsyncWrite, BufReader},
     net::{
         TcpStream,
         tcp::{OwnedReadHalf, OwnedWriteHalf},
@@ -91,29 +91,58 @@ impl Input {
     }
 }
 
-struct Output {
-    stream: FrameWriter<OwnedWriteHalf>,
+struct Output<W = OwnedWriteHalf> {
+    stream: FrameWriter<W>,
     // When the full allowance will be available again, across all batches.
     backend_until: Option<Instant>,
     bytes: Counter,
     frames: Counter,
 }
 
-impl Output {
-    async fn write(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
-        if let Some(end) = self.backend_until
-            && end + PACKET_TIME > Instant::now() + BURST
-        {
-            sleep_until(end + PACKET_TIME - BURST).await;
+impl<W: AsyncWrite + Unpin> Output<W> {
+    fn new(writer: W, side: Side, metrics: &Traffic) -> Self {
+        Self {
+            stream: FrameWriter::new(writer),
+            backend_until: (side == Side::Backend).then(Instant::now),
+            bytes: metrics.outbound.clone(),
+            frames: metrics.outbound_packets.clone(),
         }
-        timeout(WRITE_TIMEOUT, self.stream.write(packet))
+    }
+
+    async fn write(&mut self, packet: Vec<u8>) -> Result<(), ProxyError> {
+        self.write_batch(std::iter::once(packet.into())).await
+    }
+
+    async fn write_batch(
+        &mut self,
+        mut packets: impl ExactSizeIterator<Item = RelayFrame>,
+    ) -> Result<(), ProxyError> {
+        let mut remaining = packets.len();
+        while remaining > 0 {
+            let mut count = remaining;
+            if let Some(end) = self.backend_until {
+                let credit = BURST.saturating_sub(end.saturating_duration_since(Instant::now()));
+                if credit < PACKET_TIME {
+                    sleep_until(end + PACKET_TIME - BURST).await;
+                    continue;
+                }
+                count = count.min((credit.as_micros() / PACKET_TIME.as_micros()) as usize);
+            }
+            // Write the whole available prefix together. A stalled write
+            // can restore credit, so charge it when the write completes.
+            timeout(
+                WRITE_TIMEOUT,
+                self.stream.write_batch(packets.by_ref().take(count)),
+            )
             .await
             .map_err(|_| ProxyError::Timeout)??;
-        if let Some(end) = &mut self.backend_until {
-            *end = (*end).max(Instant::now()) + PACKET_TIME;
+            if let Some(end) = &mut self.backend_until {
+                *end = (*end).max(Instant::now()) + PACKET_TIME * count as u32;
+            }
+            self.bytes.increment(self.stream.last_size() as u64);
+            self.frames.increment(count as u64);
+            remaining -= count;
         }
-        self.bytes.increment(self.stream.last_size() as u64);
-        self.frames.increment(1);
         Ok(())
     }
 }
@@ -144,12 +173,7 @@ impl Link {
                 packets: 0,
                 decoded: 0,
             },
-            output: Output {
-                stream: FrameWriter::new(writer),
-                backend_until: (side == Side::Backend).then(Instant::now),
-                bytes: metrics.outbound.clone(),
-                frames: metrics.outbound_packets.clone(),
-            },
+            output: Output::new(writer, side, metrics),
             phase: Phase::Handshake,
         })
     }
@@ -343,21 +367,8 @@ impl Peer {
         if self.interrupted {
             return Err(ProxyError::Denied);
         }
-        if self.output.backend_until.is_some() {
-            for frame in packets {
-                self.send(frame.into_packet()).await?;
-            }
-            return Ok(());
-        }
         self.interrupted = true;
-        let count = packets.len();
-        timeout(WRITE_TIMEOUT, self.output.stream.write_batch(packets))
-            .await
-            .map_err(|_| ProxyError::Timeout)??;
-        self.output
-            .bytes
-            .increment(self.output.stream.last_size() as u64);
-        self.output.frames.increment(count as u64);
+        self.output.write_batch(packets.into_iter()).await?;
         self.interrupted = false;
         Ok(())
     }
@@ -418,8 +429,75 @@ impl Drop for Peer {
 mod tests {
     use super::*;
     use crate::{held::Held, metrics::Metrics};
-    use std::{error::Error, net::Ipv4Addr};
+    use std::{
+        error::Error,
+        io,
+        net::Ipv4Addr,
+        pin::Pin,
+        task::{Context, Poll},
+    };
     use tokio::{io::AsyncWriteExt, net::TcpListener};
+
+    // Count writes below the real frame encoder. TCP reads can combine
+    // separate writes and the process-wide wire counters include other tests.
+    #[derive(Default)]
+    struct Writes(Vec<(Instant, Vec<u8>)>);
+
+    impl AsyncWrite for Writes {
+        fn poll_write(
+            mut self: Pin<&mut Self>,
+            _: &mut Context<'_>,
+            bytes: &[u8],
+        ) -> Poll<io::Result<usize>> {
+            self.0.push((Instant::now(), bytes.to_vec()));
+            Poll::Ready(Ok(bytes.len()))
+        }
+
+        fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+
+        fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+            Poll::Ready(Ok(()))
+        }
+    }
+
+    #[tokio::test]
+    async fn backend_batches_write_the_available_prefix_together() -> Result<(), Box<dyn Error>> {
+        for count in [10_u8, 200] {
+            let metrics = Metrics::new()?;
+            let mut writes = Writes::default();
+            let mut output = Output::new(&mut writes, Side::Backend, &metrics.backend);
+            let packets = (0..count).map(|id| RelayFrame::from(vec![1, id]));
+            timeout(Duration::from_secs(10), output.write_batch(packets)).await??;
+            let refilled = output.backend_until;
+            drop(output);
+
+            let first = &writes.0[0];
+            assert_eq!(first.1.len(), 3 * usize::from(count.min(64)));
+            if count == 10 {
+                assert_eq!(writes.0.len(), 1);
+                assert!(refilled.is_some_and(|end| end >= first.0 + Duration::from_millis(25)));
+            }
+            let mut wire = Vec::new();
+            for (at, bytes) in &writes.0 {
+                wire.extend_from_slice(bytes);
+                // Every frame is three bytes including its length. The 136
+                // frames beyond the initial 64 need at least 340 ms in all.
+                let paced = (wire.len() / 3).saturating_sub(64);
+                assert!(at.duration_since(first.0) >= Duration::from_micros(2500 * paced as u64));
+            }
+            let expected: Vec<_> = (0..count).flat_map(|id| [2, 1, id]).collect();
+            assert_eq!(wire, expected);
+            let stats = metrics.registry.render_prometheus();
+            assert!(stats.contains(&format!("atoll_proxy_backend_packets_out_total {count}\n")));
+            assert!(stats.contains(&format!(
+                "atoll_proxy_backend_bytes_out_total {}\n",
+                wire.len()
+            )));
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn replay_paces_the_packets_that_waited_in_the_socket_too() -> Result<(), Box<dyn Error>>
