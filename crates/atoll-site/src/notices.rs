@@ -37,9 +37,11 @@ pub(crate) fn privacy(config: &Publish) -> Element {
             }
             p {
                 if let Some(owner) = name {
-                    "{owner} is responsible for this site. "
+                    "{owner} is responsible for this site. Contact "
+                } else {
+                    "The site operator is responsible for handling your data. Contact "
                 }
-                "Contact the site operator at " a { href: "mailto:{email}", "{email}" } ". You can ask what data is held about you, request its deletion and complain to a data protection authority."
+                a { href: "mailto:{email}", "{email}" } ". You can ask what data is held about you, request its deletion and complain to a data protection authority."
             }
             if let Some(join) = &config.join {
                 p { "The “{join.label}” button opens another service. Its own privacy rules apply there." }
@@ -55,6 +57,8 @@ pub(crate) fn privacy(config: &Publish) -> Element {
                 p {
                     if let Some(owner) = name {
                         "Verantwortlich für diese Website ist {owner}. "
+                    } else {
+                        "Verantwortlich ist der Betreiber dieser Website. "
                     }
                     "Sie erreichen den Betreiber unter " a { href: "mailto:{email}", "{email}" } ". Sie können Auskunft über Ihre Daten und deren Löschung verlangen und sich bei einer Datenschutzaufsichtsbehörde beschweren."
                 }

@@ -477,6 +477,10 @@ country = "Test Islands"
     assert!(home.contains("href=\"#status\"") && home.contains("See what works today"));
     let privacy = fs::read_to_string(dir.join("privacy.html"))?;
     assert!(!privacy.contains("another service") && !privacy.contains("Jetty Square"));
+    assert!(privacy.contains("The site operator is responsible"));
+    assert!(privacy.contains("Verantwortlich ist der Betreiber"));
+    let (notice, _) = privacy.split_once("</main>").unwrap();
+    assert_eq!(notice.matches("mailto:team@isles.test").count(), 2);
     let mut zip = zip::ZipArchive::new(fs::File::open(target.join("atoll-site.zip"))?)?;
     assert!(zip.by_name("imprint.html").is_err());
     Ok(())
