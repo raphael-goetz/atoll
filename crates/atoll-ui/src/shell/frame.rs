@@ -217,6 +217,9 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
 .ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
+/* The page scrolls, so its parts keep their full height. Without this a
+   part with its own horizontal scrolling collapses to its scrollbar. */
+:where(.ui-studio .ui-main) > :where(*) { flex-shrink:0 }
 /* A grid or column must not turn a single action into a full-width bar. */
 :where(.ui-studio .ui-main) .ui-btn:where(:not([data-full],[data-square])) {
   justify-self:start; inline-size:fit-content }
@@ -287,6 +290,13 @@ mod tests {
             assert!(controls.contains(id), "Missing reserved space for {id}");
         }
         assert!(phone.contains("#studio-account-trigger { inline-size:100% }"));
+    }
+
+    /// A scrolling table inside a full-height column would otherwise give up
+    /// its height first and leave one unreadable strip.
+    #[test]
+    fn parts_of_a_page_never_shrink_to_fit_the_window() {
+        assert!(CSS.contains(":where(.ui-studio .ui-main) > :where(*) { flex-shrink:0 }"));
     }
 
     #[test]

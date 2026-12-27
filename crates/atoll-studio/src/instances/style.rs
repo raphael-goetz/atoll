@@ -19,7 +19,7 @@ r#"
 }
 "#,
 r#"
-.servers-scroll { position:relative; max-width:100%; overflow:auto; min-width:0 }
+.servers-scroll { position:relative; flex:none; max-width:100%; overflow:auto; min-width:0 }
 .server-files .ui-data-toolbar { min-block-size:0 }
 .server-files .ui-data-toolbar .ui-data-heading:not(:focus) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%) }
 .server-files .ui-data-scroll .ui-sort { padding-inline:0; justify-content:start }
