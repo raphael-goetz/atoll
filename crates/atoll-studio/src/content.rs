@@ -2,10 +2,10 @@
 //! `atoll-content` next to each field and a live 3D preview drawn from
 //! `atoll-model` geometry. Drafts, review and release stay in Kraken.
 
-mod block;
+pub(crate) mod block;
 pub(crate) mod facts;
 pub(crate) mod give;
-mod java;
+pub(crate) mod java;
 pub(crate) mod mob;
 pub(crate) mod model;
 pub(crate) mod project;
@@ -96,7 +96,7 @@ pub(crate) fn errors(schema: &str, payload: &Value) -> BTreeMap<String, String> 
 }
 
 /// Furniture display transform from a payload, applied to the preview.
-fn furniture_transform(payload: &Value) -> Option<atoll_model::rig::Affine> {
+pub(crate) fn furniture_transform(payload: &Value) -> Option<atoll_model::rig::Affine> {
     let display = serde_json::from_value::<Furniture>(payload["shape"].clone())
         .ok()?
         .display;
@@ -189,7 +189,7 @@ pub(crate) fn ModelPicker(
     rsx! {
         div { class: "ce-picker",
         FileDropzone { id, label, accept, max_bytes: MAX_MODEL_BYTES,
-            hint: "Checked in this browser. Store it in the asset library to use it in content.",
+            hint: "This preview stays in your browser. Save the file to the asset library to use it in the game.",
             files: upload.read().entry(),
             on_remove: move |_| upload.set(Upload::Empty),
             on_choose: move |files: Vec<ChosenFile>| {
@@ -226,9 +226,7 @@ pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Eleme
             if let Some(summary) = summary {
                 Banner { tone: AlertTone::Danger, title: "This model cannot be imported", body: summary }
             }
-            if findings.is_empty() {
-                StatusPill { status: Status::Healthy, label: "No import findings" }
-            } else {
+            if !findings.is_empty() {
                 ul { class: "ce-finding-list",
                     for (i, f) in findings.iter().enumerate() {
                         li { key: "{i}", class: "ce-finding",
@@ -273,7 +271,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
     let session = try_use_context::<crate::workspace::Session>();
     let textures = java::bound(&payload);
     let binding = (expected.clone(), path.clone(), textures.clone());
-    let bound = use_resource(use_reactive!(|binding| async move {
+    let mut bound = use_resource(use_reactive!(|binding| async move {
         let (hash, path, textures) = binding;
         let session = session?;
         if hash.len() != 64 {
@@ -297,7 +295,12 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             ),
         })
     }));
-    let state = match (upload(), bound.read().clone().flatten()) {
+    let local = upload();
+    let loading = expected.len() == 64
+        && matches!(local, Upload::Empty)
+        && bound.state().cloned() != UseResourceState::Ready;
+    let state = match (local, bound.read().clone().flatten()) {
+        (Upload::Empty, _) if loading => Upload::Empty,
         (Upload::Empty, Some(from_host)) => from_host,
         (local, _) => local,
     };
@@ -339,11 +342,6 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
             if let Some(text) = base_look(&schema, &payload) {
                 p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
             }
-            p { class: "ui-field-help",
-                if path.is_empty() { "Choose the {noun}'s model, a Blockbench project (.bbmodel) or a Java model (.json), to preview it." }
-                else if expected.len() == 64 { "Previewing {path} from the asset library. Choose a local file to compare." }
-                else { "Choose {path} to preview it. Its textures are drawn as in game." }
-            }
             if schema == "atoll.block" && path.ends_with(".bbmodel") {
                 Banner { tone: AlertTone::Warning, title: "This block cannot be built into a pack",
                     body: "The pack of a block needs a Java block model (.json). Export one from Blockbench and choose it under Model." }
@@ -354,28 +352,43 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                     options: looks.iter().enumerate().map(|(i, look)| Choice::new(i.to_string(), look.label.clone())).collect::<Vec<_>>(),
                     on_select: move |value: String| appearance.set(value.parse().unwrap_or_default()) }
             }
-            ModelPicker { id: "ce-model-file", label: "Preview model", upload, java: Some(textures) }
             match (&state, geometry) {
                 (Upload::Loaded(_, _), Some((loaded, triangles))) => rsx! {
                     viewport::Viewport { key: "{loaded.0.digest}", id: "ce-viewport", label: "Preview of the {noun} model",
                         framing: framing(&loaded.0, &triangles.0), triangles: triangles.clone(), images: Shared(Rc::new(loaded.0.images.clone())),
                         lines: Shared::new(guides.clone()), legend: legend.clone() }
-                    facts::ModelFacts { loaded: loaded.clone(), triangles }
-                    if !expected.is_empty() {
-                        if loaded.0.digest == expected {
-                            StatusPill { status: Status::Healthy, label: "Matches model.hash in this definition" }
-                        } else {
-                            StatusPill { status: Status::Degraded, label: "Differs from model.hash in this definition" }
-                            p { class: "ui-field-help", "File BLAKE3 " code { "{loaded.0.digest}" } }
-                        }
+                    if !expected.is_empty() && loaded.0.digest != expected {
+                        StatusPill { status: Status::Degraded, label: "This preview differs from the selected model." }
                     }
                     Findings { findings: loaded.0.findings() }
+                    details { class:"ui-disclosure",
+                        summary { "Model details" }
+                        if !expected.is_empty() && loaded.0.digest == expected {
+                            StatusPill { status: Status::Healthy, label: "Matches the selected model" }
+                        }
+                        facts::ModelFacts { loaded: loaded.clone(), triangles }
+                        atoll_ui::page::CopyField { label:"File hash", value:loaded.0.digest.clone(), compact:true }
+                    }
                 },
                 (Upload::Rejected(_, rejected), _) => rsx! {
                     Findings { findings: rejected.findings.clone(), summary: rejected.summary.clone() }
+                    if matches!(upload(), Upload::Empty) {
+                        div { class:"ui-row", Button { label:"Try again", on_press:move |_|bound.restart() } }
+                    }
                 },
                 (Upload::Reading(..), _) => rsx! { p { aria_busy: "true", "Importing model…" } },
+                _ if loading => rsx! { p { aria_busy:"true", "Loading the selected model…" } },
+                _ if schema == "atoll.item" && path.is_empty() => rsx! {},
                 _ => rsx! { viewport::Placeholder {} },
+            }
+            details { class:"ui-disclosure",
+                summary { "Preview a file from this computer" }
+                p { class: "ui-field-help",
+                    if path.is_empty() { "Choose a Blockbench project (.bbmodel) or a Java model (.json)." }
+                    else if expected.len() == 64 { "Choose a file to compare with {path}." }
+                    else { "Choose {path} to preview it." }
+                }
+                ModelPicker { id: "ce-model-file", label: "Preview model", upload, java: Some(textures) }
             }
         }
     }
@@ -391,7 +404,7 @@ pub(crate) fn base_look(schema: &str, payload: &Value) -> Option<String> {
         .filter(|m| !m.is_empty())
         .unwrap_or("its base material");
     Some(format!(
-        "No custom model: this item uses the look of {material} on every client and keeps its own name, lore and behaviors. Add a model only for a custom look."
+        "This item uses the look of {material}. Add a model to change it."
     ))
 }
 

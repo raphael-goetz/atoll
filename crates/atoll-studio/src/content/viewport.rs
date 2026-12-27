@@ -19,7 +19,7 @@ pub(crate) const HEIGHT: usize = 360;
 pub(crate) fn Placeholder() -> Element {
     rsx! {
         div { class: "ce-stage ce-empty", role: "note",
-            p { "No model loaded. Choose a model file above to see it in 3D." }
+            p { "No model loaded. Choose a model to see it in 3D." }
         }
     }
 }
