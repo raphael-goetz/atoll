@@ -2063,6 +2063,17 @@ async fn the_first_manor_deployment_opens_one_room_and_preserves_operator_edits(
     })).await;
     f.stop(node, &group["group_id"]).await;
     let edited = f.read("queue.settings.get", network.clone()).await;
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert!(plan["warnings"].to_string().contains("stays closed"));
     f.change("game.deploy", game).await;
     assert_eq!(f.read("queue.settings.get", network).await, edited);
+    let closed = f
+        .read(
+            "group.get",
+            json!({
+                "network_id": f.network(), "group_id":group["group_id"]
+            }),
+        )
+        .await;
+    assert_eq!(closed["policy"], json!({"fixed":{"replicas":0}}));
 }

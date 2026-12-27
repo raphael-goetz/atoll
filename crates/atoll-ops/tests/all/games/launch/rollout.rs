@@ -121,6 +121,22 @@ impl ArenaNode {
         self.report(old, "stopped").await;
     }
 
+    async fn acknowledge_match(&self, f: &Fixture, action: Value, state: &str) {
+        let work = self.poll().await;
+        let row = &work["assignments"][0];
+        let command = &row["arena_command"];
+        assert_eq!(command["action"], action);
+        let samples = f.read("node.health", self.reference.clone()).await;
+        let mut heartbeat = samples.as_array().unwrap().last().unwrap()["heartbeat"].clone();
+        heartbeat["generation"] = work["generation"].clone();
+        heartbeat["instances"][0]["runtime"]["arena"] = json!({
+            "capacity":1, "last_command":{"sequence":command["sequence"], "match_id":7},
+            "matches":[{"id":7, "map":row["manifest"]["map"], "revision":row["revision"],
+                        "state":state, "resets":0, "players":0}]
+        });
+        self.host.change("node.heartbeat", heartbeat).await;
+    }
+
     async fn fail(&self, slot: &Value) {
         let work = self.poll().await;
         let new = work["assignments"]
@@ -134,6 +150,163 @@ impl ArenaNode {
             .unwrap();
         self.report(new, "failed").await;
     }
+}
+
+#[tokio::test]
+async fn a_sleeping_development_game_serves_the_redeployed_build_on_demand() {
+    use std::time::Duration;
+
+    use atoll_auth::{Authenticator, players::Subject};
+    use atoll_control::{Instance, admission, queues::MatchPhase, scaling};
+    use atoll_routing::{Purpose, RouteRequest, matchmaking::Deferred, seats::Member};
+    use atoll_types::{
+        InstanceId, Timestamp,
+        players::{Destination, Profile},
+    };
+
+    let f = Fixture::new().await;
+    let node = ArenaNode::new(&f).await;
+    let game = json!({"key":"manor"});
+    f.change(
+        "game.scaffold",
+        json!({
+            "template":"ghost-house", "key":"manor", "name":"Manor", "values":{"players":8}
+        }),
+    )
+    .await;
+    f.test("manor").await;
+    f.change("game.deploy", game.clone()).await;
+    let view = f.read("game.get", game.clone()).await;
+    let group = json!({"network_id":f.network(), "group_id":view["group_id"]});
+    let mut policy = group.clone();
+    policy["policy"] = json!({"fixed":{"replicas":1}});
+    policy["dev_idle_seconds"] = json!(3);
+    f.change("group.scaling.set", policy).await;
+    node.serve(&f, &group).await;
+    let idle = Timestamp::now()
+        .checked_add(Duration::from_secs(4))
+        .unwrap();
+    assert!(scaling::run_once(&f.store, idle).unwrap().is_empty());
+    node.stop_retiring().await;
+    let asleep = f.read("game.get", game.clone()).await;
+    assert_eq!(asleep["development"]["state"], "waiting");
+
+    let bytes = b"component for the next round";
+    let upload = f.upload(bytes).await;
+    f.change(
+        "game.build.push",
+        json!({
+            "key":"manor", "upload":upload, "digest":BlobId::digest(bytes)
+        }),
+    )
+    .await;
+    f.test("manor").await;
+    let plan = f.call("game.deploy", Mode::DryRun, &game).await.unwrap();
+    assert!(plan["warnings"].to_string().contains("on demand"));
+    let deployed = f.change("game.deploy", game.clone()).await;
+    assert_eq!(deployed["revision"], 2);
+    let view = f.read("game.get", game).await;
+    let dev = &view["development"];
+    assert_eq!(dev["state"], "waiting");
+    assert_eq!(dev["revision"], 2);
+    assert_eq!(dev["group_id"], group["group_id"]);
+    assert_eq!(node.poll().await["assignments"], json!([]));
+
+    // Let the first ready ticket close the roster without a wall-clock wait.
+    let network = serde_json::from_value(f.network()).unwrap();
+    let mut queues = f
+        .read("queue.settings.get", json!({"network_id":network}))
+        .await;
+    queues["policy"]["rooms"][0]["countdown_seconds"] = json!(0);
+    f.change(
+        "queue.settings.set",
+        json!({
+            "network_id":network,"expected_revision":queues["revision"],"policy":queues["policy"]
+        }),
+    )
+    .await;
+    let auth = Authenticator::new(f.store.clone());
+    let proxy = InstanceId::generate();
+    let raw: u128 = OperationId::generate().into_ulid().into();
+    let player = format!("{raw:032x}").parse().unwrap();
+    let login = auth
+        .player_login(
+            Subject { network, player },
+            Profile {
+                name: "Visitor".into(),
+                skin: None,
+            },
+            Destination {
+                proxy,
+                backend: proxy,
+                world: "atoll:holding".into(),
+            },
+        )
+        .unwrap();
+    let member = Member {
+        player,
+        epoch: login.session().epoch,
+        reference: Some(
+            auth.player_context(&login)
+                .unwrap()
+                .principal
+                .id
+                .parse()
+                .unwrap(),
+        ),
+    };
+    let seats = admission::Authority::managed(f.store.clone(), network);
+    let host = dev["host"].as_str().unwrap();
+    let key = seats.enqueue(member, host, &[]).unwrap();
+    let position = || seats.queue_position(key, true).unwrap();
+    assert_eq!(position().deferred, Some(Deferred::Capacity));
+    assert!(
+        scaling::run_once(&f.store, Timestamp::now())
+            .unwrap()
+            .is_empty()
+    );
+    let work = node.poll().await;
+    let row = &work["assignments"][0];
+    assert_eq!(row["revision"], 2);
+    assert_eq!(row["manifest"]["game"], json!(BlobId::digest(bytes)));
+    assert_eq!(row["manifest"]["distro"], "dev");
+    seats.refresh().unwrap();
+    assert_eq!(position().deferred, Some(Deferred::Capacity));
+    node.serve(&f, &group).await;
+    seats.refresh().unwrap();
+    assert_eq!(position().deferred, Some(Deferred::Capacity));
+    node.acknowledge_match(&f, json!({"create":{"revision":2}}), "ready")
+        .await;
+    seats.refresh().unwrap();
+    assert!(position().offer.is_none());
+    node.acknowledge_match(&f, json!({"default_game":{"match_id":7}}), "ready")
+        .await;
+    seats.refresh().unwrap();
+
+    let (request, target) = position().offer.unwrap();
+    let servers: Vec<Instance> =
+        serde_json::from_value(f.read("instance.list", group).await).unwrap();
+    let dest = servers[0].routing_replica(Timestamp::now());
+    assert_eq!(target, dest.target());
+    let route = RouteRequest {
+        purpose: Purpose::PartyMove,
+        host: host.into(),
+        group: Some(dest.group.clone()),
+        instance: Some(dest.replica.clone()),
+        ..Default::default()
+    };
+    let claim = seats.reserve(request, member, &route, &dest, true).unwrap();
+    assert_eq!(claim.placement.unwrap().slot, Some(7));
+    seats.redeem(&claim).unwrap();
+    seats.confirm(&claim, member.epoch).unwrap();
+    seats.refresh().unwrap();
+    node.acknowledge_match(&f, json!({"start":{"match_id":7}}), "running")
+        .await;
+    seats.refresh().unwrap();
+    assert_eq!(
+        seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Running
+    );
 }
 
 async fn publish(f: &Fixture, target: u32) -> Value {

@@ -396,10 +396,18 @@ impl Mutation for Deploy {
                 "Map lighting loads the whole overworld before play. Stored terrain must fit within {side} by {side} chunks."
             ));
         }
-        if group.is_some() {
-            warnings.push(
-                "The new server starts beside the old one and needs a free port and memory.".into(),
-            );
+        if let Some(group) = &group {
+            let message = match (group.kind, group.policy) {
+                (
+                    GroupKind::Dev,
+                    Policy::Fixed { replicas: 0 } | Policy::ReadyBuffer { max: 0, .. },
+                ) => "This development group stays closed. Use group.scaling.set to reopen it.",
+                (GroupKind::Dev, Policy::ReadyBuffer { ready: 0, .. }) => {
+                    "A sleeping group starts the new build on demand. Replacing a running server needs a free port and memory."
+                }
+                _ => "The new server starts beside the old one and needs a free port and memory.",
+            };
+            warnings.push(message.into());
         }
         if known
             .report(now.digest)
