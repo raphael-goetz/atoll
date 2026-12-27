@@ -13,7 +13,7 @@ mod tests;
 
 use atoll_types::{NetworkId, Timestamp};
 use atoll_ui::{
-    Button, Glyph, Icon, ReadState, Sheet, ShellNavigation, format_number, format_quantity,
+    Button, Glyph, Icon, ReadState, Sheet, ShellNavigation, format_number,
     page::{Ago, Figure, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -228,8 +228,7 @@ fn heading(facts: &Facts, home: &Home, setup: bool) -> Element {
     } else {
         home.title()
     };
-    let summary = summary(online(facts), home.servers).map(|line| rsx! { "{line}" });
-    rsx! { PageHead { title, summary } }
+    rsx! { PageHead { title } }
 }
 
 fn readings(
@@ -258,19 +257,6 @@ fn online(facts: &Facts) -> Option<u64> {
         .as_ref()
         .map(|a| a.online)
         .or_else(|| facts.directory.as_ref().map(|d| d.total))
-}
-
-fn summary(online: Option<u64>, servers: Option<usize>) -> Option<String> {
-    let count = online?;
-    let players = match count {
-        0 => return Some("Nobody is online.".to_owned()),
-        1 => "1 player is online".to_owned(),
-        n => format!("{} players are online", format_number(n)),
-    };
-    Some(match servers {
-        Some(n @ 1..) => format!("{players} on {}.", format_quantity(n, "server", "servers")),
-        _ => format!("{players}."),
-    })
 }
 
 fn figures(facts: &Facts, home: &Home, network: Option<NetworkId>) -> Element {
