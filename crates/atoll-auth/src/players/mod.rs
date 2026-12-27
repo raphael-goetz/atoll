@@ -96,6 +96,16 @@ struct PlayerRecord {
     resumed: bool,
 }
 
+// Keep the receipt on the open row only. Earlier installations stored a bare
+// Session here, and a login (even on the same proxy) carries no receipt.
+#[derive(Clone, Serialize, Deserialize)]
+struct LiveSession {
+    #[serde(flatten)]
+    session: Session,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    transferred_from: Option<atoll_types::players::SessionEpoch>,
+}
+
 // Declare every player table here. The privacy inventory is generated from
 // storage declarations independently of the registered privacy handlers.
 macro_rules! player_tables {
@@ -113,7 +123,7 @@ player_tables! {
     PROFILES: Subject => PlayerRecord = "profiles";
     NAMES: (NetworkId, String) => PlayerId = "names";
     REFERENCES: (NetworkId, PlayerRef) => PlayerId = "references";
-    LIVE: Subject => Session = "live";
+    LIVE: Subject => LiveSession = "live";
     SESSIONS: Subject => Vec<Session> = "sessions";
     LINKS: Subject => Vec<AccountLink> = "links";
     EXTERNAL: (NetworkId, ExternalAccount) => PlayerId = "external";

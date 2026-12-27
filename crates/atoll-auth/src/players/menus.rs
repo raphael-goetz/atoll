@@ -537,7 +537,7 @@ impl Authenticator {
             let mut online = Vec::new();
             tx.visit(LIVE, |subject: Subject, row| {
                 if subject.network == network {
-                    online.push((subject.player, row.value.destination.backend));
+                    online.push((subject.player, row.value.session.destination.backend));
                 }
                 Ok(())
             })?;
@@ -622,7 +622,7 @@ impl Authenticator {
             player: click.player,
         };
         Ok(self.store.read(|tx| {
-            let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value) else {
+            let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value.session) else {
                 return Ok(None);
             };
             if session.destination.backend != click.instance_id {

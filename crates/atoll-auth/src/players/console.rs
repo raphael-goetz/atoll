@@ -173,7 +173,7 @@ fn list(
     let mut live = Vec::new();
     tx.visit(LIVE, |subject: Subject, row| {
         if subject.network == network {
-            live.push((subject, row.value));
+            live.push((subject, row.value.session));
         }
         Ok(())
     })?;
@@ -235,7 +235,7 @@ impl atoll_ops::chat::Locator for Service {
         };
         Ok(tx
             .get(LIVE, &subject)?
-            .map(|row| row.value.destination.backend))
+            .map(|row| row.value.session.destination.backend))
     }
 }
 
@@ -266,7 +266,7 @@ fn staff_character(
     }
     let session = tx
         .get(LIVE, &subject)?
-        .map(|row| row.value)
+        .map(|row| row.value.session)
         .ok_or_else(|| ApiError::new(ErrorCode::Conflict, "Your staff character must be online"))?;
     Ok((subject, reference(tx, subject)?, session))
 }
@@ -703,7 +703,7 @@ fn signal(
             let live = resolve(tx, subject.network, observation.player)
                 .ok()
                 .and_then(|player| tx.get(LIVE, &player).ok().flatten())
-                .map(|row| row.value);
+                .map(|row| row.value.session);
             match live {
                 Some(session)
                     if session.epoch == target && session.destination.backend == server =>
@@ -829,8 +829,8 @@ fn overdue(
             .transpose()?
             .flatten()
             .is_some_and(|row| {
-                row.value.epoch == observation.target
-                    && row.value.destination.backend == observation.destination
+                row.value.session.epoch == observation.target
+                    && row.value.session.destination.backend == observation.destination
             });
         if !current {
             return Ok(Some(Signal::TargetMoved));
@@ -867,7 +867,7 @@ impl Authenticator {
                         continue;
                     }
                 };
-                let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value) else {
+                let Some(session) = tx.get(LIVE, &subject)?.map(|row| row.value.session) else {
                     continue;
                 };
                 if session.destination.proxy == proxy {
@@ -980,7 +980,7 @@ impl Authenticator {
                 let subject = resolve(tx, network, staff)?;
                 let held = tx
                     .get(LIVE, &subject)?
-                    .is_some_and(|row| row.value.destination.proxy == proxy);
+                    .is_some_and(|row| row.value.session.destination.proxy == proxy);
                 let same = observe::load(tx, network, staff)?.is_some_and(|o| o.started == started);
                 if !held || !same {
                     return Ok(Vec::new());
