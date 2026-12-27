@@ -1919,7 +1919,7 @@ impl Player {
             if self.view_center.swap(center) == center {
                 return;
             }
-            self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
+            // A camera changes watched chunks, never the player's destination.
         }
         if !self.client.closed() {
             crate::world::chunker::update_position(self);
@@ -6633,11 +6633,17 @@ impl Player {
             return false;
         }
         // A plugin can itself teleport this player. Never call it with the sender locked.
-        let Some((position, yaw, pitch)) =
-            self.fire_teleport_event(position, Some(yaw), Some(pitch), TeleportCause::Unknown)
-        else {
-            return false;
-        };
+        let (position, yaw, pitch) = self
+            .fire_teleport_event(position, Some(yaw), Some(pitch), TeleportCause::Unknown)
+            // A cancelled optional move cannot cancel the initial position handshake.
+            .unwrap_or_else(|| {
+                let entity = self.get_entity();
+                (
+                    self.position(),
+                    Some(entity.yaw.load()),
+                    Some(entity.pitch.load()),
+                )
+            });
         self.commit_teleport(Some((world, epoch)), position, yaw, pitch)
     }
 
@@ -6925,19 +6931,21 @@ impl Player {
         })
     }
 
-    pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
-        self.kick_if_current(reason, message, None);
-    }
-
-    pub(crate) fn kick_if_current(
-        &self,
-        reason: DisconnectReason,
-        message: &TextComponent,
-        target: Option<(&World, u32)>,
-    ) -> bool {
-        if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
+    /// Terrain failure after the client entered play is terminal. A plugin
+    /// cannot keep an uninitialized connection in the player list.
+    pub(crate) fn fail_destination(&self, world: &World, epoch: u32) -> bool {
+        let _sender = self.lock_chunk_sender();
+        if !self.owns_destination(world, epoch) {
             return false;
         }
+        self.client.try_kick(
+            DisconnectReason::Kicked,
+            &TextComponent::text("Could not load the destination chunk."),
+        );
+        true
+    }
+
+    pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
         if let Some(server) = self.world().server.upgrade()
             && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
         {
@@ -6947,8 +6955,7 @@ impl Player {
             );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
-                let _sender = target.map(|_| self.lock_chunk_sender());
-                return target.is_none_or(|(world, epoch)| self.owns_destination(world, epoch));
+                return;
             }
             if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
                 let server_clone = server.clone();
@@ -6957,15 +6964,10 @@ impl Player {
                         warn!("{error}");
                     }
                 });
-                return true;
+                return;
             }
         }
-        let _sender = target.map(|_| self.lock_chunk_sender());
-        if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
-            return false;
-        }
         self.client.try_kick(reason, message);
-        true
     }
 
     /// Updates the last action time to now. Call this on player actions like movement, chat, etc.

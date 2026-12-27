@@ -274,7 +274,9 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
                     .await;
 
                 if let ClientPlatform::Java(client) = player.client.as_ref() {
-                    client.progress_player_packets(&player, &server).await;
+                    if !client.is_closed() {
+                        client.progress_player_packets(&player, &server).await;
+                    }
 
                     // Close when done
                     client.close();

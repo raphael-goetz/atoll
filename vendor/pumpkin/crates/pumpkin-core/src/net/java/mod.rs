@@ -2108,11 +2108,7 @@ mod tests {
         .await?;
         assert_eq!(result, CenterSend::Superseded);
         assert!(!player.finish_destination(&world, epoch, old, 0.0, 0.0));
-        assert!(!player.kick_if_current(
-            crate::net::DisconnectReason::Kicked,
-            &TextComponent::text("Could not load the destination chunk."),
-            Some((&world, epoch)),
-        ));
+        assert!(!player.fail_destination(&world, epoch));
         assert_eq!(player.position(), new);
         assert!(!client.is_closed());
         assert!(!player.lock_chunk_sender().is_chunk_sent(&centre));
@@ -2130,10 +2126,7 @@ mod tests {
         assert_eq!(player.lock_chunk_sender().in_flight_batches, 1);
         let epoch = player.begin_destination(&world).unwrap();
         player.set_view_center(Some(centre));
-        assert_eq!(
-            world.send_center_chunk(&player, epoch).await,
-            CenterSend::Superseded
-        );
+        assert!(player.owns_destination(&world, epoch));
         // A closed connection cannot acquire a new terrain ticket, even
         // when there is no replacement teleport to supersede the request.
         let epoch = player.begin_destination(&world).unwrap();

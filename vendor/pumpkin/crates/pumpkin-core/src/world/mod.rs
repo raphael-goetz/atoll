@@ -5302,6 +5302,8 @@ impl World {
         player: &Arc<Player>,
         server: &Arc<Server>,
     ) {
+        // A game may move the player while login packets or spawn terrain load.
+        let epoch = player.chunk_send_epoch.load(Relaxed);
         let dimensions: Vec<ResourceLocation> = server
             .dimensions
             .iter()
@@ -5436,21 +5438,31 @@ impl World {
         };
 
         // Load chunks around the real spawn position before teleporting the client there.
-        let Some(epoch) = player.begin_destination(self) else {
-            return;
-        };
-        if !player.position_destination(self, epoch, position, yaw, pitch) {
+        if player.position_destination(self, epoch, position, yaw, pitch) {
+            chunker::update_position(player);
+            if self.send_center_chunk(player, epoch).await == CenterSend::Unavailable {
+                return;
+            }
+            player.finish_destination(self, epoch, position, yaw, pitch);
+        }
+        if client.is_closed() {
             return;
         }
+        // Only the old terrain and position became obsolete. Registration and
+        // the join event belong to the connection, wherever it ended up.
         chunker::update_position(player);
-        if self.send_center_chunk(player, epoch).await != CenterSend::Current {
-            return;
-        }
+        let world = player.world();
+        world.finish_java_login(player, server, client).await;
+    }
 
-        debug!("Sending player teleport to {}", player.gameprofile.name);
-        if !player.finish_destination(self, epoch, position, yaw, pitch) {
-            return;
-        }
+    #[allow(clippy::too_many_lines)]
+    async fn finish_java_login(
+        &self,
+        player: &Arc<Player>,
+        server: &Arc<Server>,
+        client: &JavaClient,
+    ) {
+        let entity_id = player.entity_id();
 
         // The client answers this position with "loaded", and nothing is read from it
         // before this function returns. From here on packets only join the queue:
@@ -5468,8 +5480,9 @@ impl World {
         self.pair_new_player_with_tracked_entities(player);
 
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
-        self.entity_tracker
-            .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
+        if !self.entity_tracker.entity_map.contains_key(&entity_id) {
+            self.add_arriving_player(player);
+        }
 
         // Broadcast metadata to Java players so they can correctly interact with the new player
         let skin_parts = player.config.load().skin_parts;
@@ -7069,11 +7082,7 @@ impl World {
             chunk = self.level.try_get_or_fetch_chunk(center_chunk, Arc::clone) => chunk,
         };
         let Some(chunk) = chunk.or(pinned) else {
-            return if player.kick_if_current(
-                crate::net::DisconnectReason::Kicked,
-                &TextComponent::text("Could not load the destination chunk."),
-                Some((self, epoch)),
-            ) {
+            return if player.fail_destination(self, epoch) {
                 CenterSend::Unavailable
             } else {
                 CenterSend::Superseded
