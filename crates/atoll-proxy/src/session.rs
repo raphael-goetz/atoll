@@ -1170,13 +1170,21 @@ impl Play<'_> {
         Ok(())
     }
 
-    /// The ticket is gone, the player is not. Within the grace period the
-    /// authority gives back the old place, afterwards a new one at the end.
+    /// Ask for the same place during grace. After that, a menu visitor
+    /// goes back to a lobby and an address arrival joins at the end.
     async fn requeue(&mut self, registration: &Registration, host: &str) -> Result<(), ProxyError> {
         tracing::warn!(
             connected_ms = self.started.elapsed().as_millis(),
-            "A waiting player's queue ticket expired, asking for a new one"
+            "A waiting player's queue lease expired, checking for a retained place"
         );
+        if let Some(waiting) = &self.waiting
+            && waiting.menu()
+            && let Some(ticket) = waiting.attachment()
+        {
+            return self
+                .enqueue(registration.member()?, Entrance::Resume { ticket })
+                .await;
+        }
         if let Some(waiting) = &mut self.waiting {
             waiting.lost();
         }
@@ -1205,6 +1213,13 @@ impl Play<'_> {
                         self.client.link.send(limbo::status(line)?).await?;
                     }
                     return Ok(());
+                }
+                Err(SeatError::Expired | SeatError::Stale)
+                    if matches!(entrance, Entrance::Resume { .. }) =>
+                {
+                    let reason = self.leave_game(QueueEnd::Expired).await?;
+                    notice = Some(reason.message(self.german()));
+                    entrance = Entrance::Address(String::new());
                 }
                 // A mode may be full or still have the player in a match.
                 // Try lobby admission once. An explicit return already asks

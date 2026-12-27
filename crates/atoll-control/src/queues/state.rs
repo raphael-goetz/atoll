@@ -161,6 +161,18 @@ impl Book {
     ) -> Result<&'a str, SeatError> {
         let group = match entrance {
             Entrance::Menu { group } => *group,
+            Entrance::Resume { ticket } => self
+                .entries
+                .get(&player)
+                .filter(|t| {
+                    ticket.player == player
+                        && ticket.owner == t.owner
+                        && t.menu
+                        && t.expires > now
+                        && !self.started(t.id)
+                })
+                .and_then(|t| t.room)
+                .ok_or(SeatError::Expired)?,
             Entrance::Fallback {} => {
                 // A failed handoff keeps the original ticket. Once play
                 // began the ticket is spent, even if its lease has closed.
@@ -326,6 +338,33 @@ impl Book {
     pub(crate) fn mark_menu(&mut self, key: Attachment) -> Result<(), SeatError> {
         self.ticket(key)?.menu = true;
         Ok(())
+    }
+
+    /// Keep the attachment itself stable. A lost renewal reply can then be
+    /// retried without losing the ticket or orphaning a replacement.
+    pub(crate) fn resume_menu(
+        &mut self,
+        key: Attachment,
+        member: Member,
+        policy: &QueuePolicy,
+        now: Timestamp,
+    ) -> Result<Attachment, SeatError> {
+        let ticket = self.ticket(key)?;
+        if key.player != member.player
+            || ticket.epoch != member.epoch
+            || ticket.reference != member.reference
+            || !ticket.menu
+            || ticket.expires <= now
+        {
+            return Err(SeatError::Expired);
+        }
+        if ticket.live_until <= now {
+            ticket.ready = false;
+            ticket.connecting = None;
+            ticket.offer = None;
+            ticket.renew(policy, now);
+        }
+        Ok(key)
     }
 
     pub(crate) fn abandon_previous_menu(&mut self, member: Member) {

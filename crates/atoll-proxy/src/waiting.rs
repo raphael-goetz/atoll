@@ -101,7 +101,7 @@ pub(super) async fn enqueue(
 ) -> Result<(Attachment, Position), SeatError> {
     let host = match entrance {
         Entrance::Address(host) => host.as_str(),
-        Entrance::Menu { .. } | Entrance::Fallback {} => "",
+        Entrance::Menu { .. } | Entrance::Fallback {} | Entrance::Resume { .. } => "",
     };
     let route = proxy.route_request(id, host, Purpose::Join);
     let local = entrance.clone();
@@ -340,7 +340,9 @@ impl<'a> Waiting<'a> {
             }
             Some(Ok(value)) => value,
             None => return Ok(Pulse::Wait),
-            Some(Err(_)) if self.menu() => return Ok(Pulse::Return(QueueEnd::Expired)),
+            Some(Err(error)) if self.menu() && error != SeatError::Expired => {
+                return Ok(Pulse::Return(QueueEnd::Expired));
+            }
             Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;

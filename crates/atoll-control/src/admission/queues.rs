@@ -267,12 +267,18 @@ impl Authority {
         self.queue_change(
             Some((member, entrance, facts)),
             |policy, book, now, host| {
-                let menu = matches!(entrance, Entrance::Menu { .. });
-                if menu && host.is_empty() {
+                if matches!(entrance, Entrance::Menu { .. } | Entrance::Resume { .. })
+                    && host.is_empty()
+                {
                     return Err(SeatError::Ineligible);
                 }
-                let key = book.join(policy, now, member, host, permissions)?;
-                if menu {
+                let key = match entrance {
+                    Entrance::Resume { ticket } => {
+                        book.resume_menu(*ticket, member, policy, now)?
+                    }
+                    _ => book.join(policy, now, member, host, permissions)?,
+                };
+                if matches!(entrance, Entrance::Menu { .. }) {
                     book.mark_menu(key)?;
                 }
                 let position = book

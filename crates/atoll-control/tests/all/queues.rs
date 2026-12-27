@@ -187,6 +187,44 @@ fn room() -> RoomPolicy {
 }
 
 #[test]
+fn a_late_menu_renewal_restores_only_the_original_ticket_during_grace() {
+    let rule = room();
+    let (a, now) = clock(QueuePolicy {
+        rooms: vec![rule.clone()],
+        grace_seconds: 5,
+        ..Default::default()
+    });
+    let member = player(1);
+    let (ticket, _) = a
+        .enqueue_at(
+            member,
+            &Entrance::Menu { group: rule.group },
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+    let original = a.inspect_queues().unwrap().tickets[0].ticket;
+    now.store(20, SeqCst);
+    let other = a.enqueue(player(2), &rule.host, &[]).unwrap();
+    now.store(31, SeqCst);
+    assert_eq!(a.queue_position(ticket, true), Err(SeatError::Expired));
+    let resume = |who| a.enqueue_at(who, &Entrance::Resume { ticket }, &[], Default::default());
+    assert_eq!(resume(player(1)), Err(SeatError::Expired));
+    assert_eq!(resume(player(2)), Err(SeatError::Expired));
+    for _ in 0..2 {
+        assert_eq!(resume(member).unwrap().0, ticket);
+    }
+    now.store(32, SeqCst);
+    assert_eq!(a.queue_position(ticket, true).unwrap().rank, Some(1));
+    assert_eq!(a.queue_position(other, true).unwrap().rank, Some(2));
+    assert_eq!(a.inspect_queues().unwrap().tickets[0].ticket, original);
+    now.store(70, SeqCst);
+    assert_eq!(resume(member), Err(SeatError::Expired));
+    assert_eq!(a.queue_position(ticket, true), Err(SeatError::Expired));
+    assert!(a.inspect_queues().unwrap().tickets.is_empty());
+}
+
+#[test]
 fn menu_and_address_share_one_line_and_reconnect_keeps_the_chosen_game() {
     let rule = RoomPolicy {
         capacity: 2,

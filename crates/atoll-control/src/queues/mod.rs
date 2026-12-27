@@ -173,7 +173,7 @@ impl QueuePolicy {
 }
 
 /// Opaque handle bound to a single connection, separate from the durable ticket.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Attachment {
     pub(crate) player: atoll_types::PlayerId,
@@ -203,6 +203,11 @@ pub enum Entrance {
     /// A world ended. Resume a retained pre-start ticket, otherwise wait
     /// for a lobby regardless of the original Java address.
     Fallback {},
+    /// Renew the same menu visit in grace. Never open a replacement ticket.
+    Resume {
+        /// Exact attachment that missed its renewal.
+        ticket: Attachment,
+    },
 }
 
 /// A position comes from the last shared ranking. None means a new ticket
