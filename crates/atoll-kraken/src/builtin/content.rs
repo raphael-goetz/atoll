@@ -95,10 +95,10 @@ fn figure(bytes: &[u8]) -> serde_json::Result<Definition> {
 }
 
 impl<S: Storage> Kraken<S> {
-    pub(super) fn frozen_content(
+    /// Read the entries without a look at their files. The set has no assets.
+    pub(super) fn decode_content(
         &self,
         graph: &BTreeMap<ContentId, RevisionMetadata>,
-        assets: BTreeMap<Key, AssetHash>,
         roots: &[&str],
     ) -> Result<ContentSet> {
         let mut pending: Vec<_> = graph
@@ -132,10 +132,7 @@ impl<S: Storage> Kraken<S> {
             }
         }
 
-        let mut content = ContentSet {
-            assets,
-            ..ContentSet::default()
-        };
+        let mut content = ContentSet::default();
         for id in selected {
             let row = &graph[&id];
             let known = match row.schema.as_str() {
@@ -183,6 +180,17 @@ impl<S: Storage> Kraken<S> {
                 definition,
             });
         }
+        Ok(content)
+    }
+
+    pub(super) fn frozen_content(
+        &self,
+        graph: &BTreeMap<ContentId, RevisionMetadata>,
+        assets: BTreeMap<Key, AssetHash>,
+        roots: &[&str],
+    ) -> Result<ContentSet> {
+        let mut content = self.decode_content(graph, roots)?;
+        content.assets = assets;
         if let Some(problem) = content
             .validate()
             .into_iter()

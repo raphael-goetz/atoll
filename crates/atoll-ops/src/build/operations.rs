@@ -152,6 +152,7 @@ impl Request for EditInput {
                         "Pasting a file of the asset library requires content.read",
                     ));
                 }
+                crate::kraken::unrestricted(ctx)?;
                 let store = &ctx.service::<WriteServices>()?.store;
                 let (hash, bytes) = assets::schematic(store, &ctx.principal.scope, asset)?;
                 (Some(hash), Some(Arc::new(bytes)))

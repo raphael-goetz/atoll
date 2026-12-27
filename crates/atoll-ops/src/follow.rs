@@ -15,6 +15,7 @@ use atoll_kraken::{
     builtin::{BindingCatalog, in_pack},
     client::Compiler,
     distribution::{ConsumerKind, Grant, Snapshot},
+    library_file,
 };
 use atoll_pack::{
     compiler::Target,
@@ -70,7 +71,7 @@ pub struct ContentBundle {
     pub items: Option<ItemBuild>,
 }
 
-// Exactly the definitions the server's compiler accepts, every release output
+// Exactly the definitions the server's compiler accepts, every build output
 // and the allocation. A family it does not know, such as a custom schema, stays out.
 // Capabilities are the release's own requirements, which control already
 // checked against the distro when the revision was pinned.
@@ -79,8 +80,11 @@ fn grant(compiler: &Compiler, consumer: &str, release: &ReleaseManifest) -> Gran
     for schema in compiler.schemas() {
         grant = grant.allow_schema(schema);
     }
+    // The files of the asset library reach servers and players in the pack.
     for name in release.artifacts.keys() {
-        grant = grant.allow_artifact(name);
+        if library_file(name).is_none() {
+            grant = grant.allow_artifact(name);
+        }
     }
     if release.compatibility.allocation.is_some() {
         grant = grant.allow_allocation();
@@ -204,7 +208,8 @@ fn bundle(
 }
 
 /// Whether `digest` belongs to the assignment's pinned content release:
-/// a release output, its allocation or the staged item build.
+/// a release output, its allocation or the staged item build. The files of the
+/// asset library went into the pack, so no node needs them.
 pub(crate) fn content_pin(
     store: &Store,
     network: NetworkId,
@@ -214,8 +219,9 @@ pub(crate) fn content_pin(
     let manifest = Kraken::new(store.clone(), network).release(release)?;
     if manifest
         .artifacts
-        .values()
-        .copied()
+        .iter()
+        .filter(|(name, _)| library_file(name).is_none())
+        .map(|(_, pin)| *pin)
         .chain(manifest.compatibility.allocation)
         .any(|pin| pin == digest)
     {
@@ -710,6 +716,47 @@ mod tests {
         let row = cms.create(key, SOUND, 1, payload).unwrap();
         let release = publish(&cms, &[row]);
         assert!(needs_pack(&store, network, release.release).unwrap());
+    }
+
+    #[test]
+    fn a_node_gets_the_outputs_of_its_release_but_no_library_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let network = NetworkId::generate();
+        let [output, texture] =
+            [b"output".as_slice(), b"texture"].map(|bytes| store.blobs().put(bytes).unwrap());
+        let cms = author(&store, network);
+        let creator = AccountId::generate();
+        let publish = |candidate: atoll_kraken::Candidate| {
+            cms.publish(candidate.draft, candidate.digest, creator)
+                .unwrap()
+                .release
+        };
+        let files = std::collections::BTreeMap::from([("demo:coin.png".to_owned(), texture)]);
+        let checked = cms
+            .clone()
+            .with_release_check(move |_| Ok(Some(files.clone())));
+        let draft = cms.create_draft("dev", "Files", creator).unwrap();
+        let candidate = checked.submit_draft(draft.id, draft.edit_version);
+        let files = publish(candidate.unwrap());
+        let artifacts = cms.release(files).unwrap().artifacts;
+        assert_eq!(artifacts["file:demo:coin.png"], texture);
+        assert!(!content_pin(&store, network, files, texture).unwrap());
+
+        let build = |name: &str| {
+            let artifacts = [(name.to_owned(), output)].into();
+            Ok(atoll_kraken::BuildOutput {
+                artifacts,
+                ..Default::default()
+            })
+        };
+        let draft = cms.create_draft("dev", "Pack", creator).unwrap();
+        let submit = |name| cms.submit_with(draft.id, draft.edit_version, |_| build(name));
+        // No build output can pass for a file of the library.
+        let error = submit("file:demo:coin.png").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidInput);
+        let pack = publish(submit("registry").unwrap());
+        assert!(content_pin(&store, network, pack, output).unwrap());
     }
 
     #[test]

@@ -6,6 +6,7 @@ use std::{rc::Rc, time::Duration};
 
 use atoll_api::Limits;
 use atoll_auth::{Authenticator, players::Subject};
+use atoll_kraken::{BuildOutput, Kraken};
 use atoll_ops::{
     AuditEvent, AuditSink, Authority, Call, Context, Mode, Plan, Principal, PrincipalKind,
     Registry, WriteServices, control as nodes, follow::follow_content, instances::NODE_ACCESS,
@@ -591,7 +592,8 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     a_plan_on_the_models_page_is_fixed_until_it_ends(&base, n, &group, &assignment).await;
 
     // A release that no pack can be built from never reaches the server. The
-    // editor says so instead of asking to wait.
+    // editor says so instead of asking to wait. The review request refuses
+    // such a draft, so this one comes from before that check.
     let model = br#"{"parent":"minecraft:block/cube_all","textures":{"all":"demo:block/none"}}"#;
     let source = Source::Bytes(Rc::new(model.to_vec()));
     let receipt = send(
@@ -626,18 +628,13 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     )
     .await["entry_id"]
         .clone();
-    let requested = change(
-        &staff,
-        "kraken.review.request",
-        json!({"draft_id":draft,"expected":1}),
-    )
-    .await;
-    change(
-        &staff,
-        "kraken.release.publish",
-        json!({"draft_id":draft,"candidate":requested["candidate"]}),
-    )
-    .await;
+    let id = serde_json::from_value(draft.clone()).unwrap();
+    let cms = Kraken::new(store.clone(), n);
+    let unchecked = cms
+        .submit_with(id, 1, |_| Ok(BuildOutput::default()))
+        .unwrap();
+    let author = cms.draft(id).unwrap().author;
+    cms.publish(id, unchecked.digest, author).unwrap();
     assert_eq!(machine.follow().await, 1);
     open(
         &base,

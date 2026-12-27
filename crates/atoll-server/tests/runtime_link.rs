@@ -9,6 +9,7 @@ mod support;
 use std::{
     env, fs,
     net::{Ipv4Addr, SocketAddr, TcpListener},
+    os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     time::{Duration, Instant},
 };
@@ -394,19 +395,16 @@ async fn acceptance() -> Result<()> {
     let cold = &instance.assignment;
     let _cold = Attempt(instance_root.join(cold.generation.to_string()));
     let runtime_data = instance_root.join("data");
-    let obstacle = runtime_data.join("kraken-cache-v1");
+    // The node clears what a server left in place of its cache. It cannot
+    // help itself in a directory that it may not write to.
     fs::create_dir_all(&runtime_data)?;
-    fs::write(&obstacle, [])?;
+    fs::set_permissions(&runtime_data, fs::Permissions::from_mode(0o500))?;
     let failed = host.until(Phase::Failed).await?;
-    ensure!(
-        failed
-            .transitions
-            .last()
-            .is_some_and(|t| t.reason == "content_staging_failed")
-    );
+    let reason = failed.transitions.last().map(|t| t.reason.as_str());
+    ensure!(reason == Some("content_staging_failed"), "{reason:?}");
     ensure!(!failed.transitions.iter().any(|t| t.phase == Phase::Ready));
     ensure!(!runtime_data.join("world").try_exists()?);
-    fs::remove_file(&obstacle)?;
+    fs::set_permissions(&runtime_data, fs::Permissions::from_mode(0o700))?;
     host.reconcile(cold).await?;
     let assignment = check_failures(&mut host, &instance_root).await?;
     let _attempt = Attempt(instance_root.join(assignment.generation.to_string()));

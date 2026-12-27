@@ -46235,6 +46235,13 @@
                 "format": "uint64",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "warnings": {
+                "description": "Effects outside the draft that a reviewer should know, such as files\nwith other contents than in the running release.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
               }
             },
             "required": [
@@ -47627,6 +47634,13 @@
             "format": "uint64",
             "minimum": 0,
             "type": "integer"
+          },
+          "warnings": {
+            "description": "Effects outside the draft that a reviewer should know, such as files\nwith other contents than in the running release.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
           }
         },
         "required": [
@@ -50272,6 +50286,10 @@
             },
             "description": "Complete immutable build outputs by logical name.",
             "type": "object"
+          },
+          "bound": {
+            "description": "Whether the artifacts name every file of the asset library that the\ncontent uses, which can be none. Releases of earlier versions do not\nsay it.",
+            "type": "boolean"
           },
           "compatibility": {
             "$ref": "#/components/schemas/kraken.release.get.Output/$defs/Compatibility",

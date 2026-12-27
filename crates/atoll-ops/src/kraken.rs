@@ -1,10 +1,15 @@
 //! Registry wiring for Kraken. Authority always comes from the authenticated
 //! context. The domain owns version checks, projection, review and publication.
 
-use std::{collections::BTreeSet, marker::PhantomData, sync::OnceLock};
+use std::{
+    collections::BTreeSet,
+    marker::PhantomData,
+    sync::{Arc, OnceLock},
+};
 
 use atoll_kraken::{
-    Kraken,
+    Kraken, ProposedRelease, Verified,
+    builtin::{NETWORK_SETTINGS, NetworkSettings},
     distribution::Grant,
     history::{Attribution, Reason},
     operations::{self as cms, Actor, Change, Prepared, Query},
@@ -54,17 +59,143 @@ pub(super) fn network(ctx: &Context) -> Result<atoll_types::NetworkId, ApiError>
     network.parse().map_err(|_| denied())
 }
 
+/// Refuse a caller whose grant covers selected entries and fields only. An
+/// answer about whole files, packs or games cannot honor such a grant.
+pub(super) fn unrestricted(ctx: &Context) -> Result<(), ApiError> {
+    if ctx.service::<Grant>().is_ok() {
+        return Err(ApiError::new(
+            ErrorCode::Forbidden,
+            "Restricted content view",
+        ));
+    }
+    Ok(())
+}
+
 pub(super) fn service(ctx: &Context) -> Result<Kraken, ApiError> {
     let network = network(ctx)?;
-    Ok(
-        Kraken::new(ctx.service::<WriteServices>()?.store.clone(), network)
-            // Validation is a read, so it cannot assume the author's editing right.
-            .with_binding_permissions(
-                [EDIT]
-                    .into_iter()
-                    .filter(|grant| ctx.principal.allows(grant)),
-            ),
-    )
+    let store = ctx.service::<WriteServices>()?.store.clone();
+    let mut cms = Kraken::new(store.clone(), network)
+        // Validation is a read, so it cannot assume the author's editing right.
+        .with_binding_permissions(
+            [EDIT]
+                .into_iter()
+                .filter(|grant| ctx.principal.allows(grant)),
+        );
+    if let Ok(changes) = ctx.service::<crate::Changes>() {
+        cms = cms.with_operations(changes.0.keys().map(ToString::to_string));
+    }
+    let ahead = ctx.service::<Ahead>().ok();
+    if let Some(ahead) = ahead {
+        cms = cms.with_verified(ahead.files.clone());
+    }
+    let packs = ahead.map(|ahead| ahead.packs.clone());
+    Ok(cms.with_release_check(move |proposed| {
+        check_routes(&store, network, proposed)?;
+        crate::packs::review(&store, network, proposed, packs.as_deref())
+    }))
+}
+
+/// What an operation found out before it took the only database writer. Every
+/// other write waits for the writer, so nothing may compile a pack or hash the
+/// files of a release while holding it. The preview that runs under the writer
+/// gets the answers from here. A question that is not among them means that
+/// somebody changed something in between, and the operation is refused.
+#[derive(Clone, Default)]
+struct Ahead {
+    packs: Arc<crate::packs::Reviewed>,
+    files: Arc<Verified>,
+    failure: Option<ApiError>,
+}
+
+/// Run the preview of an operation outside the write transaction and keep its
+/// answers for the one inside. Its preview must start with [ready].
+pub(super) fn inspect_ahead<O: Mutation>(
+    op: &O,
+    ctx: &Context,
+    input: &O::Input,
+) -> Result<Context, ApiError> {
+    let mut ahead = Ahead::default();
+    let open = ctx.clone().with_service(ahead.clone());
+    let store = &ctx.service::<WriteServices>()?.store;
+    let result = store.read(|tx| Ok(op.preview(&open, input, tx).map(drop)?));
+    // A repeated request gets its receipt although the change is done and can
+    // not be previewed again. So the error waits for the preview.
+    ahead.failure = result.err().map(ApiError::from);
+    ahead.packs.close();
+    ahead.files.close();
+    Ok(ctx.clone().with_service(ahead))
+}
+
+/// The error of the preview before the write transaction, if it had one.
+pub(super) fn ready(ctx: &Context) -> Result<(), ApiError> {
+    match ctx.service::<Ahead>() {
+        Ok(Ahead {
+            failure: Some(error),
+            ..
+        }) => Err(error.clone()),
+        _ => Ok(()),
+    }
+}
+
+/// Refuse network settings that send players to a group that does not exist.
+/// Only for routes that the draft adds or changes: a group can disappear after
+/// the release, and that must not stop another edit or a restore.
+fn check_routes(
+    store: &atoll_store::Store,
+    network: atoll_types::NetworkId,
+    proposed: &ProposedRelease<'_>,
+) -> Result<(), ApiError> {
+    if proposed.restores.is_some() {
+        return Ok(());
+    }
+    let settings: Vec<_> = proposed
+        .content
+        .values()
+        .filter(|row| row.schema == NETWORK_SETTINGS)
+        .collect();
+    if settings.is_empty() {
+        return Ok(());
+    }
+    let before = proposed
+        .parent
+        .map(|id| Kraken::new(store.clone(), network).release(id))
+        .transpose()?;
+    let groups = store.read(|tx| Ok(atoll_control::route_targets(tx, network)?))?;
+    // The schema check reports a payload that does not decode.
+    let routes = |digest| -> Result<_, ApiError> {
+        let payload = store
+            .blobs()
+            .get(digest)
+            .map_err(atoll_store::Error::from)?;
+        Ok(serde_json::from_slice::<NetworkSettings>(&payload)
+            .map(|settings| settings.routes)
+            .unwrap_or_default())
+    };
+    for row in settings {
+        let old = before
+            .as_ref()
+            .and_then(|release| release.content.get(&row.id));
+        if old == Some(row) {
+            continue;
+        }
+        let old = old.map(|old| routes(old.digest)).transpose()?;
+        let old = old.unwrap_or_default();
+        for (route, group) in &routes(row.digest)? {
+            if old.get(route) != Some(group) && !groups.contains_key(group) {
+                let mut error = ApiError::new(
+                    ErrorCode::InvalidInput,
+                    format!(
+                        "{}: Route {route} names a group that does not exist in this network",
+                        row.key
+                    ),
+                );
+                error.details =
+                    serde_json::json!({"id": row.id, "path": format!("/routes/{route}")});
+                return Err(error);
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(super) fn actor(ctx: &Context) -> Result<Actor, ApiError> {
@@ -194,12 +325,15 @@ where
     fn related_grants(_: &I, _: &impl ReadTransaction) -> Result<Vec<String>, ApiError> {
         Ok(vec![READ.into()])
     }
-    fn prepare(&self, ctx: &Context, _: &I) -> Result<Context, ApiError> {
+    fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
         // Also protect the receipt fast path from a subsequently restricted view.
         actor(ctx)?;
-        Ok(ctx
-            .clone()
-            .with_service(Decision::<I::Output>(OnceLock::new())))
+        let ctx = if CHECKS_RELEASE.contains(&Self::NAME) {
+            inspect_ahead(self, ctx, input)?
+        } else {
+            ctx.clone()
+        };
+        Ok(ctx.with_service(Decision::<I::Output>(OnceLock::new())))
     }
     fn preview(
         &self,
@@ -207,6 +341,7 @@ where
         input: &I,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
+        ready(ctx)?;
         let cms = in_use(ctx, service(ctx)?, tx, Self::NAME)?;
         if let Some(candidate) = game_release::<I>(Self::NAME, input, &cms)? {
             crate::games::gate(ctx, tx, &cms, &candidate.manifest)?;
@@ -266,6 +401,17 @@ where
 }
 
 const PUBLISH_DRAFT: &str = "kraken.release.publish";
+
+/// Operations that compile a pack or compare the files of a release with their
+/// digests.
+const CHECKS_RELEASE: [&str; 6] = [
+    "kraken.review.request",
+    PUBLISH_DRAFT,
+    "kraken.release.promote",
+    "kraken.release.restore",
+    "kraken.rollout.schedule",
+    "kraken.rollout.finish",
+];
 
 /// The frozen candidate of an operation that brings one to players. Games in
 /// it need a report for exactly their entries.

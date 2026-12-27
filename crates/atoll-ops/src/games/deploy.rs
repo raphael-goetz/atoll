@@ -316,7 +316,7 @@ impl Mutation for Deploy {
                 "Granting credentials to a game requires secrets.manage",
             ));
         }
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         let release = content(ctx, tx, &now)?;
@@ -400,7 +400,7 @@ impl Mutation for Deploy {
         tx: &mut WriteTx,
     ) -> Result<Build, ApiError> {
         crate::support::person_applies(ctx)?;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let now = for_release(ctx, tx, &input.key, &known)?;
         let release = content(ctx, tx, &now)?;
@@ -563,7 +563,7 @@ fn parse<T: std::str::FromStr>(id: &str) -> Result<T, ApiError> {
 /// Move the game's group to another revision. The installation's controller
 /// carries the rollout out and returns to the old revision if a gate fails.
 fn roll(ctx: &Context, tx: &mut WriteTx, group: GroupId, revision: u64) -> Result<(), ApiError> {
-    let network = kraken::network(ctx)?;
+    let network = super::network(ctx)?;
     let scope = boundary(ctx)?;
     let store = &ctx.service::<WriteServices>()?.store;
     let serving = GroupRef {
@@ -627,7 +627,7 @@ fn dev_group(
     tx: &impl ReadTransaction,
     known: &Record,
 ) -> Result<Option<Group>, ApiError> {
-    let network_id = kraken::network(ctx)?;
+    let network_id = super::network(ctx)?;
     let scope = boundary(ctx)?;
     let group = known
         .servers
@@ -673,7 +673,7 @@ impl Mutation for Rollback {
         input: &RollbackInput,
         tx: &impl ReadTransaction,
     ) -> Result<crate::ReviewRules, ApiError> {
-        let known = record(tx, kraken::network(ctx)?, &input.key)?;
+        let known = record(tx, super::network(ctx)?, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
@@ -693,7 +693,7 @@ impl Mutation for Rollback {
         input: &RollbackInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let known = record(tx, kraken::network(ctx)?, &input.key)?;
+        let known = record(tx, super::network(ctx)?, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
         let build = target(&known.builds, group.revision, input.revision)?;
@@ -730,7 +730,7 @@ impl Mutation for Rollback {
         tx: &mut WriteTx,
     ) -> Result<Build, ApiError> {
         crate::support::person_applies(ctx)?;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let group =
             dev_group(ctx, tx, &known)?.ok_or_else(|| conflict("This game runs on no server"))?;
@@ -767,6 +767,17 @@ impl Publish {
             .ok_or_else(|| conflict("This game has no changes to publish"))?;
         cms.draft(id)
     }
+
+    /// Whether the draft has to be submitted first. That includes one that was
+    /// submitted before the upgrade, when nobody checked its files.
+    fn unsubmitted(
+        cms: &atoll_kraken::Kraken,
+        draft: &atoll_kraken::Draft,
+    ) -> Result<bool, ApiError> {
+        let submitted = draft.candidate.map(|id| cms.candidate(id)).transpose()?;
+        let old = submitted.is_some_and(|candidate| !candidate.checked);
+        Ok(draft.status == DraftStatus::Editing || old)
+    }
 }
 
 impl Operation for Publish {
@@ -789,13 +800,18 @@ impl Mutation for Publish {
         Ok(vec![READ.into(), EDIT.into()])
     }
 
+    fn prepare(&self, ctx: &Context, input: &GameRef) -> Result<Context, ApiError> {
+        kraken::inspect_ahead(self, ctx, input)
+    }
+
     fn preview(
         &self,
         ctx: &Context,
         input: &GameRef,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let known = record(tx, kraken::network(ctx)?, &input.key)?;
+        kraken::ready(ctx)?;
+        let known = record(tx, super::network(ctx)?, &input.key)?;
         let now = now(ctx, tx, &input.key, &known)?;
         let draft = Self::draft(ctx, &known)?;
         let cms = kraken::service(ctx)?;
@@ -808,9 +824,12 @@ impl Mutation for Publish {
             "suite": known.report(now.digest).map(|report| report.suite),
             "report": known.report(now.digest).map(|report| report.id),
         });
-        if draft.status == DraftStatus::Editing {
+        let mut warnings =
+            vec!["Every entry of the draft is published, not only the game's own.".into()];
+        if Self::unsubmitted(&cms, &draft)? {
             let prepared = submission.preview(tx, &cms, kraken::actor(ctx)?)?;
             changes["release"] = prepared.impact.changes;
+            warnings.extend(prepared.impact.warnings);
         }
         Ok(Preview {
             observed: json!({
@@ -821,9 +840,7 @@ impl Mutation for Publish {
             impact: Impact {
                 resources: vec![format!("game:{}", input.key)],
                 changes,
-                warnings: vec![
-                    "Every entry of the draft is published, not only the game's own.".into(),
-                ],
+                warnings,
                 recovery: vec!["kraken.release.restore publishes the release before again.".into()],
                 ..Impact::default()
             },
@@ -836,14 +853,14 @@ impl Mutation for Publish {
         input: GameRef,
         tx: &mut WriteTx,
     ) -> Result<PublishOutput, ApiError> {
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
         let actor = kraken::actor(ctx)?;
         let who = attribution(ctx)?;
         let draft = Self::draft(ctx, &known)?;
         let submission = Submission::new(draft.id, draft.edit_version);
-        let approved = if draft.status == DraftStatus::Editing {
+        let approved = if Self::unsubmitted(&cms, &draft)? {
             let summary = submission.preview(tx, &cms, actor)?.commit_audited(
                 tx,
                 &cms,

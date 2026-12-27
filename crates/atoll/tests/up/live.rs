@@ -210,6 +210,29 @@ async fn a_published_motd_shows_in_the_server_list_without_a_restart() -> Result
     network.shutdown().await
 }
 
+/// A square picture of one colour.
+fn png(side: u32, colour: [u8; 4]) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    let mut encoder = png::Encoder::new(&mut bytes, side, side);
+    encoder.set_color(png::ColorType::Rgba);
+    let mut writer = encoder.write_header()?;
+    writer.write_image_data(&colour.repeat((side * side) as usize))?;
+    writer.finish()?;
+    Ok(bytes)
+}
+
+/// A Blockbench project with one bone and the texture `port:textures/shell.png`.
+fn crab() -> Result<Vec<u8>> {
+    let side = json!({"texture": 0, "uv": [0, 0, 16, 16]});
+    Ok(serde_json::to_vec(&json!({
+        "meta": {"format_version": "5.0"}, "resolution": {"width": 16, "height": 16},
+        "textures": [{"id": "shell", "name": "shell.png", "relative_path": "textures/shell.png"}],
+        "outliner": [{"uuid": "body", "name": "body", "origin": [0, 0, 0], "children": ["cube"]}],
+        "elements": [{"uuid": "cube", "from": [-4, 0, -4], "to": [4, 8, 4],
+                      "faces": {"north": side, "south": side}}],
+    }))?)
+}
+
 #[tokio::test]
 async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     let data = tempfile::tempdir()?;
@@ -234,7 +257,29 @@ async fn a_new_network_publishes_every_built_in_type_at_once() -> Result<()> {
     let again = change(&staff, "kraken.schema.install_builtins", json!({})).await?;
     ensure!(again["added"] == json!([]), "{again}");
 
-    let asset = |path: &str| json!({"path": path, "hash": "a".repeat(64)});
+    let skin = png(64, [180; 4])?;
+    let shell = png(16, [90; 4])?;
+    let plain = br#"{"parent":"minecraft:block/stone"}"#;
+    let mut files = std::collections::BTreeMap::new();
+    for (path, used_as, bytes) in [
+        ("port:models/token.json", "model", plain.to_vec()),
+        ("port:models/bench.json", "model", plain.to_vec()),
+        ("port:models/marker.json", "model", plain.to_vec()),
+        ("port:textures/shell.png", "texture", shell),
+        ("port:crab.bbmodel", "blockbench", crab()?),
+        (
+            "port:sounds/bell.ogg",
+            "sound",
+            include_bytes!("../../../atoll-pack/tests/fixtures/short.ogg").to_vec(),
+        ),
+        ("hub:skins/guide.png", "texture", skin),
+    ] {
+        let file = register(&staff, path, used_as, bytes)
+            .await
+            .with_context(|| format!("registering {path}"))?;
+        files.insert(path, json!({"path": path, "hash": file["hash"]}));
+    }
+    let asset = |path: &str| files[path].clone();
     // One draft holds everything, and references name entries of that draft.
     let draft = draft(&staff, "dev").await?;
     let staged = std::cell::Cell::new(0_u64);

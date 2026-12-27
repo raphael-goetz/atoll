@@ -717,7 +717,7 @@ pub(crate) fn gate(
         .active_release(&release.environment)?
         .map(|active| active.content)
         .unwrap_or_default();
-    for (key, id, record) in released(tx, crate::kraken::network(ctx)?, &release.content)? {
+    for (key, id, record) in released(tx, super::network(ctx)?, &release.content)? {
         let rows = collect(store, cms, id, &release.content)?;
         if active.get(&id).is_some_and(|row| !row.tombstone)
             && definition_digest(&collect(store, cms, id, &active)?)? == definition_digest(&rows)?
@@ -743,7 +743,7 @@ pub(crate) fn note_publication(
     cms: &Kraken,
     release: &ReleaseManifest,
 ) -> Result<(), ApiError> {
-    let network = crate::kraken::network(ctx)?;
+    let network = super::network(ctx)?;
     let store = &ctx.service::<crate::WriteServices>()?.store;
     for (key, id, mut record) in released(tx, network, &release.content)? {
         let rows = collect(store, cms, id, &release.content)?;

@@ -199,6 +199,7 @@ async fn serve(
     if content.is_some() {
         check_content_location(&server, &data)?;
     }
+    let required_entry = content.as_ref().and_then(content::Content::required);
     let active = content::load(content, &data, &report.capabilities, required.release).await?;
     report.release = active.as_ref().map(|active| active.release);
     let pinned = active
@@ -335,7 +336,12 @@ async fn serve(
         report
             .capabilities
             .insert(atoll_control::RELOAD_CAPABILITY.into());
-        Some(crate::reload::Driver::new(locale, manifest, sounds.clone()))
+        Some(crate::reload::Driver::new(
+            locale,
+            required_entry,
+            manifest,
+            sounds.clone(),
+        ))
     } else {
         None
     };

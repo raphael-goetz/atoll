@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_content::{
@@ -26,6 +27,10 @@ pub(super) struct Renderer<'a> {
     pub(super) roots: BTreeMap<String, (String, bool)>,
     pub(super) atlases: BTreeMap<&'static str, BTreeSet<String>>,
     blobs: &'a dyn AssetSource,
+    /// Every path that the build looked up, also those that have no file.
+    pub(super) consulted: RefCell<BTreeSet<Key>>,
+    /// Those whose file went into the build.
+    pub(super) used: RefCell<BTreeSet<Key>>,
     pub(super) plan: Plan,
     pub(super) rigs: BTreeMap<ContentId, RuntimeRig>,
     /// Authored bone names of each rig, repeats included.
@@ -76,6 +81,8 @@ impl<'a> Renderer<'a> {
         Self {
             content,
             blobs,
+            consulted: RefCell::default(),
+            used: RefCell::default(),
             profile,
             plan,
             rigs: BTreeMap::new(),
@@ -107,6 +114,8 @@ impl<'a> Renderer<'a> {
                 "Blob digest does not match the snapshot",
             )
         };
+        self.consulted.borrow_mut().insert(asset.path.clone());
+        self.used.borrow_mut().insert(asset.path.clone());
         let id = asset.hash.to_string().parse().map_err(|_| invalid())?;
         let bytes = self
             .blobs
@@ -462,14 +471,10 @@ impl<'a> Renderer<'a> {
     }
 
     pub(super) fn binding(&self, name: &str) -> Option<AssetRef> {
-        let (key, hash) = self
-            .content
-            .assets
-            .get_key_value(&name.parse::<Key>().ok()?)?;
-        Some(AssetRef {
-            path: key.clone(),
-            hash: hash.clone(),
-        })
+        let path = name.parse::<Key>().ok()?;
+        self.consulted.borrow_mut().insert(path.clone());
+        let hash = self.content.assets.get(&path)?.clone();
+        Some(AssetRef { path, hash })
     }
 
     pub(super) fn merge(&mut self, overlays: &[Overlay]) -> Result<(), Diagnostic> {

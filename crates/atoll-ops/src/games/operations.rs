@@ -245,7 +245,7 @@ fn staged(
     if let Ok(staged) = ctx.service::<Arc<Staged>>() {
         return Ok(staged.clone());
     }
-    let network = kraken::network(ctx)?;
+    let network = super::network(ctx)?;
     let known = records(tx, network)?.remove(&input.key);
     Ok(Arc::new(stage(ctx, input, known.as_ref())?))
 }
@@ -585,7 +585,7 @@ impl Mutation for Scaffold {
     }
 
     fn prepare(&self, ctx: &Context, input: &ScaffoldInput) -> Result<Context, ApiError> {
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let known = ctx
             .service::<WriteServices>()?
             .store
@@ -600,7 +600,7 @@ impl Mutation for Scaffold {
         input: &ScaffoldInput,
         tx: &impl ReadTransaction,
     ) -> Result<Preview, ApiError> {
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let cms = kraken::service(ctx)?;
         let actor = kraken::actor(ctx)?;
         let games = records(tx, network)?;
@@ -702,7 +702,7 @@ impl Mutation for Scaffold {
         tx: &mut WriteTx,
     ) -> Result<Written, ApiError> {
         crate::support::person_applies(ctx)?;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let staged = ctx.service::<Arc<Staged>>()?.clone();
         let cms = kraken::service(ctx)?;
         let who = attribution(ctx)?;
@@ -928,7 +928,7 @@ impl Push {
             )]));
         }
         let store = &ctx.service::<WriteServices>()?.store;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let known = store.read(|tx| Ok(record(tx, network, &input.key)?))?;
         let (bytes, _) = uploads::asset_bytes(store, &ctx.principal, input.upload)?;
         if bytes.len() > COMPONENT_BYTES {
@@ -1032,7 +1032,7 @@ impl Mutation for Push {
             Ok(checked) => checked.clone(),
             Err(_) => Arc::new(Self::check(ctx, input)?),
         };
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let known = record(tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
         let batch = DraftBatch::load(tx, &cms, open_draft(&cms, Some(&known))?)?;
@@ -1074,7 +1074,7 @@ impl Mutation for Push {
         tx: &mut WriteTx,
     ) -> Result<PushOutput, ApiError> {
         crate::support::person_applies(ctx)?;
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let mut known = record(tx, network, &input.key)?;
         let cms = kraken::service(ctx)?;
         let maps = MapStore::new(ctx.service::<WriteServices>()?.store.clone());
@@ -1163,17 +1163,14 @@ pub(super) fn drafted(
     draft: DraftId,
 ) -> Result<definition::Rows, ApiError> {
     let version = cms.draft(draft)?.edit_version;
-    let release = Submission::new(draft, version).candidate(tx, cms)?.manifest;
+    // Its pack is a finding of the report, and compiling it takes too long here:
+    // a job is accepted inside the write transaction.
+    let content = Submission::new(draft, version).entries(tx, cms)?;
     let id = content_id(&content_key(key, "game")?);
-    if !release.content.contains_key(&id) {
+    if !content.contains_key(&id) {
         return Err(conflict("This draft releases no such game"));
     }
-    definition::collect(
-        &ctx.service::<WriteServices>()?.store,
-        cms,
-        id,
-        &release.content,
-    )
+    definition::collect(&ctx.service::<WriteServices>()?.store, cms, id, &content)
 }
 
 /// Where to find an entry that a problem names.
@@ -1263,7 +1260,7 @@ impl ReadOperation for Get {
 }
 
 fn view(ctx: &Context, tx: &impl ReadTransaction, input: GameRef) -> Result<GameView, ApiError> {
-    let network: NetworkId = kraken::network(ctx)?;
+    let network: NetworkId = super::network(ctx)?;
     let cms = kraken::service(ctx)?;
     let known = record(tx, network, &input.key)?;
     let store = &ctx.service::<WriteServices>()?.store;
@@ -1366,7 +1363,7 @@ impl Operation for List {
 
 impl ReadOperation for List {
     async fn execute(&self, ctx: &Context, _: Nothing) -> Result<Vec<GameRow>, ApiError> {
-        let network = kraken::network(ctx)?;
+        let network = super::network(ctx)?;
         let store = ctx.service::<WriteServices>()?.store.clone();
         tokio::task::spawn_blocking(move || {
             Ok(store.read(|tx| {

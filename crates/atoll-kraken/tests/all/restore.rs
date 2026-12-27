@@ -136,6 +136,37 @@ fn incompatible_schema_and_mixed_build_fail_before_publication() -> TestResult {
 }
 
 #[test]
+fn promotion_cannot_reverse_a_deployed_schema_migration() -> TestResult {
+    let dir = tempfile::tempdir()?;
+    let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    let actor = AccountId::generate();
+    cms.register_schema(Schema::new("card", 1, json!({"type":"string"})))?;
+    let card = cms.create("hub:card".parse()?, "card", 1, json!("first"))?;
+    let original = publish(&cms, actor, &[&card], BuildOutput::default())?;
+    let promote = |source| -> TestResult<ReleaseManifest> {
+        let draft = cms.promote(source, "staging", actor)?;
+        let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+        Ok(cms.publish(draft.id, candidate.digest, actor)?)
+    };
+    promote(original.release)?;
+
+    let mut next = Schema::new("card", 2, json!({"type":"object"}));
+    next.migrations.insert(1, "to-object".into());
+    cms.register_schema(next)?;
+    let migrated = cms.update(card.id, 1, 2, json!({"title":"first"}))?;
+    let current = publish(&cms, actor, &[&migrated], BuildOutput::default())?;
+    let live = promote(current.release)?;
+    let draft = cms.promote(original.release, "staging", actor)?;
+    let error = cms.submit_draft(draft.id, draft.edit_version).unwrap_err();
+    assert_eq!(error.code, ErrorCode::InvalidInput);
+    assert_eq!(error.details["id"], json!(card.id));
+    assert_eq!(error.details["path"], "/schema_version");
+    assert!(cms.draft(draft.id)?.candidate.is_none());
+    assert_eq!(cms.active_release("staging")?, Some(live));
+    Ok(())
+}
+
+#[test]
 fn audit_has_no_payloads_and_a_failed_append_aborts_the_entire_change() -> TestResult {
     let dir = tempfile::tempdir()?;
     let store = Store::open(dir.path())?;

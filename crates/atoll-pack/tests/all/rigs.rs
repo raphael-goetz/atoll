@@ -68,6 +68,39 @@ fn file(key: &Key, folder: &str, suffix: &str) -> String {
 }
 
 #[test]
+fn a_texture_on_no_face_is_looked_up_but_not_used() {
+    let mut source = project();
+    for name in ["spare", "twin"] {
+        source["textures"].as_array_mut().unwrap().push(json!({
+            "id": name, "name": format!("{name}.png"),
+            "relative_path": format!("textures/{name}.png"), "uv_width": 32, "uv_height": 64,
+        }));
+    }
+    // The twin has the bytes of the first texture, and faces show both.
+    source["elements"][1]["faces"]["south"]["texture"] = json!(2);
+    let (mut set, blobs) = fixture(&source);
+    let [wood, twin, spare]: [Key; 3] =
+        ["wood", "twin", "spare"].map(|name| format!("demo:textures/{name}.png").parse().unwrap());
+    let picture = set.assets[&wood].clone();
+    set.assets.insert(twin.clone(), picture);
+    // Nobody has this file, so reading it would fail.
+    let absent = BlobId::digest(b"spare").to_string().parse().unwrap();
+    set.assets.insert(spare.clone(), absent);
+    for target in TARGETS {
+        let pack = compile(&set, &blobs, CompileOptions::new(target)).unwrap();
+        assert!(pack.consulted.contains(&spare) && !pack.used.contains(&spare));
+        assert!(pack.used.contains(&wood) && pack.used.contains(&twin));
+        let registry = std::str::from_utf8(&pack.registry).unwrap();
+        assert!(!registry.contains("spare.png"));
+        // The files that a release records are enough to build it again.
+        let mut recorded = set.clone();
+        recorded.assets.retain(|path, _| pack.used.contains(path));
+        let again = compile(&recorded, &blobs, CompileOptions::new(target)).unwrap();
+        assert_eq!((again.zip, again.registry), (pack.zip, pack.registry));
+    }
+}
+
+#[test]
 fn blockbench_items_flatten_static_groups_and_reject_display_only_geometry() {
     let mut source = project();
     source["meta"]["model_format"] = json!("java_block");

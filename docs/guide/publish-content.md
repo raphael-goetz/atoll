@@ -20,7 +20,9 @@ emitters and [scenes](#publish-a-scene). Menus, NPCs and holograms use
    material, model and name.
 3. Request review: `kraken.review.request {draft_id, expected}`, where
    `expected` is the draft's `edit_version`. In `dev` the answer already has
-   the status `approved` and a `candidate`.
+   the status `approved` and a `candidate`. The request builds the resource
+   pack once to check it. It is refused, with the entry and the file, if a
+   file is not in the asset library or a bone or clip does not exist.
 4. Publish that candidate: `kraken.release.publish {draft_id, candidate}`.
 
 `dev` and `staging` need no approval for a draft made by a staff member.
@@ -229,8 +231,7 @@ Tern in Studio can draft the mob for you: choose **Draft**, the kind **Mob**,
 the model from step 3 and the items it may drop, then describe the mob. The
 model entry must be released first. Name a bone or clip in the description if
 the mob should use it. **Verify** in Tern checks a draft before you request
-review and names the entry and field of each problem. Do this for a mob: a
-review request does not notice a wrong bone or clip.
+review and names the entry and field of each problem.
 
 Mobs can also appear by themselves with `spawn_rules`, but only on the
 survival and dev profiles. See [custom mobs](../architecture/mobs.md) for the

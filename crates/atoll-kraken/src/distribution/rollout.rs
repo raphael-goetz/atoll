@@ -603,6 +603,7 @@ impl<S: Storage> Hub<S> {
             let mut policy = Policy::load(tx, &scope)?;
             Ok(policy.guard(tx, &scope, plan.clone(), candidate, actor)?)
         })?;
+        self.cms.accept(&self.cms.candidate(candidate)?)?;
         self.cms.verify(&base)?;
         self.edit_policy(
             self.cms.attribution.by(actor),

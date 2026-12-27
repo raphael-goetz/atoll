@@ -14,8 +14,8 @@ use serde::Deserialize;
 
 /// The trusted projection comes from the pinned configuration, never the cache.
 /// A managed node writes a release-level section: the runtime link carries
-/// the exact release, so no entry is needed to learn it. A standalone host
-/// can still name one required entry and its schema.
+/// the exact release, so no entry is needed to learn it. A template or a
+/// standalone host can still name one required entry and its schema.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Content {
@@ -32,14 +32,21 @@ impl Content {
     pub(super) fn staged(
         instance: atoll_types::InstanceId,
         source: &atoll_node::ReloadSource,
+        required: Option<(ContentId, String)>,
     ) -> Self {
+        let (required_entry, schema) = required.unzip();
         Self {
             consumer: instance.to_string(),
             environment: source.environment.clone(),
             projection: source.projection,
-            required_entry: None,
-            schema: None,
+            required_entry,
+            schema,
         }
+    }
+
+    /// The entry that each release on this server must hold.
+    pub(super) fn required(&self) -> Option<(ContentId, String)> {
+        self.required_entry.zip(self.schema.clone())
     }
 
     async fn open(self, data_dir: &Path, capabilities: &BTreeSet<String>) -> Result<Client> {
@@ -171,6 +178,30 @@ mod tests {
         };
         assert!(prepare(settings(ReleaseId::generate())?).await.is_err());
         assert!(prepare(settings(pin.release)?).await?.is_some());
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_live_update_must_hold_the_entry_that_the_server_requires() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        let data = root.path().join("instance");
+        let publisher = Store::open(root.path().join("publisher"))?;
+        let pin = support::provision(publisher, NetworkId::generate(), &data, &[]).await?;
+        let source = atoll_node::ReloadSource {
+            environment: "dev".into(),
+            projection: pin.projection,
+            manifest: None,
+            capabilities: BTreeSet::new(),
+        };
+        let caps = BTreeSet::new();
+        let update = |entry| {
+            let required = Some((entry, MESSAGE.to_owned()));
+            let staged = Content::staged(atoll_types::InstanceId::generate(), &source, required);
+            load(Some(staged), &data, &caps, Some(pin.release))
+        };
+        assert!(update(ContentId::generate()).await.is_err());
+        let active = update(pin.entry).await?.context("no release")?;
+        assert_eq!(active.entry, Some(pin.entry));
         Ok(())
     }
 

@@ -330,6 +330,9 @@ impl Consumer {
             let message = feed.next().await?;
             exchange(&mut client, &mut feed, message).await?;
             let staged = client.hello().cursor;
+            if staged.is_none() && client.view().is_none() {
+                self.clear();
+            }
             if let Some(cursor) = staged
                 && client.view().is_none_or(|view| view.cursor() != cursor)
             {
@@ -348,6 +351,21 @@ impl Consumer {
                     feed.receive(reply).await?;
                 }
             }
+        }
+    }
+
+    /// Go back to the configured text, for example after a restore to before
+    /// the first publication.
+    fn clear(&self) {
+        let cleared = self.shown.send_if_modified(|shown| {
+            let stale = shown.release.is_some();
+            if stale {
+                *shown = Arc::default();
+            }
+            stale
+        });
+        if cleared {
+            tracing::info!("Proxy content withdrawn");
         }
     }
 
@@ -619,6 +637,35 @@ mod tests {
         assert!(text(1250)?.contains("Earlier"));
         sender.send_replace(long);
         assert!(text(1250)?.contains("i9"));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_restore_to_before_the_first_release_brings_the_configured_text_back()
+    -> anyhow::Result<()> {
+        let bench = Bench::new()?;
+        let live = bench.show(MOTD, motd("Earlier")).await?;
+        let earlier = live.content.shown.borrow().clone();
+        drop(live);
+        let restored = Bench::new()?;
+        Kraken::new(restored.store.clone(), bench.network)
+            .register_builtins(&BindingCatalog::default())?;
+        let (consumer, mut content) = follow(FollowConfig {
+            store: restored.store.clone(),
+            network: bench.network,
+            environment: "dev".into(),
+            consumer: "edge".into(),
+            cache: bench.data.path().join("cache"),
+        });
+        // As after a restart, before the proxy reached the publisher.
+        consumer.shown.send_replace(earlier);
+        assert!(content.shown.borrow().motd.is_some());
+        let task = tokio::spawn(consumer.run());
+        let cleared = content.shown.wait_for(|shown| shown.release.is_none());
+        tokio::time::timeout(Duration::from_secs(30), cleared).await??;
+        task.abort();
+        let packet = content.answer(0, 20, Instant::now(), Timestamp::now());
+        assert!(packet.is_none());
         Ok(())
     }
 

@@ -242,8 +242,8 @@ pub struct Change {
     pub confirmed: bool,
 }
 
-/// Every registered change by name. The registry hands it to the operation
-/// that approves changes for menu clicks.
+/// Every registered change by name. The registry hands it to the operations
+/// that approve changes for menu clicks or save such menus.
 #[derive(Clone, Debug)]
 pub struct Changes(pub BTreeMap<&'static str, Change>);
 
@@ -556,7 +556,13 @@ impl Registry {
             if name == "system.info" {
                 request.operation_count = self.descriptors(&ctx.principal).count();
             }
-            if name == control::MENU_ACTIONS_APPROVE {
+            // Menus name changes too, so whoever saves or releases one asks.
+            if name == control::MENU_ACTIONS_APPROVE
+                || matches!(
+                    entry.descriptor.capability,
+                    "cms.write" | "content.read" | "content.publish"
+                )
+            {
                 request = request.with_service(self.changes());
             }
             let deadline = request.deadline;

@@ -476,9 +476,10 @@ async fn a_restricted_import_is_visible_only_to_the_person_who_made_it() {
         mode: Mode::Plan,
         plan_id: None,
     };
-    let plan = f.registry.dispatch(&admin, "map.import", call).await;
-    let plan: Plan = serde_json::from_value(plan.unwrap()).unwrap();
-    let warning = plan.impact.warnings.join(" ");
+    // Only the text for an administrator. The person applies their own plan.
+    let shown = f.registry.dispatch(&admin, "map.import", call).await;
+    let preview: Plan = serde_json::from_value(shown.unwrap()).unwrap();
+    let warning = preview.impact.warnings.join(" ");
     assert!(warning.contains("until you share it"), "{warning}");
     let call = Call {
         input,

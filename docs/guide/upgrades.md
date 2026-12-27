@@ -634,6 +634,24 @@ approvals given before the upgrade. Look through them with
 `menu.actions.list` and take back with `menu.actions.revoke` what players
 should not start there.
 
+### After the upgrade: releases and the files of their packs
+
+- Update the control host first, then the nodes. Earlier versions cannot read
+  the releases and submissions of this one correctly, so the only way back is
+  the backup from before the upgrade.
+- A draft that was submitted or approved before the upgrade has to be submitted
+  and approved again. Until then approval, publication and guarded rollouts
+  refuse it with "This submission is from before the upgrade". Change and save
+  the draft in Studio and choose **Request review**, or call
+  `kraken.review.request` for it as it is. Start a promotion or a restore again.
+- Releases from before this version do not say which files their packs use, also
+  when you promote them. A release that changes only texts or other entries
+  outside the pack keeps the pack that players have. The first release with a
+  change to the resource pack records its files, and its comparison lists every
+  file of the pack as new.
+- A server whose template names a `required_entry` that is not in its release,
+  or with another schema, no longer starts. Correct the template first.
+
 ### After the upgrade: bind old service secrets to a network
 
 Before granting a secret, update the template's pinned server executable to a build that

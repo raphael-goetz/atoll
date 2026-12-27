@@ -18,9 +18,10 @@ impl Kraken {
     pub fn check_entry(&self, def: &Schema, payload: &Value) -> Result<Vec<crate::Dependency>> {
         let bytes = canonical_json(payload).map_err(atoll_store::Error::from)?;
         let payload = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
-        def.validate_as(ContentId::generate(), &payload, &|permission| {
-            self.editor_allows(permission)
-        })
+        let id = ContentId::generate();
+        let edges = def.validate_as(id, &payload, &|permission| self.editor_allows(permission))?;
+        self.check_operations(id, &def.id, &payload)?;
+        Ok(edges)
     }
 }
 
@@ -346,6 +347,9 @@ fn stage(
     let normalized = serde_json::from_slice(&bytes).map_err(atoll_store::Error::from)?;
     row.dependencies =
         def.validate_as(id, &normalized, &|permission| cms.editor_allows(permission))?;
+    if !matches!(edit, Edit::Rename(_) | Edit::Tombstone) {
+        cms.check_operations(id, &row.schema, &normalized)?;
+    }
     if let Some(head) = &head {
         cms.check_game_update(head, &def, &normalized)?;
     }

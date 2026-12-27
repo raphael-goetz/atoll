@@ -33,9 +33,9 @@ canonical bytes become digest and length pairs. Longer paths become digests.
 
 The summary covers all changes. Detail pages contain 1–32 rows by request,
 with 10 by default. Pass the returned continuation with the same comparison.
-An edit or new submission invalidates a draft continuation. On transports
-that page only the items, call `kraken.release.diff_summary` with `from` and
-`to` for the same counts. Each page recomputes the comparison in one read
+An edit or new submission invalidates a draft continuation. Over MCP too,
+each page of items carries the summary. To read only the counts, call
+`kraken.release.diff_summary` with `from` and `to`. Each page recomputes the comparison in one read
 snapshot. A work in progress shows explicit edits on the draft base, with
 `build_pending` set until there is a frozen build.
 
@@ -43,9 +43,11 @@ A custom schema can declare `x-atoll-activation` at its JSON Schema root.
 Use `live`, `next_match`, `pack_ready` or `restart`. Unknown hints remain
 visible. These declarations describe intent. The
 [consumer compiler](../../crates/atoll-kraken/src/client/runtime.rs) enforces
-the runtime boundary locally. The five built-in presentations use live updates.
-Diffs report `pack_ready` for [custom items](custom-items.md) so reviewers
-can see when a change depends on applying the matching resource pack.
+the runtime boundary locally. For the built-in schemas a comparison reports
+the boundary that servers use: `live` for messages, menus, NPCs and network
+settings, `next_match` for games, maps, kits and rewards, and `pack_ready` for
+[custom items](custom-items.md), blocks, sounds and everything else that needs
+the matching resource pack.
 
 ## Restore without rebuilding
 
@@ -63,14 +65,16 @@ can see when a change depends on applying the matching resource pack.
    digests. The release ID, parent, publication evidence and generation
    identify a new deployment.
 
-The [restore path](../../crates/atoll-kraken/src/restore.rs) never calls a
-builder or accesses progress tables. It checks retained revisions, schemas,
+The [restore path](../../crates/atoll-kraken/src/restore.rs) never accesses
+progress tables, and a complete restore never calls a builder. It checks retained revisions, schemas,
 dependency closure, target and capabilities. A schema version conflict on a
 deployed identity returns its ID and both versions. Migrate the payload in a
 new draft for review. A partial restore retains all other deployed pins and
-rejects a stale base. Compiled outputs can be reused only when the resulting
-graph exactly matches the source build. Otherwise use a full restore or a
-separate reviewed build. Restoring a historical pin leaves a retired authoring
+rejects a stale base. Its entries come with the library files that their
+releases are bound to, and the review request checks them together. Outputs
+of a caller's own compiler can be reused only when the resulting graph
+exactly matches the source build. Otherwise use a full restore or a separate
+reviewed build. Restoring a historical pin leaves a retired authoring
 identity and its reserved key tombstoned.
 
 The corresponding Rust calls are `Kraken::rollback` and

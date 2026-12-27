@@ -28,8 +28,11 @@ struct Fixture {
 
 impl Fixture {
     fn new() -> TestResult<Self> {
+        Self::in_network(NetworkId::generate())
+    }
+
+    fn in_network(network: NetworkId) -> TestResult<Self> {
         let dir = tempfile::tempdir()?;
-        let network = NetworkId::generate();
         let store = Store::open(dir.path().join("control"))?;
         let cms = Kraken::new(store.clone(), network);
         let hub = Hub::new(cms.clone(), "dev", 10)?;
@@ -188,6 +191,91 @@ async fn duplicates_gaps_reordering_replay_and_compaction_converge() -> TestResu
     activate(&mut client, &mut sub, 7).await?;
     assert_eq!(client.view().unwrap().cursor(), snapshot.cursor);
     assert_eq!(snapshot.entries[&f.row.id].digest, f.row.digest);
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_publisher_reset_can_replace_a_newer_offline_view() -> TestResult {
+    let mut f = Fixture::new()?;
+    let mut restored = Fixture::in_network(f.network)?;
+    let grant = grant("arena", ConsumerKind::Server);
+    let path = Path::new("server");
+    f.publish(1, 1, true)?;
+    f.publish(2, 1, true)?;
+    let mut client = f.client(&grant, path, 1).await?;
+    let mut sub = f.hub.subscribe(grant.clone(), client.hello()).await?;
+    let latest = sub.next().await?;
+    feed(&mut client, &mut sub, latest).await?;
+    drop(client);
+
+    let mut client = f.client(&grant, path, 1).await?;
+    let cached = client.view().unwrap();
+    assert_eq!(cached.get::<u64>(f.row.id), Some(&2));
+    let release = restored.publish(1, 1, true)?;
+    let mut sub = restored
+        .hub
+        .subscribe(grant.clone(), client.hello())
+        .await?;
+    let reset = sub.next().await?;
+    assert_eq!(reset, ServerMessage::Reset(ResetReason::Gap));
+    let snapshot = sub.next().await?;
+    // A delayed frame by itself cannot authorize a rollback.
+    assert!(client.receive(snapshot.clone()).await?.is_empty());
+    assert!(client.receive(reset).await?.is_empty());
+    let phases = feed(&mut client, &mut sub, snapshot).await?;
+    assert_eq!(phases, [Phase::Downloaded, Phase::Staged]);
+    assert_eq!(client.view().unwrap().cursor(), cached.cursor());
+    activate(&mut client, &mut sub, 1).await?;
+    assert_eq!(client.view().unwrap().release(), Some(release.release));
+    assert_eq!(
+        restored
+            .hub
+            .status("arena")?
+            .unwrap()
+            .active
+            .unwrap()
+            .generation,
+        1
+    );
+    drop(client);
+
+    let restarted = f.client(&grant, path, 1).await?;
+    assert_eq!(restarted.view().unwrap().release(), Some(release.release));
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_publisher_restored_to_before_its_first_release_takes_the_view_back() -> TestResult {
+    let mut f = Fixture::new()?;
+    let restored = Fixture::in_network(f.network)?;
+    let grant = grant("arena", ConsumerKind::Server);
+    let path = Path::new("server");
+    f.publish(1, 1, true)?;
+    f.publish(2, 1, true)?;
+    let mut client = f.client(&grant, path, 1).await?;
+    let mut sub = f.hub.subscribe(grant.clone(), client.hello()).await?;
+    let latest = sub.next().await?;
+    feed(&mut client, &mut sub, latest).await?;
+    drop(client);
+
+    let mut client = f.client(&grant, path, 1).await?;
+    assert_eq!(client.view().unwrap().cursor().generation, 2);
+    let hello = client.hello();
+    let mut sub = restored.hub.subscribe(grant.clone(), hello).await?;
+    let reset = sub.next().await?;
+    assert_eq!(reset, ServerMessage::Reset(ResetReason::Gap));
+    let empty = sub.next().await?;
+    // A delayed frame by itself takes nothing back.
+    assert!(client.receive(empty.clone()).await?.is_empty());
+    assert!(client.view().is_some());
+    assert!(client.receive(reset).await?.is_empty());
+    assert!(client.receive(empty).await?.is_empty());
+    assert!(client.view().is_none() && client.snapshot().is_none());
+    assert!(client.hello().cursor.is_none());
+    drop(client);
+
+    let restarted = f.client(&grant, path, 1).await?;
+    assert!(restarted.view().is_none());
     Ok(())
 }
 
