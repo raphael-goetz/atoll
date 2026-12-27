@@ -9,7 +9,7 @@ use std::{
 
 use atoll_store::Store;
 use atoll_world::{
-    MapStore, WorldError,
+    Cuboid, MapMetadata, MapStore, Platform, WorldError,
     chunk::{Chunk, ChunkError, ChunkKind, MAX_NBT_BYTES},
 };
 use flate2::{
@@ -175,13 +175,23 @@ fn an_older_world_keeps_the_generator_named_in_its_level() -> Result {
     }});
     assert_eq!(document(&nbt), expected);
 
-    // A seed alone says nothing about the terrain.
+    // A seed alone says nothing about the terrain. Nothing grows around it.
     fs::write(
         source.join("level.dat"),
         level(b"\x04\0\x04seed\0\0\0\0\0\0\0\x07\0")?,
     )?;
     let id = maps.stage_directory(&source)?.id();
-    assert!(!maps.manifest(id)?.files.contains_key(FILE));
+    let platform = maps.stage_platform(&Platform {
+        blocks: vec![Cuboid {
+            min: [0, 63, 0],
+            max: [0, 63, 0],
+            block: "minecraft:stone",
+        }],
+        metadata: MapMetadata::default(),
+        spawn: [0, 64, 0],
+    })?;
+    let files = maps.manifest(id)?.files;
+    assert_eq!(files[FILE], maps.manifest(platform.id())?.files[FILE]);
 
     // A newer world has the file already, and the level is only a leftover.
     fs::write(source.join("level.dat"), level(&settings)?)?;

@@ -102,7 +102,7 @@ fn level(spawn: [i32; 3]) -> Result<Vec<u8>> {
 /// Generator settings of an empty world, in the form that Java writes for a
 /// flat world. Without them the engine grows a normal landscape around the
 /// stored chunks as soon as somebody looks past them.
-fn void_settings() -> Result<Vec<u8>> {
+pub(crate) fn void_settings() -> Result<Vec<u8>> {
     let mut nbt = b"\x0a\0\0".to_vec();
     int(&mut nbt, "DataVersion", DATA_VERSION);
     named(&mut nbt, 10, "data");

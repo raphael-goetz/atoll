@@ -17,7 +17,7 @@ use crate::{
     SkipReason, Skipped, WorldError,
     archive::{self, MAX_BYTES, MAX_FILES, safe_path},
     chunk::{self, ChunkKind, MAX_NBT_BYTES},
-    invalid, metadata, region,
+    invalid, metadata, platform, region,
 };
 
 const OVERWORLD: &str = "minecraft:overworld";
@@ -497,11 +497,16 @@ impl MapStore {
                     source,
                 }
             })?;
-            if let Some(nbt) = settings {
-                let bytes = gzip(&nbt)?;
-                let bytes = own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?;
-                files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
-            }
+            let bytes = match settings {
+                Some(nbt) => {
+                    let bytes = gzip(&nbt)?;
+                    own_items(true, GENERATOR_SETTINGS, bytes, &nbt, &mut skipped)?
+                }
+                // Nobody knows what belongs around these chunks. Without the
+                // file the engine would grow a normal landscape there.
+                None => platform::void_settings()?,
+            };
+            files.insert(GENERATOR_SETTINGS.into(), blobs.put(&bytes)?);
         }
         let mut dimensions = base.map(|m| m.dimensions.clone()).unwrap_or_default();
         let mut regions = base.map(|m| m.regions.clone()).unwrap_or_default();
