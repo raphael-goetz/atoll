@@ -165,7 +165,7 @@ async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page(
         html.contains("Last here") && html.contains("First here")
     })
     .await;
-    assert!(!profile.contains("Spent 0 seconds"));
+    assert!(!profile.contains("for 0 seconds"));
     server.abort();
 }
 

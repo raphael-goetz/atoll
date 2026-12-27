@@ -151,14 +151,46 @@ fn rounds(rows: &[ResultRow], player: PlayerId) -> Vec<(Timestamp, String)> {
         .collect()
 }
 
-fn stay(start: Timestamp, end: Option<Timestamp>, location: &str) -> Option<String> {
-    match end {
-        Some(end) => {
-            let seconds = end.duration_since(start)?.as_secs();
-            (seconds > 0).then(|| format!("Spent {} on {location}.", age(seconds)))
-        }
-        None => Some(format!("Joined {location}.")),
+/// Combine brief connections before applying the six-line history limit.
+fn stays(
+    sessions: impl IntoIterator<Item = (Timestamp, Option<Timestamp>, Option<String>)>,
+) -> Vec<Activity> {
+    let mut visits = Vec::new();
+    let mut short = BTreeMap::new();
+    for (at, end, server) in sessions {
+        let text = if let Some(end) = end {
+            let seconds = end.duration_since(at).map_or(0, |length| length.as_secs());
+            match seconds {
+                0 => continue,
+                1..60 => {
+                    let (latest, count) = short.entry(day(at)).or_insert((at, 0usize));
+                    *latest = (*latest).max(at);
+                    *count += 1;
+                    continue;
+                }
+                _ => match server {
+                    Some(name) => format!("Was on {name} for {}.", age(seconds)),
+                    None => format!("Was here for {}.", age(seconds)),
+                },
+            }
+        } else {
+            format!("Joined {}.", server.as_deref().unwrap_or("the network"))
+        };
+        visits.push(Activity {
+            at,
+            text,
+            report: None,
+        });
     }
+    visits.extend(short.into_values().map(|(at, count)| Activity {
+        at,
+        text: format!(
+            "{count} short {}.",
+            if count == 1 { "visit" } else { "visits" }
+        ),
+        report: None,
+    }));
+    visits
 }
 
 #[derive(Clone, PartialEq)]
@@ -198,19 +230,10 @@ pub(crate) fn History(
             report: None,
         }));
     }
-    for session in sessions {
-        let location = roster
-            .server(session.destination.backend)
-            .map(|s| s.name)
-            .unwrap_or_else(|| "the network".into());
-        if let Some(sentence) = stay(session.started_at, session.ended_at, &location) {
-            history.push(Activity {
-                at: session.started_at,
-                text: sentence,
-                report: None,
-            });
-        }
-    }
+    history.extend(stays(sessions.into_iter().map(|session| {
+        let server = roster.server(session.destination.backend).map(|s| s.name);
+        (session.started_at, session.ended_at, server)
+    })));
     history.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     let total = history.len();
     let today = day(Timestamp::now());
@@ -264,28 +287,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn history_skips_subsecond_stays_but_keeps_live_and_completed_visits() {
-        let start = Timestamp::now();
-        for ms in [0, 999] {
-            assert_eq!(
-                stay(
-                    start,
-                    start.checked_add(std::time::Duration::from_millis(ms)),
-                    "lobby"
-                ),
-                None
-            );
-        }
-        assert_eq!(stay(start, None, "lobby").as_deref(), Some("Joined lobby."));
-        assert_eq!(
-            stay(
+    fn visits_skip_zeroes_group_short_stays_per_day_and_preserve_long_and_live_ones() {
+        let start = "2026-01-02T09:00:00Z".parse::<Timestamp>().unwrap();
+        let at = |seconds| {
+            start
+                .checked_add(std::time::Duration::from_secs(seconds))
+                .unwrap()
+        };
+        let rows = stays([
+            (start, Some(start), None),
+            (
                 start,
-                start.checked_add(std::time::Duration::from_secs(60)),
-                "lobby"
-            )
-            .as_deref(),
-            Some("Spent 1 minute on lobby.")
-        );
+                start.checked_add(std::time::Duration::from_millis(999)),
+                None,
+            ),
+            (start, Some(at(1)), None),
+            (at(90), Some(at(149)), Some("lobby".into())),
+            (at(60), Some(at(62)), None),
+            (at(86400), Some(at(86403)), None),
+            (start, Some(at(60)), Some("lobby".into())),
+            (start, Some(at(3600)), None),
+            (start, None, Some("lobby".into())),
+        ]);
+        assert_eq!(rows.len(), 5);
+        assert_eq!(rows[0].text, "Was on lobby for 1 minute.");
+        assert_eq!(rows[1].text, "Was here for 1 hour.");
+        assert_eq!(rows[2].text, "Joined lobby.");
+        assert_eq!(rows[3].at, at(90));
+        assert_eq!(rows[3].text, "3 short visits.");
+        assert_eq!(rows[4].text, "1 short visit.");
     }
 
     #[test]
