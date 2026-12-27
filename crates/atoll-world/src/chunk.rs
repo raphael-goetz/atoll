@@ -154,27 +154,22 @@ pub fn level_version(nbt: &[u8]) -> Result<(i32, Option<String>)> {
 
 /// Match LevelData's defaults and the order in which the engine reads the
 /// modern spawn compound and the older per-axis overrides.
-pub(crate) fn level_spawn(nbt: &[u8]) -> Result<(String, [i32; 3])> {
+pub(crate) fn level_spawn(nbt: &[u8]) -> Result<[i32; 3]> {
     let root = nbt::root(nbt)?;
     let data = root.child("Data")?.unwrap_or(&root);
-    let mut dimension = "minecraft:overworld";
     let mut pos = [0, 200, 0];
-    if let Some(Tag::Compound(spawn)) = data.get("spawn") {
-        if let Ok(Some(name)) = spawn.text("dimension") {
-            dimension = name;
-        }
-        if let Some(Tag::Ints(bytes)) = spawn.get("pos")
-            && let [x, y, z, ..] = bytes.as_chunks::<4>().0
-        {
-            pos = [*x, *y, *z].map(i32::from_be_bytes);
-        }
+    if let Some(Tag::Compound(spawn)) = data.get("spawn")
+        && let Some(Tag::Ints(bytes)) = spawn.get("pos")
+        && let [x, y, z, ..] = bytes.as_chunks::<4>().0
+    {
+        pos = [*x, *y, *z].map(i32::from_be_bytes);
     }
     for (axis, key) in pos.iter_mut().zip(["SpawnX", "SpawnY", "SpawnZ"]) {
         if let Some(Tag::Int(value)) = data.get(key) {
             *axis = *value;
         }
     }
-    Ok((dimension.to_owned(), pos))
+    Ok(pos)
 }
 
 /// Before Minecraft 26, `level.dat` held the generator of each dimension. The
@@ -248,42 +243,68 @@ pub(crate) fn complete_generator(nbt: &mut Vec<u8>) -> Result<bool> {
 const VOID: &str = "minecraft:the_void";
 
 /// The flat generator chooses a biome independently of its block layers.
-fn empty_flat_biome<'a>(dimension: &'a Tag<'_>) -> Option<&'a str> {
+fn flat_layers<'a, 'nbt>(dimension: &'a Tag<'nbt>) -> Option<(&'a str, &'a [Tag<'nbt>])> {
     let dimension = dimension.compound("dimensions").ok()?;
     let generator = dimension.child("generator").ok().flatten()?;
     if !matches!(generator.text("type"), Ok(Some("minecraft:flat"))) {
         return None;
     }
     match generator.get("settings")? {
-        Tag::Text(preset) if *preset == VOID.as_bytes() || *preset == b"the_void" => Some(VOID),
-        Tag::Compound(settings) => {
-            let biome = settings.text("biome").ok().flatten()?;
-            let layers = settings.list("layers", 10).ok()?;
-            layers
-                .iter()
-                .all(|layer| {
-                    layer.compound("layers").is_ok_and(|layer| {
-                        matches!(layer.text("block"), Ok(Some("minecraft:air" | "air")))
-                    })
-                })
-                .then_some(biome)
+        Tag::Text(preset) if *preset == VOID.as_bytes() || *preset == b"the_void" => {
+            Some((VOID, &[]))
         }
+        Tag::Compound(settings) => Some((
+            settings.text("biome").ok().flatten()?,
+            settings.list("layers", 10).ok()?,
+        )),
         _ => None,
     }
 }
 
-/// Whether the selected generator leaves the spawn column empty. A file
+/// FlatGenerator fills the Overworld from the bottom up, skipping layers
+/// with nonpositive height and using air for unknown blocks.
+fn no_flat_ground(layers: &[Tag<'_>]) -> bool {
+    let mut remaining = 384;
+    for layer in layers {
+        let Ok(layer) = layer.compound("layers") else {
+            return false;
+        };
+        let Ok(Some(name)) = layer.text("block") else {
+            return false;
+        };
+        let height = match layer.get("height") {
+            None => Some(1),
+            Some(Tag::Int(n)) => Some(*n),
+            Some(Tag::Short(n)) => Some(i32::from(*n)),
+            Some(Tag::Integral(n)) => i32::try_from(*n).ok(),
+            _ => None,
+        };
+        let Some(height) = height else { return false };
+        if height > 0 && remaining > 0 {
+            let id = name.strip_prefix("minecraft:").unwrap_or(name);
+            if !matches!(id, "air" | "cave_air" | "void_air")
+                && crate::blocks::block(name).is_some()
+            {
+                return false;
+            }
+            remaining -= height;
+        }
+    }
+    true
+}
+
+/// Whether the Overworld generator leaves the spawn column empty. A file
 /// without a seed is skipped by the engine, which tries the next file.
-pub(crate) fn generates_only_air(settings: &[u8], dimension: &str) -> Result<Option<bool>> {
+pub(crate) fn overworld_generates_only_air(settings: &[u8]) -> Result<Option<bool>> {
     let root = nbt::root(settings)?;
     let Some(data) = settings_payload(&root) else {
         return Ok(None);
     };
     Ok(Some(
         data.child("dimensions")?
-            .and_then(|all| all.get(dimension))
-            .and_then(empty_flat_biome)
-            .is_some(),
+            .and_then(|all| all.get("minecraft:overworld"))
+            .and_then(flat_layers)
+            .is_some_and(|(_, layers)| no_flat_ground(layers)),
     ))
 }
 
@@ -299,7 +320,16 @@ pub(crate) fn void_dimensions(settings: &[u8]) -> Result<BTreeSet<String>> {
     Ok(dimensions
         .fields
         .iter()
-        .filter(|(_, field)| empty_flat_biome(&field.value) == Some(VOID))
+        .filter(|(_, field)| {
+            let Some((VOID, layers)) = flat_layers(&field.value) else {
+                return false;
+            };
+            layers.iter().all(|layer| {
+                layer.compound("layers").is_ok_and(|layer| {
+                    matches!(layer.text("block"), Ok(Some("minecraft:air" | "air")))
+                })
+            })
+        })
         .filter_map(|(name, _)| str::from_utf8(name).ok().map(str::to_owned))
         .collect())
 }
@@ -366,6 +396,56 @@ impl ChunkData {
             .any(|blocks| (0..16).any(|y| blocks.get(x, y, z).is_some_and(BlockState::non_air)))
     }
 
+    /// Older chunks can move to noise_biomes during the upgrade. Pumpkin
+    /// then reads the retrogen target as the actual generation stage.
+    fn retrogen_target<'a, 'nbt>(
+        &self,
+        root: &'a Compound<'nbt>,
+        stage: &str,
+    ) -> Result<Option<&'a nbt::Field<'nbt>>> {
+        let old = self.data_version < 5116;
+        let moves_to_noise_biomes = old
+            && !matches!(
+                stage,
+                "minecraft:empty" | "minecraft:structure_starts" | "minecraft:structure_references"
+            );
+        if stage != "minecraft:noise_biomes" && !moves_to_noise_biomes {
+            return Ok(None);
+        }
+        let key = if old && root.get("below_zero_retrogen").is_some() {
+            "below_zero_retrogen"
+        } else {
+            "retrogen"
+        };
+        Ok(root
+            .child(key)?
+            .and_then(|data| data.fields.get(b"target_status".as_slice())))
+    }
+
+    /// A chunk at or beyond features will not get new terrain under spawn.
+    pub(crate) fn spawn_terrain_finished(&self) -> Result<bool> {
+        let finished = |stage: &str| {
+            matches!(
+                stage,
+                "minecraft:features"
+                    | "minecraft:initialize_light"
+                    | "minecraft:light"
+                    | "minecraft:spawn"
+                    | "minecraft:full"
+            )
+        };
+        let Some(stage) = self.status.as_deref() else {
+            return Ok(false);
+        };
+        if self.data_version < 5116 || stage == "minecraft:noise_biomes" {
+            let root = nbt::chunk(&self.nbt, true)?;
+            if let Some(field) = self.retrogen_target(&root, stage)? {
+                return Ok(finished(field.value.text("retrogen.target_status")?));
+            }
+        }
+        Ok(finished(stage))
+    }
+
     /// Return the bytes to store for an import. Pumpkin treats a missing
     /// status or a name without its namespace as terrain to generate again.
     /// Consume the view because changing a tag invalidates record offsets.
@@ -408,24 +488,7 @@ impl ChunkData {
             let end = root.span.end - 1;
             changes.push((end..end, field));
         }
-        // Older chunks can be moved to noise_biomes during the upgrade.
-        // The engine then uses the retrogen target as the actual stage.
-        let retrogen = if old && root.get("below_zero_retrogen").is_some() {
-            "below_zero_retrogen"
-        } else {
-            "retrogen"
-        };
-        if (stage == "minecraft:noise_biomes"
-            || old
-                && !matches!(
-                    stage.as_str(),
-                    "minecraft:empty"
-                        | "minecraft:structure_starts"
-                        | "minecraft:structure_references"
-                ))
-            && let Some(data) = root.child(retrogen)?
-            && let Some(field) = data.fields.get(b"target_status".as_slice())
-        {
+        if let Some(field) = self.retrogen_target(&root, &stage)? {
             let target = field.value.text("retrogen.target_status")?;
             if let Some(name) = self.import_stage(target, "retrogen.target_status")?
                 && name != target
