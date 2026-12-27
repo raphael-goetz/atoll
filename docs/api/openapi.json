@@ -73852,6 +73852,14 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "reviewed_map": {
+                "description": "Reviewed scene map when the server loads a private lighting copy.",
+                "pattern": "^[0-9a-f]{64}$",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
               "revision": {
                 "description": "Immutable template revision. A live rollout keeps this generation\nwhile changing its release at the acknowledged tick boundary.",
                 "format": "uint64",
