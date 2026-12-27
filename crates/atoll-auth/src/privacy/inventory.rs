@@ -33,7 +33,8 @@ const OTHER: &str = "
     control.queue_settings control.reservation_limits control.routing_head
     control.routing_revisions control.scale_demand control.scale_events
     control.seat_edge_seen control.secret_versions control.seat_losses control.seat_receipt_cursor
-    control.seat_receipt_log control.seat_receipts control.transitions up.followed_lobbies
+    control.seat_receipt_log control.seat_receipts control.transitions
+    up.followed_lobbies up.local_resources
 
     assets.index
     import.octopus.latest import.octopus.owners import.octopus.reports

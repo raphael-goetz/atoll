@@ -22,16 +22,15 @@ use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
+mod resources;
+
 pub(super) const ENVIRONMENT: &str = "dev";
 const LOBBY: &str = "lobby";
 const DEV: &str = "dev";
 /// Lobbies that `atoll up` has set to follow published content once. From
 /// then on the policy belongs to the operator, also when they clear it.
 const FOLLOWED: Table<GroupId, ()> = Table::new("up.followed_lobbies", 1);
-const BUDGET: Resources = Resources {
-    cpu_millis: 2_500,
-    memory_mib: 2_304,
-};
+const STEADY_MEMORY_MIB: u32 = 512;
 const HEADROOM: Resources = Resources {
     cpu_millis: 500,
     memory_mib: 256,
@@ -182,12 +181,12 @@ pub(super) async fn read<T: DeserializeOwned>(
     serde_json::from_value(output).map_err(encoding_error)
 }
 
-pub(super) async fn apply<T: DeserializeOwned>(
+async fn planned(
     registry: &Registry,
     context: &Context,
     operation: &str,
     input: impl Serialize,
-) -> Result<T, ApiError> {
+) -> Result<Call, ApiError> {
     let mut call = Call {
         input: serde_json::to_value(input).map_err(encoding_error)?,
         mode: Mode::Plan,
@@ -201,6 +200,16 @@ pub(super) async fn apply<T: DeserializeOwned>(
     .map_err(encoding_error)?;
     call.mode = Mode::Apply;
     call.plan_id = Some(plan.plan_id);
+    Ok(call)
+}
+
+pub(super) async fn apply<T: DeserializeOwned>(
+    registry: &Registry,
+    context: &Context,
+    operation: &str,
+    input: impl Serialize,
+) -> Result<T, ApiError> {
+    let call = planned(registry, context, operation, input).await?;
     let output = registry.dispatch(&context.fresh(), operation, call).await?;
     serde_json::from_value(output).map_err(encoding_error)
 }
@@ -223,7 +232,7 @@ fn manifest(store: &Store) -> Result<Manifest, ApiError> {
         resources: ResourceProfile {
             steady: Resources {
                 cpu_millis: 500,
-                memory_mib: 512,
+                memory_mib: STEADY_MEMORY_MIB,
             },
             startup: Resources {
                 cpu_millis: 1_000,
@@ -273,6 +282,16 @@ pub(super) async fn provision(
     auth: &Authenticator,
     registry: &Registry,
 ) -> Result<Seed, ApiError> {
+    provision_on(data, store, auth, registry, resources::measure()).await
+}
+
+async fn provision_on(
+    data: &Path,
+    store: &Store,
+    auth: &Authenticator,
+    registry: &Registry,
+    measured: Option<Resources>,
+) -> Result<Seed, ApiError> {
     let setup = auth.context(Principal::new(
         "local-setup",
         ["network.read", "network.write", "network.scale"],
@@ -283,16 +302,21 @@ pub(super) async fn provision(
     let networks: Vec<Network> = read(registry, &setup, "network.list", json!({})).await?;
     let existing = networks.into_iter().find(|n| n.name == "default");
     let (key, forwarding) = keys(&node_dir, existing.is_none())?;
+    let budget = measured.unwrap_or_else(|| {
+        tracing::warn!("Could not measure this machine. Keeping saved reservations and using the minimum for new ones.");
+        resources::MINIMUM
+    });
     let network = match existing {
         Some(network) => network,
         None => {
+            resources::remember_first_start(store, budget);
             apply(
                 registry,
                 &setup,
                 "network.create",
                 CreateNetwork {
                     name: "default".into(),
-                    budget: BUDGET,
+                    budget,
                     headroom: HEADROOM,
                 },
             )
@@ -307,11 +331,17 @@ pub(super) async fn provision(
     // default.
     let owner = auth.bootstrap_owner()?;
     let (credential_id, node_token) = auth.bind_local_node(network_id, &key)?;
-    let node_id = local_node(registry, &setup, network_id, credential_id).await?;
+    let node = local_node(registry, &setup, network_id, credential_id, budget).await?;
+    let node_id = node.id;
     node_config(&node_dir, network_id, node_id)?;
+    if let Some(target) = measured
+        && let Err(error) =
+            resources::resize(registry, &setup, store, &network, &node, target).await
+    {
+        tracing::warn!(%error, "Could not resize the local network to fit this machine. Continuing with the saved reservations.");
+    }
     let group = lobby(registry, &setup, store, network_id).await?;
-    // Offer a private session on demand. Leave the second port and startup
-    // reservation available for a lobby rollout until someone creates one.
+    // Offer a private session on demand without reserving a server for it.
     ensure_template(registry, &setup, store, network_id, DEV).await?;
     let replicas = match group.policy {
         Policy::Fixed { replicas } => replicas,
@@ -396,7 +426,8 @@ async fn local_node(
     setup: &Context,
     network_id: NetworkId,
     credential_id: TokenId,
-) -> Result<NodeId, ApiError> {
+    capacity: Resources,
+) -> Result<Node, ApiError> {
     let scope = json!({"network_id": network_id});
     let environments: Vec<Environment> =
         read(registry, setup, "environment.list", scope.clone()).await?;
@@ -434,7 +465,7 @@ async fn local_node(
                     credential_id,
                     enrollment_id: None,
                     environment: Some(ENVIRONMENT.into()),
-                    capacity: BUDGET,
+                    capacity,
                     headroom: HEADROOM,
                     ports: local_ports().map_err(|_| {
                         ApiError::new(ErrorCode::Unavailable, "Cannot allocate local game ports")
@@ -445,7 +476,7 @@ async fn local_node(
             .await?
         }
     };
-    Ok(node.id)
+    Ok(node)
 }
 
 async fn ensure_template(
@@ -644,7 +675,7 @@ mod tests {
             credential_id: TokenId::generate(),
             enrollment_id: None,
             environment: Some(ENVIRONMENT.into()),
-            capacity: BUDGET,
+            capacity: nodes[0].capacity,
             headroom: HEADROOM,
             ports: nodes[0].ports.clone(),
             monthly_cost_cents: None,
