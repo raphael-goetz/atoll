@@ -255,7 +255,7 @@ fn Status(has_repository: bool) -> Element {
 #[component]
 fn Questions() -> Element {
     let assistant = format!(
-        "{ASSISTANT_NAME} is off by default and needs your own AI provider. It can draft items, mobs and menus, but we have only tested it with a scripted stand-in for the AI. It can’t approve changes or ban players."
+        "{ASSISTANT_NAME}, the AI assistant in Studio, is off by default and needs your own AI provider. It can draft items, mobs and menus, but we have only tested it with a scripted stand-in for the AI. It can’t approve changes or ban players."
     );
     let questions = [
         (
