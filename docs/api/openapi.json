@@ -76876,12 +76876,15 @@
                 "type": "array"
               },
               "destination_online": {
-                "additionalProperties": {
-                  "format": "uint32",
-                  "minimum": 0,
-                  "type": "integer"
-                },
+                "additionalProperties": false,
                 "description": "Players in each same-environment destination named by a sign in the release.",
+                "patternProperties": {
+                  "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$": {
+                    "format": "uint32",
+                    "minimum": 0,
+                    "type": "integer"
+                  }
+                },
                 "type": "object"
               },
               "generation": {
