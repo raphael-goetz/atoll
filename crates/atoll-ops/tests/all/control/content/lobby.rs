@@ -180,10 +180,38 @@ async fn followed_lobby_keeps_custom_starts_and_restores_the_former_map_on_rollb
     select(&host, &f, initial).await;
     let restored = group(&host, &f).await;
     assert!(restored["content"].is_null());
-    assert_eq!(
-        owner
-            .read("map.template.resolve", reference(&restored["revision"]))
-            .await["map"],
-        json!(first.map)
-    );
+    let original = owner
+        .read("map.template.resolve", reference(&restored["revision"]))
+        .await;
+    assert_eq!(original["map"], json!(first.map));
+    assert_ne!(f.template["manifest"]["content_release"], json!(release));
+    // Both replicas must actually receive the old release and map. Checking
+    // the template alone would miss a stale assignment or a missing pin.
+    host.operator().change("group.scale", f.scale(2)).await;
+    let snapshot = f.node.poll(&host).await;
+    let assignments = snapshot["assignments"].as_array().unwrap();
+    assert_eq!(assignments.len(), 2);
+    for work in assignments {
+        assert_eq!(work["map_id"], json!(first.map));
+        assert_eq!(work["manifest"]["map"], original["revision"]);
+        assert_eq!(
+            work["manifest"]["content_release"],
+            f.template["manifest"]["content_release"]
+        );
+        let revision = serde_json::from_value(work["manifest"]["map"].clone()).unwrap();
+        assert_eq!(maps.metadata(revision).unwrap().spawns, starts);
+        for phase in ["preparing", "starting"] {
+            f.node.report(&host, work, phase).await;
+        }
+        let mut ready = f.node.observation(work, "ready");
+        ready["map"] = work["manifest"]["map"].clone();
+        f.node
+            .client(&host)
+            .change(control::NODE_REPORT, ready)
+            .await;
+    }
+    let serving = f.node.poll(&host).await;
+    let replicas = serving["assignments"].as_array().unwrap();
+    assert_eq!(replicas.len(), 2);
+    assert!(replicas.iter().all(|work| work["phase"] == "ready"));
 }

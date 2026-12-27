@@ -286,7 +286,23 @@ where
     }
 
     fn prepare(&self, ctx: &Context, input: &I) -> Result<Context, ApiError> {
-        input.prepare_apply(&ctx.service::<WriteServices>()?.store, boundary(ctx)?);
+        let store = &ctx.service::<WriteServices>()?.store;
+        let scope = boundary(ctx)?;
+        if Self::NAME == "template.publish"
+            && let Ok(step) = ctx.service::<domain::FollowStep>()
+            && step.manifest.distro == "lobby"
+        {
+            // An inherited binding belongs to the serving group, so an
+            // ordinary template preview cannot warm this selection. Repeat
+            // the follower's read after any delay between plan and apply.
+            // A saved receipt still takes precedence over a stale step.
+            let _ = store.read(|tx| {
+                input.preview_follow(tx, store, scope, Timestamp::now(), step)?;
+                Ok(())
+            });
+        } else {
+            input.prepare_apply(store, scope);
+        }
         Ok(ctx
             .clone()
             .with_service(Decision::<I::Output>(OnceLock::new())))
