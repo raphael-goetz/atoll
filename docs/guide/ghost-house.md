@@ -17,8 +17,8 @@ also play together against the house.
    In the other script it stays in the hall and the house wins.
 3. For the shroud, models, sounds and face, **Publish** the game, then run
    `pack.build` and `pack.publish` with that release ID. For a first run
-   without a release, skip this step. You'll see vanilla items, hear vanilla
-   sounds and see “Caught” on capture.
+   without a release, skip this step. The house appears as a floating skull.
+   You get vanilla gear and sounds, and “Caught” above the hotbar on capture.
 4. **Deploy to development** starts `game-manor`. The first plan includes
    a room at `game-manor.localhost`. Check that address and the release.
    Later deployments leave the room alone. To change it, read
@@ -41,10 +41,11 @@ reconnects until the process stops. Sound and potion effects still play.
 
 ## If you're haunted
 
-Right-click one of the first six items during the first 15 seconds of hiding, or let
-the game choose. When the hunt begins, right-click slot 1 to use your gift.
-The item and the line above your hotbar show the cooldown. For a first
-solo game choose **4**. When the hunt starts, use **1** to see a trail.
+Right-click one of the first six items during the first 15 seconds of hiding.
+If you let the clock run out, you get **Locksmith** when alone and a random
+gift in a group. When alone, scout the floor shown above your hotbar.
+At the door slam, right-click the item in slot 1 to use your gift.
+The line above the hotbar shows the cooldown.
 
 | Slot | Kind | Gift | Cooldown |
 | --- | --- | --- | --- |
@@ -60,9 +61,10 @@ for a glint of your colour within six blocks. When **Key nearby** appears,
 right-click the floor under the glint. This works even while your gift
 recharges. Nobody else can take the key.
 
-Find the matching glint on a wall plate. Face it, use the key in
-slot 9 and keep still for 3 seconds. Looking away, moving over a block, using
-another item or taking a hit interrupts you.
+Look for the matching glint on a copper wall plate. Face it from within
+three blocks. Right-click with slot 9 and keep aiming. A turn takes 3 seconds,
+or 1.5 as a Locksmith. Looking away, moving over a block, using another item
+or taking a hit interrupts you.
 
 One haunted player gets three turns. With two or three haunted players,
 each gets two. With four or more, each gets one. A new colour means a new
@@ -80,9 +82,12 @@ ghosts, you can also win if all ghosts fall or leave.
 
 ## When the house hunts
 
-Watch for a column of pale dust. It passes through floors and walls at half
-speed. A knock from the wall warns you which way it is coming. It sometimes
-pauses at a doorway. Slip past while your breath still shows.
+You have ten seconds after the door slam before the house can appear.
+Look for pale cloth by a candle or two bright eyes in the dark. When it
+notices you, it stops and turns its face towards you for half a second.
+Move now. It passes through floors and walls at half speed. Scratching
+warns you which wall. It sometimes pauses at a doorway. Slip past while
+your breath still shows.
 
 Break its line of sight, then sneak or stand still. It can hear running
 within 16 blocks, walking within 8 and a turning key within 24. It can see
@@ -95,7 +100,7 @@ away and darkens your view for 2 seconds. It vanishes for 12 seconds.
 Use that time to turn a key. Shade hides your movement and sound, Medium
 senses the house, and Trapper holds it still for 3 seconds.
 
-With the lights on it can catch a walker. Sprint. Swing at the dust or shoot
+With the lights on it can catch a walker. Sprint. Swing at the figure or shoot
 an arrow through it to buy 15 seconds. The house cannot die. **Get out.**
 
 ## If you're a ghost
@@ -165,14 +170,15 @@ Studio shows each range. Change the cooldowns in seconds with
 | `touch_range`, `touch_ticks`, `touch_damage`, `touch_dark` | Reach 10 tenths of a block, 8 ticks of contact, 7 points of damage and 2 s of darkness. |
 | `gone_seconds`, `banish_seconds` | Gone for 12 s after a touch or 15 s after a hit. |
 | `spawn_range`, `return_range` | First appearance at least 12 blocks away, returns at least 24 away. It waits if all sites are too close. |
-| `grace_seconds`, `camp_seconds` | No touch in the first 10 s. Leave a lock or exit after at most 5 s. |
+| `grace_seconds`, `camp_seconds` | Stay absent for the first 10 s. Leave a lock or exit after at most 5 s. |
 
 ## For game makers
 
 Run `atoll game new manor --template ghost-house` to get an editable copy.
 Follow the [round and winner rules](../../crates/atoll-game-sdk/examples/ghost-house/rules.rs),
 [house decisions](../../crates/atoll-game-sdk/examples/ghost-house/house.rs),
-[world samples and dust](../../crates/atoll-game-sdk/examples/ghost-house/pursuit.rs),
+[world samples](../../crates/atoll-game-sdk/examples/ghost-house/pursuit.rs),
+[the moving figure](../../crates/atoll-game-sdk/examples/ghost-house/body.rs),
 [shared settings](../../crates/atoll-game-sdk/examples/ghost-house/tuning.rs),
 [private powers](../../crates/atoll-game-sdk/examples/ghost-house/abilities.rs)
 and [haunting](../../crates/atoll-game-sdk/examples/ghost-house/haunting.rs).
@@ -187,11 +193,17 @@ The [balance test](../../crates/atoll-game-sdk/examples/ghost-house/tests/balanc
 compares two routes in an open gallery across 32 seeds. Print the table with
 `cargo test -p atoll-game-sdk --example ghost-house escape_rates -- --nocapture`.
 
+The house uses two public props. With 16 viewers, showing them costs 64
+viewer units. Each glide costs 32 every three ticks. Up to four viewers
+with a clear line of sight see two dust samples each. If the host refuses
+the body, a four-sample column replaces the trail. The same rules still run.
+
 Ghost selection favours players who waited longer in this match. The guest
 matches returning players by name, so use trusted admission with unique
 names. It checks the key at the start of a turn and tracks aim and movement.
 It cannot see a button release or a silent slot change. On reconnect, every
 bow draw counts against your arrows, even a cancelled one. Sight checks sample
 players in turn, and silence predicts an approach. The bot arena tests the
-game with vanilla gear. Use two clients on the published release to check
-the picture at different UI scales and the ghost's head model in motion.
+game with vanilla gear. Try the published pack in a dark hall to check the
+eyes and the shroud together. Use two clients to check the worn model and
+the catch picture at different UI scales.

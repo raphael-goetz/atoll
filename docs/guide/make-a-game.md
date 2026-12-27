@@ -232,7 +232,7 @@ dev release and its published Java pack. For optional equipment, use
 
 With the `screen` grant, `ctx.picture(Some(player), hud_key, "Caught", 16)`
 shows a title HUD for 16 ticks. Use `None` for everyone. A player without
-the pack or with `/pictures off` gets the text instead. See the
+the pack or with `/pictures off` sees the text above the hotbar. See the
 [example bundle](../../crates/atoll-game-sdk/examples/ghost-house/look/README.md)
 for the asset list and title binding.
 
@@ -303,7 +303,8 @@ sees the same placeholder as in its inventory.
 
 Set `scale` from 0.1 to 8, `yaw` from −360 to 360 degrees and `pitch` from
 −90 to 90. The default `PropTransform::Fixed` uses the item frame model.
-Choose `PropTransform::Head` for the worn model. A glide takes 0–59 ticks.
+Choose `PropTransform::Head` for the worn model. Each glide samples the
+light at its destination unless `full_bright` is set. A glide takes 0–59 ticks.
 Zero moves at once. Gliding an empty slot returns `InvalidHandle`. Removing
 an empty slot succeeds.
 

@@ -36,6 +36,10 @@ See `xtask/src/ghost_look/tests.rs` for the working import and pack build.
   same shroud, but baking it directly drops display transforms. The figure
   tilts with the wearer's head. The game resolves its release ID with
   `ctx.released_item` and locks slot 39.
+* For the house, show the same item as a public `Head` prop at eye height
+  with scale 0.625. Show `ghost_house:eyes` at the same pose with full
+  brightness. The two cubes use the shroud atlas. Move both layers together
+  when changing the model. The figure follows the light of each room.
 * Use the assigned ID of font `ghost_house:face` in a title layer at (0, 0)
   with glyph `caught` and width 101. Show it once and clear the handle. Respect
   the face setting. The stock title scale is fixed, so cropping varies by GUI

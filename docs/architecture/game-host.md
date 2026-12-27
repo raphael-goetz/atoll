@@ -248,8 +248,10 @@ The engine reserves an entity number but never creates a world entity,
 hitbox or save record. The figure writer sends a spawn and rig metadata.
 A glide sends one metadata packet with translation from the original
 anchor, rotation and a 0–59 tick interpolation window. The client animates
-the motion. Translation uses client floats, so use a new show to re-anchor
-a display after very long journeys.
+the motion. The anchor stays put, so the same packet carries the block and
+sky light at the destination for a display using local light. Translation
+uses client floats, so use a new show to re-anchor a display after very
+long journeys.
 
 Release items use the inventory's socket pack gate and placeholder. The
 arena refreshes the model when the gate or release changes and retires a
