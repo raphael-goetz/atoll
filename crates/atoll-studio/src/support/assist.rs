@@ -10,7 +10,8 @@ use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    instances::{ChangeDialog, Proposal, failure, read},
+    instances::{Proposal, failure, read},
+    staff::Change,
     workspace::Session,
 };
 
@@ -404,7 +405,7 @@ fn Settings(read_status: bool, manage: bool) -> Element {
                 }
                 div { class: "ui-row",
                     if !data.is_some_and(|s| s.active) {
-                        Button { label: "Turn on advice", disabled: remote && data.is_some() && !consent(),
+                        Button { label: "Turn on advice", disabled: remote && !consent(),
                             variant: ButtonVariant::Secondary, on_press: move |_| request(true) }
                     }
                     if data.is_none_or(|s| s.enabled) {
@@ -415,7 +416,9 @@ fn Settings(read_status: bool, manage: bool) -> Element {
             }
         }
         if let Some(proposal) = change() {
-            ChangeDialog { client, proposal, connected: session.connected(),
+            Change { explanation: if proposal.input["enabled"] == true {
+                    "Let Tern assess reports and any permitted evidence. Staff keep responsibility for the outcome."
+                } else { "Stop new assessments of player reports." }, proposal,
                 on_close: move |_| change.set(None),
                 on_applied: move |_| { consent.set(false); status.restart(); } }
         }

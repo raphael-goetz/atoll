@@ -14,7 +14,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::{
-    instances::{ChangeDialog, Proposal, failure, read},
+    instances::{Proposal, failure, read},
+    staff::Change,
     workspace::Session,
 };
 
@@ -199,7 +200,6 @@ fn DirectoryEditor() -> Element {
     let mut data =
         use_resource(move || async move { read::<Directory>(&client(), LIST, &json!({})).await });
     let mut change = use_signal(|| None::<Proposal>);
-    let connected = session.connected();
     let labels = accounts.clone();
     let mut propose = move |remove: bool, account: String, input: Value| {
         let mut scope = session.scope();
@@ -216,18 +216,20 @@ fn DirectoryEditor() -> Element {
             destructive: remove,
         }));
     };
+    let mut save_entry = propose.clone();
     let view = data.read();
     rsx! {
         match &*view {
             None => rsx! { Spinner { label: "Reading the staff directory…" } },
             Some(Err(e)) => rsx! {
                 Alert { title: "Staff directory unavailable", tone: AlertTone::Warning, body: failure(e) }
+                Button { label: "Try again", on_press: move |_| data.restart() }
             },
             Some(Ok(directory)) => rsx! {
                 Panel { directory: directory.clone(), accounts, manage, busy: change().is_some(),
                     on_set: move |input: Value| {
                         let account = input["account_id"].as_str().unwrap_or_default().to_owned();
-                        propose(false, account, input);
+                        save_entry(false, account, input);
                     },
                     on_remove: move |account: String| {
                         let input = json!({"account_id": account});
@@ -236,7 +238,10 @@ fn DirectoryEditor() -> Element {
             },
         }
         if let Some(proposal) = change() {
-            ChangeDialog { client, proposal, connected,
+            Change { explanation: if proposal.destructive {
+                    "Remove these limits. The limits for the staff member’s role will apply."
+                } else { "Save the selected rank, actions and duration for this staff member." },
+                proposal,
                 on_close: move |_| change.set(None),
                 on_applied: move |_| data.restart() }
         }

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 #[derive(Clone, PartialEq, Deserialize)]
-pub(super) struct Account {
+pub(crate) struct Account {
     id: String,
     handle: String,
     display_name: String,
@@ -23,14 +23,14 @@ impl Account {
     }
 }
 
-pub(super) fn name(accounts: &[Account], id: &str) -> String {
+pub(crate) fn name(accounts: &[Account], id: &str) -> String {
     accounts
         .iter()
         .find(|a| a.id == id)
         .map_or_else(|| "Staff member".into(), Account::label)
 }
 
-pub(super) fn use_accounts() -> Vec<Account> {
+pub(crate) fn use_accounts() -> Vec<Account> {
     let workspace = use_context::<crate::workspace::Session>();
     let installation = use_hook(crate::origin_client);
     let list = use_resource(move || {
@@ -53,7 +53,7 @@ pub(super) fn use_accounts() -> Vec<Account> {
 }
 
 #[component]
-pub(super) fn AccountField(
+pub(crate) fn AccountField(
     id: String,
     value: String,
     accounts: Vec<Account>,
