@@ -290,6 +290,30 @@ impl Room {
 }
 
 #[tokio::test]
+async fn waiting_for_a_missing_lobby_does_not_stop_a_ready_arena() {
+    let dir = tempfile::tempdir().unwrap();
+    let room = Room::new(&dir).await;
+    let waiting = room.host.login(room.f.network, "Returning");
+    let lobby = room.seats.enqueue(waiting, "", &[]).unwrap();
+    assert!(!room.seats.queue_position(lobby, true).unwrap().room);
+
+    // The third player waits across both arena creation and seat allocation.
+    // This network has only an arena, so no lobby seat can be taken.
+    let claims = room.collect().await;
+    assert_eq!(claims.len(), 2);
+    assert!(
+        room.seats
+            .queue_position(lobby, true)
+            .unwrap()
+            .offer
+            .is_none()
+    );
+    let view = room.seats.inspect_queues().unwrap();
+    assert_eq!((view.queued, view.connecting), (1, 2));
+    assert_eq!(view.matches[0].phase, MatchPhase::Transferring);
+}
+
+#[tokio::test]
 async fn a_menu_and_an_address_scale_one_party_from_zero_and_cancellation_fences_both() {
     let dir = tempfile::tempdir().unwrap();
     let room = Room::start(&dir, "arena", None, 2, true).await;

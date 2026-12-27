@@ -227,6 +227,7 @@ impl Book {
 
 struct Round<'a> {
     network: NetworkId,
+    lobby: Option<GroupId>,
     now: Timestamp,
     instances: &'a [Instance],
     replicas: &'a [Replica],
@@ -654,6 +655,7 @@ pub fn run_once(store: &Store, network: NetworkId, now: Timestamp) -> atoll_stor
             };
             let round = Round {
                 network,
+                lobby: policy.lobby,
                 now,
                 instances: &instances,
                 replicas: &replicas,
