@@ -1,8 +1,9 @@
 //! Dialog for operations whose receipt is needed for the next step (the
 //! new case, the sanction being attached, or an export in progress).
-use atoll_types::{ApiError, ErrorCode, Plan};
+use atoll_types::{ApiError, CaseId, ErrorCode, NetworkId, Plan};
 use dioxus::prelude::*;
 use serde_json::Value;
+use std::{collections::BTreeMap, pin::Pin};
 
 use super::Workspace;
 use crate::{
@@ -48,6 +49,56 @@ pub(crate) fn problem(error: &ApiError) -> String {
     .into()
 }
 
+struct Job {
+    case: CaseId,
+    run: Pin<Box<dyn Future<Output = Result<(), String>>>>,
+}
+
+/// A callback runs with the scope where it was created. Spawn confirmed
+/// decisions here so changing the selection cannot interrupt a later write.
+#[derive(Clone, Copy)]
+pub(super) struct Decisions {
+    start: Callback<Job>,
+    status: Signal<BTreeMap<CaseId, Option<String>>>,
+}
+
+pub(super) fn use_decisions() -> Decisions {
+    let mut status = use_signal(BTreeMap::new);
+    let start = use_callback(move |job: Job| {
+        status.write().insert(job.case, None);
+        spawn(async move {
+            match job.run.await {
+                Ok(()) => {
+                    status.write().remove(&job.case);
+                }
+                Err(message) => {
+                    status.write().insert(job.case, Some(message));
+                }
+            }
+        });
+    });
+    use_context_provider(|| Decisions { start, status })
+}
+
+impl Decisions {
+    pub(super) fn notices(mut self, network: NetworkId) -> Element {
+        rsx! {
+            for (id, message) in (self.status)() {
+                div { key: "{id}", class: "ui-row",
+                    if let Some(message) = message {
+                        p { role: "alert", "{message}" }
+                        Link { to: crate::support::timeline::link(network,id), "Check report" }
+                        atoll_ui::Button { label:"Dismiss", variant:atoll_ui::ButtonVariant::Ghost,
+                            on_press: move |_| { self.status.write().remove(&id); } }
+                    } else {
+                        p { role:"status", "Saving the report decision…" }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 pub(crate) fn Change(
     proposal: Proposal,
@@ -60,6 +111,7 @@ pub(crate) fn Change(
     let client = workspace.client;
     let feedback = use_context::<Feedback>();
     let workload = try_consume_context::<Workload>();
+    let decisions = try_consume_context::<Decisions>();
     let router = router();
     let planned = proposal.clone();
     let mut review = use_resource(move || {
@@ -75,14 +127,15 @@ pub(crate) fn Change(
         }
         let proposal = applying.clone();
         let address = router.full_route_string();
+        let current_client = client();
         busy.set(true);
-        spawn(async move {
+        let run = async move {
             let result = if let Some(decision) = report {
                 decision
-                    .apply(&client(), proposal.operation, &proposal.input, &plan)
+                    .apply(&current_client, proposal.operation, &proposal.input, &plan)
                     .await
             } else {
-                client()
+                current_client
                     .confirm(&plan.digest)
                     .apply::<Value>(proposal.operation, &proposal.input, plan.plan_id, None)
                     .await
@@ -97,20 +150,53 @@ pub(crate) fn Change(
                         receipt_text(proposal.operation)
                     };
                     feedback.saved(message, address);
-                    on_applied.call(receipt);
-                    on_close.call(());
+                    // A staff member can now be looking at a different case.
+                    // Never call handlers from a released dialog.
+                    if busy.try_peek().is_ok() {
+                        on_applied.call(receipt);
+                        on_close.call(());
+                    } else if let Some(mut queue) = workload {
+                        queue.changes += 1;
+                    }
+                    Ok(())
                 }
                 Err(failure) => {
-                    busy.set(false);
-                    error.set(Some(failure));
+                    if busy.try_peek().is_ok() {
+                        busy.set(false);
+                        error.set(Some(failure.clone()));
+                    }
                     if report.is_some()
                         && let Some(mut queue) = workload
                     {
                         queue.changes += 1;
                     }
+                    Err(failure)
                 }
             }
-        });
+        };
+        if let Some(decision) = report {
+            let Some(desk) = decisions else {
+                busy.set(false);
+                error.set(Some("Reopen the report to review this decision.".into()));
+                return;
+            };
+            let case = decision.case();
+            if desk.status.peek().get(&case).is_some_and(Option::is_none) {
+                busy.set(false);
+                error.set(Some(
+                    "A decision for this report is already being saved.".into(),
+                ));
+                return;
+            }
+            desk.start.call(Job {
+                case,
+                run: Box::pin(run),
+            });
+        } else {
+            spawn(async move {
+                let _ = run.await;
+            });
+        }
     };
     // Confirm compares the exact network with the current session and displays its name.
     let scope = proposal.scope;
@@ -129,5 +215,62 @@ pub(crate) fn Change(
                 pending: busy().then(|| "Saving".into()), error: error(),
                 on_confirm: confirm, on_cancel: on_close }
         },
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod tests {
+    use super::*;
+    use crate::route_tests::{interact, settle};
+
+    type Gate = std::rc::Rc<tokio::sync::Notify>;
+
+    #[component]
+    fn Review() -> Element {
+        let decisions = use_context::<Decisions>();
+        let finish = use_context::<Gate>();
+        rsx! {
+            button { id: "confirm", onclick: move |_| {
+                let finish = finish.clone();
+                decisions.start.call(Job {
+                    case: CaseId::generate(),
+                    run: Box::pin(async move {
+                        finish.notified().await;
+                        Err("Sanction recorded. Check the report.".into())
+                    }),
+                });
+            }, "Confirm" }
+        }
+    }
+
+    fn desk() -> Element {
+        let decisions = use_decisions();
+        let mut open = use_signal(|| true);
+        let finish = use_context_provider(Gate::default);
+        rsx! {
+            if open() { Review {} }
+            button { id: "leave", onclick: move |_| open.set(false), "Change selection" }
+            button { id: "finish", onclick: move |_| finish.notify_one(), "Finish" }
+            for result in (decisions.status)().into_values() {
+                if let Some(message) = result { p { "{message}" } }
+                else { p { "Saving" } }
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn leaving_a_dialog_keeps_the_decision_running_and_reports_a_partial_outcome() {
+        let mut dom = VirtualDom::new(desk);
+        dom.rebuild_in_place();
+        interact(&mut dom, "confirm", None);
+        settle(&mut dom, "decision pending", |s| s.contains("Saving")).await;
+        interact(&mut dom, "leave", None);
+        assert!(!dioxus::ssr::render(&dom).contains("Confirm"));
+        interact(&mut dom, "finish", None);
+        settle(&mut dom, "the failed closure", |s| {
+            s.contains("Sanction recorded. Check the report.")
+        })
+        .await;
     }
 }

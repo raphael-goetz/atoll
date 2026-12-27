@@ -348,6 +348,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
         action: rsx! { Button { label: "Choose network", on_press: workspace.switch_network } } } };
     };
     let workload = support::use_workload();
+    let decisions = super::change::use_decisions();
     let (support, reports) = workload.counts();
     let reports = if offers(&workspace.catalog.read(), support::timeline::LIST) {
         reports
@@ -385,6 +386,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
             div { class: "players-main",
                 PageHead { title: "Players", actions: search.then(|| rsx! { Search {} }) }
                 if tabs.len() > 1 { PageTabs { label: "Players", current: tab.href(network), tabs } }
+                {decisions.notices(network)}
                 if !allowed {
                     EmptyState { kind: EmptyKind::MissingAccess, title: "{tab.label()} unavailable",
                         guidance: "Ask an administrator for access to this part of Players." }

@@ -57,6 +57,10 @@ fn check_edit(plan: &Plan, input: &Value, resolve: bool) -> Result<(), ApiError>
 }
 
 impl Decision {
+    pub(crate) fn case(self) -> CaseId {
+        self.id
+    }
+
     pub(crate) fn needs_claim(self) -> bool {
         self.open
     }
@@ -133,7 +137,7 @@ impl Decision {
                 .apply::<Value>(RESOLVE, input, plan.plan_id, None)
                 .await
                 .map(|r| r.output)
-                .map_err(|e| problem(&e));
+                .map_err(|e| format!("Couldn’t confirm the report was closed. {}", problem(&e)));
         }
 
         let revision = self.take(client).await.map_err(|e| {
@@ -152,7 +156,7 @@ impl Decision {
                 .await
                 .map_err(|e| {
                     format!(
-                        "The report is claimed. {} Check earlier sanctions before trying again.",
+                        "The report is claimed. Couldn’t confirm the sanction. No request to close the report was sent. {} Check earlier sanctions before trying again.",
                         problem(&e)
                     )
                 })?;
@@ -162,7 +166,7 @@ impl Decision {
         }
         Self::close(client, &close).await.map_err(|e| {
             if issue {
-                "Sanction recorded. Check the report before continuing. If it’s still open, close it with the existing sanction.".into()
+                "Report claimed and sanction recorded. Couldn’t confirm the report was closed. If it’s still open, close it with the existing sanction.".into()
             } else {
                 format!("The report was claimed. Couldn’t confirm its closure. {}", problem(&e))
             }
