@@ -181,7 +181,7 @@ pub struct ChunkSender {
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
     encode_failures: FxHashMap<Vector2<i32>, u8>,
-    /// Chunks cancelled by `ChunkSend`, by the tick they become pending again.
+    /// Cancelled or stale chunks, by the tick they become pending again.
     /// Kept out of `pending_chunks` so they take no batch slots meanwhile.
     parked_chunks: FxHashMap<Vector2<i32>, u64>,
     /// `parked_chunks` entries in release order; stale ones are skipped.
@@ -708,6 +708,14 @@ impl ChunkSender {
                         && chunk.chunk_ref.ptr_eq(&Arc::downgrade(live.value()))
                 })
             {
+                // At quota one a busy centre must yield the next batch to
+                // farther terrain. Keep the longer plugin backoff in order.
+                if self.pending_chunks.len() > 1 && self.pending_chunks.remove(&chunk.position) {
+                    let retry = self.batch_tick + 2;
+                    self.parked_chunks.insert(chunk.position, retry);
+                    let at = self.park_queue.partition_point(|(tick, _)| *tick <= retry);
+                    self.park_queue.insert(at, (retry, chunk.position));
+                }
                 continue;
             }
             if !self.pending_chunks.remove(&chunk.position) {
@@ -989,6 +997,36 @@ mod tests {
 
         assert!(delivered.is_empty());
         assert!(!sender.is_chunk_ready(&position));
+    }
+
+    #[test]
+    fn a_stale_centre_yields_the_next_batch_to_farther_terrain() {
+        let centre = Vector2::new(0, 0);
+        let far = Vector2::new(1, 0);
+        let batch = batch_for(centre, 0);
+        let chunk = &batch.chunks[0].chunk;
+        batch.loaded_chunks.insert(centre, chunk.clone());
+        let encoded = EncodedChunk {
+            position: centre,
+            revision: chunk.section.packet_revision(),
+            payload: Bytes::new(),
+            frame: None,
+            chunk_ref: Arc::downgrade(chunk),
+        };
+        let mut sender = ChunkSender::new();
+        sender.park(Vector2::new(2, 0));
+        sender.enqueue_chunk(centre);
+        sender.enqueue_chunk(far);
+        sender.send_quota = 1.0;
+        chunk.section.invalidate_packet();
+        let client = ClientPlatform::simulated_player(false);
+        assert!(sender.commit_batch(&batch, &[encoded], &client, 0).sent.is_empty());
+        sender.batch_tick += 1;
+        sender.release_parked();
+        assert_eq!(sender.pending_chunks.iter().copied().collect::<Vec<_>>(), [far]);
+        sender.batch_tick += 1;
+        sender.release_parked();
+        assert!(sender.pending_chunks.contains(&centre));
     }
 
     #[test]
