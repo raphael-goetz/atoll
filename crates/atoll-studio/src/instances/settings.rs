@@ -323,24 +323,18 @@ fn PolicyEditor(
 
 #[component]
 fn Forecast(network: NetworkId, group: GroupId) -> Element {
-    let session = use_context::<Session>();
-    let mut forecast = use_signal(|| None::<Result<Scaling, String>>);
-    let mut refresh = use_future(move || async move {
-        loop {
-            live::wait_until_visible().await;
-            let input = json!({"network_id":network,"group_id":group});
-            let result = read::<Scaling>(&(session.client)(), "group.scaling.plan", &input).await;
-            forecast.set(Some(result.map_err(|e| failure(&e))));
-            live::wait(15_000).await;
-        }
+    let (forecast, mut refresh) = super::polling::use_poll(15_000, move |client| async move {
+        let input = json!({"network_id":network,"group_id":group});
+        read::<Scaling>(&client, "group.scaling.plan", &input).await
     });
     let state = forecast.read();
-    match state.as_ref() {
-        Some(Ok(view)) => rsx! { p { "Additional cost · {view.cost()}" } {view.render()} },
-        Some(Err(message)) => {
-            rsx! { Trouble { title:"Couldn’t load the estimate",body:message.clone(),on_retry:move |_| refresh.restart() } }
+    rsx! {
+        if let Some(at)=state.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}}
+        match (&state.value,&state.error) {
+            (Some(view),_)=>rsx!{p { "Additional cost · {view.cost()}" } {view.render()}},
+            (_,Some(error))=>rsx! {Trouble {title:"Couldn’t load the estimate",body:failure(error),on_retry:move |_|refresh.restart()}},
+            _=>rsx!{}
         }
-        None => rsx! {},
     }
 }
 
@@ -348,6 +342,52 @@ fn Forecast(network: NetworkId, group: GroupId) -> Element {
 mod tests {
     use super::super::tests::group;
     use super::*;
+
+    #[test]
+    fn a_failed_refresh_blocks_review_without_resetting_the_edited_count() {
+        use crate::route_tests::interact;
+        use atoll_types::{ApiError, ErrorCode};
+
+        let mut dom = VirtualDom::new(|| {
+            let network = use_hook(NetworkId::generate);
+            let saved = use_hook(super::super::tests::row);
+            let mut answer = use_signal(|| {
+                let mut data = live::Kept::default();
+                data.update(Ok(saved.clone()));
+                data
+            });
+            let mut reviewed = use_signal(String::new);
+            let current = answer.read();
+            rsx! {
+                button { id:"lose-connection", onclick:move |_| {
+                    answer.write().update(Err(ApiError::new(ErrorCode::Unavailable,"Offline")));
+                }, "Disconnect" }
+                if let Some(at)=current.stale_since() {
+                    live::RefreshNotice { last_success:at, on_retry:move |_|answer.write().update(Ok(saved.clone())) }
+                }
+                if let Some(row)=&current.value {
+                    PolicyEditor { network,row:row.clone(),enabled:current.error.is_none(),
+                        on_review:move |change:Proposal| reviewed.set(change.input["policy"]["fixed"]["replicas"].to_string()) }
+                }
+                output { "Reviewed {reviewed}" }
+            }
+        });
+        dom.rebuild_in_place();
+        interact(&mut dom, "server-usual", Some("17"));
+        interact(&mut dom, "lose-connection", None);
+        let stale = dioxus::ssr::render(&dom);
+        assert!(stale.contains("Couldn’t refresh"));
+        assert!(
+            stale
+                .split('<')
+                .any(|tag| tag.contains("id=\"server-save\"")
+                    && tag.split('>').next().unwrap().contains("disabled"))
+        );
+        crate::machines::tests::press(&mut dom, "Try again");
+        interact(&mut dom, "server-save", None);
+        let recovered = dioxus::ssr::render(&dom);
+        assert!(recovered.contains("Reviewed 17") && !recovered.contains("Couldn’t refresh"));
+    }
 
     #[test]
     fn changing_the_buffer_preserves_the_counter_and_scheduled_minimums() {

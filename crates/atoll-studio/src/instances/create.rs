@@ -14,7 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{Proposal, ReviewedChange, failure, groups::allowed};
-use crate::{Route, control, workspace::Session};
+use crate::{Route, control, live, workspace::Session};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(super) struct Template {
@@ -259,7 +259,7 @@ pub(super) fn AddServers(
 ) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
-    let mut options = use_resource(move || async move { choices(&client(), network).await });
+    let (options, retry) = live::use_kept(move || async move { choices(&client(), network).await });
     let mut step = use_signal(|| 1usize);
     let mut kind = use_signal(|| Kind::Lobby);
     let mut name = use_signal(String::new);
@@ -276,7 +276,7 @@ pub(super) fn AddServers(
         return rsx! {
             ReviewedChange { client, proposal, connected: fresh && session.connected(),
                 sentences: vec![explanation],
-                on_close: move |_| { review.set(None); options.restart(); },
+                on_close: move |_| { review.set(None); retry.call(()); },
                 on_result: move |receipt: Value| {
                     if matches!(stage, Stage::Start(..)) {
                         on_created.call(());
@@ -286,7 +286,7 @@ pub(super) fn AddServers(
                     } else {
                         match stage.clone().next(&receipt) {
                             Ok(next) => review.set(Some((launch.clone(), next))),
-                            Err(message) => { review.set(None); problem.set(Some(message.to_owned())); options.restart(); }
+                            Err(message) => { review.set(None); problem.set(Some(message.to_owned())); retry.call(()); }
                         }
                     }
                 }
@@ -296,7 +296,7 @@ pub(super) fn AddServers(
     let valid_name = server_name(&name());
     let selected = kind();
     let values = options.read();
-    let loaded = values.as_ref().and_then(|value| value.as_ref().ok());
+    let loaded = values.value.as_ref();
     let targets = loaded
         .into_iter()
         .flat_map(|v| &v.environments)
@@ -347,8 +347,9 @@ pub(super) fn AddServers(
         };
         let values = options.peek();
         let templates = &values
+            .value
             .as_ref()
-            .and_then(|value| value.as_ref().ok())
+            .filter(|_| values.error.is_none())
             .ok_or("Wait for the server settings to load.")?
             .templates;
         let stage = launch.first(templates)?;
@@ -361,9 +362,14 @@ pub(super) fn AddServers(
         Ok(())
     };
     rsx! {
-        Steps { title: "Add servers", step: step(), of: 3, next, disabled:!fresh || (step()>1 && loaded.is_none()),
+        Steps { title: "Add servers", step: step(), of: 3, next, disabled:!fresh || (step()>1 && (loaded.is_none() || values.error.is_some())),
             on_cancel, on_back: move |_| { problem.set(None); step.set(step().saturating_sub(1).max(1)); },
             on_next: move |_| problem.set(advance().err().map(str::to_owned)),
+            if let Some(at)=values.stale_since() {
+                live::RefreshNotice {last_success:at,on_retry:retry}
+            } else if let Some(error)=&values.error {
+                Trouble { title: "Couldn’t load server settings", body: failure(error), on_retry: retry }
+            }
             if step() == 1 {
                 p { "What kind of server do you need?" }
                 div { class: "servers-kinds",
@@ -378,11 +384,10 @@ pub(super) fn AddServers(
                 TextField { id: "server-name", label: "Server name", value: name(), max_length: 64, required: true,
                     autofocus: true, hint: "Atoll saves names in lowercase and replaces spaces with hyphens.",
                     on_edit: move |value| { name.set(value); problem.set(None); } }
-                match values.as_ref() {
-                    None => rsx! { Waiting { what: "Server settings" } },
-                    Some(Err(error)) => rsx! { Trouble { title: "Couldn’t load server settings", body: failure(error), on_retry: move |_| options.restart() } },
-                    Some(Ok(_)) if targets.is_empty() => rsx! { p { "Set up an environment for this kind of server first." } },
-                    Some(Ok(_)) if targets.len() > 1 => rsx! {
+                match loaded {
+                    None if values.error.is_none() => rsx! { Waiting { what: "Server settings" } },
+                    Some(_) if targets.is_empty() => rsx! { p { "Set up an environment for this kind of server first." } },
+                    Some(_) if targets.len() > 1 => rsx! {
                         Select { id: "server-environment", label: "Where should it run?", value: target,
                             options: targets.iter().map(|e| OptionItem::new(e.name.clone(), if e.production { format!("{} · Live", e.name) } else { e.name.clone() })).collect::<Vec<_>>(),
                             on_select: move |value| environment.set(value) }

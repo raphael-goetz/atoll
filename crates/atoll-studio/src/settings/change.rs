@@ -21,6 +21,7 @@ pub(crate) struct Change {
 pub(crate) fn Save(
     client: Signal<Client>,
     scope: Option<Scope>,
+    expected_backup: Option<Value>,
     mut request: Signal<Option<Change>>,
     on_saved: EventHandler<Value>,
 ) -> Element {
@@ -68,16 +69,45 @@ pub(crate) fn Save(
             };
         }
     };
+    if expected_backup
+        .as_ref()
+        .is_some_and(|previous| previous != &plan.impact.changes["before"])
+    {
+        return rsx! {
+            Modal { id:"settings-backup-changed", title:"Backup settings changed", on_dismiss:dismiss,
+                p {role:"alert","Someone changed the backup settings. Cancel setup and refresh the backup status before trying again."}
+            }
+        };
+    }
     if let Some(message) = uncertain() {
         return rsx! {
             crate::console::RetryReview {
-                message: "{message} New credentials can only be shown once.",
+                message: if matches!(change.op, "token.create" | "token.rotate" | "webhook.create") {
+                    format!("{message} New credentials can only be shown once.")
+                } else { message },
                 on_review: move |_| uncertain.set(None), on_cancel: dismiss }
         };
     }
     let mut sentences = vec![change.summary];
+    if change.op == "backup.configure" && !plan.impact.changes["before"].is_null() {
+        sentences.push("Saving cancels any queued backup or cleanup request.".into());
+    }
     if change.op == crate::retention::CHANGE {
         sentences.extend(crate::retention::sentences(&plan.impact.changes));
+    }
+    let removed = plan.impact.changes["removed"]
+        .as_array()
+        .filter(|rows| !rows.is_empty());
+    let prunes = change.op == "backup.configure" && removed.is_some();
+    if prunes && let Some(rows) = removed {
+        let copies = rows
+            .iter()
+            .filter_map(|row| row["generation"].as_str())
+            .collect::<Vec<_>>();
+        sentences.push(format!(
+            "These backups will be removed when retention runs. {}",
+            copies.join(", ")
+        ));
     }
     let scope = scope.unwrap_or_else(|| Scope {
         network: "This installation".into(),
@@ -86,7 +116,7 @@ pub(crate) fn Save(
     });
     rsx! {
         Confirm { plan: plan.clone(), scope, action: change.action, sentences,
-            destructive: change.destructive, connected: session.connected(), on_cancel: dismiss,
+            destructive: change.destructive || prunes, connected: session.connected(), on_cancel: dismiss,
             pending: pending().then(|| "Saving".to_owned()),
             on_confirm: move |approved: Plan| {
                 if *pending.peek() || !session.connected() || request.peek().is_none() { return; }
@@ -108,6 +138,7 @@ pub(crate) fn Save(
                                     "token.revoke" => "Revoked the token.",
                                     "token.rotate" => "Replaced the token.",
                                     "backup.create" => "Requested a backup.",
+                                    "backup.configure" => "Saved backup settings.",
                                     "webhook.replay" => "Requested another delivery.",
                                     "webhook.create" => "Added a destination.",
                                     "webhook.update" => "Updated the destination.",

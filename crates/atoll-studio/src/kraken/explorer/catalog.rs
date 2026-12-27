@@ -21,6 +21,38 @@ pub(super) struct Pin {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(super) struct Edge {
     pub id: String,
+    #[serde(default)]
+    pub schema: String,
+}
+
+// Game scaffolds give ordinary stacks a permanent item ID. Match the exact
+// vanilla payload (including worn equipment) before folding one into its
+// kit. Changing the name, behavior or model makes it an item in its own right.
+fn scaffold_stack(pin: &Pin) -> bool {
+    if pin.schema != "atoll.item" || pin.tombstone {
+        return false;
+    }
+    let Some(path) = names::game_path(&pin.key).and_then(|(_, path)| path.strip_prefix("item/"))
+    else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    let Some(material) = parts.next().filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let mut expected = json!({
+        "display_name":[{"text":words(material)}],
+        "material":format!("minecraft:{material}")
+    });
+    if let Some(slot) = parts.next() {
+        let slot = match slot {
+            "offhand" => "off_hand",
+            "head" | "chest" | "legs" | "feet" => slot,
+            _ => return false,
+        };
+        expected["components"] = json!({"equippable":{"slot":slot},"max_stack_size":1});
+    }
+    parts.next().is_none() && crate::kraken::api::evidence_key(&mut expected) == pin.digest
 }
 
 #[derive(Deserialize)]
@@ -47,10 +79,40 @@ pub(super) struct Entry {
 }
 
 impl Entry {
-    pub(super) fn label(&self, faces: &Faces) -> String {
+    fn shelf(&self, data: &Catalog) -> &str {
+        if self.pin.schema == "atoll.sound_emitter" && data.versions.contains_key("atoll.sound") {
+            "atoll.sound"
+        } else {
+            &self.pin.schema
+        }
+    }
+
+    pub(super) fn label(&self, data: &Catalog, faces: &Faces) -> String {
+        if self.pin.schema == "atoll.game"
+            && let Some((key, "game")) = names::game_path(&self.pin.key)
+            && let Some(name) = data.games.get(key)
+        {
+            return name.clone();
+        }
         faces
             .get(&self.selection())
             .map_or_else(|| words(&self.pin.key), |f| f.name.clone())
+    }
+
+    pub(super) fn kit_size(&self) -> Option<String> {
+        (self.pin.schema == "atoll.kit" && !self.pin.tombstone).then(|| {
+            let count = self
+                .pin
+                .dependencies
+                .iter()
+                .filter(|edge| edge.schema == "atoll.item")
+                .count();
+            if count == 1 {
+                "1 thing".into()
+            } else {
+                format!("{count} things")
+            }
+        })
     }
 
     pub(super) fn selection(&self) -> String {
@@ -72,20 +134,29 @@ impl Entry {
     }
 
     pub(super) fn detail(&self, data: &Catalog) -> String {
+        self.detail_in(data, "")
+            .unwrap_or_else(|| "Published".into())
+    }
+
+    pub(super) fn detail_in(&self, data: &Catalog, game: &str) -> Option<String> {
         if self.pin.tombstone {
-            return "Marked for removal".into();
+            return Some("Marked for removal".into());
         }
-        let place = data.used_by.get(&self.selection());
+        let place = if game.is_empty() {
+            data.used_by.get(&self.selection())
+        } else {
+            data.kits.get(&self.selection())
+        };
         match (self.draft.is_empty(), place) {
-            (true, Some(place)) => place.clone(),
-            (true, None) => "Published".into(),
-            (false, Some(place)) => format!("{place} · Changed, not published"),
-            (false, None) => "Changed, not published".into(),
+            (true, _) => place.cloned(),
+            (false, Some(place)) => Some(format!("{place} · Changed, not published")),
+            (false, None) => Some("Changed, not published".into()),
         }
     }
 
     fn matches(&self, filters: &Filters, label: &str, term: &str, data: &Catalog) -> bool {
-        (filters.status.is_empty() || self.status == filters.status)
+        data.in_game(self, &filters.game)
+            && (filters.status.is_empty() || self.status == filters.status)
             && (filters.author.is_empty() || self.author == filters.author)
             && ([
                 label,
@@ -100,12 +171,22 @@ impl Entry {
                     .used_by
                     .get(&self.selection())
                     .is_some_and(|place| place.to_lowercase().contains(term))
+                || data.placements.get(&self.pin.id).is_some_and(|places| {
+                    places.iter().any(|name| name.to_lowercase().contains(term))
+                })
+                || data.owners.get(&self.pin.id).is_some_and(|games| {
+                    games.iter().any(|key| {
+                        data.games
+                            .get(key)
+                            .is_some_and(|name| name.to_lowercase().contains(term))
+                    })
+                })
                 || self.pin.dependencies.iter().any(|edge| {
                     edge.id.to_lowercase().contains(term)
-                        || data
-                            .keys
-                            .get(&edge.id)
-                            .is_some_and(|key| key.to_lowercase().contains(term))
+                        || data.keys.get(&edge.id).is_some_and(|key| {
+                            key.to_lowercase().contains(term)
+                                || words(key).to_lowercase().contains(term)
+                        })
                 }))
     }
 
@@ -152,6 +233,12 @@ pub(super) struct Catalog {
     pub generation: u64,
     pub pending: usize,
     pub(super) used_by: BTreeMap<String, String>,
+    pub(super) games: BTreeMap<String, String>,
+    pub(super) owners: BTreeMap<String, BTreeSet<String>>,
+    pub(super) kits: BTreeMap<String, String>,
+    /// Still addressable in the editor, technical record and copy picker.
+    pub(super) nested: BTreeSet<String>,
+    pub(super) placements: BTreeMap<String, Vec<String>>,
 }
 
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -193,15 +280,19 @@ impl Kind {
     }
 }
 
-impl Catalog {
-    pub(super) async fn load(cms: Cms) -> Result<Rc<Self>, ApiError> {
-        let mut catalog = Self {
-            versions: versions(cms).await?,
-            ..Self::default()
-        };
+/// Read the pins of this destination. A network-wide entry search would
+/// show placements from other destinations and miss unpublished sources.
+struct Inventory {
+    generation: u64,
+    live: BTreeMap<String, Pin>,
+    proposals: Vec<Proposal>,
+}
+
+impl Inventory {
+    async fn load(cms: Cms) -> Result<Self, ApiError> {
         let target = json!({"environment":cms.env});
         let env = cms.read("environment.get", target.clone()).await?;
-        catalog.generation = decode(env["generation"].clone())?;
+        let generation = decode(env["generation"].clone())?;
         let live: BTreeMap<String, Pin> = if let Some(release) = env["active"].as_str() {
             let snapshot = cms
                 .read("release.get", json!({"release_id":release}))
@@ -210,9 +301,84 @@ impl Catalog {
         } else {
             BTreeMap::new()
         };
+        let proposals = cms
+            .pages("draft.list", target)
+            .await?
+            .into_iter()
+            .map(decode)
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            generation,
+            live,
+            proposals,
+        })
+    }
+}
+
+fn placed_sound(pin: &Pin) -> Option<&str> {
+    if pin.schema != "atoll.sound_emitter" || pin.tombstone {
+        return None;
+    }
+    pin.dependencies
+        .iter()
+        .find(|edge| edge.schema == "atoll.sound")
+        .map(|edge| edge.id.as_str())
+}
+
+pub(super) async fn sound_sources(cms: Cms, id: &str) -> Result<Vec<(String, View)>, ApiError> {
+    let inventory = Inventory::load(cms).await?;
+    let mut links = Vec::new();
+    let mut add = |pin: &Pin, draft: &str, delegated: bool| {
+        if placed_sound(pin) == Some(id) {
+            let mut name = words(&pin.key);
+            if !draft.is_empty() {
+                name.push_str(" · Changed, not published");
+            }
+            let view = if delegated {
+                View::Review {
+                    draft: draft.into(),
+                }
+            } else {
+                View::Entry {
+                    schema: pin.schema.clone(),
+                    version: pin.schema_version,
+                    id: pin.id.clone(),
+                    draft: draft.into(),
+                }
+            };
+            links.push((name, view));
+        }
+    };
+    for pin in inventory.live.values() {
+        add(pin, "", false);
+    }
+    for draft in inventory
+        .proposals
+        .iter()
+        .filter(|d| d.status.is_string() && d.status != "discarded")
+    {
+        for pin in &draft.changes {
+            add(pin, &draft.draft_id, draft.agent.is_some());
+        }
+    }
+    links.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok(links)
+}
+
+impl Catalog {
+    pub(super) async fn load(cms: Cms, game_names: bool) -> Result<Rc<Self>, ApiError> {
+        let Inventory {
+            generation,
+            live,
+            proposals,
+        } = Inventory::load(cms).await?;
+        let mut catalog = Self {
+            generation,
+            versions: versions(cms).await?,
+            ..Self::default()
+        };
         let mut authors = BTreeMap::new();
-        for row in cms.pages("draft.list", target).await? {
-            let proposal: Proposal = decode(row)?;
+        for proposal in proposals {
             let status = match proposal.status.as_str() {
                 Some("editing") => "Changed, not published",
                 Some("in_review") => "In review",
@@ -305,12 +471,7 @@ impl Catalog {
             .entries
             .iter()
             .any(|e| names::game_path(&e.pin.key).is_some())
-            && cms
-                .session
-                .catalog
-                .read()
-                .iter()
-                .any(|op| op.name == "game.list")
+            && game_names
         {
             // A missing directory must not prevent use of the library.
             match crate::control::list::<Value>(&(cms.session.client)(), "game.list", json!({}))
@@ -335,15 +496,64 @@ impl Catalog {
             .iter()
             .filter_map(|row| Some((row["key"].as_str()?, row["name"].as_str()?)))
             .collect();
+        // The same asset can serve several games. Follow every saved and
+        // published use of an identity, without changing its pinned version.
+        let mut edges = BTreeMap::<&str, Vec<&str>>::new();
+        let mut pending = Vec::new();
+        for row in &self.entries {
+            if let Some((game, _)) = names::game_path(&row.pin.key) {
+                self.games.entry(game.to_owned()).or_insert_with(|| {
+                    titles
+                        .get(game)
+                        .map_or_else(|| words(game), |title| (*title).to_owned())
+                });
+                pending.push((game, row.pin.id.as_str()));
+            }
+            if !row.pin.tombstone {
+                edges
+                    .entry(&row.pin.id)
+                    .or_default()
+                    .extend(row.pin.dependencies.iter().map(|edge| edge.id.as_str()));
+            }
+        }
+        while let Some((game, id)) = pending.pop() {
+            if self
+                .owners
+                .entry(id.to_owned())
+                .or_default()
+                .insert(game.to_owned())
+                && let Some(children) = edges.get(id)
+            {
+                pending.extend(children.iter().map(|&child| (game, child)));
+            }
+        }
         // Keep proposals separate. Prefer an actual kit edge over a game
         // reference, regardless of iteration order in the manifest.
         let mut parents = BTreeMap::new();
+        let mut other_uses = BTreeSet::new();
+        let sounds = self
+            .entries
+            .iter()
+            .filter(|row| row.pin.schema == "atoll.sound" && !row.pin.tombstone)
+            .map(|row| row.pin.id.as_str())
+            .collect::<BTreeSet<_>>();
         for owner in self.entries.iter().filter(|e| !e.pin.tombstone) {
+            if let Some(sound) = placed_sound(&owner.pin).filter(|id| sounds.contains(id)) {
+                self.nested.insert(owner.selection());
+                self.placements
+                    .entry(sound.to_owned())
+                    .or_default()
+                    .push(words(&owner.pin.key));
+                continue;
+            }
             for edge in &owner.pin.dependencies {
                 let key = (owner.draft.as_str(), edge.id.as_str());
                 if owner.pin.schema == "atoll.kit" {
                     parents.insert(key, &owner.pin);
                 } else {
+                    if owner.pin.schema != "atoll.game" {
+                        other_uses.insert(edge.id.as_str());
+                    }
                     parents.entry(key).or_insert(&owner.pin);
                 }
             }
@@ -353,17 +563,27 @@ impl Catalog {
             let parent = parents
                 .get(&(row.draft.as_str(), id))
                 .or_else(|| parents.get(&("", id)));
-            let game = parent
-                .and_then(|pin| names::game_path(&pin.key))
-                .or_else(|| names::game_path(&row.pin.key))
-                .map(|(key, _)| {
-                    titles
-                        .get(key)
-                        .map_or_else(|| words(key), |title| (*title).to_owned())
-                });
+            if parent.is_some_and(|p| p.schema == "atoll.kit")
+                && !other_uses.contains(id)
+                && scaffold_stack(&row.pin)
+            {
+                self.nested.insert(row.selection());
+            }
+            if row.pin.schema == "atoll.game" && names::game_path(&row.pin.key).is_some() {
+                continue;
+            }
+            let game = self.owners.get(id).and_then(|keys| {
+                if keys.len() > 1 {
+                    Some(format!("{} games", keys.len()))
+                } else {
+                    keys.first().and_then(|key| self.games.get(key)).cloned()
+                }
+            });
             let place = match (parent, game) {
                 (Some(kit), Some(name)) if kit.schema == "atoll.kit" => {
-                    format!("{} of {name}", words(&kit.key))
+                    let kit = words(&kit.key);
+                    self.kits.insert(row.selection(), kit.clone());
+                    format!("{kit} of {name}")
                 }
                 (_, Some(name)) => name,
                 (Some(owner), None) => words(&owner.key),
@@ -374,10 +594,26 @@ impl Catalog {
     }
 
     pub(super) fn kinds(&self) -> Vec<Kind> {
+        self.kinds_for("")
+    }
+
+    pub(super) fn in_game(&self, row: &Entry, game: &str) -> bool {
+        game.is_empty()
+            || self
+                .owners
+                .get(&row.pin.id)
+                .is_some_and(|ids| ids.contains(game))
+    }
+
+    pub(super) fn kinds_for(&self, game: &str) -> Vec<Kind> {
         let mut counts = BTreeMap::<&str, BTreeSet<&str>>::new();
-        for row in &self.entries {
+        for row in self
+            .entries
+            .iter()
+            .filter(|row| self.in_game(row, game) && !self.nested.contains(&row.selection()))
+        {
             counts
-                .entry(&row.pin.schema)
+                .entry(row.shelf(self))
                 .or_default()
                 .insert(&row.pin.id);
         }
@@ -406,9 +642,6 @@ impl Catalog {
     /// for. A vote, a later publish or a promotion is not another edit.
     pub(super) async fn edits(&self, cms: Cms) -> Result<BTreeMap<String, u64>, ApiError> {
         let mut order = BTreeMap::new();
-        if !cms.can("history.audit") {
-            return Ok(order);
-        }
         let mut wanted: BTreeMap<_, _> = self
             .entries
             .iter()
@@ -456,9 +689,12 @@ impl Catalog {
         let mut rows = Vec::new();
         // draft.list returns newest proposals first. Filtering comes before
         // grouping, so Published can still open the deployed version.
-        for row in self.entries.iter().filter(|r| r.pin.schema == schema) {
-            let label = row.label(faces);
-            if row.matches(filters, &label, &term, self) && seen.insert(&row.pin.id) {
+        for row in self.entries.iter().filter(|r| r.shelf(self) == schema) {
+            let label = row.label(self, faces);
+            if !self.nested.contains(&row.selection())
+                && row.matches(filters, &label, &term, self)
+                && seen.insert(&row.pin.id)
+            {
                 rows.push((row, label));
             }
         }

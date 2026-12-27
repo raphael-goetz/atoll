@@ -128,16 +128,18 @@ fn Line(
             "data-match":"{current}", aria_haspopup:"dialog", title:"{record.timestamp}",
             onclick:move |_| on_open.call(inspect.clone()),
             if plain {
-                span { {highlight(&entry.plain(), &query)} }
+                span { class:"server-log-plain", {highlight(&entry.plain(), &query)} }
             } else {
                 time { "{record.time}" }
                 match &record.body {
                     LogBody::Gap { through } => rsx! { span { "Missing records through {through}." } },
                     LogBody::Line { level, message, .. } => rsx! {
-                        if *level != LogLevel::Info {
-                            strong { "data-level":severity(*level), "{severity(*level)}" }
+                        span {
+                            if *level != LogLevel::Info {
+                                strong { "data-level":severity(*level), "{severity(*level)} " }
+                            }
+                            {highlight(&message.as_str()[entry.skip..], &query)}
                         }
-                        span { {highlight(&message.as_str()[entry.skip..], &query)} }
                     }
                 }
             }
@@ -183,7 +185,7 @@ pub(super) fn ServerLog(
     let mut filters = use_signal(Filters::default);
     let mut frozen = use_signal(|| None::<Lines>);
     let mut plain = use_signal(|| false);
-    let mut wrap = use_signal(|| false);
+    let mut wrap = use_signal(|| true);
     let mut page = use_signal(|| 0_usize);
     let mut cursor = use_signal(|| 0_usize);
     let mut previous_top = use_signal(|| 0.0);
@@ -436,6 +438,11 @@ mod tests {
                 "2026-12-27T18:43:02Z ERROR server: No space",
                 false,
             );
+            add(
+                &mut lines,
+                &format!("Applied server settings settings={}", "x".repeat(1024)),
+                false,
+            );
             lines
         });
         let mut detail = use_signal(String::new);
@@ -469,7 +476,11 @@ mod tests {
         ] {
             assert!(html.contains(label), "{label}: {html}");
         }
-        assert_eq!(html.matches("<time").count(), 3);
+        assert_eq!(html.matches("<time").count(), 4);
+        assert!(html.contains("data-wrap=\"true\""));
+        assert!(html.contains("</time><span>Applied server settings settings="));
+        assert!(html.contains("</time><span><strong"));
+        assert!(html.contains(&"x".repeat(1024)));
         for extra in [
             "Page 1 of 1",
             "stdout",

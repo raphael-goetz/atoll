@@ -52,6 +52,18 @@ impl Body {
         self.tick += 1;
     }
 
+    // The first item property creates its container in the same undo step.
+    fn add(&mut self, path: &str, value: Value) {
+        if let Some(name) = path.strip_prefix("/components/")
+            && !name.contains('/')
+            && self.payload["components"].is_null()
+        {
+            self.set("/components", json!({ (name): value }));
+        } else {
+            self.set(path, value);
+        }
+    }
+
     fn remove(&mut self, parent: &str, name: &str) {
         self.undo.remember(&self.payload);
         if let Some(map) = self
@@ -94,6 +106,13 @@ fn resolve<'a>(
                     .find(|branch| tag(branch) == value["kind"].as_str())
                     .unwrap_or(first);
             } else {
+                // A text span uses oneOf to require either text or a translation.
+                // The shared color and style properties live on the object itself.
+                if schema["properties"]["text"].is_object()
+                    && schema["properties"]["translate"].is_object()
+                {
+                    break;
+                }
                 schema = first;
             }
         } else {
@@ -178,6 +197,13 @@ fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Valu
     }
     match kind(schema) {
         "object"
+            if schema["properties"]["text"].is_object()
+                && schema["properties"]["translate"].is_object()
+                && schema["oneOf"].is_array() =>
+        {
+            json!({"text":""})
+        }
+        "object"
             if schema["properties"]["translations"].is_object()
                 && schema["properties"]["packaged"].is_object() =>
         {
@@ -232,6 +258,12 @@ fn rich(schema: &Value, path: &str) -> bool {
 }
 
 fn reference<'a>(definition: &'a Definition, path: &str) -> Option<&'a str> {
+    if definition.schema["id"] == "atoll.kit"
+        && path.starts_with("/entries/")
+        && path.ends_with("/item")
+    {
+        return Some("atoll.item");
+    }
     let refs = &definition.schema["references"];
     refs[path].as_str().or_else(|| {
         let (parent, index) = path.rsplit_once('/')?;
@@ -631,22 +663,33 @@ fn property_control(form: &Form, node: &Value, path: &str, value: &Value, name: 
     let required = required(node, name);
     let schema = property(node, name);
     let present = value.get(name).is_some_and(|v| !v.is_null());
+    let compact = form.def.schema["id"] == "atoll.item" && present && !required;
     let action = if path.ends_with("/translations") {
         label.clone()
     } else {
         label.to_lowercase()
     };
     rsx! {
-        div { class: "kr-stack",
+        div { class: if compact { "ce-removable" } else { "kr-stack" },
             if present {
-                Node { form: form.clone(), node: schema.clone(), path: key.clone(), label, required }
+                div { class: "kr-stack",
+                    Node { form: form.clone(), node: schema.clone(), path: key.clone(), label, required }
+                }
                 if !required {
                     div { class: "ui-row",
-                        Button { label: "Remove {action}", variant: ButtonVariant::Quiet, size: ControlSize::Small,
+                        Button { id:format!("{}-remove",field_id(&key)), label: "Remove {action}", variant: ButtonVariant::Quiet, size: ControlSize::Small,
+                            icon:compact.then_some(Glyph::Close), icon_only:compact,
                             on_press: {
                                 let path = path.to_owned();
                                 let name = name.to_owned();
-                                move |_| body.write().remove(&path,&name)
+                                move |_| {
+                                    let mut body = body.write();
+                                    if compact && path=="/components" && body.payload["components"].as_object().is_some_and(|fields|fields.len()==1) {
+                                        body.remove("","components");
+                                    } else {
+                                        body.remove(&path,&name);
+                                    }
+                                }
                             }
                         }
                     }
@@ -657,7 +700,7 @@ fn property_control(form: &Form, node: &Value, path: &str, value: &Value, name: 
                         on_press: {
                             let initial = seed(&form.def.schema["json_schema"],schema);
                             let key = key.clone();
-                            move |_| body.write().set(&key,initial.clone())
+                            move |_| body.write().add(&key,initial.clone())
                         }
                     }
                     if let Some(error) = form.errors.get(&key) { span { class: "ui-field-error", "{error}" } }
@@ -667,37 +710,142 @@ fn property_control(form: &Form, node: &Value, path: &str, value: &Value, name: 
     }
 }
 
-#[component]
-fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: bool) -> Element {
-    let names = node["properties"]
+#[derive(Clone, Copy)]
+struct Property<'a> {
+    node: &'a Value,
+    path: &'a str,
+    value: &'a Value,
+    name: &'a str,
+}
+
+impl Property<'_> {
+    fn key(self) -> String {
+        child(self.path, self.name)
+    }
+}
+
+fn properties<'a>(
+    node: &'a Value,
+    path: &'a str,
+    value: &'a Value,
+) -> impl Iterator<Item = Property<'a>> {
+    node["properties"]
         .as_object()
         .into_iter()
         .flat_map(|map| map.keys())
         .chain(value.as_object().into_iter().flat_map(|map| map.keys()))
-        .filter(|name| !tagged || name.as_str() != "kind")
-        .collect::<BTreeSet<_>>();
-    let mut sections = BTreeMap::<Group, Vec<&str>>::new();
-    for name in names {
-        let present = value.get(name).is_some_and(|v| !v.is_null());
-        let group = Group::for_field(&path, name, required(&node, name), present);
-        sections.entry(group).or_default().push(name);
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(move |name| Property {
+            node,
+            path,
+            value,
+            name,
+        })
+}
+
+fn add_fields(form: &Form, path: &str, mut fields: Vec<Property<'_>>) -> Element {
+    if fields.is_empty() {
+        return rsx! {};
+    }
+    let first = ["model", "lore", "durability", "max_stack_size", "rarity"];
+    fields.sort_by_key(|field| {
+        first
+            .iter()
+            .position(|name| *name == field.name)
+            .unwrap_or(first.len())
+    });
+    let mut body = form.body;
+    let mut initial = BTreeMap::new();
+    let mut choices = Vec::new();
+    for field in fields {
+        let key = field.key();
+        let value = match key.as_str() {
+            "/lore" => json!([[{"text":""}]]),
+            _ => seed(
+                &form.def.schema["json_schema"],
+                property(field.node, field.name),
+            ),
+        };
+        choices.push(MenuItem::new(&key, field_label(field.path, field.name)));
+        initial.insert(key, value);
+    }
+    let id = if path.is_empty() {
+        "kr-add".to_owned()
+    } else {
+        format!("{}-options", field_id(path))
+    };
+    rsx! {
+        div { class:"ui-row",
+            DropdownMenu { id, label:"Add…", icon:Glyph::Plus, items:choices,
+                on_select:move |key:String| {
+                    if let Some(value) = initial.get(&key) { body.write().add(&key,value.clone()); }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: bool) -> Element {
+    let item = form.def.schema["id"] == "atoll.item";
+    let parts = &value["components"];
+    let components = resolve(
+        &form.def.schema["json_schema"],
+        property(&node, "components"),
+        parts,
+    )
+    .0;
+    let flatten = item
+        && path.is_empty()
+        && components["properties"].is_object()
+        && (parts.is_object() || parts.is_null());
+    let mut sections = BTreeMap::<Group, Vec<Property<'_>>>::new();
+    let mut missing = Vec::new();
+    let fields = properties(&node, &path, &value)
+        .filter(|field| !(tagged && field.name == "kind" || flatten && field.name == "components"))
+        .chain(
+            flatten
+                .then(|| properties(components, "/components", parts))
+                .into_iter()
+                .flatten(),
+        );
+    for field in fields {
+        let present = !field.value[field.name].is_null();
+        let required = required(field.node, field.name);
+        if item && !present && !required && !form.errors.contains_key(&field.key()) {
+            missing.push(field);
+            continue;
+        }
+        let mut group = Group::for_field(field.path, field.name, required, present);
+        if item && (group == Group::More || field.path == "/components") {
+            group = if path.is_empty() {
+                Group::Behavior
+            } else {
+                Group::Plain
+            };
+        }
+        sections.entry(group).or_default().push(field);
     }
     rsx! {
-        for (group, names) in sections {
+        if flatten && let Some(error) = form.errors.get("/components") {
+            span { class:"ui-field-error", "{error}" }
+        }
+        for (group, fields) in sections {
             {
                 let title = group.title();
                 let controls = rsx! {
                     div { class:"k-stack",
-                        for name in &names {
-                            div { key:"{name}", {property_control(&form, &node, &path, &value, name)} }
+                        for field in &fields {
+                            div { key:"{field.key()}", {property_control(&form,field.node,field.path,field.value,field.name)} }
                         }
                     }
                 };
                 match group {
                     Group::Plain => controls,
                     Group::More => {
-                        let problems = names.iter().any(|name| {
-                            let key = child(&path,name);
+                        let problems = fields.iter().any(|field| {
+                            let key = field.key();
                             form.errors.keys().any(|p| p == &key || p.strip_prefix(&key).is_some_and(|s| s.starts_with('/')))
                         });
                         rsx! {
@@ -716,8 +864,66 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: boo
                 }
             }
         }
+        {add_fields(&form,&path,missing)}
+        if item && path.is_empty() {
+            ItemFormatting { form:form.clone(), node:node.clone(), value:value.clone() }
+        }
         if node["additionalProperties"].is_object() || node["additionalProperties"] == true {
             MapAdd { form: form.clone(), path: path.clone(), id: field_id(&path), node: node["additionalProperties"].clone() }
+        }
+    }
+}
+
+// A single literal stays a text field. Editing it must leave the span's
+// styling intact. Longer or translated text keeps the full list editor.
+fn literal(path: &str, value: &Value) -> Option<&'static str> {
+    let line = match path {
+        "/display_name" => value,
+        "/lore" if value.as_array()?.len() == 1 => &value[0],
+        _ => return None,
+    };
+    (line.as_array()?.len() == 1 && line[0]["text"].is_string()).then_some(if path == "/lore" {
+        "/lore/0/0/text"
+    } else {
+        "/display_name/0/text"
+    })
+}
+
+#[component]
+fn ItemFormatting(form: Form, node: Value, value: Value) -> Element {
+    let mut showing = use_signal(|| false);
+    let paths = ["/display_name", "/lore"]
+        .into_iter()
+        .filter(|path| literal(path, &value[&path[1..]]).is_some())
+        .collect::<Vec<_>>();
+    if paths.is_empty() {
+        return rsx! {};
+    }
+    let errors = paths.iter().any(|path| {
+        form.errors.keys().any(|key| {
+            key.starts_with(&format!("{path}/"))
+                && Some(key.as_str()) != literal(path, &value[&path[1..]])
+        })
+    });
+    let open = showing() || errors;
+    rsx! {
+        details { class:"ui-disclosure", open,
+            summary { id:"kr-format", onclick:move |event| {event.prevent_default(); showing.toggle();}, "More options" }
+            if open {
+                div { class:"k-stack",
+                    for path in paths {
+                        {
+                            let name = &path[1..];
+                            let field = resolve(&form.def.schema["json_schema"],property(&node,name),&value[name]).0;
+                            rsx! {
+                                Fieldset { legend: if name=="lore" { "Description lines and formatting" } else { "Name colors and formatting" },
+                                    ListFields { form:form.clone(), node:field.clone(), path, items:value[name].as_array().cloned().unwrap_or_default() }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -731,7 +937,11 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
     let minimum = node["minItems"].as_u64().unwrap_or_default();
     let removable = items.len() as u64 > minimum;
     let count = items.len();
-    let next = seed(&form.def.schema["json_schema"], item(&node, items.len()));
+    let next = if path == "/lore" && form.def.schema["id"] == "atoll.item" {
+        json!([{"text":""}])
+    } else {
+        seed(&form.def.schema["json_schema"], item(&node, items.len()))
+    };
     rsx! {
         for (index, row) in items.iter().enumerate() {
             div { class: "k-stack", key: "{row_key(index,row)}",
@@ -882,6 +1092,16 @@ pub(super) fn Node(
         };
     }
     if let Some(items) = value.as_array() {
+        if form.def.schema["id"] == "atoll.item"
+            && let Some(text_path) = literal(&path, &value)
+        {
+            let problem = form.errors.get(text_path).cloned().or(error);
+            return rsx! {
+                TextField { id, label:if path=="/lore" { "Description" } else { "Name" },
+                    value:body.read().payload.pointer(text_path).map(text).unwrap_or_default(), required, error:problem,
+                    on_edit: move |name| body.write().set(text_path,Value::String(name)) }
+            };
+        }
         if path == "/display_name"
             && items.len() == 1
             && let Some(name) = items[0]["text"].as_str()
@@ -1033,6 +1253,31 @@ pub(super) fn Node(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_undo_removes_the_first_item_property_and_preserves_a_styled_name() {
+        let original = json!({"display_name":[{"text":"Poker","color":"#00aaff"}]});
+        let mut body = Body::new(original.clone());
+        body.add("/components/durability", json!(120));
+        assert_eq!(body.payload["components"], json!({"durability":120}));
+        body.step(false);
+        assert_eq!(body.payload, original);
+        body.step(true);
+        assert_eq!(body.payload["components"]["durability"], 120);
+        let path = literal("/display_name", &body.payload["display_name"]).unwrap();
+        body.set(path, json!("Fire poker"));
+        assert_eq!(
+            body.payload["display_name"],
+            json!([{"text":"Fire poker","color":"#00aaff"}])
+        );
+        assert!(
+            literal(
+                "/lore",
+                &json!([[{"text":"Line one"}],[{"text":"Line two"}]])
+            )
+            .is_none()
+        );
+    }
 
     fn fixture() -> Definition {
         Definition {

@@ -25,7 +25,7 @@ const KINDS: &[(&str, &str, &str)] = &[
     ("atoll.tab_list", "player list", "Player lists"),
     ("atoll.motd", "server greeting", "Server greetings"),
     ("atoll.server_list", "server listing", "Server listings"),
-    ("atoll.sound_emitter", "sound source", "Sound sources"),
+    ("atoll.sound_emitter", "sound placement", "Sound placements"),
     (
         "atoll.network_settings",
         "network setting",
@@ -74,13 +74,33 @@ pub(super) fn game_path(key: &str) -> Option<(&str, &str)> {
 
 pub(super) fn words(key: &str) -> String {
     if let Some((_, path)) = game_path(key)
+        && let Some(item) = path.strip_prefix("item/")
+        && let Some(material) = item.split('/').next().filter(|s| !s.is_empty())
+    {
+        return words(material);
+    }
+    if let Some((_, path)) = game_path(key)
         && let Some(team) = path.strip_prefix("kit/")
         && !team.is_empty()
         && !team.contains('/')
     {
         return format!("{} kit", words(team));
     }
+    // Lobby keys encode the template as a lower-case storage ID. Keep
+    // the authored part, including numbers such as the index of a grave.
     let path = key.split_once(':').map_or(key, |(_, path)| path);
+    let path = match path.split_once('/') {
+        Some(("sound", name)) if !name.is_empty() => name,
+        Some((template, name))
+            if !name.is_empty()
+                && template.strip_prefix("tpl_").is_some_and(|id| {
+                    id.len() == 26 && id.bytes().all(|b| b.is_ascii_alphanumeric())
+                }) =>
+        {
+            name
+        }
+        _ => path,
+    };
     let joined = path
         .split(['_', '-', '.', '/'])
         .filter(|s| !s.is_empty())
@@ -139,5 +159,21 @@ mod tests {
         );
         assert_eq!(plural("atoll.rig"), "Models");
         assert_eq!(plural("story.item"), "Story item");
+    }
+
+    #[test]
+    fn generated_lobby_and_sound_keys_keep_only_the_human_name() {
+        let template = atoll_types::TemplateId::generate()
+            .to_string()
+            .to_ascii_lowercase();
+        assert_eq!(words(&format!("lobbies:{template}/creak")), "Creak");
+        assert_eq!(words(&format!("lobbies:{template}/grave_3")), "Grave 3");
+        assert_eq!(words("manor:sound/music_box"), "Music box");
+        assert_eq!(words("manor:sound/breath"), "Breath");
+        assert_eq!(words("hub:tpl_tools/workshop"), "Tpl tools workshop");
+        assert_eq!(
+            title("manor:sound/breath", &json!({"name":"A heavy breath"})),
+            "A heavy breath"
+        );
     }
 }

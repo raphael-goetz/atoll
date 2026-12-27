@@ -193,15 +193,21 @@ fn Delivery(environment: String, before: bool) -> Element {
             })
             .collect::<Vec<_>>()
     });
+    let can_list =
+        crate::content::use_allowed(cms.session.catalog, &["group.list", "instance.list"]);
+    let game_names = crate::content::use_allowed(cms.session.catalog, &["game.get"]);
     let directory = use_resource(move || async move {
-        if displayed().is_empty()
-            || !["group.list", "instance.list"]
-                .iter()
-                .all(|name| cms.session.catalog.read().iter().any(|op| &op.name == name))
-        {
+        if displayed().is_empty() || !can_list() {
             return None;
         }
-        match crate::content::servers::Directory::load(cms.session, cms.network, false).await {
+        match crate::content::servers::Directory::load(
+            cms.session,
+            cms.network,
+            false,
+            game_names(),
+        )
+        .await
+        {
             Ok(directory) => Some(directory),
             Err(error) => {
                 if error.code == ErrorCode::Unauthorized {
