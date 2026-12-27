@@ -687,6 +687,7 @@ async fn deployment_pins_the_light_of_the_tested_game_definition() {
     f.test("hill").await;
     let plan = f.call("game.deploy", Mode::DryRun, &hill).await.unwrap();
     assert_eq!(plan["changes"]["dynamic_light"], true);
+    assert!(plan["warnings"].to_string().contains("24 by 24 chunks"));
     f.change("game.deploy", hill.clone()).await;
     let game = f.read("game.get", hill.clone()).await;
     f.stop(node, &game["group_id"]).await;
@@ -694,6 +695,8 @@ async fn deployment_pins_the_light_of_the_tested_game_definition() {
     // A Kraken edit supersedes the scaffold form and needs fresh evidence.
     f.patch(draft, &id, "/settings/dynamic_light", json!(false))
         .await;
+    let edited = f.read("game.get", hill.clone()).await;
+    assert_eq!(edited["values"]["dynamic_light"], false);
     let error = f.refused("game.deploy", hill.clone()).await;
     assert_eq!(error.code, ErrorCode::Conflict);
     f.test("hill").await;
@@ -707,6 +710,21 @@ async fn deployment_pins_the_light_of_the_tested_game_definition() {
         json!(["dynamic_light"])
     );
     assert_eq!(revisions["2"]["required_capabilities"], json!([]));
+    // Both revisions run on Dev. Its lighting is available to map selection
+    // even when a game no longer requires that capability on Arena.
+    for revision in [1, 2] {
+        let binding = f
+            .read(
+                "map.template.get",
+                json!({
+                    "network_id": f.network(),
+                    "template_id": templates[0]["id"],
+                    "revision": revision,
+                }),
+            )
+            .await;
+        assert_eq!(binding["roster"]["capabilities"], json!(["dynamic_light"]));
+    }
 }
 
 #[tokio::test]

@@ -178,6 +178,13 @@ impl DynamicLightEngine {
                 (&self.sky_decrease, Self::propagate_sky_light_decrease),
                 (&self.sky_increase, Self::propagate_sky_light_increase),
             );
+            // Invalidate once per affected chunk, including neighbours with no
+            // block change. Do this before the sender checks who already saw it.
+            for pos in cursor.changes.keys() {
+                if let Some(chunk) = level.loaded_chunks.get(pos) {
+                    chunk.section.invalidate_packet();
+                }
+            }
             cursor.changes
         } else {
             LightUpdates::default()

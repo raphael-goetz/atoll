@@ -75,13 +75,12 @@ pub struct JavaCommit {
 /// A Java batch end awaiting the writer's delivery result.
 pub struct JavaBatchEnd {
     written: tokio::sync::oneshot::Receiver<bool>,
-    sender_state: Arc<()>,
 }
 
 impl JavaBatchEnd {
-    /// Returns the sender state whose slot must be released if the writer dropped the end.
-    pub async fn wait_for_unsent(self) -> Option<Arc<()>> {
-        (self.written.await != Ok(true)).then_some(self.sender_state)
+    /// An unwritten end never receives a client acknowledgement.
+    pub async fn was_dropped(self) -> bool {
+        self.written.await != Ok(true)
     }
 }
 
@@ -145,6 +144,7 @@ pub struct PreparedBatch {
 #[derive(Clone)]
 pub struct EncodedChunk {
     pub position: Vector2<i32>,
+    pub(crate) revision: u64,
     pub payload: Bytes,
     pub(crate) frame: Option<Bytes>,
     pub chunk_ref: Weak<ChunkData>,
@@ -157,7 +157,9 @@ impl EncodedChunk {
             return false;
         };
 
-        self.position == candidate.position && Arc::ptr_eq(&held, &candidate.chunk)
+        self.position == candidate.position
+            && Arc::ptr_eq(&held, &candidate.chunk)
+            && held.section.packet_revision() == self.revision
     }
 }
 
@@ -179,7 +181,7 @@ pub struct ChunkSender {
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
     /// Failed Bedrock encode attempts per chunk.
     encode_failures: FxHashMap<Vector2<i32>, u8>,
-    /// Chunks cancelled by `ChunkSend`, by the tick they become pending again.
+    /// Cancelled or stale chunks, by the tick they become pending again.
     /// Kept out of `pending_chunks` so they take no batch slots meanwhile.
     parked_chunks: FxHashMap<Vector2<i32>, u64>,
     /// `parked_chunks` entries in release order; stale ones are skipped.
@@ -188,8 +190,7 @@ pub struct ChunkSender {
     batch_tick: u64,
     /// Monotonic across resets, so a superseded dispatch can never match again.
     next_delivery_token: u64,
-    /// Identity of the sender state that owns the in-flight Java batch slots.
-    sender_state: Arc<()>,
+    /// Acknowledgements belong to the connection FIFO and carry no world id.
     pub in_flight_batches: u16,
     pub desired_rate: f32,
     pub send_quota: f32,
@@ -208,7 +209,6 @@ impl ChunkSender {
             park_queue: VecDeque::new(),
             batch_tick: 0,
             next_delivery_token: 0,
-            sender_state: Arc::new(()),
             in_flight_batches: 0,
             desired_rate: INITIAL_CHUNKS_PER_TICK,
             send_quota: 0.0,
@@ -223,8 +223,7 @@ impl ChunkSender {
         self.encode_failures.clear();
         self.parked_chunks.clear();
         self.park_queue.clear();
-        self.sender_state = Arc::new(());
-        self.in_flight_batches = 0;
+        // Old batch ends still consume a slot until acknowledged or cancelled.
         self.send_quota = 0.0;
     }
 
@@ -564,6 +563,7 @@ impl ChunkSender {
                 }
 
                 let chunk = &candidate.chunk;
+                let revision = chunk.section.packet_revision();
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
                 if chunk_buf
                     .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
@@ -586,6 +586,7 @@ impl ChunkSender {
 
                 Some(EncodedChunk {
                     position: pos,
+                    revision,
                     payload: Bytes::from(chunk_buf),
                     frame: None,
                     chunk_ref: Arc::downgrade(chunk),
@@ -619,6 +620,7 @@ impl ChunkSender {
                 }
 
                 let chunk = &candidate.chunk;
+                let revision = chunk.section.packet_revision();
                 let mut chunk_buf = Vec::with_capacity(32 * 1024);
                 if chunk_buf
                     .write_var_int(&VarInt(CChunkData::to_id(CURRENT_MC_VERSION)))
@@ -641,6 +643,7 @@ impl ChunkSender {
 
                 let encoded = EncodedChunk {
                     position: pos,
+                    revision,
                     payload: Bytes::from(chunk_buf),
                     frame: None,
                     chunk_ref: Arc::downgrade(chunk),
@@ -684,21 +687,43 @@ impl ChunkSender {
             return commit;
         }
 
-        let version = batch.target_version;
-
-        let batch_start = match client {
-            ClientPlatform::Java(java_client) if version >= JavaMinecraftVersion::V_1_20_2 => {
-                let Some(start) = java_client.try_enqueue_chunk_batch_start() else {
-                    return commit;
-                };
-                Some(start)
-            }
-            _ => None,
-        };
-
+        let mut batch_start = None;
         for chunk in encoded_chunks {
+            // Still under the sender lock. A later flood will see a sent
+            // chunk, an earlier one leaves the position pending for re-encode.
+            if chunk.frame.is_none()
+                && !batch
+                    .loaded_chunks
+                    .get(&chunk.position)
+                    .is_some_and(|live| {
+                        live.section.packet_revision() == chunk.revision
+                            && chunk.chunk_ref.ptr_eq(&Arc::downgrade(live.value()))
+                    })
+            {
+                // At quota one a busy centre must yield the next batch to
+                // farther terrain. Keep the longer plugin backoff in order.
+                if self.pending_chunks.len() > 1 && self.pending_chunks.remove(&chunk.position) {
+                    let retry = self.batch_tick + 2;
+                    self.parked_chunks.insert(chunk.position, retry);
+                    let at = self.park_queue.partition_point(|(tick, _)| *tick <= retry);
+                    self.park_queue.insert(at, (retry, chunk.position));
+                }
+                continue;
+            }
             if !self.pending_chunks.remove(&chunk.position) {
                 continue;
+            }
+            // An entirely stale batch must not take an acknowledgement
+            // slot while the next chunk waits for its turn.
+            if batch_start.is_none()
+                && batch.target_version >= JavaMinecraftVersion::V_1_20_2
+                && let ClientPlatform::Java(java_client) = client
+            {
+                let Some(start) = java_client.try_enqueue_chunk_batch_start() else {
+                    self.pending_chunks.insert(chunk.position);
+                    return commit;
+                };
+                batch_start = Some(start);
             }
 
             let enqueued = match client {
@@ -748,24 +773,19 @@ impl ChunkSender {
         commit
     }
 
-    fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
+    pub(super) fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
         let batch_end = match enqueued {
             Enqueued::Dropped => return None,
             Enqueued::Queued => None,
-            Enqueued::Tracked(written) => Some(JavaBatchEnd {
-                written,
-                sender_state: self.sender_state.clone(),
-            }),
+            Enqueued::Tracked(written) => Some(JavaBatchEnd { written }),
         };
         self.in_flight_batches = self.in_flight_batches.saturating_add(1);
         batch_end
     }
 
-    /// Releases the slot for an unwritten batch end that belongs to the current sender state.
-    pub fn release_unsent_batch(&mut self, sender_state: &Arc<()>) {
-        if Arc::ptr_eq(&self.sender_state, sender_state) {
-            self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
-        }
+    /// Release the connection slot even when the player has since changed world.
+    pub fn release_unsent_batch(&mut self) {
+        self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
     }
 
     /// Marks `pos` sent but not ready until the returned token is settled.
@@ -983,6 +1003,71 @@ mod tests {
         assert!(!sender.is_chunk_ready(&position));
     }
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stale_centre_yields_the_next_batch_to_farther_terrain()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Retry")?;
+        let centre = Vector2::new(0, 0);
+        let far = Vector2::new(1, 0);
+        let mut sender = ChunkSender::new();
+        sender.park(Vector2::new(2, 0));
+        for pos in [centre, far] {
+            world
+                .level
+                .loaded_chunks
+                .insert(pos, ChunkData::empty_sync(pos.x, pos.y));
+            sender.enqueue_chunk(pos);
+        }
+        sender.desired_rate = 1.0;
+        let prepare = |sender: &mut ChunkSender| {
+            sender
+                .prepare_batch(
+                    &world.level,
+                    centre,
+                    NonZero::new(2).unwrap(),
+                    0,
+                    CURRENT_MC_VERSION,
+                )
+                .unwrap()
+        };
+        let batch = prepare(&mut sender);
+        assert_eq!(batch.chunks[0].position, centre);
+        let chunk = &batch.chunks[0].chunk;
+        let encoded = EncodedChunk {
+            position: centre,
+            revision: chunk.section.packet_revision(),
+            payload: Bytes::new(),
+            frame: None,
+            chunk_ref: Arc::downgrade(chunk),
+        };
+        chunk.section.invalidate_packet();
+        let commit = sender.commit_batch(&batch, &[encoded], &player.client, 0);
+        assert!(commit.sent.is_empty());
+        assert_eq!(sender.in_flight_batches, 0);
+        assert_eq!(prepare(&mut sender).chunks[0].position, far);
+        assert_eq!(prepare(&mut sender).chunks[0].position, centre);
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn an_ack_after_reset_does_not_consume_the_new_batch() {
+        let mut sender = ChunkSender::new();
+        assert!(sender.record_batch_end(Enqueued::Queued).is_none());
+        sender.reset();
+        assert!(sender.record_batch_end(Enqueued::Queued).is_none());
+        assert_eq!(sender.in_flight_batches, 2);
+        assert!(sender.on_batch_acknowledged(4.0));
+        assert_eq!(sender.in_flight_batches, 1);
+        assert!(sender.on_batch_acknowledged(8.0));
+        assert_eq!(sender.in_flight_batches, 0);
+        assert!(!sender.on_batch_acknowledged(8.0));
+    }
+
     #[tokio::test]
     async fn stale_java_batch_end_cannot_release_a_slot_after_reset() {
         let mut sender = ChunkSender::new();
@@ -998,11 +1083,13 @@ mod tests {
             .unwrap();
 
         old_writer.send(false).unwrap();
-        sender.release_unsent_batch(&old_end.wait_for_unsent().await.unwrap());
+        assert!(old_end.was_dropped().await);
+        sender.release_unsent_batch();
         assert_eq!(sender.in_flight_batches, 1);
 
         new_writer.send(false).unwrap();
-        sender.release_unsent_batch(&new_end.wait_for_unsent().await.unwrap());
+        assert!(new_end.was_dropped().await);
+        sender.release_unsent_batch();
         assert_eq!(sender.in_flight_batches, 0);
     }
 

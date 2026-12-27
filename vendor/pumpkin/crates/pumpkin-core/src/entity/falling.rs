@@ -303,9 +303,12 @@ impl EntityBase for FallingEntity {
                         self.on_land(&world, Block::from_state_id(state_id), landing_pos);
                         // block updates to watchers before the despawn, else a invisible block gap until the tick flush.
                         let placed = world.get_block_state_id(&landing_pos);
-                        world.send_to_tracking_players_editioned(
+                        world.broadcast_terrain(
+                            landing_pos.chunk_position(),
+                            CBlockUpdate::new(landing_pos, i32::from(placed.as_u16()).into()),
+                        );
+                        world.send_to_tracking_players_bedrock(
                             entity,
-                            &CBlockUpdate::new(landing_pos, i32::from(placed.as_u16()).into()),
                             &CUpdateBlock::new(landing_pos, BlockState::to_be_network_id(placed)),
                         );
                     }

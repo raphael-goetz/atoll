@@ -22,15 +22,45 @@ type Key = (NetworkId, TemplateId, u64);
 type Lifetime = (InstanceId, u64);
 const BINDINGS: Table<Key, Binding> = Table::new("control.map_bindings", 1);
 
+/// Check the sparse revision index before allocating a lit match. No chunk
+/// payloads need to be decoded or materialized to determine the footprint.
+pub fn check_lit_match(store: &Store, revision: BlobId) -> Result<(), ApiError> {
+    let maps = MapStore::new(store.clone());
+    let mut bounds = atoll_types::play::LitMap::default();
+    for &id in maps.manifest(revision)?.regions.values() {
+        let index = maps.index(id)?;
+        if index.dimension == "minecraft:overworld"
+            && index.kind == atoll_world::chunk::ChunkKind::Terrain
+        {
+            for &slot in index.slots.keys() {
+                bounds
+                    .include(index.region, usize::from(slot))
+                    .map_err(|error| ApiError::new(ErrorCode::InvalidInput, error.to_string()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 // Map releases are verified by MapStore, not the raw artifact store. Check
 // the same profile the node will see, including the resolved requirements.
-fn check_selection(manifest: &Manifest, map: &ResolvedMap) -> Result<(), ApiError> {
+fn check_selection(store: &Store, manifest: &Manifest, map: &ResolvedMap) -> Result<(), ApiError> {
     let mut resolved = manifest.clone();
     resolved.map = Some(map.revision);
     resolved
         .required_capabilities
         .extend(map.capabilities.clone());
-    map_distro(resolved.check_profile()?)
+    let kind = resolved.check_profile()?;
+    map_distro(kind)?;
+    if kind == GroupKind::Dev
+        || (kind == GroupKind::Arena
+            && resolved
+                .required_capabilities
+                .contains(crate::DYNAMIC_LIGHT_CAPABILITY))
+    {
+        check_lit_match(store, map.revision)?;
+    }
+    Ok(())
 }
 
 fn map_distro(distro: GroupKind) -> Result<(), ApiError> {
@@ -161,7 +191,7 @@ impl Change for PublishMapTemplate {
             &self.roster,
             runtime,
         )?;
-        check_selection(manifest, &selected)?;
+        check_selection(store, manifest, &selected)?;
         let key = (network, template.template_id, template.revision);
         state.maps.binding = Some((
             key,
@@ -345,7 +375,7 @@ impl MapChanges {
                 &binding.roster,
                 runtime,
             )?;
-            check_selection(manifest, &resolved)?;
+            check_selection(store, manifest, &resolved)?;
             let lifetimes = std::iter::once(first)
                 .chain(starts)
                 .map(|a| (a.id, a.generation))
@@ -487,4 +517,38 @@ pub(crate) fn assigned_manifest(
         manifest.required_capabilities.extend(pin.capabilities);
     }
     Ok(manifest)
+}
+
+#[test]
+fn lit_match_size_counts_holes_in_the_revision_index() {
+    use atoll_store::Storage as _;
+    use atoll_world::{ChunkObject, Generator, RegionIndex, chunk::ChunkKind};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let maps = MapStore::new(store.clone());
+    let base = maps.stage_new(Generator::Void).unwrap();
+    let mut manifest = maps.manifest(base.id()).unwrap();
+    let put = |bytes: Vec<u8>| store.blobs().put(&bytes).unwrap();
+    let chunk = ChunkObject {
+        blob: put(Vec::new()),
+        compression: 0,
+        external: false,
+        timestamp: 0,
+    };
+    for last in [23, 24] {
+        let index = RegionIndex {
+            dimension: "minecraft:overworld".into(),
+            kind: ChunkKind::Terrain,
+            native: true,
+            region: [0, 0],
+            slots: [(0, chunk.clone()), (last, chunk.clone())].into(),
+        };
+        manifest.regions.insert(
+            "region/r.0.0.pump".into(),
+            put(serde_json::to_vec(&index).unwrap()),
+        );
+        let revision = put(serde_json::to_vec(&manifest).unwrap());
+        assert_eq!(check_lit_match(&store, revision).is_ok(), last == 23);
+    }
 }
