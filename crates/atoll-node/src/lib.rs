@@ -196,6 +196,10 @@ impl Error {
     }
 }
 
+// Count from assignment, like the rollout's readiness deadline. Reconnecting
+// to the same instruction must not start another wait.
+const WRITER_PORT_WAIT: Duration = Duration::from_secs(20);
+
 // Only the next poll can say which ports a move consumed or an exit freed.
 // A failed start may also have been replaced in its exit transaction.
 #[derive(Default)]
@@ -901,7 +905,7 @@ impl Agent {
                 && self.processes.status(work)?.is_none()
                 && !self.processes.handing_off(work)?
             {
-                if ports.moved {
+                if ports.moved || (work.world_change.is_some() && elapsed < WRITER_PORT_WAIT) {
                     return Ok(false);
                 }
                 if let Some(spare) = spares.find(|&port| probe(port).is_ok()) {

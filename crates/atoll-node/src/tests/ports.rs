@@ -24,6 +24,7 @@ enum First {
     Retry,
     Exit,
     NoSpare,
+    Writers { restore_first: bool },
 }
 
 #[tokio::test]
@@ -43,6 +44,19 @@ async fn a_busy_assignment_uses_a_confirmed_exit_only_after_a_fresh_poll()
     poll(First::NoSpare).await
 }
 
+#[tokio::test]
+async fn upgrades_and_restores_prefer_the_original_port_for_twenty_seconds()
+-> Result<(), Box<dyn std::error::Error>> {
+    poll(First::Writers {
+        restore_first: false,
+    })
+    .await?;
+    poll(First::Writers {
+        restore_first: true,
+    })
+    .await
+}
+
 async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
     let _ports = PORTS.lock().await;
     let addresses: Vec<_> = (24580..=24599)
@@ -59,7 +73,7 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
     agent.last_sample = Some(Instant::now());
     let (total, busy) = match first {
         First::Exit | First::NoSpare => (2, 1),
-        First::Move | First::Refusal | First::Retry => (5, 2),
+        First::Move | First::Refusal | First::Retry | First::Writers { .. } => (5, 2),
     };
     let mut sockets = (0..total)
         .map(|_| TcpListener::bind(addresses.as_slice()))
@@ -135,6 +149,38 @@ async fn poll(first: First) -> Result<(), Box<dyn std::error::Error>> {
                 "heartbeat"
             ]);
             (vec![a, b], events)
+        }
+        First::Writers { restore_first } => {
+            use atoll_control::{Checkpoint, WorldChange, WorldPolicy};
+
+            let mut c = work(ports[2])?;
+            for w in [&mut a, &mut b, &mut c] {
+                w.manifest.distro = "survival".into();
+                w.manifest.world = WorldPolicy::Writable;
+                w.assignment.generation = 2;
+            }
+            let upgrade = WorldChange::Verify(Checkpoint {
+                generation: 1,
+                digest: digest.to_string(),
+            });
+            let restore = WorldChange::RestoreLatest;
+            c.world_change = Some(upgrade.clone());
+            (a.world_change, b.world_change) = if restore_first {
+                (Some(restore), Some(upgrade))
+            } else {
+                (Some(upgrade), Some(restore))
+            };
+            // Both a and b are busy, but only b has reached its deadline.
+            // c can use its own port immediately.
+            b.observed_at = Timestamp::now()
+                .checked_sub(Duration::from_secs(20))
+                .unwrap();
+            let events = json!([
+                [b.assignment.id, Report::busy_port(ports[3]), false],
+                [c.assignment.id, "verifying_artifacts", false],
+                "heartbeat"
+            ]);
+            (vec![a, b, c], events)
         }
     };
     let snapshot = json!({
