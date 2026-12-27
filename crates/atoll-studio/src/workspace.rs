@@ -229,7 +229,7 @@ fn ScopedWorkspace(
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
-    let waiting = status::use_waiting(session);
+    let waiting = crate::support::use_waiting(session);
     let selected = network.or_else(|| networks::sole(&networks.read()));
     let navigation::Navigation {
         links,

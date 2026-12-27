@@ -53,42 +53,6 @@ pub(super) fn ConnectionLine(connection: Connection, throttled: bool) -> Element
     }
 }
 
-pub(super) fn use_waiting(session: Session) -> u64 {
-    let summary = use_resource(move || async move {
-        if session.network.is_none()
-            || !session
-                .catalog
-                .read()
-                .iter()
-                .any(|op| op.name == crate::support::SUMMARY)
-        {
-            return 0;
-        }
-        let Ok(response) = (session.client)()
-            .read::<serde_json::Value>(crate::support::SUMMARY, &serde_json::json!({}))
-            .await
-        else {
-            return 0;
-        };
-        let counts = response.output;
-        counts["open"].as_u64().unwrap_or_default().saturating_add(
-            counts["conversations"]["unassigned"]
-                .as_u64()
-                .unwrap_or_default(),
-        )
-    });
-    if session
-        .catalog
-        .read()
-        .iter()
-        .any(|op| op.name == crate::support::SUMMARY)
-    {
-        summary().unwrap_or_default()
-    } else {
-        0
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

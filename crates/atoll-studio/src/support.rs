@@ -60,6 +60,10 @@ struct Conversations {
 }
 
 impl Summary {
+    fn unanswered(&self) -> u64 {
+        self.open.saturating_add(self.conversations.unassigned)
+    }
+
     // Filing an appeal reopens its case. Never count that case twice.
     fn waiting(&self) -> u32 {
         u32::try_from(self.open.saturating_add(self.claimed)).unwrap_or(u32::MAX)
@@ -93,29 +97,54 @@ impl Workload {
     }
 }
 
-pub(crate) fn use_workload() -> Workload {
-    let session = use_context::<Session>();
-    let client = session.client;
+#[derive(Clone, Copy)]
+struct SharedSummary {
+    changes: Signal<u64>,
+    summary: Resource<Result<Summary, ApiError>>,
+}
+
+/// One subscription to the summary serves both the sidebar and the Inbox.
+/// A catalog heartbeat only restarts it if access actually changes.
+pub(crate) fn use_waiting(session: Session) -> u64 {
     let mut changes = use_signal(|| 0u64);
-    let tickets = use_resource(move || async move {
-        changes();
-        if !offers(&session.catalog.read(), inbox::LIST) {
-            return Ok(vec![]);
-        }
-        crate::control::list(&client(), inbox::LIST, json!({"show":"open","limit":200})).await
-    });
+    let allowed =
+        use_memo(move || session.network.is_some() && offers(&session.catalog.read(), SUMMARY));
     let summary = use_resource(move || async move {
         changes();
-        if !offers(&session.catalog.read(), SUMMARY) {
+        if !allowed() {
             return Ok(Summary::default());
         }
-        read(&client(), SUMMARY, &json!({})).await
+        read(&(session.client)(), SUMMARY, &json!({})).await
     });
     use_future(move || async move {
         loop {
             crate::live::interval().await;
             changes += 1;
         }
+    });
+    use_context_provider(|| SharedSummary { changes, summary });
+    if allowed() {
+        summary
+            .read()
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .map_or(0, Summary::unanswered)
+    } else {
+        0
+    }
+}
+
+pub(crate) fn use_workload() -> Workload {
+    let session = use_context::<Session>();
+    let client = session.client;
+    let SharedSummary { changes, summary } = use_context();
+    let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
+    let tickets = use_resource(move || async move {
+        changes();
+        if !allowed() {
+            return Ok(vec![]);
+        }
+        crate::control::list(&client(), inbox::LIST, json!({"show":"open","limit":200})).await
     });
     use_context_provider(|| Workload {
         changes,
@@ -319,6 +348,8 @@ mod tests {
         s.appeals_lifted = 1;
         s.oldest_appeal_seconds = 86_400;
         s.conversations.assigned = 1;
+        s.conversations.unassigned = 2;
+        assert_eq!(s.unanswered(), 5);
         s.conversations.median_first_reply_seconds = 300;
         assert_eq!(s.waiting(), 5);
         let reports = dioxus::ssr::render_element(figures(&s, true));
