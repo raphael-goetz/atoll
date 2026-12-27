@@ -104,7 +104,9 @@ pub(crate) fn validate_snapshot(
                 z + (index / REGION_SIZE) as i32,
             );
             let bytes = PumpFile::decode_chunk(frame).map_err(setup_error)?;
-            let chunk = ChunkData::internal_from_pump_bytes(&bytes, pos).map_err(setup_error)?;
+            // Use the live loader's decoder. Native regions can hold either
+            // a PCHK payload or current Java NBT from a generated map.
+            let chunk = ChunkData::internal_from_bytes(&bytes, pos).map_err(setup_error)?;
             // Generation saves unfinished neighbours. A stored-only worker
             // refuses those tickets before publishing any terrain.
             if chunk.status == ChunkStatus::Full {

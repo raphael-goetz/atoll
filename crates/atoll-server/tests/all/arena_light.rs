@@ -69,6 +69,33 @@ async fn arena(root: &Path) -> Result<RunningEngine> {
     Ok(Engine::start(config).await?)
 }
 
+async fn lobby(root: &Path, snapshot: &Path, spawn: [i32; 3]) -> Result<RunningEngine> {
+    let mut config = Distro::Lobby.settings();
+    config.data_dir = root.join("lobby");
+    config.online_mode = false;
+    config.port = 0;
+    config.storage.source = Some(snapshot.to_owned());
+    config.lobby = Some(atoll_pumpkin::LobbyConfig {
+        spawn,
+        time: 18_000,
+        ..Default::default()
+    });
+    Ok(Engine::start(config).await?)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn lobby_starts_from_a_generated_platform_including_the_void_margin() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let snapshot = room(root.path())?.snapshot.context("room")?;
+    let server = lobby(root.path(), &snapshot, [8, 64, 8]).await?;
+    ensure!(server.light_at(-64, 319, -64).await? == (15, 0));
+    ensure!(server.light_at(15, 64, 11).await? == (0, 11));
+    let work = server.subsystem_work();
+    ensure!(work.light_passes == 0 && work.stored_relights == 0);
+    server.shutdown().await?;
+    Ok(())
+}
+
 async fn join(addr: SocketAddr, name: &str) -> Result<Bot> {
     let mut bot = Bot::connect(
         addr,
@@ -260,7 +287,8 @@ async fn the_first_chunk_then_candle_lamps_and_reset_are_private_to_a_match() ->
     let mut first = join(addr, "First").await?;
     let mut second = join(addr, "Second").await?;
     let mut other = join(addr, "Other").await?;
-    ensure!(server.subsystem_work().stored_relights > 0);
+    // The platform already contains the torch light across the seam.
+    ensure!(server.subsystem_work().stored_relights == 0);
     for (lit, expected) in [(true, 2), (false, 0)] {
         let state = game_block_state(&format!("minecraft:candle[lit={lit}]")).context("candle")?;
         let (_, previous) = server

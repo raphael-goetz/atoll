@@ -248,9 +248,12 @@ fn chunk(
         .flatten()
         .map(|(y, section)| (*y, Some(section)))
         .collect();
-    // Players stand in the section above the highest block.
+    // Keep an explicit air palette for players above the highest block.
+    // The native reader also uses the last Y to size the whole column,
+    // including restored open sky. Even void chunks need all 24 sections.
     let above = all.keys().next_back().map_or(0, |y| (y + 1).min(19));
     all.entry(above).or_insert(None);
+    all.entry(19).or_insert(None);
     for &y in light.block.keys().chain(light.sky.keys()) {
         all.entry(y).or_insert(None);
     }
