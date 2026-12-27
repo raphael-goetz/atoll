@@ -45,7 +45,13 @@ pub(super) struct JoinAddresses {
     local_only: bool,
     /// Exact virtual hosts, including the games' waiting rooms.
     hosts: Vec<JoinHost>,
+    // The address says where this machine is in its own network.
+    #[serde(skip)]
+    internal: bool,
 }
+
+/// Lets its holder choose the listener, so also see where it is.
+const MANAGE: &str = "network.write";
 
 #[derive(Serialize, JsonSchema)]
 struct JoinHost {
@@ -70,13 +76,17 @@ impl Operation for Join {
     type Output = JoinAddresses;
     const NAME: &'static str = "network.join";
     const SUMMARY: &'static str = "Show the address players use to join this network";
-    const DESCRIPTION: &'static str = "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. DNS and free places are not checked.";
+    const DESCRIPTION: &'static str = "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. A listener on a private address of this machine shows it only with network.write, everybody else gets the port. DNS and free places are not checked.";
     const CAPABILITY: &'static str = "network.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for Join {
+    fn read_grants(output: &JoinAddresses) -> &'static [&'static str] {
+        if output.internal { &[MANAGE] } else { &[] }
+    }
+
     async fn execute(&self, ctx: &Context, _: JoinInput) -> Result<JoinAddresses, ApiError> {
         let scope = super::boundary(ctx)?;
         let Boundary::Network(network_id) = scope else {
@@ -94,6 +104,7 @@ impl ReadOperation for Join {
             .filter(|proxy| proxy.network == network_id)
             .map(|proxy| proxy.address);
         let store = ctx.service::<WriteServices>()?.store.clone();
+        let manages = ctx.principal.allows(MANAGE);
         tokio::task::spawn_blocking(move || {
             let (routes, queues) = store.read(|tx| {
                 Ok((
@@ -101,7 +112,7 @@ impl ReadOperation for Join {
                     GetQueueSettings { network_id }.query(tx, scope)?,
                 ))
             })?;
-            addresses(listener, routes, queues.policy)
+            addresses(listener, routes, queues.policy, manages)
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not read join addresses"))?
@@ -116,10 +127,24 @@ fn display(host: &str, port: u16) -> String {
     }
 }
 
+/// A specific address that is neither loopback nor reachable from the internet.
+/// It tells more about the machine than a player outside could use.
+fn internal(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(v4) => {
+            let [first, second, ..] = v4.octets();
+            // 100.64.0.0/10 is shared between customers of one provider.
+            v4.is_private() || v4.is_link_local() || (first == 100 && second & 0xc0 == 64)
+        }
+        IpAddr::V6(v6) => v6.is_unique_local() || v6.is_unicast_link_local(),
+    }
+}
+
 fn addresses(
     listener: Option<SocketAddr>,
     routes: RoutingPublication,
     queues: QueuePolicy,
+    manages: bool,
 ) -> Result<JoinAddresses, ApiError> {
     let policy = routes.compile()?;
     let rules = routes.policy.rules;
@@ -194,15 +219,32 @@ fn addresses(
         port: listener.map(|addr| addr.port()),
         local_only: false,
         hosts,
+        internal: false,
     };
     if let Some(mut addr) = listener {
+        // The owner put the rules in order, so their first public name counts.
+        // Without a selection a rule prefers lobbies, unless it names a game.
+        let lobby = || {
+            rules.iter().find_map(|rule| {
+                let name = rule.when.host.as_deref()?.trim_end_matches('.');
+                let host = result
+                    .hosts
+                    .iter()
+                    .find(|host| host.host.eq_ignore_ascii_case(name))?;
+                let lobby = match host.selection {
+                    Selection::Lobby => true,
+                    Selection::Auto => {
+                        !host.room && host.group_id.is_none() && host.instance.is_none()
+                    }
+                    Selection::Game | Selection::Deny => false,
+                };
+                host.address.clone().filter(|_| lobby && !host.local_only)
+            })
+        };
         if !addr.ip().is_loopback()
-            && let Some(lobby) = result
-                .hosts
-                .iter()
-                .find(|h| h.selection == Selection::Lobby && !h.local_only && h.address.is_some())
+            && let Some(lobby) = lobby()
         {
-            result.address.clone_from(&lobby.address);
+            result.address = Some(lobby);
         } else {
             // As in 'atoll up', a wildcard bind tells us no public DNS name.
             // Provide a working local address instead of advertising 0.0.0.0.
@@ -220,6 +262,11 @@ fn addresses(
                 ..Default::default()
             };
             if matched_rule(&request).is_some_and(|rule| rule.selection != Selection::Deny) {
+                result.internal = internal(addr.ip());
+                if result.internal && !manages {
+                    result.internal = false;
+                    return Ok(result);
+                }
                 result.local_only = addr.ip().is_loopback();
                 result.address = Some(match addr {
                     SocketAddr::V4(v4) => display(&v4.ip().to_string(), v4.port()),
