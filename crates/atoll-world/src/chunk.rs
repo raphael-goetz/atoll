@@ -423,28 +423,35 @@ impl ChunkData {
             .and_then(|data| data.fields.get(b"target_status".as_slice())))
     }
 
-    /// A chunk at or beyond features will not get new terrain under spawn.
-    pub(crate) fn spawn_terrain_finished(&self) -> Result<bool> {
-        let finished = |stage: &str| {
-            matches!(
-                stage,
-                "minecraft:features"
-                    | "minecraft:initialize_light"
-                    | "minecraft:light"
-                    | "minecraft:spawn"
-                    | "minecraft:full"
-            )
-        };
+    // Both the spawn check and static delivery must see the same effective
+    // stage as the engine, including a target left by a world upgrade.
+    fn generation_at(&self, stages: &[&str]) -> Result<bool> {
         let Some(stage) = self.status.as_deref() else {
             return Ok(false);
         };
         if self.data_version < 5116 || stage == "minecraft:noise_biomes" {
             let root = nbt::chunk(&self.nbt, true)?;
             if let Some(field) = self.retrogen_target(&root, stage)? {
-                return Ok(finished(field.value.text("retrogen.target_status")?));
+                return Ok(stages.contains(&field.value.text("retrogen.target_status")?));
             }
         }
-        Ok(finished(stage))
+        Ok(stages.contains(&stage))
+    }
+
+    /// A chunk at or beyond features will not get new terrain under spawn.
+    pub(crate) fn spawn_terrain_finished(&self) -> Result<bool> {
+        self.generation_at(&[
+            "minecraft:features",
+            "minecraft:initialize_light",
+            "minecraft:light",
+            "minecraft:spawn",
+            "minecraft:full",
+        ])
+    }
+
+    /// Stored-only servers can admit only the final generation stage.
+    pub(crate) fn terrain_complete(&self) -> Result<bool> {
+        self.generation_at(&["minecraft:full"])
     }
 
     /// Return the bytes to store for an import. Pumpkin treats a missing

@@ -100,13 +100,14 @@ fn read(objects: &Objects, id: BlobId, [x, z]: Position) -> Result<ChunkData> {
             "lobby baking needs Java terrain in the native region",
         ));
     }
+    let error = |source| WorldError::Nbt {
+        path: path.clone(),
+        source,
+    };
     let chunk = Chunk::decode(bytes, x, z, crate::DATA_VERSION, ChunkKind::Terrain)
         .into_data()
-        .map_err(|source| WorldError::Nbt {
-            path: path.clone(),
-            source,
-        })?;
-    if chunk.status.as_deref() != Some("minecraft:full") {
+        .map_err(error)?;
+    if !chunk.terrain_complete().map_err(error)? {
         return Err(invalid(
             path,
             "finish generating the lobby terrain before publication",
@@ -260,6 +261,45 @@ impl MapStore {
 mod tests {
     use super::*;
     use crate::{Cuboid, Manifest, Platform, RegionIndex};
+
+    #[test]
+    fn lobby_light_respects_the_imported_generation_target() -> Result<()> {
+        use crate::platform::{int, named, string};
+
+        let decode = |bytes| {
+            Chunk::decode(bytes, 0, 0, crate::DATA_VERSION, ChunkKind::Terrain)
+                .into_data()
+                .unwrap()
+        };
+        for target in ["features", "spawn", "full"] {
+            let mut bytes = b"\x0a\0\0".to_vec();
+            int(&mut bytes, "DataVersion", crate::DATA_VERSION);
+            int(&mut bytes, "xPos", 0);
+            int(&mut bytes, "zPos", 0);
+            int(&mut bytes, "yPos", daylight::BOTTOM);
+            string(&mut bytes, "status", "noise_biomes");
+            named(&mut bytes, 10, "retrogen");
+            string(&mut bytes, "target_status", target);
+            bytes.extend([0, 0]);
+            // Intake qualifies bare status names. Saving in Build then wraps
+            // the same Java document in a native frame.
+            let imported = decode(bytes).import_nbt(crate::chunk::UPLOAD_TAGS).unwrap();
+            assert!(decode(imported.clone()).spawn_terrain_finished().unwrap());
+            let frame = region::native_frame(&imported)?;
+            let id = BlobId::digest(&frame);
+            let result = read(&Objects::from([(id, frame)]), id, [0, 0]);
+            if target != "full" {
+                assert!(matches!(result, Err(WorldError::Invalid { .. })));
+                continue;
+            }
+            let chunk = result?;
+            assert_eq!(chunk.nbt, imported);
+            let lit = decode(chunk.relit(&daylight::ChunkLight::open()).unwrap().unwrap());
+            assert_eq!(lit.status.as_deref(), Some("minecraft:noise_biomes"));
+            assert!(lit.terrain_complete().unwrap());
+        }
+        Ok(())
+    }
 
     #[test]
     fn sky_below_the_overworld_cannot_light_a_void_chunk() {
