@@ -676,6 +676,7 @@ impl GameMatch {
         let data = self.data_mut();
         data.release(None);
         data.roster.clear();
+        data.scores.clear();
         data.timers.clear();
         data.loadouts.clear();
         data.positions.clear();
@@ -784,6 +785,7 @@ impl GameMatch {
             }
             data.release(Some(uuid));
             data.loadouts.remove(&uuid);
+            data.scores.retain(|(_, player), _| *player != uuid);
             data.positions.remove(&handle);
             handles.push(handle);
         }

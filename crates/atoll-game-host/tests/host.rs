@@ -114,6 +114,7 @@ fn lifecycle_callbacks_arrive_in_order() -> Result {
         game.tick();
     }
     game.signal("finish", "");
+    assert_eq!(game.scores().get(&("joins".into(), alpha)), Some(&1));
     game.player_left(alpha);
     assert_eq!(game.status(), &MatchStatus::Running);
     assert_eq!(
@@ -155,7 +156,10 @@ fn lifecycle_callbacks_arrive_in_order() -> Result {
     assert!(game.take_effects().is_empty());
     assert!(!game.round_active());
     assert!(game.refusals().is_empty());
-    assert_eq!(game.scores().get(&("joins".into(), alpha)), Some(&1));
+    assert!(
+        game.scores().is_empty(),
+        "the departing session freed its scores"
+    );
     game.close();
     assert_eq!(game.status(), &MatchStatus::Ended(EndReason::Closed));
     Ok(())
