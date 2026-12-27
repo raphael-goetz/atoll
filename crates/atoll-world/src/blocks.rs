@@ -24,12 +24,26 @@ pub(crate) struct Light {
     pub(crate) opacity: u8,
     /// Level that the block gives off.
     pub(crate) luminance: u8,
-    /// Sides that let no light through, although the block is not solid.
-    /// Bits from the lowest: down, up, north, south, west, east.
-    pub(crate) faces: u8,
+    /// Face mask indices in order down, up, north, south, west, east.
+    pub(crate) faces: [u16; 6],
 }
 
 static BLOCKS: &[Block] = include!(concat!(env!("OUT_DIR"), "/blocks.rs"));
+static FACES: &[[u64; 4]] = include!(concat!(env!("OUT_DIR"), "/faces.rs"));
+
+impl Light {
+    /// Adjacent slabs can close a face even when both transmit light.
+    pub(crate) fn closed(self, side: usize, neighbor: Self) -> bool {
+        match (self.faces[side], neighbor.faces[side ^ 1]) {
+            (1, _) | (_, 1) => true,
+            (0, _) | (_, 0) => false,
+            (a, b) => FACES[usize::from(a)]
+                .into_iter()
+                .zip(FACES[usize::from(b)])
+                .all(|(a, b)| a | b == u64::MAX),
+        }
+    }
+}
 
 /// Look a block up with or without the `minecraft:` prefix.
 pub(crate) fn block(name: &str) -> Option<&'static Block> {
@@ -115,8 +129,15 @@ mod tests {
         assert_eq!(light("redstone_lamp", &[("lit", "true")]).luminance, 15);
         // The default is a dry slab on the ground, which covers what is below.
         let slab = light("oak_slab", &[]);
-        assert_eq!((slab.opacity, slab.faces), (0, 1));
-        assert_eq!(light("oak_slab", &[("type", "top")]).faces, 2);
+        assert_eq!(slab.opacity, 0);
+        assert!(slab.closed(0, Light::default()));
+        assert!(!slab.closed(1, Light::default()));
+        let top = light("oak_slab", &[("type", "top")]);
+        assert!(top.closed(1, Light::default()));
+        for side in 2..6 {
+            assert!(slab.closed(side, top));
+            assert!(!slab.closed(side, slab));
+        }
         assert_eq!(light("oak_slab", &[("type", "double")]).opacity, 15);
     }
 }

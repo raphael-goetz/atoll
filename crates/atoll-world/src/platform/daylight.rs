@@ -1,7 +1,6 @@
 //! Sky and block light of an authored world, as the engine stores it. With
 //! complete light in every chunk nothing computes it again, neither in Build
 //! nor in a match, so one part of a map never looks different from the next.
-//! Two half faces that only close a gap together count as open here.
 
 use std::collections::BTreeMap;
 
@@ -72,7 +71,7 @@ impl Grid {
 
     /// Whether the faces between two neighbors stop all light.
     fn closed(&self, from: usize, side: usize, to: usize) -> bool {
-        self.light(from).faces & (1 << side) != 0 || self.light(to).faces & (1 << (side ^ 1)) != 0
+        self.light(from).closed(side, self.light(to))
     }
 
     /// Let the light in `levels` spread, strongest first.
@@ -240,7 +239,7 @@ mod tests {
     const STONE: Light = Light {
         opacity: 15,
         luminance: 0,
-        faces: 0,
+        faces: [0; 6],
     };
 
     /// Level at a block of the baked chunks, as the engine reads it back.
@@ -298,7 +297,7 @@ mod tests {
             ..Light::default()
         };
         let slab = Light {
-            faces: 1,
+            faces: [1, 0, 0, 0, 0, 0],
             ..Light::default()
         };
         let baked = built(&[
