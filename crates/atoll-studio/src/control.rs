@@ -119,6 +119,7 @@ pub(crate) enum RuntimePhase {
 pub(crate) struct Metrics {
     pub(crate) tps_milli: u32,
     pub(crate) tick_count: u64,
+    pub(crate) rss_bytes: Option<u64>,
 }
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]

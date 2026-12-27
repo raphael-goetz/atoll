@@ -1,0 +1,367 @@
+//! Group policy settings. Editing the normal limits must preserve a custom
+//! counter and any scheduled minimums. A temporary count has its own action.
+use atoll_types::{GroupId, InstanceId, NetworkId, Timestamp};
+use atoll_ui::{
+    Button, NumberField, Switch, format_number, format_quantity,
+    page::{Ago, Details, Trouble},
+};
+use dioxus::prelude::*;
+use serde_json::{Value, json};
+
+use super::{
+    GroupInfo, Proposal, detail::scope, failure, groups::allowed, read, scaling::Scaling,
+    summary::GroupRow,
+};
+use crate::{Route, control::Policy, live, words, workspace::Session};
+
+#[derive(Clone, Debug, PartialEq)]
+struct Rules {
+    automatic: bool,
+    maximum: String,
+    minimum: String,
+    ready: String,
+    spare: String,
+    idle: String,
+    fixed: String,
+}
+
+impl Rules {
+    fn new(info: &GroupInfo) -> Self {
+        let (automatic, ready, max, fixed) = match info.policy {
+            Policy::Fixed { replicas } => (false, 0, replicas.max(1), replicas),
+            Policy::ReadyBuffer { ready, max } => (true, ready, max, ready),
+        };
+        let counter = info.counter.as_ref();
+        Self {
+            automatic,
+            maximum: max.to_string(),
+            ready: ready.to_string(),
+            fixed: fixed.to_string(),
+            minimum: counter.map_or(0, |c| c.minimum).to_string(),
+            spare: counter.map_or(0, |c| c.burst).to_string(),
+            idle: info
+                .dev_idle_seconds
+                .unwrap_or_else(|| counter.map_or(300, |c| c.idle_seconds))
+                .to_string(),
+        }
+    }
+
+    fn input(&self, network: NetworkId, group: &GroupInfo) -> Result<Value, &'static str> {
+        let number = |value: &str| {
+            value
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n <= 4096)
+                .ok_or("Use a whole number from 0 to 4,096 for each copy count.")
+        };
+        let seconds = || {
+            self.idle
+                .parse::<u32>()
+                .ok()
+                .filter(|n| (1..=86400).contains(n))
+                .ok_or("Use a whole number from 1 to 86,400 seconds.")
+        };
+        let mut input = json!({"network_id":network,"group_id":group.id,"counter":null});
+        let dev = group.kind.as_deref() == Some("dev");
+        if dev {
+            input["dev_idle_seconds"] = json!(seconds()?);
+        }
+        let current = group.counter.as_ref();
+        if self.automatic {
+            let ready = number(&self.ready)?;
+            let max = number(&self.maximum)?;
+            let min = number(&self.minimum)?;
+            if max == 0 || ready > max || min > max {
+                return Err(
+                    "The maximum must be at least one and cover both the minimum and the copies kept ready.",
+                );
+            }
+            if current.is_some_and(|c| {
+                c.schedule
+                    .iter()
+                    .any(|w| w["minimum"].as_u64().is_some_and(|n| n > u64::from(max)))
+            }) {
+                return Err("Raise the maximum to cover the scheduled minimums.");
+            }
+            input["policy"] = json!({"ready_buffer":{"ready":ready,"max":max}});
+            if !dev {
+                let burst = self
+                    .spare
+                    .parse::<u32>()
+                    .map_err(|_| "Use a whole number for the places to keep free.")?;
+                let unit = current.map_or("players", |c| c.unit.as_str());
+                let schedule = current.map_or(&[][..], |c| c.schedule.as_slice());
+                input["counter"] = json!({"unit":unit,"minimum":min,"burst":burst,"idle_seconds":seconds()?,"schedule":schedule});
+            }
+        } else {
+            if current.is_some_and(|c| !c.schedule.is_empty()) {
+                return Err(
+                    "Remove the scheduled minimums in the developer console before switching to a fixed number.",
+                );
+            }
+            input["policy"] = json!({"fixed":{"replicas":number(&self.fixed)?}});
+        }
+        Ok(input)
+    }
+}
+
+pub(super) fn sentence(group: &GroupInfo) -> String {
+    match group.policy {
+        Policy::Fixed { replicas: 0 } => "Atoll keeps this server stopped.".to_owned(),
+        Policy::Fixed { replicas } => format!(
+            "Atoll keeps {} running.",
+            format_quantity(replicas as usize, "copy", "copies")
+        ),
+        Policy::ReadyBuffer { ready, max } => {
+            let counter = group.counter.as_ref();
+            let minimum = counter.map_or(0, |c| c.minimum);
+            let spare = counter.map_or(0, |c| c.burst);
+            let unit = counter.map_or("players", |c| c.unit.as_str());
+            let mut description = format!(
+                "Atoll can run up to {}.",
+                format_quantity(max as usize, "copy", "copies")
+            );
+            if minimum > 0 {
+                description.push_str(&format!(" Keep at least {minimum} running."));
+            }
+            if ready > 0 {
+                description.push_str(&format!(
+                    " Keep {} ready.",
+                    format_quantity(ready as usize, "empty copy", "empty copies")
+                ));
+            }
+            if spare > 0 {
+                description.push_str(&format!(" {}", threshold(unit, spare)));
+            }
+            if minimum == 0 && ready == 0 && spare == 0 {
+                description.push_str(" The server can sleep when empty.");
+            }
+            description
+        }
+    }
+}
+
+fn threshold(unit: &str, count: u32) -> String {
+    let noun = match (unit, count) {
+        ("players", 1) => "seat",
+        ("players", _) => "seats",
+        ("exclusive_rounds", _) => "rounds",
+        _ => unit,
+    };
+    let verb = if count == 1 { "is" } else { "are" };
+    format!("Start another one when fewer than {count} {noun} {verb} free.")
+}
+
+#[component]
+pub(super) fn Settings(
+    network: NetworkId,
+    row: GroupRow,
+    copy: Option<InstanceId>,
+    enabled: bool,
+    on_count: EventHandler<()>,
+    on_review: EventHandler<Proposal>,
+) -> Element {
+    let session = use_context::<Session>();
+    let group = &row.group;
+    let pending = group.rollout.as_ref().is_some_and(|r| r.pending());
+    let writable = allowed(&session, "group.scaling.set") && !pending;
+    rsx! {
+        div { class:"servers-form",
+            if copy.is_some() {
+                p { "These settings apply to all copies of {group.name}." }
+            }
+            h2 { "Places for players" }
+            p { "{format_number(group.capacity.players)} seats per copy. To change the number of seats, add a server with the new limit." }
+            if allowed(&session, "group.create") {
+                div { Button { label:"Open servers", href:Route::groups(Some(network)).to_string(),shell_link:true } }
+            }
+            h2 { "How many run" }
+            p { "{sentence(group)}" }
+            if let Some(manual) = group.manual.filter(|m| m.expires_at > Timestamp::now()) {
+                p { "Temporarily set to {manual.replicas}. The usual rules return " Ago { at:manual.expires_at.to_string() } "." }
+            }
+            if allowed(&session,"group.scale") && !pending {
+                div { Button { label:words::term("scale"),disabled:!enabled,on_press:on_count } }
+            }
+            if pending { p { "Wait for the current update to finish before changing these rules." } }
+            if writable {
+                PolicyEditor { network,row:row.clone(),enabled,on_review }
+            } else if let Some(seconds) = group.dev_idle_seconds {
+                p { "Stops after {seconds} seconds empty." }
+            }
+            Details { label:"Technical details",open:false,remember:"server-capacity",
+                if let Some(placement) = &group.placement { {placement.render()} }
+                if let Some(counter) = &group.counter {
+                    for window in &counter.schedule {
+                        p { "Scheduled minimum of {window[\"minimum\"]} from "
+                            Ago { at:window["start"].as_str().unwrap_or_default().to_owned() } " to "
+                            Ago { at:window["end"].as_str().unwrap_or_default().to_owned() } }
+                    }
+                }
+                if allowed(&session,"group.scaling.plan") && !pending {
+                    Forecast { network,group:group.id }
+                }
+                p { "{words::running(row.running(),row.desired)}" }
+            }
+        }
+    }
+}
+
+#[component]
+fn PolicyEditor(
+    network: NetworkId,
+    row: GroupRow,
+    enabled: bool,
+    on_review: EventHandler<Proposal>,
+) -> Element {
+    let mut original = use_signal(|| row.group.clone());
+    let mut rules = use_signal(|| Rules::new(&row.group));
+    // A successful save, or a refresh of an untouched form, should adopt
+    // the server's normalized values. Preserve a competing unsaved edit.
+    use_effect(use_reactive((&row.group,), move |(latest,)| {
+        let previous = original.peek().clone();
+        let draft = rules.peek().clone();
+        let next = Rules::new(&latest);
+        if (previous.policy != latest.policy
+            || previous.counter != latest.counter
+            || previous.dev_idle_seconds != latest.dev_idle_seconds)
+            && (draft == Rules::new(&previous)
+                || draft
+                    .input(network, &previous)
+                    .is_ok_and(|wanted| next.input(network, &latest).as_ref() == Ok(&wanted)))
+        {
+            rules.set(next);
+            original.set(latest);
+        }
+    }));
+    let group = &row.group;
+    let saved = original.read();
+    let changed = saved.policy != group.policy
+        || saved.counter != group.counter
+        || saved.dev_idle_seconds != group.dev_idle_seconds;
+    let dev = group.kind.as_deref() == Some("dev");
+    let draft = rules();
+    let unit = group
+        .counter
+        .as_ref()
+        .map_or("players", |c| c.unit.as_str());
+    let input = draft.input(network, group);
+    let unchanged = draft == Rules::new(group);
+    let request = input.as_ref().ok().map(|input| Proposal {
+        operation: "group.scaling.set",
+        title: format!("Save rules for {}", group.name),
+        scope: scope(network, &row, None),
+        destructive: false,
+        input: input.clone(),
+    });
+    let reset = row.group.clone();
+    rsx! {
+        div { class:"servers-form",
+            if changed {
+                p { role:"status", "The saved rules changed. Reload them before editing again." }
+                div { Button { label:"Reload rules", on_press:move |_| { rules.set(Rules::new(&reset)); original.set(reset.clone()); } } }
+            } else {
+                if !dev {
+                    Switch { id:"server-automatic",label:"Start and stop copies as players come and go",
+                        checked:draft.automatic,on_toggle:move |enabled| rules.write().automatic=enabled }
+                }
+                if draft.automatic {
+                    div { class:"servers-fields",
+                        NumberField { id:"server-maximum",label:"Most copies at once",min:1,max:4096,value:draft.maximum,
+                            on_edit:move |n| rules.write().maximum=n }
+                        if !dev {
+                            NumberField { id:"server-minimum",label:"Always running",max:4096,value:draft.minimum.clone(),
+                                on_edit:move |n| rules.write().minimum=n }
+                            NumberField { id:"server-ready",label:"Empty copies kept ready",max:4096,value:draft.ready.clone(),
+                                on_edit:move |n| rules.write().ready=n }
+                            NumberField { id:"server-spare",label: if unit=="players" { "Seats to keep free".to_owned() } else { format!("Keep free ({unit})") },
+                                value:draft.spare.clone(),on_edit:move |n| rules.write().spare=n }
+                        }
+                    }
+                    if !dev && let Ok(spare) = draft.spare.parse::<u32>() {
+                        if spare > 0 { p { class:"servers-preview","{threshold(unit,spare)}" } }
+                        else if draft.ready == "0" && draft.minimum == "0" {
+                            p { "When no one is waiting or playing and no places are held, this server can sleep." }
+                        }
+                    }
+                } else {
+                    NumberField { id:"server-usual",label:"Usual number running",max:4096,value:draft.fixed,
+                        on_edit:move |n| rules.write().fixed=n }
+                }
+                if draft.automatic || dev {
+                    NumberField { id:"server-idle",label:"Wait before stopping an empty copy",unit:"seconds",min:1,max:86400,
+                        value:draft.idle,on_edit:move |n| rules.write().idle=n }
+                }
+                if let Err(message) = input { p { role:"alert","{message}" } }
+                div { Button { label:"Review rules",disabled:!enabled || unchanged || request.is_none(),
+                    on_press:move |_| if let Some(change) = request.clone() { on_review.call(change); } } }
+            }
+        }
+    }
+}
+
+#[component]
+fn Forecast(network: NetworkId, group: GroupId) -> Element {
+    let session = use_context::<Session>();
+    let mut forecast = use_signal(|| None::<Result<Scaling, String>>);
+    let mut refresh = use_future(move || async move {
+        loop {
+            let input = json!({"network_id":network,"group_id":group});
+            let result = read::<Scaling>(&(session.client)(), "group.scaling.plan", &input).await;
+            forecast.set(Some(result.map_err(|e| failure(&e))));
+            live::wait(15_000).await;
+        }
+    });
+    let state = forecast.read();
+    match state.as_ref() {
+        Some(Ok(view)) => rsx! { p { "Additional cost · {view.cost()}" } {view.render()} },
+        Some(Err(message)) => {
+            rsx! { Trouble { title:"Couldn’t load the estimate",body:message.clone(),on_retry:move |_| refresh.restart() } }
+        }
+        None => rsx! {},
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::super::tests::group;
+    use super::*;
+
+    #[test]
+    fn changing_the_buffer_preserves_the_counter_and_scheduled_minimums() {
+        let network = NetworkId::generate();
+        let mut info = group(GroupId::generate());
+        info.policy = Policy::ReadyBuffer { ready: 1, max: 5 };
+        let schedule = json!([{"minimum":3,"weekdays":[2],"start":600,"end":660}]);
+        info.counter = Some(serde_json::from_value(json!({"unit":"exclusive_rounds","minimum":1,"burst":2,"idle_seconds":300,"schedule":schedule})).unwrap());
+        let mut rules = Rules::new(&info);
+        rules.spare = "3".into();
+        let input = rules.input(network, &info).unwrap();
+        assert_eq!(input["counter"]["schedule"], schedule);
+        assert_eq!(input["counter"]["unit"], "exclusive_rounds");
+        assert_eq!(input["counter"]["burst"], 3);
+        rules.maximum = "2".into();
+        assert!(rules.input(network, &info).is_err());
+        rules.automatic = false;
+        assert!(rules.input(network, &info).is_err());
+    }
+
+    #[test]
+    fn seat_threshold_and_sleep_use_the_values_being_saved() {
+        let network = NetworkId::generate();
+        let info = group(GroupId::generate());
+        let mut rules = Rules::new(&info);
+        rules.automatic = true;
+        rules.spare = "10".into();
+        let input = rules.input(network, &info).unwrap();
+        assert_eq!(input["counter"]["burst"], 10);
+        assert_eq!(input["counter"]["unit"], "players");
+        assert_eq!(input["policy"]["ready_buffer"]["ready"], 0);
+        assert_eq!(
+            threshold("players", 10),
+            "Start another one when fewer than 10 seats are free."
+        );
+        rules.idle = "0".into();
+        assert!(rules.input(network, &info).is_err());
+    }
+}
