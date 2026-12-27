@@ -131,14 +131,25 @@ fn VisibleStack(queue: ToastQueue, on_intent: EventHandler<ToastIntent>) -> Elem
 #[derive(Clone, Copy)]
 struct FocusOrigin(Signal<Option<web_sys::HtmlElement>>);
 
-// Constrain the stack to the larger free side of the focused control, including
-// its ring. Leave the stack in place while the user is interacting with it.
+// Lift the bottom edge just above a focused control when the stack still fits.
+// A focused map or main region can span the whole viewport. Its bounds must
+// never collapse the stack into the few pixels above the region.
+#[cfg(any(test, target_arch = "wasm32"))]
+fn lift(height: f64, stack: f64, top: f64, bottom: f64) -> f64 {
+    let gap = 24.0;
+    if bottom > height - stack - gap && top >= stack + 2.0 * gap && top < height {
+        height - top + gap
+    } else {
+        0.0
+    }
+}
+
 #[cfg(target_arch = "wasm32")]
 fn use_clearance(queue: &ToastQueue) -> Vec<Attribute> {
     use web_sys::Element;
 
     let scope = dioxus::core::current_scope_id().0;
-    let mut clearance = use_signal(|| None);
+    let mut clearance = use_signal(|| 0.0);
     let place = use_callback(move |()| {
         let Some(window) = web_sys::window() else {
             return;
@@ -165,11 +176,16 @@ fn use_clearance(queue: &ToastQueue) -> Vec<Attribute> {
             .as_ref()
             .map(Element::get_bounding_client_rect)
             .filter(|r| r.right() + 4.0 >= bounds.left() && r.left() - 4.0 <= bounds.right());
-        let (above, below) = control.map_or((0.0, height), |r| (r.top(), height - r.bottom()));
-        let top = above > below && below < f64::from(stack.scroll_height()) + 24.0;
-        let room = (if top { above } else { below } - 24.0).max(0.0);
-        if *clearance.peek() != Some((top, room)) {
-            clearance.set(Some((top, room)));
+        let offset = control.map_or(0.0, |r| {
+            lift(
+                height,
+                f64::from(stack.scroll_height()),
+                r.top(),
+                r.bottom(),
+            )
+        });
+        if *clearance.peek() != offset {
+            clearance.set(offset);
         }
     });
 
@@ -181,11 +197,10 @@ fn use_clearance(queue: &ToastQueue) -> Vec<Attribute> {
         Attribute::new("data-stack", scope.to_string(), None, false),
         dioxus::html::onresize(move |_| place.call(())),
     ];
-    if let Some((top, room)) = clearance() {
-        attrs.push(Attribute::new("data-top", top.to_string(), None, false));
+    if clearance() > 0.0 {
         attrs.push(Attribute::new(
-            "--ui-room",
-            format!("{room}px"),
+            "--ui-toast-lift",
+            format!("{}px", clearance()),
             Some("style"),
             false,
         ));
@@ -398,10 +413,11 @@ fn Notice(toast: Toast, on_intent: EventHandler<ToastIntent>) -> Element {
 
 pub(crate) const CSS: &str = r#"
 .ui-toasts { display: grid; gap: var(--space-2); z-index: var(--layer-toast); position: fixed;
- inset-block-end: max(var(--space-4), env(keyboard-inset-height, 0px)); inset-inline-end: var(--space-4);
- inline-size: min(360px,100vw - var(--space-8)); max-block-size: min(100dvh - var(--space-8),var(--ui-room,100dvh));
+ --toast-bottom: max(var(--space-4),env(safe-area-inset-bottom,0px),env(keyboard-inset-height,0px),var(--ui-toast-lift,0px));
+ inset-block-end: var(--toast-bottom); inset-inline-end: var(--space-4);
+ inline-size: min(360px,100vw - var(--space-8)); max-block-size: calc(100dvh - var(--toast-bottom) - var(--space-4));
+ grid-auto-rows: max-content;
  overflow: hidden auto; overscroll-behavior: contain }
-.ui-toasts[data-top=true] { inset-block: var(--space-4) auto }
 .ui-toasts:empty { display: none }
 .ui-toast {
  --toast-stripe: var(--tag-neutral,var(--edge)); --toast-icon: var(--text);
@@ -430,6 +446,14 @@ pub(crate) const CSS: &str = r#"
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bottom_stack_clears_a_button_but_never_shrinks_to_the_area_above_the_map() {
+        assert_eq!(lift(900., 104., 56., 900.), 0.);
+        assert_eq!(lift(900., 104., 90., 130.), 0.);
+        assert_eq!(lift(900., 104., 820., 860.), 104.);
+        assert_eq!(lift(390., 360., 320., 360.), 0.);
+    }
 
     fn notice(id: u64, kind: ToastKind) -> Toast {
         Toast {

@@ -3,6 +3,7 @@ use super::*;
 /// A page, list, inspector and creation flow for both gallery themes.
 #[component]
 pub fn PageGallery() -> Element {
+    use_context_provider(|| TechnicalDetails(Signal::new(true)));
     rsx! {
         div { class: "ui-stack",
             PageHead { title: "Harbor", back: BackLink { label: "Servers".into(), href: "#navigation".into() },

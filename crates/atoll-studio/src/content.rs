@@ -22,7 +22,7 @@ use atoll_content::{Block, Diagnostic, Furniture, Item, Severity};
 use atoll_model::rig::Motion;
 use atoll_ui::{
     AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, FileDropzone, FileEntry,
-    FileStatus, Select, Status, StatusPill, Tag, TagTone,
+    FileStatus, Select, Status, StatusPill, Tag, TagTone, page::Details,
 };
 use dioxus::prelude::*;
 use serde_json::Value;
@@ -189,7 +189,7 @@ pub(crate) fn ModelPicker(
     rsx! {
         div { class: "ce-picker",
         FileDropzone { id, label, accept, max_bytes: MAX_MODEL_BYTES,
-            hint: "Only you see this preview. Save the file to the library to use it in the game.",
+            hint: "Only you see this preview. Save to the library for use in game.",
             files: upload.read().entry(),
             on_remove: move |_| upload.set(Upload::Empty),
             on_choose: move |files: Vec<ChosenFile>| {
@@ -214,6 +214,31 @@ pub(crate) fn ModelPicker(
                     Some(bytes) => Upload::from_bytes(sample::NAME.into(), &bytes),
                     None => Upload::Rejected(sample::NAME.into(), model::Rejected { summary: "The sample could not be generated.".into(), findings: Vec::new() }),
                 }) }
+        }
+    }
+}
+
+/// Mount an expensive form only on the first request. Keep it mounted so
+/// closing it cannot drop a pending delivery, typed values or the result.
+#[component]
+pub(crate) fn OnDemand(
+    id: String,
+    label: String,
+    #[props(default)] disabled: bool,
+    children: Element,
+) -> Element {
+    let mut shown = use_signal(|| None::<bool>);
+    let open = shown() == Some(true);
+    let controls = format!("{id}-form");
+    rsx! {
+        div { class:"kr-stack",
+            div { class:"ui-row",
+                Button { id, label, expanded:open, controls:controls.clone(), disabled,
+                    on_press:move |_|shown.set(Some(!open)) }
+            }
+            div { id:controls, hidden:!open,
+                if shown().is_some() { {children} }
+            }
         }
     }
 }
@@ -344,18 +369,16 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
         _ => "furniture",
     };
     rsx! {
-        section { class: "ce-preview", aria_label: "Model preview",
-            h3 { "3D preview" }
+        section { class: "ce-preview", aria_label: "3D preview",
             if let Some(text) = base_look(&schema, &payload) {
                 p { id: "ce-base-look", class: "ui-field-help", role: "note", "{text}" }
             }
             if schema == "atoll.block" && path.ends_with(".bbmodel") {
                 Banner { tone: AlertTone::Warning, title: "This block cannot be built into a pack",
-                    body: "The pack of a block needs a Java block model (.json). Export one from Blockbench and choose it under Model." }
+                    body: "Export a Java block model (.json) from Blockbench and choose it under Model." }
             }
             if looks.len() > 1 {
                 Select { id: "ce-appearance", label: "Appearance", value: index.to_string(),
-                    hint: "The default or one variant, with its model and rotation.",
                     options: looks.iter().enumerate().map(|(i, look)| Choice::new(i.to_string(), look.label.clone())).collect::<Vec<_>>(),
                     on_select: move |value: String| appearance.set(value.parse().unwrap_or_default()) }
             }
@@ -368,8 +391,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                         StatusPill { status: Status::Degraded, label: "This preview differs from the selected model." }
                     }
                     Findings { findings: loaded.0.findings() }
-                    details { class:"ui-disclosure",
-                        summary { "Model details" }
+                    Details { label:"Model details",
                         if !expected.is_empty() && loaded.0.digest == expected {
                             p { class: "ui-field-help", "Matches the selected model" }
                         }
@@ -388,8 +410,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                 _ if schema == "atoll.item" && path.is_empty() => rsx! {},
                 _ => rsx! { viewport::Placeholder {} },
             }
-            details { class:"ui-disclosure",
-                summary { "Preview a file from this computer" }
+            Details { label:"Preview a file from this computer",
                 p { class: "ui-field-help",
                     if path.is_empty() { "Choose a Blockbench project (.bbmodel) or a Java model (.json)." }
                     else if expected.len() == 64 { "Choose a file to compare with {path}." }
@@ -406,13 +427,13 @@ pub(crate) fn base_look(schema: &str, payload: &Value) -> Option<String> {
     if schema != "atoll.item" || !payload["model"].is_null() {
         return None;
     }
-    let material = payload["material"]
-        .as_str()
-        .filter(|m| !m.is_empty())
-        .unwrap_or("its base material");
-    Some(format!(
-        "This item uses the look of {material}. Add a model to change it."
-    ))
+    let material = payload["material"].as_str().unwrap_or_default();
+    let look = match material.strip_prefix("minecraft:") {
+        Some(name) if !name.is_empty() => format!("the {}", name.replace('_', " ")),
+        _ if material.is_empty() => "its base material".into(),
+        _ => material.to_owned(),
+    };
+    Some(format!("This item uses the look of {look}."))
 }
 
 const GRID: [u8; 3] = [0x3a, 0x3a, 0x3a];
@@ -447,10 +468,18 @@ pub(crate) fn guides(schema: &str, payload: &Value) -> (Vec<raster::Line>, Vec<S
         ));
     }
     legend.push(format!(
-        "Amber: {} collision boxes · Blue: {} interaction boxes · Green: {} seats",
-        furniture.collision_boxes.len(),
-        furniture.interaction_boxes.len(),
-        furniture.seats.len()
+        "Amber: {}, blue: {}, green: {}",
+        atoll_ui::format_quantity(
+            furniture.collision_boxes.len(),
+            "collision box",
+            "collision boxes"
+        ),
+        atoll_ui::format_quantity(
+            furniture.interaction_boxes.len(),
+            "interaction box",
+            "interaction boxes"
+        ),
+        atoll_ui::format_quantity(furniture.seats.len(), "seat", "seats")
     ));
     (lines, legend)
 }

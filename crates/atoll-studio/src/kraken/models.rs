@@ -223,14 +223,11 @@ pub(super) fn Models() -> Element {
     };
     let definition = mob.as_ref().map(|mob| mob.mob.clone());
     rsx! {
-        PageHead { title:"Model and mob editor", back:super::back(cms),
-            summary:rsx! { span { "Open a Blockbench project or choose a published mob." } }
-        }
+        PageHead { title:"Model and mob editor", back:super::back(cms) }
         div { class: "ce-models",
             section { class:"k-stack", aria_label:"Model source",
-                Select { id: "ce-mob", label: "Mob", value: choice(), options: mobs,
+                Select { id: "ce-mob", label: "Published mob", value: choice(), options: mobs,
                     disabled: pending() || planned.read().is_some(),
-                    hint: "Servers may still use an earlier version.",
                     on_select: move |id: String| {
                         choice.set(id);
                         timeline.set(Timeline::default());
@@ -249,10 +246,6 @@ pub(super) fn Models() -> Element {
                         Findings { findings: rejected.findings.clone(), summary: rejected.summary.clone() }
                     },
                     Upload::Loaded(_, loaded) => rsx! {
-                        p { role: "status",
-                            {[(loaded.0.model().bones.len(), "bone"), (loaded.0.model().animations.len(), "clip"), (loaded.0.images.len(), "texture")]
-                                .map(|(n, one)| content::facts::count(n, one)).join(" · ")}
-                        }
                         Findings { findings: findings(&loaded.0, definition.as_ref()) }
                     },
                     Upload::Reading(..) => rsx! { p { aria_busy: "true", "Importing model…" } },
@@ -271,13 +264,30 @@ pub(super) fn Models() -> Element {
             }
             if let Some(mob) = &mob {
                 // Five columns need the width of the page, not of a grid cell.
-                div { class: "ce-mob-tables",
-                    mob::HitboxTable { mob: mob.mob.clone() }
-                    mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
+                Details { label:"Hitboxes and behavior", remember:"content.mob-facts",
+                    div { class: "ce-mob-tables",
+                        mob::HitboxTable { mob: mob.mob.clone() }
+                        mob::Behavior { mob: mob.mob.clone(), items: mob.items.clone() }
+                    }
                 }
             }
-            PreviewInGame { clip: timeline.read().clip.clone(),
-                mob: mob.map(|mob| (mob.id, mob.key)), planned, pending }
+            content::OnDemand { id:"ce-game-preview", label:"Preview in game",
+                disabled:pending() || planned.read().is_some(),
+                PreviewInGame { clip: timeline.read().clip.clone(),
+                    mob: mob.map(|mob| (mob.id, mob.key)), planned, pending }
+            }
+            if let Some(loaded) = state.loaded() {
+                Details { label:"Technical details", remember:"content.model-ids",
+                    if let Some(bone) = loaded.0.model().bones.get(selected()).or_else(|| loaded.0.model().bones.last()) {
+                        if let Some(id) = &bone.uuid {
+                            atoll_ui::page::CopyField { label:"Selected bone UUID", value:id.clone(), compact:true }
+                        } else {
+                            p { "The selected part has no bone UUID." }
+                        }
+                    }
+                    atoll_ui::page::CopyField { label:"File hash", value:loaded.0.digest.clone(), compact:true }
+                }
+            }
         }
     }
 }
@@ -331,8 +341,17 @@ fn Workbench(
                     Banner { tone: AlertTone::Danger, title: "This pose cannot be sampled", body: error }
                 },
             }
-            TimelineControls { loaded: loaded.clone(), timeline }
-            Details { label:"Model details",remember:"content.model-facts", ModelFacts { loaded, triangles: rest } }
+            if !loaded.0.model().animations.is_empty() {
+                TimelineControls { loaded: loaded.clone(), timeline }
+            }
+            Details { label:"Model details",remember:"content.model-facts",
+                p { {[(loaded.0.model().bones.len(), "bone"), (loaded.0.model().animations.len(), "clip"), (loaded.0.images.len(), "texture")]
+                    .map(|(n, one)| content::facts::count(n, one)).join(", ")} }
+                if loaded.0.model().animations.is_empty() {
+                    p { "This model has no animations. The bind pose is shown." }
+                }
+                ModelFacts { loaded, triangles: rest }
+            }
         }
     }
 }
@@ -512,10 +531,7 @@ fn PreviewInGame(
             && row.generation == t.generation
             && row.release == t.release
     });
-    let server = selected.map_or_else(
-        || "Server selected in Technical details".to_owned(),
-        |s| s.name.clone(),
-    );
+    let server = selected.map_or_else(|| "Manually selected server".to_owned(), |s| s.name.clone());
     let current = selected.map(|s| s.instance.clone()).unwrap_or_default();
     let locked = pending() || planned.read().is_some();
     let prepare = use_callback(
@@ -594,8 +610,10 @@ fn PreviewInGame(
         };
     rsx! {
         section { class:"k-stack", aria_label:"Preview in game",
-            h3 { "Preview in game" }
-            p { "Spawn a mob to test its behavior, or an actor to play a clip." }
+            p { "Actors play clips. Mobs follow their own behavior." }
+            if mob.is_some() {
+                p { class:"ui-field-help", "Servers may still use an earlier version." }
+            }
             if let Some(Err(error)) = listing() {
                 p { role:"alert", class:"ui-field-error", "{error.message}" }
             }
@@ -689,7 +707,7 @@ fn PreviewInGame(
                         }
                     }
                 }
-                Details { label:"Technical details", remember:"content.preview-server",
+                Details { label:"Enter IDs manually", remember:"content.preview-server",
                     div { class: "ce-target",
                         {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
                         {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}

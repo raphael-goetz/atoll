@@ -46,12 +46,21 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     .await;
     interact(&mut dom, "kr-install", None);
     settle(&mut dom, "the empty item collection", |html| {
-        html.contains("New item")
-            && html.contains("More kinds")
+        html.contains("kr-new")
+            && html.contains("Nothing here yet")
+            && !html.contains("More kinds")
             && html.contains("Built-in types installed.")
             && !html.contains("Install built-in types")
     })
     .await;
+    interact(&mut dom, "kr-tools-trigger", None);
+    settle(&mut dom, "the content tools in one menu", |html| {
+        ["Versions", "Own types", "Resource pack", "Model editor"]
+            .iter()
+            .all(|label| html.contains(label))
+    })
+    .await;
+    interact(&mut dom, "kr-tools-trigger", None);
     // The global palette arrives on the same form as the library button.
     let new_item = Route::new_item(network, 1).to_string();
     assert!(new_item.contains("screen=new"));
@@ -63,7 +72,11 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     .await;
     interact(&mut dom, "kr-new", None);
     settle(&mut dom, "a name and starting point", |html| {
-        html.contains("Start with") && html.contains("From the asset library")
+        html.contains("Start with")
+            && html.contains("From the asset library")
+            && html.contains("New item")
+            && html.contains("Block")
+            && html.contains("Heads-up display")
     })
     .await;
     interact(&mut dom, "kr-start", None);
@@ -86,8 +99,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         &mut dom,
         "the chosen sword saved in the same draft",
         |html| {
-            html.contains("uses the look of minecraft:iron_sword")
-                && html.contains("Edit version 2")
+            html.contains("uses the look of the iron sword")
                 && html.contains("Publish 1 change")
                 && html.contains("Saved")
         },
@@ -117,18 +129,24 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     settle(&mut dom, "the saved item in the library", |html| {
         html.contains("Moon sword")
             && html.contains("Publish 1 change")
-            && html.contains("Sorted by name")
-            && html.contains("Last changed first")
+            && html.contains("Everything")
+            && html.contains("Items and kits")
+            && !html.contains("Sorted by name")
+            && !html.contains("People and places")
             && html.contains("Filter")
             && !html.contains("Used in or status")
     })
     .await;
     interact(&mut dom, "kr-filter", None);
     let filtered = settle(&mut dom, "status and destination filters", |html| {
-        html.contains("All states") && html.contains("View content in")
+        html.contains("All states")
+            && html.contains("View content in")
+            && html.contains("Sorted by name")
+            && html.contains("Last changed first")
     })
     .await;
-    assert_eq!(filtered.matches("Technical details").count(), 1);
+    assert!(filtered.matches("Technical details").count() <= 1);
+    select(&mut dom, "kr-sort", "changed");
     interact(&mut dom, "kr-filter", None);
     interact(&mut dom, "kr-find", Some("missing"));
     settle(&mut dom, "no results in this kind", |html| {
@@ -158,8 +176,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         |html| {
             html.contains("Sun sword")
                 && html.contains("Saved")
-                && html.contains("uses the look of minecraft:iron_sword")
-                && html.contains("studio:sun_sword")
+                && html.contains("uses the look of the iron sword")
         },
     )
     .await;

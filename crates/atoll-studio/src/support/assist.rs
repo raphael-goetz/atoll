@@ -435,7 +435,8 @@ fn settings_status(status: &AssistStatus) -> Element {
             p { {off_text(status.off_reason.as_deref())} }
         }
         if let Some(provider) = &status.provider {
-            p { class: "ui-caption", "{provider.kind} · {provider.model} · {atoll_ui::format_number(status.remaining_tokens)} tokens left" }
+            p { class: "ui-caption", "{provider.kind} · {provider.model}" }
+            p { class: "ui-caption", "{atoll_ui::format_number(status.remaining_tokens)} tokens left" }
         }
         if total > 0 {
             p { class: "ui-caption", "Staff accepted {d.accepted} of {total} suggestions in {d.days} days and dismissed {d.overridden}." }
@@ -470,21 +471,25 @@ pub(crate) fn Panel(
                 } else {
                     p { "Reading this advice needs the evidence grant." }
                 }
-                p { class: "ui-caption", "Tern offers advice only. Staff decide." }
                 details {
                     summary { "Review advice ({annotations.len()})" }
-                    p { "Player A is the reported player. Reviewing advice does not change the case." }
+                    p { "Staff decide. Reviewing advice does not change the case. Player A is the reported player." }
                     for a in annotations.iter().rev() {
                         div { key: "{a.number}", class: "ui-stack",
                             if let Some(assessment) = &a.assessment {
-                                p { "{assessment.summary}" }
-                                p { class: "ui-caption",
-                                    "Score {assessment.score} of 100 · {assessment.labels.join(\", \")} · uncertainty {assessment.uncertainty}"
+                                if a.number != latest.number {
+                                    p { "{assessment.summary}" }
                                 }
-                            } else {
+                                p { class: "ui-caption",
+                                    "Score {assessment.score} of 100 · uncertainty {assessment.uncertainty}"
+                                }
+                                if !assessment.labels.is_empty() {
+                                    p { class: "ui-caption", "{assessment.labels.join(\", \")}" }
+                                }
+                            } else if a.number != latest.number {
                                 p { "Reading this advice needs the evidence grant." }
                             }
-                            p { class: "ui-caption", "{a.provider} · {a.model} · " Ago { at: a.at.clone() } }
+                            p { class: "ui-caption", "{a.provider} · {a.model}, " Ago { at: a.at.clone() } }
                             if let Some(review) = &a.review {
                                 p { class: "ui-caption",
                                     if review.accepted { "Accepted by staff" } else { "Dismissed by staff" }
