@@ -192,11 +192,30 @@ pub(crate) fn link(network: NetworkId, case: CaseId) -> String {
     .to_string()
 }
 
-pub(crate) async fn recent(
+#[derive(Clone, Default)]
+pub(crate) struct PlayerReports {
+    pub rows: Vec<View>,
+    pub limited: bool,
+}
+
+pub(crate) async fn for_player(
     client: &atoll_client::Client,
-    status: Option<&str>,
-) -> Result<Vec<View>, ApiError> {
-    read(client, LIST, &json!({"status":status,"limit":100})).await
+    subject: PlayerRef,
+) -> Result<PlayerReports, ApiError> {
+    let input = json!({"subject":subject,"limit":100});
+    let (mut rows, limited) = match crate::control::list::<View>(client, LIST, input).await {
+        Ok(rows) => (rows, false),
+        Err(error) if error.code == atoll_types::ErrorCode::InvalidInput => {
+            // Previous hosts reject the subject field. Keep their narrower
+            // view honest when older reports could have been cut off.
+            let rows = crate::control::list::<View>(client, LIST, json!({"limit":100})).await?;
+            let limited = rows.len() == 100;
+            (rows, limited)
+        }
+        Err(error) => return Err(error),
+    };
+    rows.retain(|row| row.case.subject == subject);
+    Ok(PlayerReports { rows, limited })
 }
 
 /// Filter before applying the server's limit. Otherwise a busy queue could
@@ -206,10 +225,10 @@ pub(super) async fn queue(
     status: &str,
     mine: bool,
 ) -> Result<Vec<View>, ApiError> {
-    read(
+    crate::control::list(
         client,
         LIST,
-        &json!({
+        json!({
             "status":status, "limit":100, "mine":mine, "oldest_first":status != "resolved"
         }),
     )

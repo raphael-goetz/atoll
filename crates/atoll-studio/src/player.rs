@@ -232,11 +232,9 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let (mut reports, reports_delay) = use_kept(move || async move {
         (workload.changes)();
         if !can_list() {
-            return Ok(vec![]);
+            return Ok(timeline::PlayerReports::default());
         }
-        let mut list = timeline::recent(&client(), None).await?;
-        list.retain(|row| row.case.subject == reference);
-        Ok::<_, ApiError>(list)
+        timeline::for_player(&client(), reference).await
     });
     let (mut sanctions, sanction_delay) = sanctions::use_record(reference);
     let accounts = accounts::use_accounts();
@@ -263,7 +261,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let cases = found
         .as_ref()
         .and_then(|r| r.as_ref().ok())
-        .map(Vec::as_slice)
+        .map(|page| page.rows.as_slice())
         .unwrap_or_default();
     let open = cases
         .iter()
@@ -314,6 +312,9 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             {warning(sessions_delay, "sessions")}
             {warning(identity_delay, "the profile")}
             {warning(reports_delay, "reports")}
+            if matches!(&*found, Some(Ok(page)) if page.limited) {
+                p { role: "status", "This server only searches the latest 100 reports. Check the Inbox for older reports." }
+            }
             {warning(sanction_delay, "earlier sanctions")}
             header { class: "ui-row",
                 Head { name: name.clone() }

@@ -118,6 +118,13 @@ async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
         &["Kick, mute or ban", "Nothing wrong", ">Claim<"],
     )
     .await;
+    let found = super::super::for_player(&client, player).await.unwrap();
+    assert_eq!(found.rows.len(), 1);
+    assert_eq!(found.rows[0].case.id, clear.id);
+    let unrelated = super::super::for_player(&client, PlayerRef::generate())
+        .await
+        .unwrap();
+    assert!(unrelated.rows.is_empty());
     let input = clear.dismiss();
     let plan = client.plan(RESOLVE, &input).await.unwrap();
     let mut unexpected = plan.clone();
