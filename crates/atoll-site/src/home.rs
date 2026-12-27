@@ -242,7 +242,7 @@ fn Status(has_repository: bool) -> Element {
                             }
                             li { "Existing Java plugins won’t run." }
                             li { "Survival lacks vanilla features such as Nether and End travel." }
-                            li { "Banned players can’t appeal in the game." }
+                            li { "Banned players can’t appeal in-game." }
                         }
                     }
                 }
@@ -255,12 +255,12 @@ fn Status(has_repository: bool) -> Element {
 #[component]
 fn Questions() -> Element {
     let assistant = format!(
-        "{ASSISTANT_NAME} is off by default. It can draft items, mobs and menus but can’t approve changes or ban players on its own."
+        "{ASSISTANT_NAME} is off by default. It drafts items, mobs and menus but can’t approve changes or ban players."
     );
     let questions = [
         (
             "What does it cost?",
-            "You pay for the machine, traffic and electricity.",
+            "Atoll costs nothing. You pay for the machine, its traffic and its electricity.",
         ),
         (
             "Do I have to write code?",
