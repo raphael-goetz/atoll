@@ -453,12 +453,12 @@ async fn host_round(
     // The round can be sealed while its last effects are still pending.
     // Apply those before detach replaces pending work with cleanup.
     games.step(&commands).await?;
-    if let Some(lines) = games.with(id, atoll_game_host::GameMatch::log) {
+    block_in_place(|| games.detach(id));
+    if let Some(lines) = games.log(id) {
         for line in lines {
-            log.note(MomentKind::Message, &format!("Game log: {line}"));
+            log.diagnostic(&line);
         }
     }
-    block_in_place(|| games.detach(id));
     games.step(&commands).await?;
     observe_boundary(&commands, id, &marker, &mut players).await?;
     say(&Line::Progress(90))?;
@@ -551,6 +551,12 @@ impl Log {
         live.names.insert(entity, name.into());
     }
 
+    fn diagnostic(&self, line: &str) {
+        let tick = u64::try_from(self.1.elapsed().as_millis() / 50).unwrap_or(u64::MAX);
+        let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        live.timeline.diagnostic(tick, line);
+    }
+
     fn note(&self, kind: MomentKind, text: &str) {
         // Ticks of 50 ms since the bots connected.
         let tick = u64::try_from(self.1.elapsed().as_millis() / 50).unwrap_or(u64::MAX);
@@ -625,7 +631,7 @@ impl Log {
 
     fn take(&self) -> Vec<Moment> {
         let mut live = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        std::mem::take(&mut live.timeline.moments)
+        std::mem::replace(&mut live.timeline, Timeline::new(Part::Server, 80)).moments
     }
 }
 
@@ -973,6 +979,24 @@ mod tests {
             assert!(matches!(observed.has_changed(), Ok(true)));
             drop(observed.borrow_and_update());
         }
+    }
+
+    #[test]
+    fn a_full_server_timeline_preserves_the_latest_delivery_diagnostics() {
+        let log = Log::new();
+        for _ in 0..100 {
+            log.note(MomentKind::Message, "ordinary");
+        }
+        for _ in 0..20 {
+            log.note(MomentKind::Transition, "transition");
+        }
+        for n in 0..32 {
+            log.diagnostic(&format!("Dropped prop {n}"));
+        }
+        let moments = log.take();
+        assert_eq!(moments.len(), 80);
+        assert_eq!(moments[72].text, "Game log: Dropped prop 24");
+        assert_eq!(moments[79].text, "Game log: Dropped prop 31");
     }
 
     #[test]

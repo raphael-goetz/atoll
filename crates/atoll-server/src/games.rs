@@ -365,6 +365,8 @@ pub struct MatchGames {
     secrets: Arc<ServerSecrets>,
     results: Arc<Results>,
     matches: Mutex<BTreeMap<MatchId, GameMatch>>,
+    // Lock after matches. Keep only the final bounded lines, never a guest store.
+    recent: Mutex<VecDeque<(MatchId, Vec<String>)>>,
     /// Effects of the last step, applied at the next tick boundary.
     pending: Mutex<Vec<Batch>>,
     // A caller may step manually even when the background driver is active.
@@ -408,6 +410,7 @@ impl MatchGames {
             secrets,
             results,
             matches: Mutex::default(),
+            recent: Mutex::default(),
             pending: Mutex::default(),
             stepping: tokio::sync::Mutex::new(()),
             members: Mutex::default(),
@@ -682,6 +685,12 @@ impl MatchGames {
         if let Some(mut game) = matches.remove(&id) {
             game.close();
             self.retire(id);
+            let mut recent = self.recent.lock().unwrap_or_else(PoisonError::into_inner);
+            recent.retain(|(old, _)| *old != id);
+            if recent.len() >= 16 {
+                recent.pop_front();
+            }
+            recent.push_back((id, game.take_log()));
         }
         self.members().remove(&id);
     }
@@ -808,6 +817,20 @@ impl MatchGames {
     /// Run `inspect` on a match's game.
     pub fn with<T>(&self, id: MatchId, inspect: impl FnOnce(&GameMatch) -> T) -> Option<T> {
         self.lock().get(&id).map(inspect)
+    }
+
+    /// Bounded diagnostics of a live game or one of the last 16 detached games.
+    pub fn log(&self, id: MatchId) -> Option<Vec<String>> {
+        let matches = self.lock();
+        if let Some(game) = matches.get(&id) {
+            return Some(game.log());
+        }
+        self.recent
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .iter()
+            .find(|(slot, _)| *slot == id)
+            .map(|(_, lines)| lines.clone())
     }
 
     /// Status of a match's game.
@@ -1309,9 +1332,7 @@ pub(crate) async fn console(engine: &RunningEngine, line: &str) -> anyhow::Resul
                 .unwrap_or_else(PoisonError::into_inner)
                 .upgrade()
                 .context("no game host")?;
-            let lines = games
-                .with(id, GameMatch::log)
-                .context("no game in that match")?;
+            let lines = games.log(id).context("no game in that match")?;
             // Only on explicit operator request. Quote guest text as a field.
             for line in lines {
                 tracing::info!(match_id = id.0, ?line, "game log");
@@ -1562,6 +1583,12 @@ mod tests {
         assert_eq!(lines("joined "), Some(4));
         assert_eq!(lines("round 1 ended aborted"), Some(1));
         assert_eq!(games.pending_results(), 1);
+        games.signal(id, "last-line", "");
+        let last = games.log(id).context("live log")?;
+        assert!(last.iter().any(|line| line == "signal last-line"));
+        games.detach(id);
+        assert!(games.status(id).is_none());
+        assert_eq!(games.log(id), Some(last));
         Ok(())
     }
 

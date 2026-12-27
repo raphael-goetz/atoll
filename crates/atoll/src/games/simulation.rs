@@ -250,6 +250,7 @@ pub(super) struct Timeline {
     pub(super) part: Part,
     pub(super) moments: Vec<Moment>,
     pub(super) room: usize,
+    diagnostics: std::collections::VecDeque<usize>,
 }
 
 impl Timeline {
@@ -257,7 +258,38 @@ impl Timeline {
         Self {
             part,
             moments: Vec::new(),
+            diagnostics: Default::default(),
             room,
+        }
+    }
+
+    fn diagnostic_slots(&self) -> usize {
+        self.room.saturating_sub(16).min(8)
+    }
+
+    /// Keep a rolling tail even if ordinary observations and transitions
+    /// have already filled their own parts of the report.
+    pub(super) fn diagnostic(&mut self, tick: u64, line: &str) {
+        let reserve = self.diagnostic_slots();
+        if reserve == 0 {
+            return;
+        }
+        if self.diagnostics.len() == reserve
+            && let Some(old) = self.diagnostics.pop_front()
+        {
+            self.moments.remove(old);
+            for index in &mut self.diagnostics {
+                *index -= 1;
+            }
+        }
+        if self.moments.len() < self.room {
+            self.diagnostics.push_back(self.moments.len());
+            self.moments.push(Moment {
+                part: self.part,
+                tick,
+                kind: MomentKind::Message,
+                text: clip(format!("Game log: {line}")),
+            });
         }
     }
 
@@ -267,6 +299,7 @@ impl Timeline {
         } else {
             self.room.saturating_sub(8)
         };
+        let full = full.saturating_sub(self.diagnostic_slots() - self.diagnostics.len());
         if self.moments.len() < full {
             self.moments.push(Moment {
                 part: self.part,
@@ -343,7 +376,7 @@ fn receive(
     timeline: &mut Timeline,
 ) -> Result<(), Fault> {
     for line in game.take_log() {
-        timeline.note(tick, MomentKind::Message, format!("Game log: {line}"));
+        timeline.diagnostic(tick, &line);
     }
     for effect in game.take_effects() {
         digest.update(format!("{tick} {effect:?}\n").as_bytes());
@@ -352,11 +385,7 @@ fn receive(
         if let Effect::Present(atoll_game_host::Presentation::Play { name, .. }) = &effect
             && !atoll_pumpkin::game_sound(name)
         {
-            timeline.note(
-                tick,
-                MomentKind::Message,
-                format!("Game log: Dropped sound {name}"),
-            );
+            timeline.diagnostic(tick, &format!("Dropped sound {name}"));
             continue;
         }
         let (kind, text) = describe(bots, &effect);
