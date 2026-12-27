@@ -723,7 +723,12 @@ impl ProtectedRegion {
     /// Test membership in this dimension using the floored block coordinates.
     /// A block on a polygon edge or vertex belongs to the protected volume.
     pub fn contains(&self, point: &Position) -> bool {
-        if self.dimension != point.dimension {
+        self.contains_at(&point.dimension, point.xyz)
+    }
+
+    /// As [Self::contains], borrowing the dimension name for movement checks.
+    pub fn contains_at(&self, dimension: &str, xyz: [f64; 3]) -> bool {
+        if self.dimension != dimension {
             return false;
         }
         let RegionShape::Polygon {
@@ -732,16 +737,15 @@ impl ProtectedRegion {
             max_y,
         } = &self.shape
         else {
-            return matches!(self.shape, RegionShape::Cuboid { bounds } if bounds.contains(point.xyz));
+            return matches!(self.shape, RegionShape::Cuboid { bounds } if bounds.contains(xyz));
         };
-        if !point
-            .xyz
+        if !xyz
             .iter()
             .all(|v| (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&v.floor()))
         {
             return false;
         }
-        let [x, y, z] = point.xyz.map(|v| v.floor() as i128);
+        let [x, y, z] = xyz.map(|v| v.floor() as i128);
         if !(i128::from(*min_y)..=i128::from(*max_y)).contains(&y) {
             return false;
         }
@@ -809,10 +813,7 @@ impl ProtectedRegion {
             .zip(vertices.iter().cycle().skip(1))
             .any(|(a, b)| crosses(*a, *b))
             // No edge meets the box: it lies inside as a whole or not at all.
-            || self.contains(&Position {
-                dimension: dimension.into(),
-                xyz: [min[0], min[1].max(min_y), min[2]].map(f64::from),
-            })
+            || self.contains_at(dimension, [min[0], min[1].max(min_y), min[2]].map(f64::from))
     }
 }
 

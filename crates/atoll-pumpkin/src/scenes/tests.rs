@@ -223,6 +223,50 @@ async fn automatic_arrival_waits_for_loading_and_sneak_ends_it_once() -> Result 
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn automatic_regions_sample_each_name_once_per_block_even_while_busy() -> Result {
+    use atoll_content::{MAX_AUTOMATIC_SCENES, SceneStarts};
+    use pumpkin_util::math::vector3::Vector3;
+
+    let f = Fixture::new().await?;
+    let calls = Arc::new(AtomicU32::new(0));
+    let counted = calls.clone();
+    let mut scheduler = starts::Scheduler::default();
+    scheduler.bind("ab".repeat(32).parse()?, move |name, dimension, [x, ..]| {
+        assert_eq!(dimension, "minecraft:overworld");
+        counted.fetch_add(1, Relaxed);
+        name == "gate" && x < 0.
+    });
+    let mut starts = BTreeMap::new();
+    for _ in 0..MAX_AUTOMATIC_SCENES {
+        starts.insert(ContentId::generate(), SceneStarts {
+            enter: Some("gate".into()),
+            ..Default::default()
+        });
+    }
+    let winner = *starts.keys().next().unwrap();
+    starts.values_mut().next_back().unwrap().enter = Some("window".into());
+    let sample = |s: &mut starts::Scheduler, x, available| {
+        f.player.living_entity.entity.set_pos(Vector3::new(x, 65., 1.));
+        s.sample(&f.player, &starts, &Default::default(), available, None)
+    };
+    assert_eq!(sample(&mut scheduler, 0.1, true), None);
+    assert_eq!(sample(&mut scheduler, 0.9, true), None);
+    assert_eq!(sample(&mut scheduler, 0.9, false), None);
+    assert_eq!(calls.load(Relaxed), 2);
+    // Busy viewers consume a crossing and cannot replay it by standing still.
+    assert_eq!(sample(&mut scheduler, -0.1, false), None);
+    assert_eq!(sample(&mut scheduler, -0.9, true), None);
+    assert_eq!(calls.load(Relaxed), 4);
+    assert_eq!(sample(&mut scheduler, 0.1, true), None);
+    assert_eq!(sample(&mut scheduler, -0.1, true), Some(winner));
+    assert_eq!(calls.load(Relaxed), 8);
+    scheduler.reloaded();
+    assert_eq!(sample(&mut scheduler, -0.1, true), None);
+    assert_eq!(calls.load(Relaxed), 10);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn automatic_regions_are_edges_and_picture_preferences_cancel_and_suppress() -> Result {
     use pumpkin_core::plugin::player::player_command_preprocess::PlayerCommandPreprocessEvent;
     use pumpkin_util::math::vector3::Vector3;

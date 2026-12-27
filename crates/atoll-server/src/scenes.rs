@@ -30,12 +30,7 @@ pub(crate) fn bind_map(
                 .to_string()
                 .parse()?,
             move |id, dimension, xyz| {
-                regions.get(id).is_some_and(|region| {
-                    region.contains(&atoll_world::Position {
-                        dimension: dimension.to_owned(),
-                        xyz,
-                    })
-                })
+                regions.get(id).is_some_and(|region| region.contains_at(dimension, xyz))
             },
         );
     }

@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use atoll_content::{AssetHash, SceneArrival, SceneInterval, SceneStarts};
+use atoll_content::{AssetHash, MAX_AUTOMATIC_SCENES, SceneArrival, SceneInterval, SceneStarts};
 use atoll_types::{ContentId, PlayerId, ReleaseId};
 use pumpkin_core::{entity::player::Player, server::Server};
 use tokio::sync::{mpsc, oneshot};
@@ -47,6 +47,7 @@ struct Site {
 impl RunningEngine {
     /// Bind the generation's immutable map. The callback tests a named region
     /// in a namespaced dimension at the player's feet, without file access.
+    /// Membership is constant within one block, using floored coordinates.
     pub fn bind_scene_map(
         &self,
         revision: AssetHash,
@@ -69,8 +70,8 @@ struct Connection {
     player: Weak<Player>,
     world: Uuid,
     arrived: bool,
-    sampled: bool,
-    inside: BTreeSet<ContentId>,
+    block: Option<[i32; 3]>,
+    inside: [bool; MAX_AUTOMATIC_SCENES],
     pending: Option<(ContentId, oneshot::Receiver<SceneVisitDecision>)>,
 }
 
@@ -80,8 +81,8 @@ impl Connection {
             player: Arc::downgrade(player),
             world: player.world().uuid,
             arrived: false,
-            sampled: false,
-            inside: BTreeSet::new(),
+            block: None,
+            inside: [false; MAX_AUTOMATIC_SCENES],
             pending: None,
         }
     }
@@ -100,14 +101,40 @@ impl Connection {
 
     fn interrupt(&mut self) {
         self.pending = None;
-        self.sampled = false;
-        self.inside.clear();
+        self.block = None;
+    }
+
+    fn crossing(
+        &mut self,
+        site: &Site,
+        regions: &[(ContentId, String)],
+        dimension: &str,
+        xyz: [f64; 3],
+    ) -> Option<ContentId> {
+        let block = xyz.map(|v| v.floor() as i32);
+        let previous = self.block.replace(block);
+        if previous == Some(block) {
+            return None;
+        }
+        // The first sample after joining or an interruption establishes the
+        // baseline. Later crossings are consumed even while the viewer is busy.
+        let mut entering = None;
+        for ((scene, name), inside) in regions.iter().zip(&mut self.inside) {
+            let now = (site.contains)(name, dimension, xyz);
+            if previous.is_some() && now && !*inside {
+                entering.get_or_insert(*scene);
+            }
+            *inside = now;
+        }
+        entering
     }
 }
 
 #[derive(Default)]
 pub(super) struct Scheduler {
     site: Option<Site>,
+    // At most one region per automatic scene, in winning scene ID order.
+    regions: Option<Vec<(ContentId, String)>>,
     visits: Option<mpsc::Sender<SceneVisit>>,
     connections: BTreeMap<Uuid, Connection>,
     // Directly embedded, unpublished scenes have no network authority.
@@ -133,6 +160,7 @@ impl Scheduler {
         revision: AssetHash,
         contains: impl Fn(&str, &str, [f64; 3]) -> bool + Send + Sync + 'static,
     ) {
+        self.reloaded();
         self.site = Some(Site {
             revision,
             contains: Box::new(contains),
@@ -147,6 +175,7 @@ impl Scheduler {
 
     pub(super) fn reloaded(&mut self) {
         self.timers.clear();
+        self.regions = None;
         // Keep the arrival edge. Replacing content in place is not a join.
         for connection in self.connections.values_mut() {
             connection.interrupt();
@@ -158,6 +187,25 @@ impl Scheduler {
             .map_revision
             .as_ref()
             .is_none_or(|revision| site.as_ref().is_some_and(|site| site.revision == *revision))
+    }
+
+    // All crossings of the same region tie, so only its first matching
+    // scene can win. Build this list once per catalog and bound map.
+    fn regions(
+        site: &Option<Site>,
+        starts: &BTreeMap<ContentId, SceneStarts>,
+    ) -> Vec<(ContentId, String)> {
+        let mut seen = BTreeSet::new();
+        let mut regions = Vec::new();
+        for (&scene, start) in starts {
+            if let Some(name) = &start.enter
+                && Self::matches(site, start)
+                && seen.insert(name)
+            {
+                regions.push((scene, name.clone()));
+            }
+        }
+        regions
     }
 
     fn intervals(
@@ -195,7 +243,6 @@ impl Scheduler {
     ) -> Option<ContentId> {
         let id = player.gameprofile.id;
         let world = player.world();
-        let pos = player.position();
         let connection = self
             .connections
             .entry(id)
@@ -213,34 +260,22 @@ impl Scheduler {
             Some((scene, SceneVisitDecision::Seen)) => (None, Some(scene)),
             None => (None, None),
         };
+        let entering = self.site.as_ref().and_then(|site| {
+            let regions = self.regions.get_or_insert_with(|| Self::regions(&self.site, starts));
+            if regions.is_empty() {
+                return None;
+            }
+            let pos = player.position();
+            connection.crossing(site, regions, world.dimension.minecraft_name, [pos.x, pos.y, pos.z])
+        });
         // Only a confirmed previous visit reopens this arrival. A dropped
         // request or a stale connection must not trigger a different scene.
-        let mut choosing = available && (!connection.arrived || after.is_some());
-        let mut entering = None;
-        for (&scene, start) in starts {
-            if !Self::matches(&self.site, start) {
-                continue;
-            }
-            if let Some(region) = &start.enter
-                && let Some(site) = &self.site
-            {
-                if (site.contains)(
-                    region,
-                    world.dimension.minecraft_name,
-                    [pos.x, pos.y, pos.z],
-                ) {
-                    if connection.sampled && !connection.inside.contains(&scene) {
-                        entering.get_or_insert(scene);
-                    }
-                    connection.inside.insert(scene);
-                } else {
-                    connection.inside.remove(&scene);
+        if available && (!connection.arrived || after.is_some()) {
+            for (&scene, start) in starts {
+                let Some(mode) = start.arrival else { continue };
+                if after.is_some_and(|id| scene <= id) || !Self::matches(&self.site, start) {
+                    continue;
                 }
-            }
-            if choosing
-                && after.is_none_or(|id| scene > id)
-                && let Some(mode) = start.arrival
-            {
                 match (mode, release) {
                     (SceneArrival::Once, None) if !self.seen.insert((id, scene)) => continue,
                     (SceneArrival::Always, _) | (SceneArrival::Once, None) => arrival = Some(scene),
@@ -260,11 +295,10 @@ impl Scheduler {
                         }
                     }
                 }
-                choosing = false;
+                break;
             }
         }
         connection.arrived = true;
-        connection.sampled = true;
         let idle = available && connection.pending.is_none();
         if !idle {
             return None;
