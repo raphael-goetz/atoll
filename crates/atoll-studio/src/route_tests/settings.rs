@@ -129,6 +129,61 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     })
     .await;
     assert_eq!(status().await["pending"], true);
+    // Let the real scheduler publish one copy, then come back in a fresh
+    // session. The restore instructions must point at that exact generation.
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    assert!(atoll_ops::backups::tick(&store, now).unwrap());
+    let latest = status().await;
+    assert_eq!(latest["pending"], false);
+    let generation = latest["last_success"]["id"].as_str().unwrap();
+    drop(dom);
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
+        "/settings/networks?network={id}"
+    )));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the last completed backup", |html| {
+        html.contains("Last backup") && html.contains("Kept backups")
+    })
+    .await;
+    interact(&mut dom, "backup-list", None);
+    settle(&mut dom, "the saved copy", |html| {
+        html.contains("How to restore")
+    })
+    .await;
+    press(&mut dom, "How to restore");
+    let instructions = dioxus::ssr::render(&dom);
+    assert!(instructions.contains(generation));
+    for argument in [
+        "atoll restore --repository",
+        "--verify-only",
+        "--target",
+        "atoll up --data-dir",
+    ] {
+        assert!(instructions.contains(argument), "missing {argument}");
+    }
+
+    // A second operator can save a new schedule before this draft is planned.
+    // The automatically generated new plan must not authorize stale fields.
+    interact(&mut dom, "backup-settings", None);
+    press(&mut dom, "Next");
+    press(&mut dom, "Next");
+    interact(&mut dom, "backup-daily", Some("20"));
+    let mut elsewhere = latest["config"].clone();
+    elsewhere["interval_minutes"] = json!(60);
+    change(&owner, "backup.configure", elsewhere.clone()).await;
+    press(&mut dom, "Review settings");
+    let html = settle(&mut dom, "the newer backup settings", |html| {
+        html.contains("Backup settings changed")
+    })
+    .await;
+    assert!(!html.contains("Save backup settings"));
+    assert_eq!(status().await["config"], elsewhere);
     server.abort();
 }
 
@@ -176,12 +231,13 @@ async fn invitations_require_review_and_create_no_implicit_role() {
         .with_root_context(history)
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
-    settle(&mut dom, "the installation team", |html| {
+    let html = settle(&mut dom, "the installation team", |html| {
         html.contains("team-invite")
             && html.contains("Tokens for programs")
             && html.contains("May do everything, in all networks.")
     })
     .await;
+    assert!(html.contains("<h2>People who can sign in</h2>"));
     let account = owner
         .read::<Vec<Value>>("account.list", &json!({}))
         .await
@@ -196,6 +252,7 @@ async fn invitations_require_review_and_create_no_implicit_role() {
     assert!(!html.contains("Remove Owner") && !html.contains("Disable sign-in"));
     interact(&mut dom, &format!("access-{id}-trigger"), None);
     interact(&mut dom, "team-invite", None);
+    assert!(dioxus::ssr::render(&dom).contains("<h2>Invite somebody</h2>"));
     interact(&mut dom, "invite-name", Some("Workshop builder"));
     interact(&mut dom, "invite-handle", Some("workshop"));
     let password = OperationId::generate().to_string();
@@ -388,11 +445,25 @@ async fn integrations_show_destinations_and_take_the_discord_key_after_a_review(
 
     press(&mut dom, "Edit destination");
     interact(&mut dom, "hook-name", Some("Reports channel"));
+    // The destinations can arrive before the first connection check finishes.
+    settle(&mut dom, "an editable, connected destination", |html| {
+        assert!(!html.contains("Check the name, enter a full HTTPS address"));
+        html.contains("Reports channel")
+            && html
+                .split("<button")
+                .skip(1)
+                .filter_map(|s| s.split_once('>'))
+                .any(|(tag, _)| tag.contains("id=\"hook-save\"") && !tag.contains("disabled"))
+    })
+    .await;
     interact(&mut dom, "hook-save", None);
     let review = settle(
         &mut dom,
         "changing a destination without replacing its address",
-        |html| html.contains("Update destination") && html.contains("What will happen"),
+        |html| {
+            assert!(!html.contains("STUDIO-TOKEN-MARKER"));
+            html.contains("Update destination") && html.contains("What will happen")
+        },
     )
     .await;
     assert!(!review.contains("STUDIO-TOKEN-MARKER"));

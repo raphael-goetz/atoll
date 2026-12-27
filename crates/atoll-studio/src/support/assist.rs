@@ -3,8 +3,9 @@
 //! history, and the accept or dismiss review. Nothing here can sanction; every annotation is labeled
 //! advisory.
 
+use crate::staff::history::When;
 use atoll_types::{ApiError, ErrorCode};
-use atoll_ui::{Alert, AlertTone, Button, ButtonVariant, Checkbox, Spinner, page::Ago};
+use atoll_ui::{Alert, AlertTone, Button, ButtonVariant, Checkbox, Spinner};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
@@ -246,11 +247,10 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     drop(catalog);
     let client = session.client;
     let id = case.clone();
-    let mut status =
-        use_resource(
-            move || async move { read::<AssistStatus>(&client(), STATUS, &json!({})).await },
-        );
-    let mut data = use_resource(move || {
+    let (mut status, status_delay) = crate::staff::refresh::use_kept(move || async move {
+        read::<AssistStatus>(&client(), STATUS, &json!({})).await
+    });
+    let (mut data, data_delay) = crate::staff::refresh::use_kept(move || {
         let id = id.clone();
         async move { read::<CaseData>(&client(), GET, &json!({ "id": id })).await }
     });
@@ -260,6 +260,7 @@ pub(crate) fn CaseAssist(case: String) -> Element {
         loop {
             crate::live::wait_until_visible().await;
             let next = match &*data.peek() {
+                _ if data_delay.peek().is_some() => Next::Nothing,
                 Some(Ok(case)) => next(&mut seen, case),
                 _ => Next::Nothing,
             };
@@ -324,6 +325,8 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     };
     let (setting, view) = (status.read(), data.read());
     rsx! {
+        {crate::staff::refresh::warning(status_delay, "advice settings")}
+        {crate::staff::refresh::warning(data_delay, "advice")}
         if let Some(message) = error() {
             Alert { title: "Couldn’t update advice", tone: AlertTone::Warning, body: message }
         }
@@ -464,7 +467,7 @@ pub(crate) fn Panel(
     rsx! {
         aside { class: "players-advice", aria_label: "Advice from Tern",
             if let Some((title, text, at)) = progress {
-                p { role: "status", "{title} · " Ago { at: at.to_owned() } " {text}" }
+                p { role: "status", "{title} · " When { at: at.to_owned() } " {text}" }
             }
             if let Some(latest) = annotations.last() {
                 if let Some(assessment) = &latest.assessment {
@@ -490,11 +493,11 @@ pub(crate) fn Panel(
                             } else if a.number != latest.number {
                                 p { "Reading this advice needs the evidence grant." }
                             }
-                            p { class: "ui-caption", "{a.provider} · {a.model}, " Ago { at: a.at.clone() } }
+                            p { class: "ui-caption", "{a.provider} · {a.model}, " When { at: a.at.clone() } }
                             if let Some(review) = &a.review {
                                 p { class: "ui-caption",
                                     if review.accepted { "Accepted by staff" } else { "Dismissed by staff" }
-                                    " · " Ago { at: review.at.clone() }
+                                    " · " When { at: review.at.clone() }
                                 }
                             } else if a.assessment.is_some() {
                                 div { class: "ui-row",

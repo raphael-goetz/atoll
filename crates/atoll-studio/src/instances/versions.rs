@@ -1,6 +1,8 @@
 //! A rollout requires two distinct, immutable versions. For Restart, publish
 //! the current settings again, including any reviewed map selection, and use
-//! the returned version in a separate, generation-safe rollout review.
+//! the returned version for the generation-safe rollout.
+mod restart;
+
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, NetworkId};
 use atoll_ui::{
@@ -98,13 +100,7 @@ fn duplicate(network: NetworkId, group: &GroupInfo, versions: &Versions) -> Prop
         ),
         None => ("template.publish", template),
     };
-    propose(
-        network,
-        group,
-        format!("Prepare to restart {}", group.name),
-        operation,
-        input,
-    )
+    propose(network, group, "Restart".into(), operation, input)
 }
 
 fn published(group: &GroupInfo, receipt: &Value) -> Option<u64> {
@@ -145,7 +141,7 @@ fn rollout(
 #[component]
 pub(super) fn VersionDialog(
     network: NetworkId,
-    group: GroupInfo,
+    row: super::summary::GroupRow,
     restart: bool,
     connected: bool,
     on_cancel: EventHandler<()>,
@@ -153,6 +149,7 @@ pub(super) fn VersionDialog(
 ) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
+    let group = &row.group;
     let original = use_hook(|| group.clone());
     let saved = original.clone();
     let mut data = use_resource(move || {
@@ -161,7 +158,6 @@ pub(super) fn VersionDialog(
     });
     let mut selected = use_signal(|| None::<u64>);
     let mut ready = use_signal(|| false);
-    let mut problem = use_signal(|| None::<String>);
     let title = if restart {
         format!("Restart {}", original.name)
     } else {
@@ -181,38 +177,22 @@ pub(super) fn VersionDialog(
             };
         }
     };
-    let version = selected().or_else(|| {
-        (!restart)
-            .then(|| versions.alternatives.first().copied())
-            .flatten()
-    });
-    let writable = versions.current["world"] == "writable";
-    if let Some(message) = problem().or_else(|| {
-        changed.then(|| {
-            "The server changed. Close this window and review the current version.".to_owned()
-        })
-    }) {
-        return rsx! { Modal { id:"server-version-error", title,on_dismiss:on_cancel, p { role:"alert","{message}" } } };
-    }
-    if restart && version.is_none() {
-        let proposal = duplicate(network, &original, versions);
+    if restart {
         return rsx! {
-            ReviewedChange { client, proposal, connected, on_close:on_cancel,
-                sentences:vec![
-                    format!("Atoll will save another version with the settings of version {}.",original.revision),
-                    "The running server stays as it is until you confirm the restart in the next step.".into()
-                ],
-                on_result:move |receipt:Value| match published(&original,&receipt) {
-                    Some(version) => { selected.set(Some(version)); ready.set(true); },
-                    None => problem.set(Some("The settings were saved, but Atoll could not verify the new version. No restart was requested.".into())),
-                }
-            }
+            restart::Restart { network, original, row, versions:versions.clone(), changed, connected, on_cancel, on_applied }
         };
     }
+    if changed {
+        return rsx! { Modal { id:"server-version-error", title,on_dismiss:on_cancel,
+            p { role:"alert","The server changed. Close this window and review the current version." }
+        } };
+    }
+    let version = selected().or_else(|| versions.alternatives.first().copied());
+    let writable = versions.current["world"] == "writable";
     if ready()
         && let Some(version) = version
     {
-        let proposal = rollout(network, &original, version, restart, writable);
+        let proposal = rollout(network, &original, version, false, writable);
         let movement = if writable {
             "Atoll will save the world and restart each copy on its own machine. Players may have to reconnect."
         } else {

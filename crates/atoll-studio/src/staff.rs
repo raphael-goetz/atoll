@@ -7,6 +7,7 @@ mod desk;
 pub(crate) mod history;
 mod observation;
 mod privacy;
+pub(crate) mod refresh;
 pub(crate) mod sanctions;
 pub(crate) use privacy::Privacy;
 #[cfg(test)]
@@ -34,6 +35,17 @@ const OBSERVE: &str = "observe.start";
 
 pub(crate) fn offers(catalog: &[OperationDescriptor], name: &str) -> bool {
     catalog.iter().any(|op| op.name == name)
+}
+
+/// Observe the permission boundary, never individual catalog refreshes.
+pub(crate) fn use_allowed(operation: &'static str) -> Memo<bool> {
+    let workspace = use_context::<Workspace>();
+    use_memo(move || offers(&workspace.catalog.read(), operation))
+}
+
+pub(crate) async fn minute() {
+    crate::live::wait(60_000).await;
+    crate::live::wait_until_visible().await;
 }
 
 /// The directory page appears in navigation only with its operation.

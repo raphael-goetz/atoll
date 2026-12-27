@@ -19,7 +19,7 @@ use crate::{
     Route,
     instances::read,
     live::{Kept, RefreshNotice, use_kept},
-    staff::{Desk, Tab, offers},
+    staff::{Desk, Tab, offers, refresh::Delay},
     workspace::Session,
 };
 
@@ -74,12 +74,21 @@ impl Summary {
 #[derive(Clone, Copy)]
 pub(crate) struct Workload {
     pub changes: Signal<u64>,
+    pub tickets_delay: Delay,
     pub tickets: Resource<Result<Vec<inbox::Ticket>, ApiError>>,
     summary: Signal<Kept<Summary>>,
     retry_summary: Callback<()>,
 }
 
 impl Workload {
+    pub(crate) fn summary_notice(self) -> Element {
+        rsx! {
+            if let Some(at) = self.summary.read().stale_since() {
+                RefreshNotice { last_success: at, on_retry: self.retry_summary }
+            }
+        }
+    }
+
     pub(crate) fn counts(self) -> (u32, u32) {
         let support = self
             .tickets
@@ -153,17 +162,18 @@ pub(crate) fn use_workload() -> Workload {
         }
     });
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
-    let tickets = use_resource(move || async move {
+    let (tickets, tickets_delay) = crate::staff::refresh::use_kept(move || async move {
         changes();
         if !allowed() {
             return Ok(vec![]);
         }
         crate::live::wait_until_visible().await;
-        crate::control::list(&client(), inbox::LIST, json!({"show":"open","limit":200})).await
+        inbox::tickets(&client(), "open").await
     });
     use_context_provider(|| Workload {
         changes,
         tickets,
+        tickets_delay,
         summary,
         retry_summary,
     })
@@ -250,9 +260,6 @@ fn Figures() -> Element {
     let current = workload.summary.read();
     match (&current.value, &current.error) {
         (Some(s), _) => rsx! {
-            if let Some(at) = current.stale_since() {
-                RefreshNotice { last_success: at, on_retry: workload.retry_summary }
-            }
             if offers(&session.catalog.read(), inbox::LIST) { {figures(s, false)} }
             if offers(&session.catalog.read(), timeline::LIST) { {figures(s, true)} }
         },
@@ -267,12 +274,17 @@ fn Figures() -> Element {
 fn figures(s: &Summary, reports: bool) -> Element {
     let mut rows = Vec::new();
     if reports {
-        let unresolved = s.open + s.claimed;
+        let unresolved = s.open.saturating_add(s.claimed);
         let decided = s.appeals_upheld + s.appeals_reduced + s.appeals_lifted;
-        if unresolved + s.resolved > 0 {
+        if unresolved > 0 || s.resolved > 0 {
             rows.push((
-                "Unresolved",
-                format!("{} open · {} claimed", s.open, s.claimed),
+                "Unresolved cases",
+                format!(
+                    "{} ({} open, {} claimed)",
+                    format_number(unresolved),
+                    format_number(s.open),
+                    format_number(s.claimed)
+                ),
             ));
             rows.push(("High priority", format_number(s.high_priority)));
             if unresolved > 0 {
@@ -369,6 +381,7 @@ mod tests {
         s.claimed = 2;
         s.resolved = 5;
         s.sanctioned = 4;
+        s.oldest_unresolved_seconds = 3_600;
         s.appeals_pending = 2;
         s.appeals_lifted = 1;
         s.oldest_appeal_seconds = 86_400;
@@ -378,7 +391,15 @@ mod tests {
         s.conversations.median_first_reply_seconds = 300;
         assert_eq!(s.waiting(), 5);
         let reports = dioxus::ssr::render_element(figures(&s, true));
-        for part in ["3 open · 2 claimed", "Sanctioned", "1 day", "Lifted"] {
+        for part in [
+            "Unresolved cases",
+            "5 (3 open, 2 claimed)",
+            "Oldest unresolved",
+            "1 hour",
+            "Sanctioned",
+            "1 day",
+            "Lifted",
+        ] {
             assert!(reports.contains(part), "{reports}");
         }
         assert!(!reports.contains("Open conversations"));

@@ -13,7 +13,7 @@ use std::{
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, CodeBlock, ControlSize, DropdownMenu, Fieldset, Glyph, MenuItem,
+    Button, ButtonVariant, Choice, CodeBlock, ContextMenu, ControlSize, Fieldset, Glyph, MenuItem,
     Select, StructuredView, Tabs, TextField, TextKind, Toggle,
     page::{CopyField, Details, PageHead, PageTab, PageTabs},
 };
@@ -1022,7 +1022,7 @@ fn Editor(doc: Document, history: bool) -> Element {
                     disabled:pending() || dirty, on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
             }
             if writable {
-                DropdownMenu { id:"kr-edits", label:"⋯", subject:title.clone(),
+                ContextMenu { id:"kr-edits", label:"More actions", subject:title.clone(),
                     items: {
                         let mut items = vec![
                             MenuItem::new("undo","Undo").disabled(!body.read().undo.can_undo()),

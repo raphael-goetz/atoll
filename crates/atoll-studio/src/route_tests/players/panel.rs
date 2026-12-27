@@ -139,7 +139,7 @@ async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page(
     .await;
     assert!(!first.contains("Sailor01"));
     assert!(!first.contains("First here"));
-    for label in ["Last here", "today", "player-directory"] {
+    for label in ["Last here", "just now", "player-directory"] {
         assert!(first.contains(label), "{label}");
     }
     interact(&mut dom, "players-next", None);
@@ -161,10 +161,11 @@ async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page(
         assert!(!filtered.contains(absent), "{absent}");
     }
     interact(&mut dom, &first_id(&filtered, "open-player-"), None);
-    settle(&mut dom, "the offline player from the list", |html| {
-        html.contains("Last here") && html.contains("First here") && html.contains("Spent")
+    let profile = settle(&mut dom, "the offline player from the list", |html| {
+        html.contains("Last here") && html.contains("First here")
     })
     .await;
+    assert!(!profile.contains("for 0 seconds"));
     server.abort();
 }
 
@@ -215,8 +216,8 @@ async fn both_inbox_addresses_keep_reports_and_conversations_in_one_queue() {
         "/reports?network={network}"
     )));
     let mut dom = VirtualDom::new(App)
-        .with_root_context(history)
-        .with_root_context(owner);
+        .with_root_context(history.clone())
+        .with_root_context(owner.clone());
     dom.rebuild_in_place();
     let html = settle(
         &mut dom,
@@ -232,6 +233,8 @@ async fn both_inbox_addresses_keep_reports_and_conversations_in_one_queue() {
     for label in [">Open<", ">Mine<", ">Done<"] {
         assert!(html.contains(label), "{label}");
     }
+    assert!(html.contains("data-detail=\"list\""));
+    assert!(!html.contains("inbox-back"));
     let report = first_id(&html, "open-case_");
     interact(&mut dom, &report, None);
     let html = settle(&mut dom, "report decisions in the same inbox", |html| {
@@ -243,5 +246,22 @@ async fn both_inbox_addresses_keep_reports_and_conversations_in_one_queue() {
     .await;
     assert!(!html.contains("support-reply-send"));
     assert!(html.contains("Add a note for the team"));
+    assert!(html.contains("data-detail=\"open\""));
+    let copied = history.current_route();
+    let id = report.strip_prefix("open-").unwrap();
+    assert_eq!(copied, format!("/support?network={network}&case={id}"));
+    // A cold load must not silently open the older conversation.
+    open(
+        &owner,
+        &copied,
+        &["Nothing wrong", "Check the pier", "Reported by"],
+    )
+    .await;
+    interact(&mut dom, "inbox-back", None);
+    let list = settle(&mut dom, "the full list after Back", |html| {
+        html.contains("data-detail=\"list\"") && html.contains("My boat is gone")
+    })
+    .await;
+    assert!(!list.contains("inbox-back"));
     server.abort();
 }

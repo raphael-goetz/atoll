@@ -33,12 +33,17 @@ async fn choosing_a_template_does_not_create_a_map_without_confirmation() {
         .unwrap();
     assert!(maps.is_empty());
     super::settings::press(&mut dom, "Create Quiet terrain");
-    settle(&mut dom, "the new map card", |html| {
+    let html = settle(&mut dom, "the new map card", |html| {
         html.contains("Quiet terrain")
             && html.contains("href=\"/maps/")
             && !html.contains("What will happen")
     })
     .await;
+    assert!(html.split("<h2>").skip(1).any(|heading| {
+        heading
+            .split_once("</h2>")
+            .is_some_and(|(title, _)| title.contains("Quiet terrain"))
+    }));
     let maps = crate::control::list::<Value>(&owner, "map.list", json!({"include_archived":true}))
         .await
         .unwrap();

@@ -3,9 +3,8 @@ use atoll_auth::{Authenticator, players::Subject};
 use atoll_store::Store;
 use atoll_types::{
     InstanceId, NetworkId, Scope, Timestamp,
-    moderation::{Explanation, SanctionKind, SanctionScope},
+    moderation::SanctionKind,
     players::{Destination, Profile},
-    sanctions::Issue,
 };
 
 use super::super::queue;
@@ -62,20 +61,37 @@ async fn report(client: &Client, subject: PlayerRef) -> Decision {
     }
 }
 
-fn timed_ban(decision: Decision) -> Value {
-    let starts_at = Timestamp::now();
-    json!(Issue {
-        subject: decision.subject,
-        expected_revision: 0,
-        case_id: decision.id,
-        reason: "Repeated messages".into(),
-        address: None,
-        kind: SanctionKind::Ban,
-        scope: SanctionScope::Network,
-        explanation: Explanation::plain("Repeated messages"),
-        starts_at,
-        expires_at: starts_at.checked_add(std::time::Duration::from_secs(600)),
-    })
+async fn timed_ban(client: &Client, decision: Decision) -> (Plan, Value) {
+    let input = crate::staff::sanctions::issue_input(
+        decision.subject,
+        0,
+        decision.id,
+        "Repeated messages",
+        SanctionKind::Ban,
+        Some(600),
+    );
+    assert_eq!(input["duration_seconds"], 600);
+    assert!(input.get("starts_at").is_none());
+    assert!(input.get("expires_at").is_none());
+    crate::staff::sanctions::plan(client, "sanction.issue", input, false)
+        .await
+        .unwrap()
+}
+
+#[test]
+fn the_approved_length_cannot_change_or_become_permanent() {
+    let requested = json!({"duration_seconds":600, "kind":"ban"});
+    assert!(same_terms(
+        &json!({"duration_seconds":600,"kind":"ban","starts_at":null,"expires_at":null}),
+        &requested
+    ));
+    for changed in [
+        json!({"duration_seconds":3600,"kind":"ban"}),
+        json!({"duration_seconds":null,"kind":"ban"}),
+        json!({"duration_seconds":600,"kind":"ban","starts_at":Timestamp::now()}),
+    ] {
+        assert!(!same_terms(&changed, &requested));
+    }
 }
 
 async fn sanctions(client: &Client, subject: PlayerRef) -> Vec<Value> {
@@ -102,6 +118,13 @@ async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
         &["Kick, mute or ban", "Nothing wrong", ">Claim<"],
     )
     .await;
+    let found = super::super::for_player(&client, player).await.unwrap();
+    assert_eq!(found.rows.len(), 1);
+    assert_eq!(found.rows[0].case.id, clear.id);
+    let unrelated = super::super::for_player(&client, PlayerRef::generate())
+        .await
+        .unwrap();
+    assert!(unrelated.rows.is_empty());
     let input = clear.dismiss();
     let plan = client.plan(RESOLVE, &input).await.unwrap();
     let mut expired = plan.clone();
@@ -136,8 +159,7 @@ async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
     assert!(sanctions(&client, player).await.is_empty());
 
     let decision = report(&client, player).await;
-    let input = timed_ban(decision);
-    let plan = client.plan("sanction.issue", &input).await.unwrap();
+    let (plan, input) = timed_ban(&client, decision).await;
     let result = decision
         .apply(&client, "sanction.issue", &input, &plan)
         .await
@@ -150,7 +172,13 @@ async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
     assert_eq!(items.len(), 1);
     assert_eq!(items[0]["case_id"], json!(decision.id));
     assert_eq!(items[0]["original"]["kind"], "ban");
-    assert_eq!(items[0]["original"]["expires_at"], input["expires_at"]);
+    let original = &items[0]["original"];
+    let start: Timestamp = serde_json::from_value(original["starts_at"].clone()).unwrap();
+    let end: Timestamp = serde_json::from_value(original["expires_at"].clone()).unwrap();
+    assert_eq!(
+        end.duration_since(start),
+        Some(std::time::Duration::from_secs(600))
+    );
     assert_eq!(
         events[2]["kind"]["resolved"]["resolution"]["sanctioned"],
         items[0]["original"]["id"]
@@ -177,8 +205,7 @@ async fn another_moderators_claim_prevents_the_issue_even_after_a_refresh() {
     let client = owner.with_scope(Scope::Network(network));
     let player = login(&client, &store, network).await;
     let decision = report(&client, player).await;
-    let input = timed_ban(decision);
-    let plan = client.plan("sanction.issue", &input).await.unwrap();
+    let (plan, input) = timed_ban(&client, decision).await;
     let claimed = change(
         &other,
         CLAIM,

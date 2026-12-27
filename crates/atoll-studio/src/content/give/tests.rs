@@ -612,6 +612,19 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
 
     a_plan_on_the_models_page_is_fixed_until_it_ends(&base, n, &assignment).await;
 
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&item));
+    let mut unsent = VirtualDom::new(crate::App)
+        .with_root_context(history)
+        .with_root_context(base.clone());
+    unsent.rebuild_in_place();
+    expand(&mut unsent).await;
+    settle(&mut unsent, "another delivery", |html| {
+        html.contains("ce-give-send")
+    })
+    .await;
+    interact(&mut unsent, "ce-give-player", Some("Recipient"));
+    interact(&mut unsent, "ce-give-count", Some("6"));
+
     // A release that no pack can be built from never reaches the server. The
     // editor says so instead of asking to wait. The review request refuses
     // such a draft, so this one comes from before that check.
@@ -669,6 +682,18 @@ async fn a_published_item_is_offered_refused_and_accepted_on_a_following_server(
     )
     .await;
     server.abort();
+    let _ = server.await;
+    interact(&mut unsent, "ce-give-refresh", None);
+    let stale = settle(&mut unsent, "the retained player and amount", |html| {
+        html.contains("Couldn’t refresh")
+    })
+    .await;
+    assert!(stale.contains("Recipient") && stale.contains(r#"value="6""#));
+    assert!(
+        stale
+            .split('<')
+            .any(|tag| tag.contains("ce-give-send") && tag.contains(" disabled"))
+    );
 }
 
 /// The shared dialog generates its own IDs. Select its destructive action,

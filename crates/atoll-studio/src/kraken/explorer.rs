@@ -13,7 +13,7 @@ use std::{
 };
 
 use atoll_ui::{
-    Button, ButtonVariant, Choice, DropdownMenu, EmptyKind, EmptyState, Glyph, MenuItem, Modal,
+    Button, ButtonVariant, Choice, ContextMenu, EmptyKind, EmptyState, Glyph, MenuItem, Modal,
     ModalKind, SearchField, Select, Skeleton,
     page::{Details, PageHead, ThingCard},
     preferences,
@@ -26,6 +26,7 @@ use super::{
     names::{self, plural, words},
     picture, title,
 };
+use crate::live::{RefreshNotice, use_kept};
 use catalog::{Catalog, Entry, Face, Faces, Kind};
 pub(super) use create::Start;
 pub(super) use options::Types;
@@ -109,7 +110,7 @@ pub(super) fn Explorer(
 ) -> Element {
     let cms = use_context::<Cms>();
     let game_names = crate::content::use_allowed(cms.session.catalog, &["game.list"]);
-    let mut list = use_resource(move || Catalog::load(cms, game_names()));
+    let (list, refresh) = use_kept(move || Catalog::load(cms, game_names()));
     let mut registered = use_context::<Signal<Option<(String, u32)>>>();
     let mut filters = use_context::<Signal<Filters>>();
     let mut notice = use_signal(|| None::<String>);
@@ -125,10 +126,10 @@ pub(super) fn Explorer(
             )));
         }
     });
-    let refresh = move |_| list.restart();
-    let data = list.read();
-    let data = match data.as_ref() {
-        None => {
+    let snapshot = list.read();
+    let stale = snapshot.stale_since();
+    let data = match (&snapshot.value, &snapshot.error) {
+        (None, None) => {
             return rsx! {
                 PageHead { title: "Content" }
                 div { class: "k-shelf", aria_busy: "true",
@@ -137,7 +138,7 @@ pub(super) fn Explorer(
                 }
             };
         }
-        Some(Err(error)) => {
+        (None, Some(error)) => {
             return rsx! {
                 PageHead { title: "Content" }
                 EmptyState { title: "Can’t open Content", kind: EmptyKind::Unavailable,
@@ -146,7 +147,7 @@ pub(super) fn Explorer(
                 }
             };
         }
-        Some(Ok(data)) => data.clone(),
+        (Some(data), _) => data.clone(),
     };
     let kinds = data.kinds();
     let remembered = filters.peek().schema.clone();
@@ -160,12 +161,13 @@ pub(super) fn Explorer(
     let Some(kind) = first_kind(&kinds, selected, &remembered).cloned() else {
         return rsx! {
             PageHead { title: "Content" }
+            if let Some(at)=stale { RefreshNotice {last_success:at,on_retry:refresh} }
             div { class: "k-stack",
                 p { "Add types to start making items, blocks, sounds and more." }
                 div { class: "ui-row",
                     options::Install { on_done: move |message| {
                         notice.set(Some(message));
-                        list.restart();
+                        refresh.call(());
                     } }
                     Link { to: View::Types.route(Some(cms.network),cms.env), "Own types" }
                     Link { to: View::Models.route(Some(cms.network),cms.env), "Model editor" }
@@ -189,11 +191,8 @@ pub(super) fn Explorer(
         if let Some(message)=notice() {
             p { role:"status",class:"ui-field-help", "{message}" }
         }
-        if list.state().cloned() == UseResourceState::Ready {
-            Library { data, kinds, kind, initial_version, create, requested:!selected.is_empty(), on_refresh: refresh }
-        } else {
-            p {role:"status","Refreshing content…"}
-        }
+        if let Some(at)=stale { RefreshNotice {last_success:at,on_retry:refresh} }
+        Library { data, kinds, kind, initial_version, create, requested:!selected.is_empty(), on_refresh: refresh }
     }
 }
 
@@ -291,7 +290,7 @@ fn Tools(on_refresh: EventHandler<()>, on_import: EventHandler<()>) -> Element {
     }
     items.push(MenuItem::new("refresh", "Refresh"));
     rsx! {
-        DropdownMenu { id:"kr-tools",label:"⋯",subject:"Content",items,
+        ContextMenu { id:"kr-tools",label:"More actions",subject:"Content",items,
             on_select:move |key:String|match key.as_str() {
                 "pack"=>cms.go(View::Packs),
                 "versions"=>cms.go(View::Release{draft:String::new()}),
@@ -349,10 +348,28 @@ fn Library(
             remembered.set(current);
         }
     });
-    let target = use_signal(String::new);
+    let mut target = use_signal(String::new);
+    let mut faces = use_signal(Faces::new);
+    use_effect(use_reactive((&data,), move |(data,)| {
+        let game = filters.peek().game.clone();
+        if !game.is_empty() && (data.games.len() < 2 || !data.games.contains_key(&game)) {
+            filters.write().game.clear();
+        }
+        if !faces.peek().is_empty() {
+            let current = data
+                .entries
+                .iter()
+                .map(Entry::portrait)
+                .collect::<BTreeSet<_>>();
+            faces.write().retain(|key, _| current.contains(key));
+        }
+        if !target.peek().is_empty() && !data.drafts.iter().any(|draft| draft.id == *target.peek())
+        {
+            target.set(String::new());
+        }
+    }));
     let mut filtering = use_signal(|| false);
     let mut importing = use_signal(|| false);
-    let faces = use_signal(Faces::new);
     let mut creating = use_signal(|| {
         create && kind.schema != "atoll.map" && cms.can("draft.add") && cms.can("draft.create")
     });
@@ -571,9 +588,7 @@ fn Results(
         let f = filters.read();
         (f.group, f.schema.clone(), !f.search.trim().is_empty())
     });
-    let directory = data.clone();
-    let mut loading = use_resource(use_reactive((&starter,), move |(starter,)| {
-        let data = directory.clone();
+    let mut loading = use_resource(use_reactive((&starter, &data), move |(starter, data)| {
         let _ = scope();
         let filter = filters.peek().clone();
         async move {
@@ -584,13 +599,13 @@ fn Results(
                     || !needs_body(row)
                     || !(filter.includes(&row.pin.schema)
                         || starter.as_ref() == Some(&row.pin.schema))
-                    || faces.peek().contains_key(&row.selection())
+                    || faces.peek().contains_key(&row.portrait())
                 {
                     continue;
                 }
                 match Face::load(cms, row, &data).await {
                     Ok(face) => {
-                        batch.insert(row.selection(), Rc::new(face));
+                        batch.insert(row.portrait(), Rc::new(face));
                     }
                     Err(error) => {
                         missed = true;
@@ -612,17 +627,13 @@ fn Results(
         }
     }));
     let by_change = use_memo(move || filters.read().changed && cms.can("history.audit"));
-    let catalog = data.clone();
-    let mut edits = use_resource(move || {
-        let data = catalog.clone();
-        async move {
-            if by_change() {
-                data.edits(cms).await
-            } else {
-                Ok(BTreeMap::new())
-            }
+    let mut edits = use_resource(use_reactive((&data,), move |(data,)| async move {
+        if by_change() {
+            data.edits(cms).await
+        } else {
+            Ok(BTreeMap::new())
         }
-    });
+    }));
     let f = filters();
     let portraits = faces.read();
     let order = edits.read();
@@ -685,7 +696,7 @@ fn Results(
                     div {class:"k-cards",
                         for (row,name) in rows {
                             ThingCard {key:"{row.pin.id}",href:edit(row).to_string(),title:name.clone(),detail:detail(row),
-                                picture:thumbnail(name,portraits.get(&row.selection()))}
+                                picture:thumbnail(name,portraits.get(&row.portrait()))}
                         }
                     }
                 } else {

@@ -284,7 +284,7 @@ fn Server(
                     on_dismiss: move |_| modal.set(None), on_review: move |proposal| { modal.set(None); change.set(Some(proposal)); } }
             },
             Some(action @ (Action::Restart | Action::Upgrade)) if permissions.versions => rsx! {
-                VersionDialog { network, group: row.group.clone(), restart: action == Action::Restart,
+                VersionDialog { network, row: row.clone(), restart: action == Action::Restart,
                     connected, on_cancel: move |_| modal.set(None),
                     on_applied: move |_| { modal.set(None); refresh.restart(); } }
             },

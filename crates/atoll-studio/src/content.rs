@@ -22,7 +22,7 @@ use std::{collections::BTreeMap, rc::Rc};
 use atoll_content::{Block, Diagnostic, Furniture, Item, Severity};
 use atoll_model::rig::Motion;
 use atoll_ui::{
-    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, DropdownMenu, FileDropzone,
+    AlertTone, Banner, Button, ButtonVariant, Choice, ChosenFile, ContextMenu, FileDropzone,
     FileEntry, FileStatus, Glyph, MenuItem, Select, Status, StatusPill, Tag, TagTone,
     page::Details,
 };
@@ -43,6 +43,25 @@ pub(crate) fn use_allowed(
             .iter()
             .all(|name| catalog.iter().any(|op| op.name == *name))
     })
+}
+
+/// For checks that authorize an action, also expose the request state.
+/// Keep the previous answer readable but block the action until it is fresh.
+pub(crate) fn use_check<
+    T: 'static,
+    F: Future<Output = Result<T, atoll_types::ApiError>> + 'static,
+>(
+    mut load: impl FnMut() -> F + 'static,
+) -> (Signal<crate::live::Kept<T>>, Resource<()>) {
+    let mut snapshot = use_signal(crate::live::Kept::default);
+    let request = use_resource(move || {
+        let response = load();
+        async move {
+            let result = response.await;
+            snapshot.write().update(result);
+        }
+    });
+    (snapshot, request)
 }
 
 /// Kraken family for furniture. Its model and boxes are under `shape`.
@@ -400,7 +419,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value, language: Option<El
         section { class: "ce-preview", aria_label: "3D preview",
             if item {
                 div { class: if loaded { "ce-picture-tools" } else { "ce-preview-tools" },
-                    DropdownMenu { id:"ce-tools", label:"⋯", subject:"Item preview",
+                    ContextMenu { id:"ce-tools", label:"More actions", subject:"Item preview",
                         items: {
                             let mut tools = Vec::new();
                             if loaded { tools.push(MenuItem::new("view","View details")); }
