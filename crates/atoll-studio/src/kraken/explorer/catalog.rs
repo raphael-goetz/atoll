@@ -366,7 +366,7 @@ pub(super) async fn sound_sources(cms: Cms, id: &str) -> Result<Vec<(String, Vie
 }
 
 impl Catalog {
-    pub(super) async fn load(cms: Cms) -> Result<Rc<Self>, ApiError> {
+    pub(super) async fn load(cms: Cms, game_names: bool) -> Result<Rc<Self>, ApiError> {
         let Inventory {
             generation,
             live,
@@ -471,12 +471,7 @@ impl Catalog {
             .entries
             .iter()
             .any(|e| names::game_path(&e.pin.key).is_some())
-            && cms
-                .session
-                .catalog
-                .read()
-                .iter()
-                .any(|op| op.name == "game.list")
+            && game_names
         {
             // A missing directory must not prevent use of the library.
             match crate::control::list::<Value>(&(cms.session.client)(), "game.list", json!({}))
@@ -647,9 +642,6 @@ impl Catalog {
     /// for. A vote, a later publish or a promotion is not another edit.
     pub(super) async fn edits(&self, cms: Cms) -> Result<BTreeMap<String, u64>, ApiError> {
         let mut order = BTreeMap::new();
-        if !cms.can("history.audit") {
-            return Ok(order);
-        }
         let mut wanted: BTreeMap<_, _> = self
             .entries
             .iter()

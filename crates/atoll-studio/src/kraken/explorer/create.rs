@@ -154,13 +154,8 @@ pub(super) fn New(
                 && !row.delegated
         })
         .collect::<Vec<_>>();
-    let field = asset_field(&schema).filter(|_| {
-        cms.session
-            .catalog
-            .read()
-            .iter()
-            .any(|op| op.name == "asset.list")
-    });
+    let can_choose = crate::content::use_allowed(cms.session.catalog, &["asset.list"]);
+    let field = asset_field(&schema).filter(|_| can_choose());
     let mut methods = vec![Choice::new("empty", "Empty")];
     match sources.as_slice() {
         [] => {}

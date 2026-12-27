@@ -108,7 +108,8 @@ pub(super) fn Explorer(
     #[props(default)] create: bool,
 ) -> Element {
     let cms = use_context::<Cms>();
-    let mut list = use_resource(move || Catalog::load(cms));
+    let game_names = crate::content::use_allowed(cms.session.catalog, &["game.list"]);
+    let mut list = use_resource(move || Catalog::load(cms, game_names()));
     let mut registered = use_context::<Signal<Option<(String, u32)>>>();
     let mut filters = use_context::<Signal<Filters>>();
     let mut notice = use_signal(|| None::<String>);
@@ -281,10 +282,11 @@ fn Tools(on_refresh: EventHandler<()>, on_import: EventHandler<()>) -> Element {
         MenuItem::new("types", "Own types"),
         MenuItem::new("models", "Model editor"),
     ];
-    if ["map.list", "map.import", "upload.begin"]
-        .iter()
-        .all(|name| cms.session.catalog.read().iter().any(|op| &op.name == name))
-    {
+    let can_import = crate::content::use_allowed(
+        cms.session.catalog,
+        &["map.list", "map.import", "upload.begin"],
+    );
+    if can_import() {
         items.push(MenuItem::new("maps", "Import map"));
     }
     items.push(MenuItem::new("refresh", "Refresh"));
@@ -609,7 +611,7 @@ fn Results(
             missed
         }
     }));
-    let by_change = use_memo(move || filters.read().changed);
+    let by_change = use_memo(move || filters.read().changed && cms.can("history.audit"));
     let catalog = data.clone();
     let mut edits = use_resource(move || {
         let data = catalog.clone();

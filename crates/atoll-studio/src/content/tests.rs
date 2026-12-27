@@ -14,6 +14,32 @@ use super::{
     rig::{Timeline, evaluate},
 };
 
+#[test]
+fn discovery_changes_only_wake_a_content_read_when_its_permission_changes() {
+    fn probe() -> Element {
+        use dioxus::dioxus_core::ReactiveContext;
+        use futures_util::{FutureExt, StreamExt};
+        let item = serde_json::from_value(json!({
+            "name":"game.list","version":1,"summary":"","description":"",
+            "capability":"game.read","risk":"read","idempotent":true,
+            "supports_plan":false,"input_schema":{},"output_schema":{}
+        }))
+        .unwrap();
+        let mut catalog = Signal::new(vec![item]);
+        let allowed = super::use_allowed(catalog, &["game.list"]);
+        let (page, mut reads) = ReactiveContext::new();
+        page.run_in(|| assert!(allowed()));
+        catalog.write()[0].output_schema = json!({"type":"array"});
+        assert!(allowed());
+        assert_eq!(reads.next().now_or_never(), None);
+        catalog.write().clear();
+        assert!(!allowed());
+        assert_eq!(reads.next().now_or_never(), Some(Some(())));
+        rsx! {}
+    }
+    VirtualDom::new(probe).rebuild_in_place();
+}
+
 mod base64_fixture {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 

@@ -394,11 +394,7 @@ pub(crate) fn AssetUpload(
     });
     let mut replace = use_signal(|| false);
     let current = phase();
-    let can = session
-        .catalog
-        .read()
-        .iter()
-        .any(|op| op.name == "asset.register");
+    let can = crate::content::use_allowed(session.catalog, &["asset.register"])();
     let blocked = current.busy() || !can;
     let start = move |_| {
         if blocked || phase.peek().busy() {
@@ -719,11 +715,7 @@ pub(crate) fn WorldImport(on_imported: EventHandler<()>) -> Element {
     let mut job = use_signal(|| None::<String>);
     let mut left_out = use_signal(|| Value::Null);
     let current = phase();
-    let can = session
-        .catalog
-        .read()
-        .iter()
-        .any(|op| op.name == "map.import");
+    let can = crate::content::use_allowed(session.catalog, &["map.import"])();
     let start = move |_| {
         let (Some(bytes), Some((file, size))) = (source.peek().clone(), phase.peek().file()) else {
             return;

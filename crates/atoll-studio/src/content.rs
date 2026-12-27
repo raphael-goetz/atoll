@@ -31,6 +31,20 @@ use serde_json::Value;
 
 use model::{Finding, Loaded, Triangle};
 
+/// Reads should follow their own permission boundary. Updating another
+/// operation's description or grants must not start another directory load.
+pub(crate) fn use_allowed(
+    catalog: Signal<Vec<atoll_types::OperationDescriptor>>,
+    names: &'static [&'static str],
+) -> Memo<bool> {
+    use_memo(move || {
+        let catalog = catalog.read();
+        names
+            .iter()
+            .all(|name| catalog.iter().any(|op| op.name == *name))
+    })
+}
+
 /// Kraken family for furniture. Its model and boxes are under `shape`.
 pub(crate) const FURNITURE: &str = "atoll.furniture";
 
