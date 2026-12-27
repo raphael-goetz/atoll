@@ -4,6 +4,8 @@ A builder opens a map of the network as a **project**, marks an area and
 changes it with one command. Every such edit can be undone. This works on any
 network started with `atoll up`; there is no server to add.
 
+Studio makes pictures of new main-branch revisions up to 1,024 chunks, one at a time when players’ servers have capacity. For a larger map, choose **Make a picture**. A failed picture waits for a new revision or a manual retry.
+
 ## Get in
 
 1. Somebody with the right to manage staff gives your account the role
