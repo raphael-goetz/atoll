@@ -202,7 +202,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
         use dioxus_history::{History, MemoryHistory};
         use std::rc::Rc;
 
-        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&route(
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(route(
             queue(&draft),
             "dev",
         )));
