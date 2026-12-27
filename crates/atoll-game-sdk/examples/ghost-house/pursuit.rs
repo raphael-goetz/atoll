@@ -6,7 +6,7 @@ use super::{
     house::{Frame, Noise, Person},
     manor::distance2,
 };
-use atoll_game_sdk::{Ctx, DownInfo, Dust, PlayerId, Sound, Status, Vec3};
+use atoll_game_sdk::{Ctx, DownInfo, PlayerId, Sound, Status, Vec3};
 
 fn eye(at: Vec3) -> Vec3 {
     Vec3 {
@@ -60,18 +60,6 @@ fn sample(ctx: &Ctx, s: &mut Seat, at: Option<Vec3>, lights: bool) -> Person {
     }
 }
 
-// One small replacement point for a gliding model. A viewer behind a wall
-// receives no particles. Four samples per viewer, at most four viewers.
-fn draw(ctx: &Ctx, viewer: PlayerId, at: Vec3) {
-    let bottom = Vec3 {
-        y: at.y + 0.22,
-        ..at
-    };
-    let mut dust = Dust::point(bottom, 4, 0xd4eff2).line_to(eye(at));
-    dust.spread = 0.07;
-    check(ctx, ctx.particles(Some(viewer), dust));
-}
-
 fn sight(ctx: &Ctx, at: Vec3, people: &mut [Person], range: u32) {
     if people.is_empty() {
         return;
@@ -111,9 +99,6 @@ fn sight(ctx: &Ctx, at: Vec3, people: &mut [Person], range: u32) {
             }
             left -= cost;
             p.clear = ctx.line_clear(eye(at), eye(p.pos)).unwrap_or(false);
-            if p.clear && (len > 4 || (ctx.tick() + i as u64).is_multiple_of(3)) {
-                draw(ctx, p.id, at);
-            }
             tested += 1;
             if tested == 4 {
                 return;

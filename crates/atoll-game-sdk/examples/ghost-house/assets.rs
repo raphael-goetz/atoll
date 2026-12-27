@@ -30,6 +30,8 @@ pub(super) const GHOST_ITEMS: [&str; 4] = [
 ];
 
 pub(super) const HEAD: &str = "ghost_house:ghost";
+pub(super) const EYES: &str = "ghost_house:eyes";
+pub(super) const SKULL: &str = "minecraft:skeleton_skull";
 pub(super) const ITEMS: [(&str, &str); 17] = [
     (KEY[0], "ghost_house:key_red"),
     (KEY[1], "ghost_house:key_blue"),

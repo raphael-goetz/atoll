@@ -420,6 +420,7 @@ impl Template {
                 "watching",
                 "world-view",
                 "items",
+                "props",
                 "rules",
             ],
             Self::Capture => &[

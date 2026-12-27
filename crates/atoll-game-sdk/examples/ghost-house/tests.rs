@@ -2,6 +2,7 @@
 //! behind the game's back. Positions, hands and damage come from the mock.
 
 mod balance;
+mod body;
 
 use super::{House, Life, Phase, Round, abilities::Kind, assets, gear::KEY_SLOT, rules::Verdict};
 use atoll_game_sdk::{
@@ -1623,8 +1624,10 @@ fn an_aimed_swing_or_arrow_can_only_banish_in_the_open_after_lights_on() {
                 ..near
             },
         );
+        g.mock().take();
         g.tick(1064);
         assert!(presence(&g).is_none());
+        assert!(g.mock().take().contains(&Action::RemoveProp(0)));
         move_to(
             &mut g,
             0,
@@ -1636,8 +1639,20 @@ fn an_aimed_swing_or_arrow_can_only_banish_in_the_open_after_lights_on() {
         );
         g.tick(1363);
         assert!(presence(&g).is_none());
+        assert!(
+            !g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::ShowProp(..)))
+        );
         g.tick(1364);
         assert!(presence(&g).is_some());
+        assert!(
+            g.mock()
+                .take()
+                .iter()
+                .any(|a| matches!(a, Action::ShowProp(0, None, _)))
+        );
         assert_eq!(state(&g).phase, Phase::Escape);
     }
 }

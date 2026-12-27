@@ -3,6 +3,7 @@
 
 mod abilities;
 mod assets;
+mod body;
 mod combat;
 mod gear;
 mod haunting;
@@ -33,6 +34,7 @@ struct House {
     history: History,
     round: Option<Round>,
     haunting: Option<Haunting>,
+    body: body::Body,
     present: Vec<Presence>,
     waiting: bool,
     alone: Option<(PlayerId, u64)>,
@@ -188,6 +190,7 @@ impl Game for House {
             history: History::default(),
             round: None,
             haunting: None,
+            body: body::Body::default(),
             present: Vec::with_capacity(17),
             signals: Vec::with_capacity(16),
             alone: None,
@@ -197,6 +200,11 @@ impl Game for House {
 
     fn round_started(&mut self, ctx: &Ctx) {
         self.waiting = true;
+        // A live replacement gets its roster before the first tick of the
+        // new instance. Its local clock is still zero, but match time is not.
+        if ctx.round() > 1 && ctx.tick() == 0 {
+            return;
+        }
         if ctx.player_count() == 0 {
             self.alone = None;
             return;
@@ -303,6 +311,7 @@ impl Game for House {
             haunting.released = self.gear.released();
         }
         if r.phase == Phase::End {
+            self.body.clear(ctx);
             combat::resume(ctx, r, &self.gear);
             if !r.committed {
                 combat::settle(ctx, r);
@@ -349,13 +358,22 @@ impl Game for House {
                 ),
             );
         }
-        if r.advance(now, &self.settings) {
+        let advanced = r.advance(now, &self.settings);
+        if advanced {
             transition(ctx, r, &self.gear);
             if r.phase == Phase::Escape {
                 haunting.lights_on(ctx);
             } else if r.phase == Phase::End {
+                self.body.clear(ctx);
                 haunting.stop_hunt(ctx);
             }
+        }
+        if matches!(r.phase, Phase::Hunt | Phase::Escape)
+            && let Some(hunter) = &r.hunter
+        {
+            self.body.draw(ctx, hunter, &self.signals);
+        }
+        if advanced {
             return;
         }
 
@@ -479,6 +497,8 @@ impl Game for House {
     }
 
     fn round_ended(&mut self, ctx: &Ctx, _: RoundOutcome) {
+        self.body.clear(ctx);
+        self.body = body::Body::default();
         if let Some(mut round) = self.round.take() {
             abilities::end(ctx, &mut round.seats);
         }

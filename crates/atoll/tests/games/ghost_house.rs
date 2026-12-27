@@ -206,16 +206,12 @@ impl atoll_game_host::WorldView for Catalog {
     }
 }
 
-#[test]
-fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
-    use atoll_game_host::{PlayerAction, play::Status};
-    use std::sync::Arc;
-
+fn bundled_items() -> std::sync::Arc<Catalog> {
     let entries: Vec<serde_json::Value> = serde_json::from_str(include_str!(
         "../../../atoll-game-sdk/examples/ghost-house/look/entries.json"
     ))
     .unwrap();
-    let catalog = Arc::new(Catalog(
+    std::sync::Arc::new(Catalog(
         entries
             .iter()
             .filter(|row| row["schema"] == "atoll.item")
@@ -227,7 +223,13 @@ fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
                 )
             })
             .collect(),
-    ));
+    ))
+}
+
+#[test]
+fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
+    use atoll_game_host::{PlayerAction, play::Status};
+    let catalog = bundled_items();
     let root = tempfile::tempdir().unwrap();
     let store = Store::open(root.path()).unwrap();
     let start = starter(&store, Template::GhostHouse).unwrap();
@@ -323,4 +325,78 @@ fn the_component_resolves_the_bundled_gear_and_scares_only_the_caught_player() {
             16
         )]
     );
+}
+
+#[test]
+fn a_live_replacement_retires_both_props_and_restarts_the_solo_clock() {
+    use atoll_game_host::play::{PropChange, PropTransform};
+
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let start = starter(&store, Template::GhostHouse).unwrap();
+    let mut guest: GameManifest =
+        serde_json::from_value(serde_json::to_value(start.guest).unwrap()).unwrap();
+    guest
+        .settings
+        .insert("timing".into(), "20 3 60 4 15 1 30 20".into());
+    guest.settings.insert(
+        "ghost".into(),
+        "0.5 64 13.5;2.5 64 13.5;-3.5 64 13.5".into(),
+    );
+    let bytes = ghost_guest::bytes().unwrap();
+    let host = GameHost::new(HostPolicy::default())
+        .unwrap()
+        .with_block_states(atoll_pumpkin::game_block_state);
+    host.activate(guest.clone(), &bytes).unwrap();
+    let mut game = host.create_match(1, start.seed, &guest.game).unwrap();
+    let catalog = bundled_items();
+    game.set_world(catalog.clone());
+    let player = Uuid::from_u128(1);
+    game.player_joined_at(player, "Solo", [0.5, 64., 0.5], [0., 0., 1.], [20., 20.])
+        .unwrap();
+    assert!(game.start_round());
+    let is_prop = |e: &Effect| matches!(e, Effect::Present(Presentation::Prop { .. }));
+    // Three seconds of waiting, twenty of hiding, ten of protection.
+    for _ in 1..660 {
+        game.tick();
+        assert!(!frame(&mut game).iter().any(is_prop));
+    }
+    game.tick();
+    let effects = frame(&mut game);
+    let mut shown = Vec::new();
+    for effect in &effects {
+        if let Effect::Present(Presentation::Prop {
+            slot,
+            viewer: None,
+            change: PropChange::Show(prop),
+        }) = effect
+        {
+            assert_eq!(prop.transform, PropTransform::Head);
+            assert_eq!(prop.full_bright, *slot == 1);
+            assert!(prop.at[2] - 0.5 >= 12.);
+            shown.push(prop.item.as_str());
+        }
+    }
+    assert_eq!(
+        shown,
+        [
+            catalog.0["ghost_house:ghost"].as_str(),
+            catalog.0["ghost_house:eyes"].as_str()
+        ]
+    );
+    guest.version = "reloaded".into();
+    host.stage_reload(guest, &bytes)
+        .unwrap()
+        .activate(Some(&mut game))
+        .unwrap();
+    assert_eq!(game.reloads(), 1);
+    let cleanup = frame(&mut game);
+    assert!(cleanup.contains(&Effect::Clear(None)));
+    assert!(!cleanup.iter().any(is_prop));
+    for _ in 0..660 {
+        game.tick();
+        assert!(!frame(&mut game).iter().any(is_prop));
+    }
+    game.tick();
+    assert_eq!(frame(&mut game).iter().filter(|e| is_prop(e)).count(), 2);
 }
