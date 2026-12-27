@@ -161,10 +161,11 @@ async fn players_paginates_offline_visits_and_starts_a_prefix_on_the_first_page(
         assert!(!filtered.contains(absent), "{absent}");
     }
     interact(&mut dom, &first_id(&filtered, "open-player-"), None);
-    settle(&mut dom, "the offline player from the list", |html| {
-        html.contains("Last here") && html.contains("First here") && html.contains("Spent")
+    let profile = settle(&mut dom, "the offline player from the list", |html| {
+        html.contains("Last here") && html.contains("First here")
     })
     .await;
+    assert!(!profile.contains("Spent 0 seconds"));
     server.abort();
 }
 

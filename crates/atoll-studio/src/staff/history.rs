@@ -151,6 +151,16 @@ fn rounds(rows: &[ResultRow], player: PlayerId) -> Vec<(Timestamp, String)> {
         .collect()
 }
 
+fn stay(start: Timestamp, end: Option<Timestamp>, location: &str) -> Option<String> {
+    match end {
+        Some(end) => {
+            let seconds = end.duration_since(start)?.as_secs();
+            (seconds > 0).then(|| format!("Spent {} on {location}.", age(seconds)))
+        }
+        None => Some(format!("Joined {location}.")),
+    }
+}
+
 #[component]
 pub(crate) fn History(
     sessions: Vec<Session>,
@@ -182,15 +192,9 @@ pub(crate) fn History(
             .server(session.destination.backend)
             .map(|s| s.name)
             .unwrap_or_else(|| "the network".into());
-        let sentence = if let Some(length) = session
-            .ended_at
-            .and_then(|end| end.duration_since(session.started_at))
-        {
-            format!("Spent {} on {location}.", age(length.as_secs()))
-        } else {
-            format!("Joined {location}.")
-        };
-        history.push((session.started_at, sentence));
+        if let Some(sentence) = stay(session.started_at, session.ended_at, &location) {
+            history.push((session.started_at, sentence));
+        }
     }
     history.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let total = history.len();
@@ -236,6 +240,31 @@ pub(crate) fn History(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn history_skips_subsecond_stays_but_keeps_live_and_completed_visits() {
+        let start = Timestamp::now();
+        for ms in [0, 999] {
+            assert_eq!(
+                stay(
+                    start,
+                    start.checked_add(std::time::Duration::from_millis(ms)),
+                    "lobby"
+                ),
+                None
+            );
+        }
+        assert_eq!(stay(start, None, "lobby").as_deref(), Some("Joined lobby."));
+        assert_eq!(
+            stay(
+                start,
+                start.checked_add(std::time::Duration::from_secs(60)),
+                "lobby"
+            )
+            .as_deref(),
+            Some("Spent 1 minute on lobby.")
+        );
+    }
 
     #[test]
     fn recent_visits_use_elapsed_time_even_across_midnight() {
