@@ -1209,11 +1209,11 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
             .output
     };
     assert_eq!(policy().await["policy"]["export_hours"], 24);
-    interact(&mut dom, "retention-apply", None);
+    press(&mut dom, "Save retention periods");
     settle(&mut dom, "the new policy", |html| {
         html.contains("Retention settings saved.")
             && html.contains("retention-review")
-            && !html.contains("retention-apply")
+            && !html.contains("What will happen")
     })
     .await;
     assert_eq!(policy().await["policy"]["export_hours"], 2);
@@ -1230,9 +1230,9 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
         html.contains("Renew hold") && html.contains(&format!("{next}T00:00:00Z"))
     })
     .await;
-    interact(&mut dom, "retention-apply", None);
+    press(&mut dom, "Renew hold");
     settle(&mut dom, "the reviewed hold", |html| {
-        !html.contains("retention-apply") && html.contains(&format!("{next}T00:00:00Z"))
+        !html.contains("What will happen") && html.contains(&format!("{next}T00:00:00Z"))
     })
     .await;
     assert_eq!(policy().await["protected"][0]["reason"], "legal_obligation");
@@ -1246,7 +1246,7 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
             && html.contains("When released")
     })
     .await;
-    interact(&mut dom, "retention-apply", None);
+    press(&mut dom, "Release hold");
     settle(&mut dom, "no remaining holds", |html| {
         html.contains("No records are on hold.")
     })

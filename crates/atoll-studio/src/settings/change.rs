@@ -67,6 +67,9 @@ pub(crate) fn Save(
         }
     };
     let mut sentences = vec![change.summary];
+    if change.op == crate::retention::CHANGE {
+        sentences.extend(crate::retention::sentences(&plan.impact.changes));
+    }
     if let Some(message) = uncertain() {
         sentences.push(message);
         sentences.push(

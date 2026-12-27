@@ -15,7 +15,8 @@ use serde_json::{Value, json};
 
 use crate::{
     Route,
-    instances::{ChangeDialog, Proposal, failure, read},
+    instances::{failure, read},
+    integrations::settings::change::{Change, Save},
     workspace::Session,
 };
 
@@ -115,7 +116,7 @@ fn next_review(day: &str, now: Timestamp) -> Option<Timestamp> {
 
 // Always show the server's signed before and after values. The saved policy
 // may have changed since this page loaded.
-pub(crate) fn summary(changes: &Value) -> Element {
+fn consequences(changes: &Value) -> (Vec<(String, String)>, bool) {
     let change = &changes["change"];
     let mut items = Vec::new();
     let mut warn = false;
@@ -153,11 +154,33 @@ pub(crate) fn summary(changes: &Value) -> Element {
         ));
         warn = true;
     }
+    (items, warn)
+}
+
+const DELETION: &str = "The next cleanup can permanently delete eligible records. Shorter download access takes effect immediately.";
+
+pub(crate) fn sentences(changes: &Value) -> Vec<String> {
+    let (items, warn) = consequences(changes);
+    let mut lines = vec![
+        items
+            .into_iter()
+            .map(|(name, value)| format!("{name} · {value}"))
+            .collect::<Vec<_>>()
+            .join(". "),
+    ];
+    if warn {
+        lines.push(DELETION.into());
+    }
+    lines
+}
+
+pub(crate) fn summary(changes: &Value) -> Element {
+    let (items, warn) = consequences(changes);
     rsx! {
         if !items.is_empty() { KeyValue { items } }
         if warn {
             Alert { title: "Check before confirming", tone: AlertTone::Warning,
-                body: "The next cleanup can permanently delete eligible records. Shorter download access takes effect immediately." }
+                body: DELETION }
         }
     }
 }
@@ -193,20 +216,18 @@ fn Settings() -> Element {
     let client = session.client;
     let mut data =
         use_resource(move || async move { read::<Report>(&client(), PREVIEW, &json!({})).await });
-    let mut change = use_signal(|| None::<Proposal>);
+    let mut change = use_signal(|| None::<Change>);
     let mut saved = use_signal(|| false);
     let busy =
         change.read().is_some() || !session.catalog.read().iter().any(|op| op.name == CHANGE);
     let propose = use_callback(
         move |(title, target, input, destructive): (String, String, Value, bool)| {
-            let mut scope = session.scope();
-            scope.target = target;
             saved.set(false);
-            change.set(Some(Proposal {
-                title,
-                operation: CHANGE,
+            change.set(Some(Change {
+                action: title,
+                op: CHANGE,
                 input,
-                scope,
+                summary: target,
                 destructive,
             }));
         },
@@ -254,10 +275,9 @@ fn Settings() -> Element {
                 },
             }
         }
-        if let Some(proposal) = change() {
-            ChangeDialog { client, proposal, connected: session.connected(),
-                on_close: move |_| change.set(None),
-                on_applied: move |_| { saved.set(true); data.restart(); } }
+        if change.read().is_some() {
+            Save { client, request:change,
+                on_saved: move |_| { saved.set(true); data.restart(); } }
         }
     }
 }
