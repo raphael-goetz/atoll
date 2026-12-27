@@ -10,6 +10,7 @@
 //!
 //! | Operation | Grant | Input |
 //! |---|---|---|
+//! | `player.list` | `players.read` | Optional name `prefix`, `limit` and `cursor` for retained visits |
 //! | `player.lookup` | `players.read` | Current `name`, returns only a [PlayerRef] |
 //! | `player.resolve` | `players.identity` | One of `name`, `reference` or `player` (UUID) |
 //! | `player.history` | `players.identity` | `reference` |
@@ -44,6 +45,7 @@ pub mod discord;
 pub mod game;
 mod insights;
 mod links;
+mod list;
 pub mod menus;
 mod operations;
 pub mod privacy;
@@ -201,6 +203,17 @@ fn resolve(
 }
 
 impl PlayerRecord {
+    // Staff may see offline players, but a concealed social identity stays
+    // hidden in the live directory, name search and retained visit counts.
+    fn visible(
+        &self,
+        tx: &impl ReadTransaction,
+        network: NetworkId,
+        now: Timestamp,
+    ) -> Result<bool, ApiError> {
+        Ok(atoll_social::lookup(tx, network, None, self.reference, now)?.is_some())
+    }
+
     /// Every retained name, including the current one.
     fn names(self) -> Vec<String> {
         let mut names: Vec<_> = self.history.names.into_iter().map(|p| p.value).collect();

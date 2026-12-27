@@ -121,6 +121,20 @@ fn use_refresh() -> Signal<u64> {
 }
 
 fn read_message(error: &ApiError) -> String {
+    if error.code == ErrorCode::Conflict {
+        match error.message.as_str() {
+            "Drain outstanding queue tickets before changing destinations" => {
+                return "No one was disconnected. Wait for the queue to clear and all rounds to finish, then try again.".into();
+            }
+            "Wait for the arena rollout before editing its room" => {
+                return "The server is switching versions. Try again when it finishes.".into();
+            }
+            "No passing test matches this release on the current server build" => {
+                return "This version needs a passing test on the current Atoll server. Check the game in Overview before opening it.".into();
+            }
+            _ => {}
+        }
+    }
     match error.code {
         ErrorCode::Conflict | ErrorCode::InvalidInput => error.message.clone(),
         _ => crate::words::error(error.code).into(),

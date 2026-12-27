@@ -252,14 +252,6 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                     }
                 }
             }
-            div { class:"games-fields",
-                div { class:"games-rule",
-                    TextField { id:"game-name", label:"Game name", required:true, read_only:!writable, value:current.form.name.clone(),
-                        hint:"Default {template.title}", error:form::error_at(&problems,"/name"),
-                        on_edit:move |value| edit.write().form.name=value }
-                    if current.form.name != saved.name { span { class:"games-changed","Changed" } }
-                }
-            }
             Sections { edit, template:template.clone(), more:false, writable }
             for show_more in [show_more] {
               Details { key:"{show_more}", label:"More rules", open:show_more,
@@ -283,6 +275,17 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                     Sections { edit,template:template.clone(),more:true,writable }
                 }
               }
+            }
+            section { class:"games-section",
+                h2 { "Name" }
+                div { class:"games-fields",
+                    div { class:"games-rule",
+                        TextField { id:"game-name", label:"Game name", required:true, read_only:!writable, value:current.form.name.clone(),
+                            hint:"Default {template.title}", error:form::error_at(&problems,"/name"),
+                            on_edit:move |value| edit.write().form.name=value }
+                        if current.form.name != saved.name { span { class:"games-changed","Changed" } }
+                    }
+                }
             }
             if changed {
                 div { class:"games-save",role:"group", aria_label:"Unsaved rules",

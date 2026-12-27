@@ -13,7 +13,7 @@ use atoll_types::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{LINKS, LIVE, NAMES, PROFILES, SESSIONS, Subject, links, missing, resolve, sessions};
+use super::{LINKS, NAMES, PROFILES, Subject, links, list, missing, resolve, sessions};
 use crate::{Service, forbidden};
 
 pub(super) fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
@@ -97,11 +97,11 @@ query!(
     "Find an opaque network reference by current name",
     |tx, network, input: ByName| -> PlayerRef {
         let subject = read_subject(tx, network, input.name)?;
-        Ok(tx
-            .get(PROFILES, &subject)?
-            .ok_or_else(missing)?
-            .value
-            .reference)
+        let profile = tx.get(PROFILES, &subject)?.ok_or_else(missing)?.value;
+        if !profile.visible(tx, network, atoll_types::Timestamp::now())? {
+            return Err(missing());
+        }
+        Ok(profile.reference)
     }
 );
 
@@ -187,47 +187,23 @@ pub(super) fn summary(
         active_24h: 0,
         hourly_starts: vec![0; 24],
     };
-    tx.visit(PROFILES, |subject, _| {
-        out.known += u64::from(subject.network == network);
+    // The figures must describe exactly the population staff can list.
+    list::visit(tx, network, "", now, |_, history| {
+        out.known += 1;
+        let mut active = false;
+        for session in history {
+            out.online += u64::from(session.ended_at.is_none());
+            if let Some(age) = now.duration_since(session.started_at)
+                && age.as_secs() < 86_400
+            {
+                active = true;
+                out.sessions_24h += 1;
+                out.hourly_starts[23 - (age.as_secs() / 3600) as usize] += 1;
+            }
+        }
+        out.active_24h += u64::from(active);
         Ok(())
     })?;
-    // Closed sessions live in SESSIONS, the open one in LIVE.
-    let mut active = std::collections::BTreeSet::new();
-    let mut count = |out: &mut PlayerSummary, subject: Subject, session: &Session| {
-        let Some(age) = now.duration_since(session.started_at) else {
-            return;
-        };
-        let hours = age.as_secs() / 3600;
-        if hours < 24 {
-            active.insert(subject.player);
-            out.sessions_24h += 1;
-            out.hourly_starts[23 - hours as usize] += 1;
-        }
-    };
-    let mut live = Vec::new();
-    tx.visit(LIVE, |subject, row| {
-        if subject.network == network {
-            live.push((subject, row.value.session));
-        }
-        Ok(())
-    })?;
-    out.online = live.len() as u64;
-    for (subject, session) in &live {
-        count(&mut out, *subject, session);
-    }
-    let mut closed = Vec::new();
-    tx.visit(SESSIONS, |subject, row| {
-        if subject.network == network {
-            closed.push((subject, row.value));
-        }
-        Ok(())
-    })?;
-    for (subject, sessions) in &closed {
-        for session in sessions {
-            count(&mut out, *subject, session);
-        }
-    }
-    out.active_24h = active.len() as u64;
     Ok(out)
 }
 
@@ -242,6 +218,7 @@ query!(
 );
 
 pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.register_read(list::List)?;
     registry.register_read(Summary)?;
     registry.register_read(Lookup)?;
     registry.register_read(Resolve)?;

@@ -1,9 +1,7 @@
 //! Always compare immutable pins through the semantic diff operation. For
 //! the first generation there is no left release, so use the draft overlay.
 
-use atoll_ui::{
-    Badge, Button, Choice, CodeBlock, DiffMode, DiffView, Select, Tag, TagTone, TextField,
-};
+use atoll_ui::{Button, Choice, CodeBlock, DiffMode, DiffView, Select, TextField};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -39,7 +37,7 @@ fn change(number: usize, row: &Value, revision: &str) -> Element {
     rsx! {
         article { class: "kr-stack", aria_label: "{id} · {path}",
             div { class: "ui-row",
-                Tag { label: label(row), tone: TagTone::Blue }
+                span { class: "kr-subtle", {label(row)} }
                 code { "{path}" }
                 if let Some(id) = row["id"].as_str() {
                     atoll_ui::page::CopyField { label: "Content ID", value: id, compact: true }
@@ -97,12 +95,11 @@ fn Report(from: String, to: Value) -> Element {
                 }
                 if rows.is_empty() { p { "No changes between these snapshots." } }
                 if !rows.is_empty() {
-                    details { class: "ui-disclosure",
-                        summary { "Technical details" }
+                    div { class: "kr-stack",
                         if let Some(counts) = summary["counts"].as_object() {
                             div { class: "ui-row",
                                 for (name, count) in counts {
-                                    Badge { key: "{name}", label: "{name} · {count}" }
+                                    span { key: "{name}", class: "kr-subtle", "{name} · {count}" }
                                 }
                             }
                         }
@@ -135,10 +132,10 @@ fn Initial(changes: Vec<Value>) -> Element {
             div { class: "kr-stack",
                 div { class: "ui-row",
                     if row["after"].is_null() {
-                        Tag { label: "Removed", tone: TagTone::Red }
+                        span { class: "kr-subtle", "Removed" }
                         code { {text(&row["before"], "key")} }
                     } else {
-                        Tag { label: "Added", tone: TagTone::Green }
+                        span { class: "kr-subtle", "Added" }
                         code { {text(&row["after"], "key")} }
                         span { {format!("{} v{}", text(&row["after"], "schema"), row["after"]["schema_version"])} }
                     }

@@ -40,7 +40,7 @@ impl Consumer {
         }
     }
 
-    fn row(&self) -> Element {
+    fn row(&self, steps: bool) -> Element {
         let (status, label) = self.status();
         let phases = [
             ("Desired", Some(self.desired)),
@@ -52,7 +52,11 @@ impl Consumer {
             article { key: "{self.consumer}", class: "kr-stack",
                 div { class: "ui-row k-heading",
                     strong { {self.server.as_ref().map_or("Proxy or app", |s| s.group.as_str())} }
-                    StatusPill { status, label }
+                    if status == Status::Failed {
+                        StatusPill { status, label }
+                    } else {
+                        span { class: "kr-subtle", "{label}" }
+                    }
                 }
                 if let Some(server) = &self.server {
                     if server.live { p { class: "kr-subtle", "Updated without restarting" } }
@@ -72,8 +76,7 @@ impl Consumer {
                         {self.reason.as_deref().unwrap_or("Reason unavailable")}
                     }
                 }
-                details { class: "ui-disclosure",
-                    summary { "Technical details" }
+                if steps {
                     div { class: "kr-stack",
                         CopyField { label: "Connection", value: self.consumer.clone(), compact: true }
                         if let Some(server) = &self.server {
@@ -128,6 +131,7 @@ fn Delivery(environment: String, before: bool) -> Element {
     let mut error = use_signal(String::new);
     let mut snapshot = use_signal(|| None::<(Timestamp, Vec<Consumer>)>);
     let mut limit = use_signal(|| 25usize);
+    let mut steps = use_signal(|| false);
     let name = environment.clone();
     let mut polling = use_future(move || {
         let input = json!({"environment": name});
@@ -171,15 +175,17 @@ fn Delivery(environment: String, before: bool) -> Element {
         }
         if let Some((_, rows)) = view.as_ref() {
             if rows.is_empty() {
-                p { class: "kr-subtle", "No server or app reports a version here yet." }
+                if !before { p { class: "kr-subtle", "No delivery reports yet" } }
             } else {
                 Details { label: if before { "Versions in use now" } else { "Servers using this version" },
                     remember: "content.delivery",
                     div { class: "kr-stack",
-                        p { class: "kr-subtle", "Showing the latest reports from servers, proxies and apps. Each follows its own assigned version." }
                         {activation(rows)}
+                        Button { id: "kr-delivery-steps",
+                            label: if steps() { "Hide delivery steps" } else { "Show delivery steps" },
+                            expanded: steps(), on_press: move |_| steps.toggle() }
                         for row in rows.iter().take(limit()) {
-                            {row.row()}
+                            {row.row(steps())}
                         }
                         if limit() < rows.len() {
                             Button { label: "Show more", on_press: move |_| limit += 25 }
@@ -212,11 +218,12 @@ mod tests {
                 blocked_reason: None,
                 server: None,
             }
-            .row()
+            .row(true)
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         for label in [
+            "edge-3",
             "Desired",
             "Downloaded",
             "Staged",
@@ -243,7 +250,7 @@ mod tests {
                 }
             }))
             .unwrap();
-            consumer.row()
+            consumer.row(true)
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
@@ -267,14 +274,16 @@ mod tests {
                 "server":{"group":"survival", "generation":3, "live":false}
             }))
             .unwrap();
-            consumer.row()
+            consumer.row(false)
         });
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
-        for label in ["Blocked", "The item model is missing.", "previous"] {
+        for label in ["Blocked", "The item model is missing.", "Using version 7"] {
             assert!(html.contains(label), "{html}");
         }
-        assert!(!html.contains("Last rejection"));
+        for hidden in ["Last rejection", "world-1", "previous", "Server generation"] {
+            assert!(!html.contains(hidden), "{html}");
+        }
     }
 
     #[test]

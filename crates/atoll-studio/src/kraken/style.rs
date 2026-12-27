@@ -12,6 +12,7 @@ concat!(
   display:grid; grid-template-columns:minmax(0,1fr); min-inline-size:0;
   align-content:start; align-items:start; gap:var(--space-4) }
 .kr-stack { gap:var(--space-3) }
+.kraken :is(.k-stack,.kr-stack,.k-grid,.ce-preview,.ce-models,.ce-upload,.ce-picker,.ce-stage) > .ui-btn { justify-self:start }
 .k-split { grid-template-columns:minmax(0,2fr) minmax(0,1fr) }
 .k-grid { grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)) }
 .k-form-root { border:0; margin:0; padding:0; min-inline-size:0 }
@@ -39,7 +40,7 @@ concat!(
 .k-shelf-body nav [aria-current] { color:var(--text); font-weight:600 }
 .k-library-tools,.k-type-line { display:flex; align-items:center; flex-wrap:wrap; gap:.625rem }
 .k-library-tools > .ui-field { flex:0 1 18.75rem; min-inline-size:0; max-inline-size:100% }
-.k-library-tools > .ui-field:has(#kr-sort) { flex-basis:11rem }
+.k-library-tools > .ui-field:has(#kr-sort) { flex-basis:12.5rem }
 .k-library-tools > .ui-field > label { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
 .k-library-tools > .ui-field .ui-field-box { min-block-size:2.25rem }
 .k-library-tools > .ui-field :is(input,select) { font:400 .9375rem/1.5 var(--font-body) }
@@ -53,6 +54,7 @@ concat!(
 .k-cards .ui-thing { --pad:.875rem; gap:.125rem; padding-block-end:1rem }
 .k-cards .ui-thing-picture { aspect-ratio:auto; block-size:6.875rem; margin-block-end:0 }
 .k-cards .ui-thing h3 { font:700 .9375rem/1.5 var(--font-body); letter-spacing:normal }
+.k-initial { font:400 3rem/1 var(--font-display); color:var(--muted) }
 .k-picture { display:grid; place-items:center; max-inline-size:100%; text-align:center }
 .k-picture canvas { inline-size:min(100%,6rem); block-size:auto; image-rendering:pixelated }
 .k-plain { border-collapse:collapse; text-align:start; inline-size:100%; table-layout:fixed }

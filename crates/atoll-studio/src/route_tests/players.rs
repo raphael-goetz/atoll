@@ -1,4 +1,5 @@
 use super::*;
+mod panel;
 /// The real identity service, the real job worker and the panel together.
 #[tokio::test]
 async fn a_case_shows_its_queued_assessment_and_then_the_result() {
@@ -111,9 +112,10 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
     server.abort();
 }
 
-/// The whole inbox against the real registry: open, claim, answer, note, close.
+/// Send takes the unclaimed conversation, queues one answer and keeps staff
+/// notes private. Closing still requires a separate review.
 #[tokio::test]
-async fn staff_claim_answer_note_and_close_a_support_conversation() {
+async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
     use atoll_moderation::support;
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
@@ -147,30 +149,58 @@ async fn staff_claim_answer_note_and_close_a_support_conversation() {
     })
     .await;
     interact(&mut dom, &entry, None);
-    settle(&mut dom, "the thread before the claim", |html| {
+    let before = settle(&mut dom, "the unclaimed thread ready for a reply", |html| {
         html.contains("I lost my items")
-            && html.contains("Claim the conversation")
+            && html.contains("Nobody has taken this yet")
+            && html.contains("support-claim")
             && html.contains("Players never see these notes.")
     })
     .await;
-    interact(&mut dom, "support-claim", None);
-    settle(&mut dom, "the claimed thread", |html| {
-        !html.contains("support-claim") && !html.contains("Claim the conversation")
-    })
-    .await;
+    for distraction in [
+        "No owner",
+        "Claim the conversation",
+        "Jump to latest",
+        "Pause following",
+        "support-reply-count",
+    ] {
+        assert!(!before.contains(distraction), "{distraction}");
+    }
     interact(&mut dom, "support-reply", Some("Which\nworld?"));
     interact(&mut dom, "support-reply-send", None);
-    settle(&mut dom, "the queued answer", |html| {
-        html.contains("Which world?") && html.contains("Waiting for the player")
+    let after = settle(&mut dom, "the queued answer and the next step", |html| {
+        html.contains("Which world?")
+            && html.contains("Waiting for the player")
+            && html.contains("Solved")
     })
     .await;
+    assert!(!after.contains("support-claim"));
     interact(&mut dom, "support-note", Some("Known problem"));
     interact(&mut dom, "support-note-add", None);
     settle(&mut dom, "the note", |html| {
         html.contains("Known problem") && !html.contains("No notes yet.")
     })
     .await;
-    interact(&mut dom, "support-close", None);
+    interact(&mut dom, "support-actions-trigger", None);
+    let menu = settle(
+        &mut dom,
+        "handover and close in the conversation menu",
+        |html| html.contains("aria-label=\"Hand over\"") && html.contains("aria-label=\"Close\""),
+    )
+    .await;
+    let close = menu
+        .split("<button ")
+        .filter_map(|button| button.split_once('>'))
+        .map(|(attrs, _)| attrs)
+        .find(|attrs| attrs.contains("role=\"menuitem\"") && attrs.contains("aria-label=\"Close\""))
+        .and_then(|attrs| {
+            attrs
+                .split_once("id=\"")?
+                .1
+                .split_once('"')
+                .map(|(id, _)| id)
+        })
+        .unwrap();
+    interact(&mut dom, close, None);
     settle(&mut dom, "the question before closing", |html| {
         html.contains("Close the conversation")
     })

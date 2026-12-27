@@ -8,7 +8,7 @@ use atoll_content::{Mob, Rig};
 use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{
     AlertTone, Banner, Button, ButtonVariant, Choice, Glyph, Select, TextField,
-    page::{CopyField, Details, PageHead},
+    page::{Details, PageHead},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -224,13 +224,13 @@ pub(super) fn Models() -> Element {
     let definition = mob.as_ref().map(|mob| mob.mob.clone());
     rsx! {
         PageHead { title:"Model and mob editor", back:super::back(cms),
-            summary:rsx! { span { "Open a Blockbench project or choose a published mob to inspect its model and animations." } }
+            summary:rsx! { span { "Open a Blockbench project or choose a published mob." } }
         }
         div { class: "ce-models",
             section { class:"k-stack", aria_label:"Model source",
                 Select { id: "ce-mob", label: "Mob", value: choice(), options: mobs,
                     disabled: pending() || planned.read().is_some(),
-                    hint: "This shows the latest published version. A server may still use an older one.",
+                    hint: "Servers may still use an earlier version.",
                     on_select: move |id: String| {
                         choice.set(id);
                         timeline.set(Timeline::default());
@@ -259,7 +259,9 @@ pub(super) fn Models() -> Element {
                     Upload::Empty => rsx! {},
                 }
                 if let Upload::Loaded(name, loaded) = &upload() {
-                    SaveToLibrary { key: "{loaded.0.digest}", name: name.clone(), loaded: loaded.clone() }
+                    library::AssetUpload { key: "{loaded.0.digest}/{name}", id: "ce-library",
+                        label: "Save to the asset library", folder: "models", accept: ".bbmodel",
+                        project: (name.clone(), loaded.0.bytes.clone()) }
                 }
             }
             if let Some(loaded) = state.loaded() {
@@ -285,69 +287,6 @@ fn findings(loaded: &content::model::Loaded, mob: Option<&Shared<Mob>>) -> Vec<F
     let mut all = mob.map_or_else(Vec::new, |mob| mob::problems(&mob.0, loaded));
     all.extend(loaded.findings());
     all
-}
-
-/// Store the checked project in the network's asset library.
-#[component]
-fn SaveToLibrary(name: String, loaded: Shared<content::model::Loaded>) -> Element {
-    let cms = use_context::<Cms>();
-    let size = loaded.0.bytes.len() as u64;
-    let phase = use_signal(|| library::Phase::Chosen {
-        name: name.clone(),
-        size,
-    });
-    let mut path = use_signal(|| library::suggest_path("custom", "models", &name));
-    let mut replace = use_signal(|| false);
-    let can = cms
-        .session
-        .catalog
-        .read()
-        .iter()
-        .any(|op| op.name == "asset.register");
-    let current = phase();
-    let save = move |_| {
-        let client = (cms.session.client)();
-        let source = library::Source::Bytes(loaded.0.bytes.clone());
-        let target = path.peek().clone();
-        let overwrite = *replace.peek();
-        spawn(async move {
-            let kind = "blockbench".to_owned();
-            let _ = library::upload_asset(client, phase, source, target, kind, overwrite).await;
-        });
-    };
-    rsx! {
-        div { class: "k-stack", role: "group", aria_label: "Save to the asset library",
-            h4 { "Asset library" }
-            match &current {
-                library::Phase::Done { result, .. } => rsx! {
-                    p { role: "status", "Saved to the asset library." }
-                    Details { label:"Technical details",
-                        CopyField { label:"Library path",value:result["path"].as_str().unwrap_or_default().to_owned(),compact:true }
-                        CopyField { label:"File hash",value:result["hash"].as_str().unwrap_or_default().to_owned(),compact:true }
-                    }
-                    library::EmbeddedTextures { entry: result.clone() }
-                    p { class: "ui-field-help", "Choose the file under Model when you edit an item, a block or furniture." }
-                },
-                library::Phase::Sending { percent, .. } => rsx! {
-                    atoll_ui::Progress { label: "Uploading {name}", value: f64::from(*percent) }
-                },
-                library::Phase::Confirming { .. } => rsx! { p { aria_busy: "true", "The host is checking the project…" } },
-                _ => rsx! {
-                    TextField { id: "ce-library-path", label: "Library path", value: path(),
-                        hint: "Where content finds this model, for example mynetwork:models/lantern.bbmodel.",
-                        on_edit: move |v| path.set(v) }
-                    atoll_ui::Checkbox { id: "ce-library-replace", label: library::REPLACE_LABEL, checked: replace(),
-                        hint: library::REPLACE_HINT, on_toggle: move |on| replace.set(on) }
-                    if let library::Phase::Failed { message, .. } = &current {
-                        p { class: "ui-field-error", role: "alert", "{message}" }
-                    }
-                    Button { label: "Save to library", icon: Glyph::Plus, variant: ButtonVariant::Game,
-                        disabled: !can || path().trim().is_empty(), on_press: save }
-                    if !can { p { class: "ui-field-help", "Ask an administrator for permission to save models." } }
-                },
-            }
-        }
-    }
 }
 
 #[component]
@@ -656,7 +595,7 @@ fn PreviewInGame(
     rsx! {
         section { class:"k-stack", aria_label:"Preview in game",
             h3 { "Preview in game" }
-            p { "Try a published model on a running server. Spawn a mob to include its health and behavior, or spawn an actor to play a clip." }
+            p { "Spawn a mob to test its behavior, or an actor to play a clip." }
             if let Some(Err(error)) = listing() {
                 p { role:"alert", class:"ui-field-error", "{error.message}" }
             }
@@ -697,15 +636,6 @@ fn PreviewInGame(
             div { class: "ce-target",
                 {field("ce-actor", "Actor number", t.actor.clone(), |t, v| t.actor = v)}
                 {field("ce-position", "Position (x, y, z)", t.position.clone(), |t, v| t.position = v)}
-            }
-            Details { label:"Technical details", remember:"content.preview-server",
-              div { class: "ce-target",
-                {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
-                {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
-                {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
-                {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
-                {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
-              }
             }
             if !can_spawn {
                 p { class: "ui-field-help", "You need access to the server console to spawn an actor." }
@@ -759,6 +689,15 @@ fn PreviewInGame(
                         }
                     }
                 }
+                Details { label:"Technical details", remember:"content.preview-server",
+                    div { class: "ce-target",
+                        {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
+                        {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
+                        {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
+                        {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
+                        {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
+                    }
+                }
             }
         }
     }
@@ -767,6 +706,65 @@ fn PreviewInGame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[tokio::test]
+    async fn save_the_previewed_project_to_the_library_without_choosing_it_again() {
+        use crate::route_tests::{interact, sample_network, serve_raw, settle};
+        use atoll_api::Limits;
+        use atoll_store::Store;
+        use atoll_types::Scope;
+        use dioxus_history::{History, MemoryHistory};
+        use std::rc::Rc;
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let (client, server, _, _) = serve_raw(
+            &store,
+            Limits {
+                requests_per_minute: 2000,
+                ..Limits::default()
+            },
+        )
+        .await;
+        let network = sample_network(&client, &store).await;
+        let staff = client.clone().with_scope(Scope::Network(network));
+        let path = crate::kraken::View::Models
+            .route(Some(network), "dev")
+            .to_string();
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history)
+            .with_root_context(client);
+        dom.rebuild_in_place();
+        settle(&mut dom, "the model picker", |html| {
+            html.contains("Load generated sample")
+        })
+        .await;
+        interact(&mut dom, "ce-model-sample", None);
+        let preview = settle(&mut dom, "a project ready to save", |html| {
+            html.contains("Save to library")
+                && html.contains("custom:models/sample-lantern.bbmodel")
+        })
+        .await;
+        assert!(!preview.contains("Saved to the asset library."));
+        let destination = "harbor:models/blue-lantern.bbmodel";
+        interact(&mut dom, "ce-library-path", Some(destination));
+        interact(&mut dom, "ce-library-save", None);
+        settle(
+            &mut dom,
+            "the stored project and its file details",
+            |html| {
+                html.contains("Saved to the asset library.")
+                    && html.contains("File details")
+                    && html.contains(destination)
+            },
+        )
+        .await;
+        let models = library::list(&staff, &["blockbench"]).await.unwrap();
+        assert!(models.iter().any(|m| m.path == destination));
+        server.abort();
+    }
 
     fn order(name: &'static str) -> Order {
         let plan = json!({"plan_id": atoll_types::PlanId::generate(), "digest": "d",

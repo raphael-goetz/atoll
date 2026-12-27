@@ -178,6 +178,27 @@ impl Game {
             .find(|report| report.candidate.as_ref() == Some(candidate))
     }
 
+    /// Historical success is useful on an unchanged, deployed game. It
+    /// cannot authorize a publication or replace a more recent failure.
+    pub(super) fn pass_before_update(&self) -> Option<&Report> {
+        if self.draft_id.is_some()
+            || self.live.as_ref()?.release_id.as_ref()? != self.release_id.as_ref()?
+            || self.current_report().is_some()
+        {
+            return None;
+        }
+        let report = self.reports.first().filter(|r| r.passed())?;
+        let now = self.candidate.as_ref()?.as_object()?;
+        let tested = report.candidate.as_ref()?.as_object()?;
+        // Compare every other field, including any added by a newer server.
+        let same_game = now.len() == tested.len()
+            && now.iter().all(|(field, value)| match field.as_str() {
+                "runtime" | "runtime_version" => tested.contains_key(field),
+                _ => tested.get(field) == Some(value),
+            });
+        same_game.then_some(report)
+    }
+
     pub(super) fn needs_opening(&self) -> bool {
         self.release_id.is_some()
             && (self.host().is_none()
