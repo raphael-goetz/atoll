@@ -23,15 +23,6 @@ use crate::route_tests::{change, interact, open, serve_raw, settle};
 
 const WORLD: &str = "minecraft:overworld";
 
-#[test]
-fn pictures_fit_the_occupied_pixels_even_for_dark_or_off_center_worlds() {
-    let mut pixels = [0; 6 * 5 * 4];
-    assert_eq!(super::picture_bounds(&pixels, 6), None);
-    pixels[(6 + 2) * 4 + 3] = 255;
-    pixels[(18 + 5) * 4 + 3] = 1;
-    assert_eq!(super::picture_bounds(&pixels, 6), Some([2, 1, 4, 3]));
-}
-
 // One uncompressed Anvil section starting at Y=64. The bridge and the floor
 // share a footprint, making an incorrect surface-only pick easy to detect.
 fn bridge_region() -> Vec<u8> {
