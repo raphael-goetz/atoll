@@ -280,7 +280,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                         directory::Networks { client, create:offers(global,"network.create") }
                     }
                     if system || backups {
-                        about::Installation { client, catalog:global.to_vec(), system, backups, create }
+                        about::Installation { client, access, system, backups, create }
                     }
                 } else if !allowed.contains(&section) {
                     EmptyState { kind:EmptyKind::MissingAccess, title:"These settings aren’t available",

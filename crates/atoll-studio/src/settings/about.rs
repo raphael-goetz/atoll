@@ -60,13 +60,20 @@ impl Report {
 #[component]
 pub(super) fn Installation(
     client: Signal<Client>,
-    catalog: Vec<atoll_types::OperationDescriptor>,
+    access: Resource<Result<Vec<atoll_types::OperationDescriptor>, atoll_types::ApiError>>,
     system: bool,
     backups: bool,
     create: bool,
 ) -> Element {
     let parent = use_context::<Session>();
-    let catalog = use_signal(|| catalog);
+    let catalog = use_signal(|| {
+        access
+            .peek()
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .cloned()
+            .unwrap_or_default()
+    });
     use_context_provider(|| Session {
         client,
         catalog,
