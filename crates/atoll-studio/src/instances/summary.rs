@@ -19,8 +19,9 @@ pub(crate) struct GroupRow {
 
 impl GroupRow {
     pub(crate) fn new(group: GroupInfo, mut replicas: Vec<Replica>, now: Timestamp) -> Self {
-        // A retired assignment must not take the first active copy's number.
-        replicas.sort_by_key(|r| (r.base.phase.terminal(), r.base.id));
+        // Keep the controller's order within the two sections. Copy names
+        // are independent of this order and of the selected tab.
+        replicas.sort_by_key(|r| r.base.phase.terminal());
         let allocated = replicas
             .iter()
             .filter(|r| r.running() && r.base.phase == Phase::Allocated)

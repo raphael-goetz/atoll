@@ -176,7 +176,7 @@ struct Server {
 
 type Servers = BTreeMap<NodeId, Vec<Server>>;
 
-async fn servers(client: Client, network: NetworkId) -> Result<Servers, ApiError> {
+async fn servers(client: Client, network: NetworkId, games: bool) -> Result<Servers, ApiError> {
     #[derive(Deserialize)]
     struct Group {
         id: GroupId,
@@ -191,9 +191,14 @@ async fn servers(client: Client, network: NetworkId) -> Result<Servers, ApiError
     let input = json!({"network_id":network});
     let groups = list::<Group>(&client, "group.list", input.clone()).await?;
     let copies = list::<Copy>(&client, "instance.list", input).await?;
+    let titles = crate::words::ServerNames::load(
+        &client,
+        groups.iter().filter(|_| games).map(|g| g.name.as_str()),
+    )
+    .await?;
     let names = groups
         .into_iter()
-        .map(|g| (g.id, g.name))
+        .map(|g| (g.id, titles.server(g.id, &g.name).to_owned()))
         .collect::<BTreeMap<_, _>>();
     let mut counts = BTreeMap::new();
     for copy in copies.into_iter().filter(|c| !c.phase.terminal()) {
@@ -405,7 +410,7 @@ fn Machines(
     let session = use_context::<Session>();
     let (servers, mut refresh) = use_poll(move |client| async move {
         if show_servers {
-            servers(client, network).await
+            servers(client, network, allowed(session, "game.get")).await
         } else {
             Ok(Servers::new())
         }
