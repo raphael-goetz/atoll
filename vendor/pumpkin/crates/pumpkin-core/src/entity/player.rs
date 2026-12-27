@@ -4058,18 +4058,12 @@ impl Player {
             }
         }
 
-        let player_chunk = self
-            .view_center
-            .load()
-            .unwrap_or_else(|| self.get_entity().chunk_pos.load());
-        let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
         let version = match self.client.as_ref() {
             ClientPlatform::Java(java_client) => java_client.version.load(),
             ClientPlatform::Bedrock(_) => JavaMinecraftVersion::V_1_20_2,
             ClientPlatform::SimulatedPlayer(_) => JavaMinecraftVersion::Unknown,
         };
 
-        let view_distance = self.watched_section.load().view_distance;
         // Login sends the center chunk ahead of the spawn teleport. Do not
         // race it with a second batch while the player is still joining.
         let prepared_batch = if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
@@ -4080,6 +4074,15 @@ impl Player {
             None
         } else {
             self.chunk_sender.try_lock().ok().and_then(|mut sender| {
+                if !Arc::ptr_eq(&self.world(), &world) {
+                    return None;
+                }
+                let player_chunk = self
+                    .view_center
+                    .load()
+                    .unwrap_or_else(|| self.get_entity().chunk_pos.load());
+                let epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
+                let view_distance = self.watched_section.load().view_distance;
                 sender.prepare_batch(&world.level, player_chunk, view_distance, epoch, version)
             })
         };
@@ -6544,6 +6547,9 @@ impl Player {
         yaw: f32,
         pitch: f32,
     ) -> bool {
+        if !self.owns_destination(world, epoch) {
+            return false;
+        }
         // A plugin can itself teleport this player. Never call it with the sender locked.
         let Some((position, yaw, pitch)) =
             self.fire_teleport_event(position, Some(yaw), Some(pitch), TeleportCause::Unknown)
@@ -6859,7 +6865,8 @@ impl Player {
             );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
-                return true;
+                let _sender = target.map(|_| self.lock_chunk_sender());
+                return target.is_none_or(|(world, epoch)| self.owns_destination(world, epoch));
             }
             if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
                 let server_clone = server.clone();
