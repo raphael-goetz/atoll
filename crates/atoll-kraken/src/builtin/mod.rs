@@ -79,6 +79,8 @@ pub const HUD: &str = "atoll.hud";
 pub const SOUND: &str = "atoll.sound";
 /// Placed sound with an area and a schedule.
 pub const SOUND_EMITTER: &str = "atoll.sound_emitter";
+/// Vanilla events and optional delays between starts. Released IDs still play as before.
+pub const SOUND_EMITTER_VERSION: u32 = 2;
 /// A private, cancellable timeline with references to released actors and sounds.
 pub const SCENE: &str = "atoll.scene";
 /// A fixed world origin and automatic starts. Older timelines remain manual.
@@ -370,7 +372,10 @@ fn sound_schema() -> Schema {
 }
 
 fn sound_emitter_schema() -> Schema {
-    definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound")
+    let mut schema = definition::<atoll_content::SoundEmitter>(SOUND_EMITTER, "Placed sound");
+    schema.version = SOUND_EMITTER_VERSION;
+    schema.migrations.insert(VERSION, "unchanged".into());
+    schema
 }
 
 fn scene_schema() -> Schema {
@@ -620,6 +625,9 @@ pub(crate) fn validate(
     if validation::supported(&schema.id, schema.version) {
         return validation::local(schema, payload, allows).map_err(|e| e.api(id));
     }
+    if schema.id == SOUND_EMITTER && (VERSION..=SOUND_EMITTER_VERSION).contains(&schema.version) {
+        return sound::emitter_dependencies(id, payload);
+    }
     if schema.id == SCENE && (VERSION..=SCENE_VERSION).contains(&schema.version) {
         let scene = atoll_content::Scene::deserialize(payload).map_err(|_| {
             crate::schema::field_error(id, "", "use the fields in the scene schema")
@@ -635,7 +643,6 @@ pub(crate) fn validate(
             RIG => return mob::rig_dependencies(id, payload),
             MOB => return mob::mob_dependencies(id, payload),
             SOUND => return sound::dependencies(id, payload),
-            SOUND_EMITTER => return sound::emitter_dependencies(id, payload),
             _ => {}
         }
     }

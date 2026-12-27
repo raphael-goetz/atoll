@@ -85,7 +85,13 @@ impl Compiler {
         self.register::<atoll_content::Rig>(RIG, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Mob>(MOB, VERSION, Boundary::PackReady)?;
         self.register::<atoll_content::Sound>(SOUND, VERSION, Boundary::PackReady)?;
-        self.register::<atoll_content::SoundEmitter>(SOUND_EMITTER, VERSION, Boundary::PackReady)?;
+        for version in VERSION..=super::SOUND_EMITTER_VERSION {
+            self.register::<atoll_content::SoundEmitter>(
+                SOUND_EMITTER,
+                version,
+                Boundary::PackReady,
+            )?;
+        }
         for version in VERSION..=super::SCENE_VERSION {
             self.register::<atoll_content::Scene>(SCENE, version, Boundary::PackReady)?;
         }
