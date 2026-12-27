@@ -374,7 +374,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
             if let Some(message) = refresh_error() {
                 Alert { title:"Preview refresh failed.", tone:AlertTone::Danger, body:message }
             }
-            viewport::Viewer { selection, link, page:page_data, writable:editable && allowed(session, markers::OPERATION) }
+            viewport::Viewer { selection, link, page:page_data.clone(), writable:editable && allowed(session, markers::OPERATION) }
         }
     }
 }
