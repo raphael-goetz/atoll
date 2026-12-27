@@ -14,11 +14,14 @@ ask search engines to leave them out. Neither command reads private details.
    and address lines. Only if an imprint is unnecessary where you live, remove
    the whole imprint section and put `imprint = false` above the first section.
 3. Set the invitation label and HTTPS link, or remove the whole join section.
-   The button then goes to “Where it stands”. Remove the repository or licence
-   line if it is not ready.
-4. Check the [pictures](../../crates/atoll-site/pictures/). Keep the three
-   Studio WebPs at 1440 × 900. For a new sharing picture, capture
-   `target/site/preview.html` at 1200 × 630 and save it as `preview.png` there.
+   The button then goes to “Where it stands”. Set `repository` only when
+   visitors can get the code there. Without it the page says Atoll is not
+   available to download. Omit `licence` if the wording is not ready.
+4. Check the [pictures](../../crates/atoll-site/pictures/). Keep
+   `studio-home.webp`, `studio-new-game.webp` and `studio-map.webp` at 1440 × 900.
+   Home loads first. For a new sharing picture, capture
+   `target/site/preview.html` at 1200 × 630 and save it as `preview.png` in the
+   same pictures folder. Check the descriptions against the final images.
    After map edits, copy `target/site/network.svg` to `design/network.svg`.
 
 The English and German privacy notice is **starting text, not legal advice**.
