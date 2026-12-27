@@ -213,6 +213,9 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
 .ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
+/* A grid or column must not turn a single action into a full-width bar. */
+:where(.ui-studio .ui-main) .ui-btn:where(:not([data-full],[data-square])) {
+  justify-self:start; inline-size:fit-content }
 /* Route changes move reading focus to the heading or its fallback region.
    Interactive controls, including editable fields, retain their own focus ring. */
 .ui-studio #ui-page-title[tabindex="-1"]:focus,.ui-studio h1[tabindex="-1"]:focus {
