@@ -143,6 +143,23 @@ pub(super) fn use_item(
 }
 
 pub(super) fn progress(ctx: &Ctx, round: &mut Round, manor: &Manor) -> u16 {
+    // The bell closes the hunt before any turn on this tick can score.
+    if round.phase == Phase::Hunt && ctx.tick() >= round.deadline {
+        let mut late = false;
+        for s in &mut round.seats {
+            if s.opening.take().is_some() && s.active() {
+                late = true;
+                check(ctx, ctx.send(s.id, "Too late. The lock has sealed."));
+            }
+        }
+        if late {
+            check(
+                ctx,
+                ctx.sound(None, atoll_game_sdk::Sound::new(assets::SLAM)),
+            );
+        }
+        return 0;
+    }
     let mut changed = 0_u16;
     for (i, s) in round
         .seats

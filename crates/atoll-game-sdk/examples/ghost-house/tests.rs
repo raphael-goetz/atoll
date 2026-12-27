@@ -1751,3 +1751,41 @@ fn a_shelf_hides_the_key_and_a_door_interrupts_the_turn() {
     assert!(state(&g).seats[1].opening.is_none());
     assert_eq!(state(&g).seats[1].completed, 0);
 }
+
+#[test]
+fn a_turn_must_finish_before_the_bell() {
+    for late in [false, true] {
+        let mut g = with_options(2, &[]);
+        begin_hunt(&mut g);
+        let due = state(&g).deadline - u64::from(!late);
+        let id = state(&g).seats[1].id;
+        aim(&mut g, 1);
+        g.tick(due - 60);
+        turn_key(&mut g, 1);
+        g.mock().take();
+        g.tick(due);
+        let calls = g.mock().take();
+        assert_eq!(state(&g).seats[1].completed, usize::from(!late));
+        assert_eq!(
+            state(&g).phase,
+            if late { Phase::End } else { Phase::Escape }
+        );
+        assert_eq!(
+            calls.iter().any(|a| matches!(a, Action::Sound(_, sound)
+            if sound.name == assets::LOCK)),
+            !late
+        );
+        assert_eq!(
+            calls.iter().any(|a| matches!(a, Action::Sound(_, sound)
+            if sound.name == assets::SLAM)),
+            late
+        );
+        assert_eq!(
+            calls
+                .iter()
+                .any(|a| matches!(a, Action::Message(Some(p), text)
+            if *p == id && text.contains("Too late"))),
+            late
+        );
+    }
+}
