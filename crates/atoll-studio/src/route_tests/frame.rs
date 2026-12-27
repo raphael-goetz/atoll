@@ -119,7 +119,7 @@ async fn request_limit_preserves_the_link_and_explains_the_wait() {
     let (client, server) = serve(
         &store,
         Limits {
-            requests_per_minute: 0,
+            session_requests_per_minute: 0,
             ..Limits::default()
         },
     )
