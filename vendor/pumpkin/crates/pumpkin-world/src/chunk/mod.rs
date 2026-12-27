@@ -1077,6 +1077,7 @@ impl ChunkData {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.scan_heightmap_columns(&mut heightmap, changed_columns);
+            self.section.invalidate_packet();
         }
 
         results
@@ -1110,6 +1111,9 @@ impl ChunkData {
                 BlockState::from_id(id)
             });
         });
+        // A concurrent encode may have read the palette after the block
+        // write, but the heightmap before this second critical section.
+        self.section.invalidate_packet();
     }
 
     /// Gets the given block in the chunk
@@ -1348,6 +1352,22 @@ mod tests {
         chunk.section.set_relative_biome(3, 0, 2, desert);
         assert_eq!(chunk.section.get_noise_biome(0, 3, 0, 2), Some(desert));
         assert_ne!(chunk.section.packet_revision(), revision);
+    }
+
+    #[test]
+    fn a_packet_between_the_palette_and_heightmap_writes_expires() {
+        let chunk = super::ChunkData::empty(0, 0);
+        let y = (64 - chunk.section.min_y) as usize;
+        chunk.section.set_block_no_heightmap_update(3, y, 7, Block::STONE.default_state.id);
+        let encoded = chunk.section.packet_revision();
+        chunk.update_heightmap(3, y, 7, Block::STONE.default_state);
+        assert_ne!(chunk.section.packet_revision(), encoded);
+        assert_eq!(
+            chunk.heightmap.lock().unwrap().get(
+                super::ChunkHeightmapType::WorldSurface, 3, 7, chunk.section.min_y,
+            ),
+            64,
+        );
     }
 
     #[test]
