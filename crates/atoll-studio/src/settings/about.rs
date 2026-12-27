@@ -2,7 +2,6 @@
 use super::change::{Change, Save};
 use crate::{
     instances::{failure, read},
-    live::Info,
     workspace::Session,
 };
 use atoll_client::Client;
@@ -17,9 +16,17 @@ use serde_json::json;
 use std::time::Duration;
 
 #[derive(Deserialize)]
+struct Info {
+    version: String,
+    build: String,
+    uptime_seconds: u64,
+}
+
+#[derive(Deserialize)]
 struct Report {
     config: Option<Config>,
     last_success: Option<Success>,
+    last_failure: Option<Failure>,
     pending: bool,
     suspended: bool,
     unsatisfied: Vec<String>,
@@ -28,6 +35,13 @@ struct Report {
 #[derive(Deserialize)]
 struct Config {
     enabled: bool,
+    interval_minutes: u32,
+}
+
+#[derive(Deserialize)]
+struct Failure {
+    at: u64,
+    message: String,
 }
 
 #[derive(Deserialize)]
@@ -40,6 +54,16 @@ fn when(seconds: u64) -> Option<String> {
     Some(epoch.checked_add(Duration::from_secs(seconds))?.to_string())
 }
 
+impl Report {
+    fn unresolved_failure(&self) -> Option<&Failure> {
+        self.last_failure.as_ref().filter(|failure| {
+            self.last_success
+                .as_ref()
+                .is_none_or(|copy| failure.at >= copy.created_at)
+        })
+    }
+}
+
 #[component]
 pub(super) fn Installation(
     client: Signal<Client>,
@@ -48,7 +72,13 @@ pub(super) fn Installation(
     create: bool,
 ) -> Element {
     rsx! {
-        if system { System { client } }
+        if system {
+            System { client }
+            Details { label: "Data folder",
+                p { "Studio can’t read the host’s data folder path. Check " code { "--data-dir" }
+                    " in the startup command. The default is " code { "~/.atoll/control" } "." }
+            }
+        }
         if backups { Backups { client, create } }
     }
 }
@@ -99,7 +129,12 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
             if report.suspended { p { "Backups are paused after a restore. Reconnect the backup folder first." } }
             else if !enabled { p { "Backups are off." } }
             else if report.pending { p { role:"status", "Atoll has a pending backup task." } }
-            else { p { "Backups are on." } }
+            else if let Some(config) = &report.config {
+                p { "Backups are scheduled every " {atoll_ui::format_quantity(config.interval_minutes as usize,"minute","minutes")} "." }
+            }
+            if let Some(issue) = report.unresolved_failure() {
+                p { role:"alert", "The last backup failed" if let Some(at) = when(issue.at) { " " Ago { at } } ". " "{issue.message}" }
+            }
             if let Some(at) = report.last_success.as_ref().and_then(|s| when(s.created_at)) {
                 p { "Last successful backup " Ago { at } }
             } else if enabled { p { "No successful backup recorded." } }
@@ -119,5 +154,26 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
                 Save { client, request, on_saved:move |_| { sent.set(true); data.restart(); } }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_recovered_backup_is_no_longer_reported_as_failed() {
+        let mut report: Report = serde_json::from_value(json!({
+            "pending":false, "suspended":false, "unsatisfied":[],
+            "config":{"enabled":true, "interval_minutes":60},
+            "last_failure":{"at":100,"message":"Storage full"},
+            "last_success":{"created_at":90}
+        }))
+        .unwrap();
+        assert_eq!(report.unresolved_failure().unwrap().message, "Storage full");
+        report.last_success = Some(Success { created_at: 101 });
+        assert!(report.unresolved_failure().is_none());
+        assert!(when(0).unwrap().starts_with("1970-01-01"));
+        assert!(when(u64::MAX).is_none());
     }
 }
