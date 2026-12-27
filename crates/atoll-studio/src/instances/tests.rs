@@ -8,7 +8,7 @@ use atoll_types::{
         FileContent, FileEntry, FileKind, FileListing, LogCursor, LogLine, LogPage, LogStream,
     },
 };
-use atoll_ui::{LogWindow, ReadState, Scope};
+use atoll_ui::{ReadState, Scope};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -19,7 +19,9 @@ use super::{
     health::{Series, readings},
     history::{History, diagnostics},
     overview::Copies,
-    streams::{ConsoleView, Follow, Position, StreamBar, absorb, attach, data_url, export_text},
+    streams::{
+        ConsoleView, Follow, Lines, Position, StreamBar, absorb, attach, data_url, export_text,
+    },
     summary::GroupRow,
 };
 use crate::Route;
@@ -205,13 +207,8 @@ fn BarFixture(position: Position) -> Element {
 
 #[test]
 fn following_advances_the_cursor_and_keeps_gaps_visible() {
-    let scope = Scope {
-        network: "Island".into(),
-        environment: "prod".into(),
-        target: "Lobbies · 4F2A9C".into(),
-    };
     let mut position = Position::default();
-    let mut window = LogWindow::new(scope);
+    let mut window = Lines::default();
     absorb(
         &mut position,
         &mut window,
@@ -263,11 +260,7 @@ fn following_advances_the_cursor_and_keeps_gaps_visible() {
 fn downloads_are_bounded_and_encoded() {
     let url = data_url("a b/ü\n");
     assert_eq!(url, "data:text/plain;charset=utf-8,a%20b%2F%C3%BC%0A");
-    let mut window = LogWindow::new(Scope {
-        network: String::new(),
-        environment: String::new(),
-        target: String::new(),
-    });
+    let mut window = Lines::default();
     let mut position = Position::default();
     absorb(
         &mut position,
