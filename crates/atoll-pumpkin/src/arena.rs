@@ -2,8 +2,8 @@
 //!
 //! Each match is a separate Pumpkin world on an immutable published snapshot.
 //! Terrain, entities and POIs are read from the snapshot on demand. Every change
-//! stays in that world's memory and is never written. With map lighting, visited
-//! terrain stays loaded so light can cross its borders. Otherwise unchanged
+//! stays in that world's memory and is never written. With map lighting, the
+//! whole map stays loaded so light can cross its borders. Otherwise unchanged
 //! chunks unload and changed chunks return on the next load. The match pins its
 //! spawn area so players spawn without waiting for terrain. A reset opens a
 //! fresh world from the same snapshot and discards the old one with its changed
@@ -565,7 +565,7 @@ fn apply_match_rules(world: &World) {
     });
 }
 
-/// Open a world for `template` and wait until its pinned area is loaded.
+/// Pin the spawn and, for lit matches, the complete terrain before admission.
 async fn open(
     server: &Arc<Server>,
     root: PathBuf,
@@ -574,13 +574,28 @@ async fn open(
 ) -> Result<Arc<World>, ArenaError> {
     let opener = Arc::clone(server);
     let snapshot = template.snapshot.clone();
-    let world = tokio::task::spawn_blocking(move || opener.open_match_world(root, snapshot))
-        .await
-        .map_err(EngineError::from)?
-        .map_err(ArenaError::World)?;
+    let (world, terrain) = tokio::task::spawn_blocking(move || {
+        let terrain = match snapshot.as_deref() {
+            Some(source) if opener.capabilities().dynamic_light => {
+                Some(crate::lighting::match_terrain(source)?)
+            }
+            _ => None,
+        };
+        let world = opener
+            .open_match_world(root, snapshot)
+            .map_err(ArenaError::World)?;
+        Ok::<_, ArenaError>((world, terrain))
+    })
+    .await
+    .map_err(EngineError::from)??;
     // Before the first chunk loads and long before a player can enter.
     apply_match_rules(&world);
-    let area = spawn_area(&world, radius);
+    let mut area = spawn_area(&world, radius);
+    if let Some(terrain) = &terrain {
+        area.extend(terrain.pinned_chunks().map(|[x, z]| ChunkPos::new(x, z)));
+        area.sort_unstable_by_key(|pos| (pos.x, pos.y));
+        area.dedup();
+    }
     {
         let mut loading = lock(&world.level.chunk_loading);
         for pos in &area {
@@ -588,11 +603,16 @@ async fn open(
         }
         loading.send_change();
     }
-    let deadline = Instant::now() + READY_TIMEOUT;
+    let timeout = if terrain.is_some() {
+        Duration::from_secs(60)
+    } else {
+        READY_TIMEOUT
+    };
+    let deadline = Instant::now() + timeout;
     while !area.iter().all(|pos| world.level.is_chunk_loaded(pos)) {
         if Instant::now() >= deadline {
             discard(server, &world).await;
-            return Err(ArenaError::NotReady(READY_TIMEOUT));
+            return Err(ArenaError::NotReady(timeout));
         }
         tokio::time::sleep(Duration::from_millis(1)).await;
     }

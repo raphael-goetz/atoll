@@ -24,6 +24,29 @@ use pumpkin_world::{
 
 use crate::{EngineError, RunningEngine, setup_error};
 
+/// Read only the native location tables, under the match's snapshot lease.
+/// The immutable revision index used by deployment is not needed at runtime.
+pub(crate) fn match_terrain(root: &Path) -> Result<atoll_types::play::LitMap, EngineError> {
+    let mut map = atoll_types::play::LitMap::default();
+    let regions = Level::dimension_folder(root, &Dimension::OVERWORLD).join("region");
+    if regions.try_exists()? {
+        for entry in fs::read_dir(regions)? {
+            let entry = entry?;
+            let Some((region, RegionFormat::Pump)) =
+                entry.file_name().to_str().and_then(parse_region_file_name)
+            else {
+                continue;
+            };
+            let file = PumpFile::open_read_only(&entry.path(), region).map_err(setup_error)?;
+            for slot in (0..CHUNK_COUNT).filter(|&slot| file.has_chunk(slot)) {
+                map.include([region.x, region.y], slot)
+                    .map_err(setup_error)?;
+            }
+        }
+    }
+    Ok(map)
+}
+
 /// Which part of the overworld a snapshot stores.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum Coverage {
@@ -274,11 +297,51 @@ pub(crate) mod fixture {
         fs::create_dir_all(&regions)?;
         let pos = ChunkPos::new(0, 0);
         let mut file = PumpFile::open(&regions.join(PumpFile::file_name(pos)), pos)?;
-        for (index, chunk) in chunks.iter().enumerate() {
+        for chunk in chunks {
+            let index =
+                pumpkin_world::chunk::io::region_chunk_index(ChunkPos::new(chunk.x, chunk.z));
             let payload = chunk.internal_to_pump_bytes()?;
             file.stage_chunk(index, PumpFile::encode_chunk(payload, &())?);
         }
         file.flush(true)?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn lit_match_pins_the_terrain_and_its_gaps_before_ready()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let directory = tempfile::tempdir()?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let template = |end: i32| -> Result<_, Box<dyn std::error::Error>> {
+            let root = directory.path().join(format!("map-{end}"));
+            write_row(&root, &[&terrain(), &ChunkData::empty(end, 5)])?;
+            Ok(crate::MatchTemplate {
+                map: "corners".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: Some(root),
+            })
+        };
+        let error = server.create_match(template(24)?).await.unwrap_err();
+        assert!(error.to_string().contains("24 by 24 chunks"), "{error}");
+        let id = server.create_match(template(5)?).await?.id;
+        let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+        for x in -1..=6 {
+            for z in -1..=6 {
+                let pos = ChunkPos::new(x, z);
+                assert!(world.level.is_chunk_retained(&pos));
+                assert!(world.level.is_chunk_loaded(&pos));
+            }
+        }
+        assert!(!world.level.is_chunk_loaded(&ChunkPos::new(7, 7)));
+        server.close_match(id).await?;
+        server.shutdown().await?;
         Ok(())
     }
 
@@ -351,8 +414,8 @@ pub(crate) mod fixture {
 
     #[cfg(feature = "dynamic-light")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_marked_layer_can_be_lit_only_from_the_side()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn a_marked_layer_can_be_lit_only_from_the_side() -> Result<(), Box<dyn std::error::Error>>
+    {
         use pumpkin_util::math::position::BlockPos;
 
         let directory = tempfile::tempdir()?;
