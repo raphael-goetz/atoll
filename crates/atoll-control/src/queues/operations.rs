@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
-use super::{Book, MatchPhase, QueuePolicy, QueueSettings, QueueView, RoomPolicy};
+use super::{Book, MatchInputs, MatchPhase, QueuePolicy, QueueSettings, QueueView, RoomPolicy};
 use crate::{
     Boundary, Change, GroupKind, Prepared, Query, conflict, invalid, repository::Snapshot,
     routing::authorize,
@@ -222,8 +222,25 @@ impl Change for SetQueueSettings {
         scope: Boundary,
         now: Timestamp,
     ) -> Result<Prepared<Self::Output>, ApiError> {
+        self.preview_with_inputs(tx, scope, now, MatchInputs::default())
+    }
+}
+
+impl SetQueueSettings {
+    /// For hosts that supply measurements through a custom proxy. These
+    /// capabilities belong to the host and never come from request JSON.
+    pub fn preview_with_inputs(
+        &self,
+        tx: &impl ReadTransaction,
+        scope: Boundary,
+        now: Timestamp,
+        inputs: MatchInputs,
+    ) -> Result<Prepared<QueueSettings>, ApiError> {
         scope.network(self.network_id)?;
         self.policy.validate()?;
+        for room in &self.policy.rooms {
+            inputs.check(room)?;
+        }
         let state = Snapshot::load(tx, self.network_id)?;
         let (version, current) = tx
             .get(SETTINGS, &self.network_id)?

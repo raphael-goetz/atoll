@@ -131,6 +131,69 @@ impl Fixture {
 }
 
 #[tokio::test]
+async fn room_saves_and_relaunches_require_a_source_for_each_match_filter() {
+    use atoll_control::{
+        Boundary,
+        queues::{MatchInputs, SetQueueSettings},
+    };
+    use atoll_types::Timestamp;
+
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", json!({"key":"hill"})).await;
+    let launch = json!({"key":"hill","replicas":0});
+    f.change(LAUNCH, launch.clone()).await;
+    let original = f.queue().await;
+    for (field, value, reason) in [
+        (
+            "rating",
+            json!({"initial":50,"increment":25,"every_seconds":10,"maximum":500}),
+            "rating",
+        ),
+        ("max_latency_ms", json!(90), "latency"),
+    ] {
+        let mut policy = original["policy"].clone();
+        policy["rooms"][0]["matchmaking"][field] = value;
+        let current = f.queue().await;
+        let request = json!({
+            "network_id":f.network(), "expected_revision":current["revision"], "policy":policy
+        });
+        let refused = f
+            .call("queue.settings.set", Mode::Plan, &request)
+            .await
+            .unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput);
+        assert!(refused.message.contains(reason));
+        assert_eq!(f.queue().await, current);
+
+        // Simulate reopening a store last used by a host with a trusted
+        // provider. Even an identical relaunch has to check the room.
+        let settings: SetQueueSettings = serde_json::from_value(request).unwrap();
+        let inputs = MatchInputs {
+            rating: field == "rating",
+            latency: field == "max_latency_ms",
+        };
+        f.store
+            .write(|tx| {
+                let prepared = settings.preview_with_inputs(
+                    tx,
+                    Boundary::Installation,
+                    Timestamp::now(),
+                    inputs,
+                )?;
+                Ok(prepared.commit(tx)?)
+            })
+            .unwrap();
+        let refused = f.call(LAUNCH, Mode::Plan, &launch).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::InvalidInput);
+        assert!(refused.message.contains(reason));
+    }
+}
+
+#[tokio::test]
 async fn a_withdrawn_trial_cannot_open_or_be_a_rollback_target() {
     let f = Fixture::new().await;
     f.servers(false).await;

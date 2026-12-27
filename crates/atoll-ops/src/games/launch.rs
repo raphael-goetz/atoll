@@ -6,7 +6,9 @@ use std::sync::OnceLock;
 use atoll_control::{
     BeginRollout, Change as _, CreateGroup, CreateTemplate, Group, GroupKind, ListEnvironments,
     ListGroups, ListTemplates, MAX_REPLICAS, Policy, Query as _, RolloutStatus,
-    queues::{GetQueueSettings, InspectQueues, QueueSettings, RoomPolicy, SetQueueSettings},
+    queues::{
+        GetQueueSettings, InspectQueues, MatchInputs, QueueSettings, RoomPolicy, SetQueueSettings,
+    },
 };
 use atoll_kraken::{
     Kraken,
@@ -260,7 +262,7 @@ fn waiting_room(
     );
     // The guest assigns game teams. A single matchmaking team lets a
     // partial roster start and keeps parties together. Keep operator
-    // choices such as rating and latency limits on later launches.
+    // choices on later launches, subject to the proxy's available inputs.
     let mut room = RoomPolicy {
         host,
         group,
@@ -288,6 +290,9 @@ fn waiting_room(
         }
         room.matchmaking = Some(rules);
     }
+    // A previous host may have supplied measurements. Check even when the
+    // room is unchanged and no settings operation will run during apply.
+    MatchInputs::default().check(&room)?;
     Ok(room)
 }
 
