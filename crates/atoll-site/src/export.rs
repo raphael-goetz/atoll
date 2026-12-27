@@ -183,8 +183,9 @@ fn install(dir: &Path, files: &Files, zip: Option<&[u8]>) -> Result<()> {
         return Err(error).context("installing the generated site");
     }
     println!(
-        "Wrote {} ({} bytes on first view, {} bytes with lazy pictures).",
+        "Wrote {} ({} words, {} bytes on first view, {} bytes with lazy pictures).",
         dir.display(),
+        audit::words(files),
         audit::weight(files, false),
         audit::weight(files, true)
     );

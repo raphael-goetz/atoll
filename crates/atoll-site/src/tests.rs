@@ -559,6 +559,8 @@ fn first_view_cost_comes_from_the_files_the_page_requests() -> Result<()> {
     let config = configure(tmp.path(), COMPLETE)?;
     let mut files = export::build(root(), Some(&config), Vec::new())?;
     let css = files["site.css"].len();
+    let words = audit::words(&files);
+    assert!((1..=480).contains(&words), "{words} words");
     let weight = audit::weight(&files, false);
     let lazy: usize = SHOTS[1..]
         .iter()
