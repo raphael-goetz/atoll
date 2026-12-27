@@ -27,14 +27,82 @@ pub(super) fn begin(ctx: &Ctx) {
     }
 }
 
-pub(super) fn phase(ctx: &Ctx, phase: Phase) {
-    match phase {
-        Phase::Hiding => {}
-        Phase::Hunt => check(ctx, ctx.allow_damage(GHOST, HAUNTED, true)),
-        Phase::Escape => check(ctx, ctx.allow_damage(HAUNTED, GHOST, true)),
-        Phase::End => {
-            check(ctx, ctx.allow_damage(GHOST, HAUNTED, false));
-            check(ctx, ctx.allow_damage(HAUNTED, GHOST, false));
+// These changes outlive a callback. Keep only refused requests, and
+// discard player-specific ones when the host releases the old session.
+#[derive(Clone, Copy)]
+enum Change {
+    Free(PlayerId),
+    Reveal(PlayerId, PlayerId),
+    Light(PlayerId),
+    Damage(u8, u8, bool),
+}
+
+impl Change {
+    fn apply(self, ctx: &Ctx) -> bool {
+        match self {
+            Self::Free(id) => ctx.hold(id, false),
+            Self::Reveal(id, viewer) => ctx.hide(id, Some(viewer), false),
+            Self::Light(id) => ctx.effect(id, Status::Darkness, 0, 1),
+            Self::Damage(from, to, enabled) => ctx.allow_damage(from, to, enabled),
+        }
+        .is_ok()
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Changes(Vec<Change>);
+
+impl Changes {
+    fn request(&mut self, ctx: &Ctx, change: Change) {
+        if !change.apply(ctx) {
+            self.0.push(change);
+        }
+    }
+
+    pub(super) fn leave(&mut self, id: PlayerId) {
+        self.0.retain(|c| match *c {
+            Change::Free(p) | Change::Light(p) => p != id,
+            Change::Reveal(p, viewer) => p != id && viewer != id,
+            Change::Damage(..) => true,
+        });
+    }
+
+    pub(super) fn retry(&mut self, ctx: &Ctx) {
+        let mut left = 4;
+        self.0.retain(|c| {
+            if left == 0 {
+                return true;
+            }
+            left -= 1;
+            !c.apply(ctx)
+        });
+    }
+
+    pub(super) fn phase(&mut self, ctx: &Ctx, round: &Round) {
+        match round.phase {
+            Phase::Hiding => {}
+            Phase::Hunt => {
+                for ghost in round.seats.iter().filter(|s| s.ghost && s.until.is_none()) {
+                    self.request(ctx, Change::Free(ghost.id));
+                    // Blindness also expires on its own at this boundary.
+                    check(ctx, ctx.effect(ghost.id, Status::Blindness, 0, 1));
+                    for other in round.seats.iter().filter(|s| !s.ghost && s.until.is_none()) {
+                        self.request(ctx, Change::Reveal(other.id, ghost.id));
+                    }
+                }
+                self.request(ctx, Change::Damage(GHOST, HAUNTED, true));
+            }
+            Phase::Escape => {
+                self.request(ctx, Change::Damage(HAUNTED, GHOST, true));
+                for seat in round.seats.iter().filter(|s| !s.ghost && s.active()) {
+                    self.request(ctx, Change::Light(seat.id));
+                }
+            }
+            Phase::End => {
+                self.0.retain(|c| !matches!(c, Change::Damage(..)));
+                self.request(ctx, Change::Damage(GHOST, HAUNTED, false));
+                self.request(ctx, Change::Damage(HAUNTED, GHOST, false));
+            }
         }
     }
 }

@@ -2069,3 +2069,31 @@ fn results_distinguish_issued_keys_pickups_and_finished_turns() {
     assert!(calls.contains(&Action::Message(None, format!("Turns · {} (1)", seat.name))));
     assert!(calls.contains(&Action::Message(None, format!("Keys · {} (2)", seat.name))));
 }
+
+#[test]
+fn the_hunt_retries_a_refused_release_but_never_targets_a_departed_handle() {
+    for leaves in [false, true] {
+        let mut g = with_options(2, &[]);
+        let ghost = state(&g).seats[0].clone();
+        g.tick(899);
+        g.mock().take();
+        g.mock().refuse_next.set(Some(HostError::LimitExceeded));
+        g.tick(900);
+        assert_eq!(state(&g).phase, Phase::Hunt);
+        assert!(!g.mock().take().contains(&Action::Hold(ghost.id, false)));
+        if leaves {
+            g.player_left(ghost.id);
+            g.player_joined(Player {
+                id: 90,
+                name: ghost.name,
+            });
+        }
+        g.tick(901);
+        assert_eq!(
+            g.mock().take().contains(&Action::Hold(ghost.id, false)),
+            !leaves
+        );
+        g.tick(902);
+        assert!(!g.mock().take().contains(&Action::Hold(ghost.id, false)));
+    }
+}

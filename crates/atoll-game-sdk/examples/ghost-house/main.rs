@@ -20,9 +20,7 @@ mod tuning;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
 
-use atoll_game_sdk::{
-    Ctx, Game, HostError, InputEvent, PlayerId, RoundOutcome, Status, error_name,
-};
+use atoll_game_sdk::{Ctx, Game, HostError, InputEvent, PlayerId, RoundOutcome, error_name};
 use gear::Gear;
 use haunting::{Haunting, Presence};
 use manor::Manor;
@@ -42,6 +40,7 @@ struct House {
     signals: Vec<house::Person>,
     survey: pursuit::Survey,
     pending_watchers: Vec<PlayerId>,
+    changes: combat::Changes,
 }
 
 fn check(ctx: &Ctx, result: Result<(), HostError>) {
@@ -150,7 +149,6 @@ fn observe(ctx: &Ctx, r: &mut Round, gear: &Gear) {
 }
 
 fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear, manor: &Manor) {
-    combat::phase(ctx, r.phase);
     match r.phase {
         Phase::Hiding => {}
         Phase::Hunt => {
@@ -159,13 +157,6 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear, manor: &Manor) {
             slam.pitch = 0.62;
             slam.volume = 0.75;
             check(ctx, ctx.sound(None, slam));
-            for s in r.seats.iter().filter(|s| s.ghost && s.active()) {
-                check(ctx, ctx.hold(s.id, false));
-                check(ctx, ctx.effect(s.id, Status::Blindness, 0, 1));
-                for other in r.seats.iter().filter(|o| !o.ghost && o.active()) {
-                    check(ctx, ctx.hide(other.id, Some(s.id), false));
-                }
-            }
         }
         Phase::Escape => {
             for s in r.seats.iter_mut().filter(|s| !s.ghost) {
@@ -176,7 +167,6 @@ fn transition(ctx: &Ctx, r: &mut Round, gear: &Gear, manor: &Manor) {
                 if !s.active() {
                     continue;
                 }
-                check(ctx, ctx.effect(s.id, Status::Darkness, 0, 1));
                 s.equipped = gear.equip(ctx, s, r.phase);
             }
         }
@@ -207,6 +197,7 @@ impl Game for House {
             signals: Vec::with_capacity(16),
             survey: pursuit::Survey::default(),
             pending_watchers: Vec::new(),
+            changes: combat::Changes::default(),
             alone: None,
             waiting: false,
         })
@@ -305,6 +296,7 @@ impl Game for House {
     }
 
     fn player_left(&mut self, ctx: &Ctx, id: PlayerId) {
+        self.changes.leave(id);
         self.pending_watchers.retain(|&pending| pending != id);
         if let Some(r) = &mut self.round {
             r.leave(id, ctx.tick() + self.settings.reconnect);
@@ -332,6 +324,7 @@ impl Game for House {
             retries -= 1;
             !combat::watch_late(ctx, id)
         });
+        self.changes.retry(ctx);
         abilities::retry_clears(ctx, &mut r.seats);
         if !self.gear.prepared {
             self.gear.prepare(ctx);
@@ -397,6 +390,7 @@ impl Game for House {
         }
         let advanced = r.advance(now, &self.settings);
         if advanced {
+            self.changes.phase(ctx, r);
             transition(ctx, r, &self.gear, &self.manor);
             if r.phase == Phase::Escape {
                 haunting.lights_on(ctx);
@@ -535,6 +529,7 @@ impl Game for House {
         self.body.clear(ctx);
         self.body = body::Body::default();
         self.pending_watchers.clear();
+        self.changes = combat::Changes::default();
         self.survey = pursuit::Survey::default();
         if let Some(mut round) = self.round.take() {
             abilities::end(ctx, &mut round.seats);
