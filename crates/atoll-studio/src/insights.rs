@@ -89,19 +89,12 @@ const PERIODS: [Period; 4] = [
     },
 ];
 
-#[cfg(target_arch = "wasm32")]
-const RANGE_KEY: &str = "atoll.trends.range";
-
 fn preferred_period() -> Period {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(value) = web_sys::window()
-        .and_then(|w| w.local_storage().ok().flatten())
-        .and_then(|store| store.get_item(RANGE_KEY).ok().flatten())
-        && let Some(period) = PERIODS.iter().find(|p| p.id == value)
-    {
-        return *period;
-    }
-    PERIODS[0]
+    // Match the shared segmented control before issuing the first request.
+    atoll_ui::preferences::read("filter", "insights-range")
+        .and_then(|index| PERIODS.get(index))
+        .copied()
+        .unwrap_or(PERIODS[0])
 }
 
 #[component]
@@ -265,11 +258,6 @@ fn Dashboard(
                     on_select: move |id| {
                         if let Some(selected) = PERIODS.iter().find(|p| p.id == id) {
                             period.set(*selected);
-                            #[cfg(target_arch = "wasm32")]
-                            if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-                                // Browsers that refuse storage keep the current in-memory selection.
-                                let _ = storage.set_item(RANGE_KEY, selected.id);
-                            }
                         }
                     }
                 }

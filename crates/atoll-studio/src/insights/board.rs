@@ -2,7 +2,10 @@
 //! summary per period, so compare durations rather than inventing time points.
 
 use atoll_types::insights::{Activity, Coverage, Oversight, OversightReport, Range, Timing};
-use atoll_ui::{Chart, ChartSeries, SeriesSlot, format_number, page::Ago};
+use atoll_ui::{
+    Chart, ChartSeries, SeriesSlot, format_number,
+    page::{Ago, Details},
+};
 use dioxus::prelude::*;
 
 use super::{CaseDisclosure, Period, local_stamp};
@@ -136,7 +139,12 @@ fn exact(seconds: Option<u64>) -> String {
     seconds.map_or_else(|| "No sample".into(), |n| format!("{}s", format_number(n)))
 }
 
-fn waits(title: &str, context: &str, times: &[(&str, Timing)]) -> Element {
+fn waits(
+    preference: &'static str,
+    title: &str,
+    context: &str,
+    times: &[(&str, Timing)],
+) -> Element {
     let longest = times
         .iter()
         .flat_map(|(_, data)| [data.median_seconds, data.p90_seconds])
@@ -160,8 +168,7 @@ fn waits(title: &str, context: &str, times: &[(&str, Timing)]) -> Element {
                         }
                     }
                 }
-                details { class: "ui-chart-data",
-                    summary { "Show the numbers" span { class: "ui-sr-only", " for {title}" } }
+                Details { label: "Show the numbers", remember: preference,
                     div { role: "region", aria_label: "{title} estimates", tabindex: "0", class: "ui-data-scroll",
                         table { class: "ui-samples",
                             caption { "Estimated times, rounded up. Only completed waits count." }
@@ -217,10 +224,10 @@ pub(super) fn activity(data: &Activity, period: Period, cases: bool) -> Element 
         if queue || support {
             div { class: "trends-columns",
                 if queue {
-                    {waits("How long do they wait?", &admissions, &[("To join", data.queue)])}
+                    {waits("trends-joining", "How long do they wait?", &admissions, &[("To join", data.queue)])}
                 }
                 if support {
-                    {waits("How quickly does support help?", "Entire network", &[
+                    {waits("trends-support", "How quickly does support help?", "Entire network", &[
                         ("First reply", data.first_reply),
                         ("Conversation closed", data.resolution),
                     ])}
@@ -263,8 +270,7 @@ pub(super) fn oversight(report: &OversightReport, period: Period) -> Element {
             p { class: "ui-caption", "Entire network · {period.label}" }
             if *data == Oversight::default() {
                 p { "No appeals decided or exceptions recorded in this period." }
-                details { class: "ui-chart-data",
-                    summary { "Show the numbers" span { class: "ui-sr-only", " for staff decisions" } }
+                Details { label: "Show the numbers", remember: "trends-decisions",
                     {decisions(data)}
                 }
             } else {
