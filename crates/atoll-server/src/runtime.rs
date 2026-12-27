@@ -317,7 +317,7 @@ async fn serve(
         Engine::start(server).await
     }
     .context("starting server")?;
-    crate::scenes::bind_map(&engine, map.as_ref())?;
+    crate::scenes::bind_map(&engine, map.as_ref(), link.reviewed_map())?;
     if let Some(map) = lobby_map {
         engine.install_lobby_arrivals(
             map.arrivals

@@ -283,7 +283,7 @@ pub struct LiveInstance {
     /// Groups in this environment that can receive players from a menu.
     /// Includes groups at zero replicas so an empty sign can still be shown.
     pub destinations: Arc<BTreeSet<GroupId>>,
-    /// Immutable world selected for this generation, if any.
+    /// Reviewed world for scene restrictions, before any private light bake.
     pub map: Option<atoll_store::BlobId>,
     /// Server.
     pub id: InstanceId,
@@ -353,7 +353,7 @@ pub fn live_instances(
         running.push(LiveInstance {
             destinations: Arc::clone(visible),
             map: atoll_world::MapStore::instance_pin(tx, a.id, a.generation)?
-                .map(|pin| pin.revision),
+                .map(|pin| pin.source()),
             pending_release,
             id: *id,
             generation: a.generation,

@@ -337,6 +337,15 @@ fn a_lobby_node_can_fetch_the_planned_lighting_copy_but_not_its_source() {
         .pop()
         .unwrap();
     assert_eq!(work.manifest.map, Some(digest));
+    assert_eq!(work.reviewed_map, Some(reviewed));
+    let live = s
+        .store
+        .read(|tx| Ok(atoll_control::live_instances(tx, node, s.network_id, s.node_id)?.0))
+        .unwrap();
+    // The control plane checks first visits against the same source the
+    // scene scheduler sees, even when the delivered graph has a new digest.
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].map, Some(reviewed));
     let mut request = FetchArtifact {
         network_id: s.network_id,
         node_id: s.node_id,
@@ -816,6 +825,7 @@ fn allocation_tracks_the_channel_but_poll_fetch_and_readiness_follow_the_instanc
     };
     let first_work = poll().pop().unwrap();
     assert_eq!(first_work.map_id, Some(s.map));
+    assert_eq!(first_work.reviewed_map, None);
     let instance_id = first_work.assignment.id;
     let generation = first_work.assignment.generation;
     assert!(

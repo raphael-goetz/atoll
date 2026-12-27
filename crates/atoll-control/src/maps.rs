@@ -618,12 +618,17 @@ pub(crate) fn has_binding(
     Ok(tx.get(BINDINGS, &(network, template, revision))?.is_some())
 }
 
-/// The map of this lifetime, whichever revision it pins.
+/// The permanent map ID and, only for a relit delivery, the reviewed
+/// revision that scenes target. Only the delivery is a fetchable artifact.
 pub(crate) fn assigned_map(
     tx: &impl ReadTransaction,
     a: &Assignment,
-) -> Result<Option<MapId>, ApiError> {
-    Ok(MapStore::instance_pin(tx, a.id, a.generation)?.map(|pin| pin.map))
+) -> Result<(Option<MapId>, Option<BlobId>), ApiError> {
+    let Some(pin) = MapStore::instance_pin(tx, a.id, a.generation)? else {
+        return Ok((None, None));
+    };
+    let source = pin.source();
+    Ok((Some(pin.map), (source != pin.revision).then_some(source)))
 }
 
 pub(crate) fn assigned_manifest(

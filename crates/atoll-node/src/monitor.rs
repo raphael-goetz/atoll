@@ -70,6 +70,9 @@ pub(crate) struct Launch {
     /// launches recorded before this field.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub map: Option<MapId>,
+    /// Authored scene identity if the delivery was relit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_map: Option<atoll_store::BlobId>,
     /// Absent only for monitors launched before authenticated registration.
     pub requirements: Option<RuntimeRequirements>,
     /// Only references are durable. A retry must fetch fresh values.
@@ -316,6 +319,7 @@ impl Launch {
         let mut recorded = self.clone();
         recorded.template = recorded.template.or(launch.template);
         recorded.map = recorded.map.or(launch.map);
+        recorded.reviewed_map = recorded.reviewed_map.or(launch.reviewed_map);
         recorded == *launch
     }
 
@@ -349,6 +353,9 @@ impl Launch {
         }
         if let Some(map) = self.map {
             command.env("ATOLL_MAP_ID", map.to_string());
+        }
+        if let Some(reviewed) = self.reviewed_map {
+            command.env("ATOLL_REVIEWED_MAP", reviewed.to_string());
         }
         command
     }
@@ -885,6 +892,7 @@ pub(crate) mod tests {
             instance: InstanceId::generate(),
             template: Some(TemplateId::generate()),
             map: Some(MapId::generate()),
+            reviewed_map: None,
             generation: 1,
             requirements: Some(RuntimeRequirements::default()),
             secret_names: Vec::new(),
@@ -895,6 +903,29 @@ pub(crate) mod tests {
             log_bytes: 4096,
             cgroup_root: None,
         })
+    }
+
+    #[test]
+    fn scenes_receive_the_reviewed_world_while_readiness_keeps_the_delivery() -> io::Result<()> {
+        let mut job = launch()?;
+        let source = atoll_store::BlobId::digest(b"reviewed");
+        let delivery = atoll_store::BlobId::digest(b"relit");
+        job.requirements.as_mut().unwrap().map = Some(delivery);
+        let older = job.clone();
+        job.reviewed_map = Some(source);
+        assert!(older.repeats(&job));
+        let command = job.server(Path::new("."));
+        let reviewed = command
+            .get_envs()
+            .find(|(name, _)| *name == "ATOLL_REVIEWED_MAP")
+            .and_then(|(_, value)| value)
+            .and_then(|value| value.to_str());
+        assert_eq!(reviewed, Some(source.to_string().as_str()));
+        assert_eq!(job.requirements.as_ref().unwrap().map, Some(delivery));
+        let mut changed = job.clone();
+        changed.reviewed_map = Some(delivery);
+        assert!(!job.repeats(&changed));
+        Ok(())
     }
 
     fn start_time() -> io::Result<u64> {

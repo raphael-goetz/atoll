@@ -242,6 +242,7 @@ pub struct RuntimeLink {
     assignment: (InstanceId, u64),
     template: Option<TemplateId>,
     map: Option<MapId>,
+    reviewed_map: Option<atoll_store::BlobId>,
     requirements: RuntimeRequirements,
     secrets: ServiceSecrets,
     draining: bool,
@@ -286,6 +287,7 @@ impl RuntimeLink {
             assignment: (registration.instance, registration.generation),
             template,
             map,
+            reviewed_map: optional("ATOLL_REVIEWED_MAP")?,
             requirements: bootstrap.requirements,
             secrets: bootstrap.secrets,
             draining: false,
@@ -315,6 +317,12 @@ impl RuntimeLink {
     /// and when the node is too old to name it.
     pub fn map(&self) -> Option<MapId> {
         self.map
+    }
+
+    /// Map identity for authored content. Readiness always uses the delivery
+    /// digest in the launch requirements, including for relit worlds.
+    pub fn reviewed_map(&self) -> Option<atoll_store::BlobId> {
+        self.reviewed_map.or(self.requirements.map)
     }
 
     /// The immutable requirements of this exact generation.
@@ -1160,6 +1168,7 @@ pub(crate) mod tests {
         peer.set_nonblocking(true)?;
         let runtime = RuntimeLink {
             map: None,
+            reviewed_map: None,
             template: None,
             stream: Some(tokio::net::TcpStream::from_std(peer)?),
             assignment: (launch.instance, launch.generation),
