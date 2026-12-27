@@ -265,7 +265,7 @@ impl MapTemplateRef {
             &binding.roster,
             manifest.release_runtime(binding.registry),
         )?;
-        check_selection(&manifest, &selected)?;
+        check_selection(store, &manifest, &selected)?;
         Ok(selected)
     }
 }
@@ -326,7 +326,7 @@ pub fn affected_groups(
                 &binding.roster,
                 manifest.release_runtime(binding.registry),
             )?;
-            check_selection(manifest, &selected)?;
+            check_selection(store, manifest, &selected)?;
             for group in consumers {
                 let environment = state
                     .desired
