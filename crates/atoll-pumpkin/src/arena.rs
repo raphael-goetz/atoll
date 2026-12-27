@@ -18,7 +18,7 @@ mod players;
 pub(crate) mod presentation;
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     fs::{self, File},
     num::NonZeroU16,
     path::{Path, PathBuf},
@@ -424,6 +424,11 @@ impl MatchActions<'_> {
     pub fn tick_deferred(&self, owner: Option<(u32, u32)>) {
         self.players.poll(&self.world, owner, false);
         self.presentation.tick(&self.world);
+    }
+
+    /// Connections actually seated as watchers by this game.
+    pub fn watchers(&self) -> BTreeSet<(Uuid, i32)> {
+        self.players.watchers()
     }
 
     /// Connections still immobilised by an intercepted death. A real death

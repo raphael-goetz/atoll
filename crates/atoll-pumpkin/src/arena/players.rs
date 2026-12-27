@@ -6,7 +6,7 @@ mod items;
 mod view;
 
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard, OnceLock, Weak, atomic::Ordering::Relaxed},
 };
 
@@ -453,6 +453,15 @@ impl GamePlayers {
 
     fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    pub(super) fn watchers(&self) -> BTreeSet<(Uuid, i32)> {
+        self.state()
+            .actors
+            .iter()
+            .filter(|(_, actor)| actor.view.watching())
+            .map(|(session, _)| (session.player, session.entity))
+            .collect()
     }
 
     pub(super) fn pending_downs(&self) -> BTreeMap<Uuid, i32> {

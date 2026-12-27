@@ -62,6 +62,7 @@ struct Sample {
     inputs: Vec<atoll_game_host::MatchInput>,
     captured: BTreeMap<Uuid, i32>,
     downs: BTreeMap<Uuid, i32>,
+    watchers: BTreeSet<(Uuid, i32)>,
     returned: BTreeMap<Uuid, PlayerAction>,
     props: BTreeMap<u8, Option<Uuid>>,
     world: Uuid,
@@ -815,7 +816,10 @@ impl MatchGames {
             .and_then(|members| members.handles.get(&player))
             .copied();
         let handle = handle.context("the player has no handle in this match")?;
-        game.signal(name, &handle.handle.to_string());
+        anyhow::ensure!(
+            game.try_signal(name, &handle.handle.to_string()),
+            "the game could not take this signal"
+        );
         Ok(())
     }
 
@@ -918,6 +922,7 @@ impl MatchGames {
                                 inputs,
                                 captured,
                                 downs: actions.pending_downs(),
+                                watchers: actions.watchers(),
                                 returned: returned.remove(&id).unwrap_or_default(),
                                 props: actions.props(),
                                 world: actions.world(),
@@ -990,8 +995,15 @@ impl MatchGames {
                         .is_none_or(|member| sessions.get(uuid) != Some(&member.entity))
                 })
                 .collect();
-            game.players_left(&gone);
+            // Even a player-left callback may score for a surviving member.
+            // Reconcile the roles observed at this boundary before it runs.
             game.confirm_returns(&sample.returned);
+            for player in present {
+                if !sample.watchers.contains(&(player.uuid, player.entity)) {
+                    game.rollback_watch(player.uuid);
+                }
+            }
+            game.players_left(&gone);
             let departed: BTreeMap<_, _> = gone
                 .into_iter()
                 .filter_map(|id| {
@@ -1471,7 +1483,7 @@ mod tests {
         let id = MatchId(1);
         let player = Uuid::from_u128(1);
         games.attach(id, 1, "watch")?;
-        let step = |click: bool, returned| {
+        let step = |click: bool, watching: bool, returned| {
             let sample = Sample {
                 owner: Some((1, 0)),
                 players: vec![MatchPlayer {
@@ -1483,6 +1495,11 @@ mod tests {
                     position: [0.; 3],
                 }],
                 captured: [(player, 7)].into(),
+                watchers: if watching {
+                    [(player, 7)].into()
+                } else {
+                    BTreeSet::new()
+                },
                 inputs: if click {
                     vec![MatchInput::BlockUsed {
                         player,
@@ -1500,23 +1517,30 @@ mod tests {
                 .flat_map(|batch| batch.effects)
                 .collect::<Vec<_>>()
         };
-        step(false, BTreeMap::new());
+        step(false, false, BTreeMap::new());
         assert!(games.start_round(id));
         games.signal(id, "watch", "One");
-        step(false, BTreeMap::new());
+        step(false, false, BTreeMap::new());
+        // The arena refused the first entry. This player can still act.
+        assert!(matches!(step(true, false, BTreeMap::new()).as_slice(),
+            [Effect::Message { player: recipient, text }] if *recipient == player && text == "block used"
+        ));
+        games.signal(id, "watch", "One");
+        step(false, false, BTreeMap::new());
+        assert!(step(true, true, BTreeMap::new()).is_empty());
         games.signal(id, "revive", "One");
-        let request = step(false, BTreeMap::new());
+        let request = step(false, true, BTreeMap::new());
         let [Effect::Player(revive @ PlayerAction::Revive { .. })] = request.as_slice() else {
             anyhow::bail!("missing revive request");
         };
         // The first delivery was refused. Only the retry should be queued,
         // even though the same sample also carried a click for this player.
-        assert_eq!(step(true, BTreeMap::new()), request);
-        let accepted = step(true, [(player, revive.clone())].into());
+        assert_eq!(step(true, true, BTreeMap::new()), request);
+        let accepted = step(true, false, [(player, revive.clone())].into());
         assert!(matches!(accepted.as_slice(),
             [Effect::Message { player: recipient, text }] if *recipient == player && text == "block used"
         ));
-        assert!(step(false, BTreeMap::new()).is_empty());
+        assert!(step(false, false, BTreeMap::new()).is_empty());
         Ok(())
     }
 

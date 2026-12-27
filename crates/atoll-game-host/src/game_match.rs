@@ -76,6 +76,10 @@ pub struct GameMatch {
 pub const MAX_PENDING_ROUNDS: usize = 128;
 
 const INPUT_CALLBACK: &str = "on-input";
+// Two callbacks for a lethal pair and one for the guest tick.
+const INPUT_RESERVE: u64 = 3;
+// Keep the continuing guest's tick and a possible round end out of replay.
+const REPLAY_RESERVE: u64 = 2;
 
 // Only host-owned releases can outlive their guest on the same map.
 fn is_cleanup(effect: &Effect) -> bool {
@@ -365,6 +369,11 @@ impl GameMatch {
         self.data_mut().confirm_returns(delivered);
     }
 
+    /// Roll back an unconfirmed entry for a member still active in the arena.
+    pub fn rollback_watch(&mut self, player: Uuid) {
+        self.data_mut().rollback_watch(player);
+    }
+
     /// Correct the slot projection after a release change or refused delivery.
     /// Signals since the last boundary can already have made newer changes.
     pub fn set_props(&mut self, mut slots: BTreeMap<u8, Option<Uuid>>) {
@@ -452,8 +461,7 @@ impl GameMatch {
     }
 
     fn input_room(&self) -> bool {
-        // Reserve a complete hit/down pair and the tick before starting.
-        self.room_for(3)
+        self.room_for(INPUT_RESERVE)
     }
 
     fn room_for(&self, callbacks: u64) -> bool {
@@ -510,6 +518,13 @@ impl GameMatch {
         {
             return false;
         }
+        // Eligibility is decided at admission. A deferred victim may be
+        // seated before replay, but departure purges their queued events.
+        if let MatchInput::Hit { player, .. } | MatchInput::Down { player, .. } = &first
+            && play.watching.contains(player)
+        {
+            return false;
+        }
         if !self.input_room() || !play.deferred.is_empty() {
             if self.resolve_input(first.clone()).is_none()
                 || second
@@ -550,6 +565,10 @@ impl GameMatch {
                 return false;
             }
         }
+        // An abort cancels the rest of the batch, never half of this pair.
+        if self.data().finish == Some(RoundOutcome::Aborted) {
+            self.settle();
+        }
         true
     }
 
@@ -588,14 +607,14 @@ impl GameMatch {
                 attacker,
                 damage,
             } if damage.is_finite() && damage > 0.0 => InputEvent::Hit(HitInfo {
-                player: handle(player)?,
+                player: self.data().handle(player)?,
                 // A previous event can turn the shooter into a watcher.
                 // Keep the victim's hit and down, without giving kill credit.
                 attacker: attacker.and_then(handle),
                 damage,
             }),
             MatchInput::Down { player, attacker } => InputEvent::Down(DownInfo {
-                player: handle(player)?,
+                player: self.data().handle(player)?,
                 // A disconnected attacker cannot strand a downed player.
                 attacker: attacker.and_then(handle),
             }),
@@ -721,7 +740,7 @@ impl GameMatch {
             self.safe_point();
         }
         if ticked {
-            self.data_mut().play.fuel_spent = 0;
+            self.replenish_fuel(valid);
         }
         valid
     }
@@ -899,7 +918,8 @@ impl GameMatch {
 
     /// End the round the guest finished during the last callback.
     fn settle(&mut self) {
-        if self.data().play.deferred.is_empty()
+        if (self.data().play.deferred.is_empty()
+            || self.data().finish == Some(RoundOutcome::Aborted))
             && let Some(outcome) = self.data_mut().finish.take()
         {
             self.end_round(outcome);
@@ -1030,14 +1050,17 @@ impl GameMatch {
         }
     }
 
-    /// Start the next round. Returns false if the guest stopped or results
-    /// must be saved before another round can start.
+    /// Start the next round. Returns false if the guest stopped, an assigned
+    /// build is waiting for fuel or results must be saved first.
     pub fn start_round(&mut self) -> bool {
         if self.status != MatchStatus::Running {
             return false;
         }
         if self.data().round_active {
             return true;
+        }
+        if self.pending.is_some() {
+            return false;
         }
         if self.outbox.len() >= MAX_PENDING_ROUNDS && self.retry_settlement() >= MAX_PENDING_ROUNDS
         {
@@ -1080,7 +1103,20 @@ impl GameMatch {
             // A replacement may still run match-created during publication.
             staged.ticked = true;
         } else {
-            self.data_mut().play.fuel_spent = 0;
+            self.replenish_fuel(true);
+        }
+    }
+
+    fn replenish_fuel(&mut self, published: bool) {
+        self.data_mut().play.fuel_spent = 0;
+        if published
+            && self.pending.is_some()
+            && self.status == MatchStatus::Running
+            && !self.round_active()
+            && self.current()
+        {
+            // Charge the retry to the new step, just like a fresh assignment.
+            self.safe_point();
         }
     }
 
@@ -1143,16 +1179,27 @@ impl GameMatch {
         self.store.data_mut().watch_unanswered();
     }
 
-    /// Deliver a named signal event.
+    /// Deliver a named signal event. A busy match records a refused signal.
     pub fn signal(&mut self, name: &str, payload: &str) {
+        self.try_signal(name, payload);
+    }
+
+    /// Return false if the guest stopped or a pending input needs the fuel.
+    pub fn try_signal(&mut self, name: &str, payload: &str) -> bool {
+        // A signal may spend its full allowance, so check before entering Wasm.
+        if !self.data().play.deferred.is_empty() && !self.room_for(INPUT_RESERVE + 1) {
+            self.dropped_effect("signal to leave fuel for pending inputs");
+            return false;
+        }
         let event = GameEvent::Signal(Signal {
             name: name.to_owned(),
             payload: payload.to_owned(),
         });
-        self.deliver("on-event", |game, store| {
+        let delivered = self.deliver("on-event", |game, store| {
             game.atoll_game_callbacks().call_on_event(store, &event)
         });
         self.settle();
+        delivered
     }
 
     /// End the current round, deliver `round-ended` and pass the safe point.
@@ -1192,6 +1239,14 @@ impl GameMatch {
     /// Timers of the old instance are dropped. On failure the match stays on
     /// its current build.
     fn safe_point(&mut self) {
+        // Leave an explicit assignment queued until the candidate can use
+        // at least one full callback without touching the old build's reserve.
+        if let Some(next) = &self.pending
+            && !next.same(&self.build)
+            && !self.room_for(REPLAY_RESERVE + 1)
+        {
+            return;
+        }
         let next = match self.pending.take() {
             Some(assigned) => assigned,
             None => match self.builds.active(&self.build.manifest.game) {
@@ -1236,9 +1291,7 @@ impl GameMatch {
         if next.same(&self.build) {
             return Ok(());
         }
-        // Keep the continuing guest's tick and a possible round end out
-        // of reach of every replay attempt at this boundary.
-        let reserve = self.budget.fuel_per_callback.saturating_mul(2);
+        let reserve = self.budget.fuel_per_callback.saturating_mul(REPLAY_RESERVE);
         if available(self.store.data()) <= reserve {
             return Err("not enough fuel left for a reload this tick".into());
         }
@@ -1513,6 +1566,67 @@ mod tests {
     }
 
     #[test]
+    fn an_abort_waits_only_for_its_own_pair() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("cancel", "1").with_setting("mode", "abort-pair");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.first)?)?;
+        let player = Uuid::from_u128(1);
+        let batch = [
+            MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 20.,
+            },
+            MatchInput::Down {
+                player,
+                attacker: None,
+            },
+            MatchInput::BlockUsed {
+                player,
+                pos: [0; 3],
+            },
+        ];
+        for deferred in [false, true] {
+            let mut game = host.create_match(1, 1, "cancel")?;
+            game.player_joined(player, "One");
+            assert!(game.start_round());
+            game.take_log();
+            if deferred {
+                game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+                assert_eq!(game.inputs(batch.clone()), batch);
+                game.end_round(RoundOutcome::Finished);
+                game.tick();
+                assert!(game.round_active());
+                game.tick();
+            } else {
+                assert_eq!(game.inputs(batch.clone()), batch[..2]);
+            }
+            assert!(!game.round_active());
+            assert!(game.data().play.deferred.is_empty());
+            let log = game.take_log();
+            assert_eq!(log[..3], ["hit", "down", "round 1 ended aborted"]);
+            assert!(!log.iter().any(|line| line == "later input"));
+            let rounds = game.take_unsettled();
+            assert_eq!(rounds.len(), 1);
+            assert_eq!(rounds[0].outcome, RoundOutcome::Aborted);
+        }
+
+        // Outside a pair there is nothing to wait for, even with a backlog.
+        let mut game = host.create_match(1, 1, "cancel")?;
+        game.player_joined(player, "One");
+        assert!(game.start_round());
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        assert_eq!(game.inputs(batch.clone()), batch);
+        game.tick();
+        assert!(game.try_signal("abort", ""));
+        assert!(!game.round_active());
+        assert!(game.data().play.deferred.is_empty());
+        assert_eq!(game.take_unsettled()[0].outcome, RoundOutcome::Aborted);
+        Ok(())
+    }
+
+    #[test]
     fn a_watching_attacker_cannot_suppress_a_lethal_pair() -> Result<(), Box<dyn std::error::Error>>
     {
         let host = GameHost::new(HostPolicy::default())?;
@@ -1558,6 +1672,108 @@ mod tests {
             .and_then(|r| r.result.as_ref())
             .ok_or("missing draw")?;
         assert!(result.winner.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn a_pending_hit_keeps_its_victim_until_departure() -> Result<(), Box<dyn std::error::Error>> {
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("seats", "1").with_setting("round_ticks", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        for reconnect in [false, true] {
+            let mut game = host.create_match(1, 1, "seats")?;
+            let player = Uuid::from_u128(1);
+            let attacker = Some(Uuid::from_u128(2));
+            game.player_joined(player, "Runner");
+            game.player_joined(Uuid::from_u128(2), "Chaser");
+            assert!(game.start_round());
+            game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+            let pair = [
+                MatchInput::Hit {
+                    player,
+                    attacker,
+                    damage: 20.,
+                },
+                MatchInput::Down { player, attacker },
+            ];
+            assert_eq!(game.inputs(pair.clone()), pair);
+            game.tick();
+            game.signal("watch", "Runner");
+            assert!(game.data().play.watching.contains(&player));
+            assert!(game.inputs(pair).is_empty());
+            if reconnect {
+                game.player_left(player);
+                game.player_joined(player, "Runner");
+            }
+            game.take_effects();
+            game.tick();
+            let messages: Vec<_> = game
+                .take_effects()
+                .into_iter()
+                .filter_map(|effect| match effect {
+                    Effect::Message { player: id, text } if id == player => Some(text),
+                    _ => None,
+                })
+                .collect();
+            if reconnect {
+                assert!(messages.is_empty());
+            } else {
+                assert_eq!(messages, ["hit", "down"]);
+            }
+            let result = game
+                .take_unsettled()
+                .pop()
+                .and_then(|r| r.result)
+                .ok_or("missing verdict")?;
+            assert_eq!(result.winner.as_deref(), (!reconnect).then_some("pursuer"));
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn new_signals_leave_fuel_for_the_oldest_pair_and_clock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::bindings::atoll::game::timers;
+
+        let host = GameHost::new(HostPolicy::default())?;
+        let mut guest = GameManifest::new("reserve", "1");
+        guest.capabilities.extend(Capability::ALL);
+        host.activate(guest, &std::fs::read(guests()?.play)?)?;
+        let mut game = host.create_match(1, 1, "reserve")?;
+        let player = Uuid::from_u128(1);
+        game.player_joined(player, "Runner");
+        assert!(game.start_round());
+        timers::Host::schedule(game.store.data_mut(), 1, 7).unwrap();
+        let budget = game.budget.fuel_per_callback;
+        game.data_mut().play.fuel_spent = 2 * budget;
+        let pair = [
+            MatchInput::Hit {
+                player,
+                attacker: None,
+                damage: 20.,
+            },
+            MatchInput::Down {
+                player,
+                attacker: None,
+            },
+        ];
+        assert_eq!(game.inputs(pair.clone()), pair);
+        game.tick();
+        assert_eq!(game.tick_count(), 0);
+        game.signal("hold", "Runner");
+        assert!(game.data().play.fuel_spent > 0);
+        // Model the first signal using its full allowance. Even one more
+        // instruction would push the pending pair into another step.
+        game.data_mut().play.fuel_spent = budget;
+        game.signal("release", "Runner");
+        assert_eq!(game.data().play.fuel_spent, budget);
+        game.tick();
+        assert_eq!(game.tick_count(), 1);
+        assert!(game.data().play.deferred.is_empty());
+        assert_eq!(game.pending_timers(), 0);
+        assert!(game.data().play.watching.contains(&player));
+        assert_eq!(game.status(), &MatchStatus::Running);
         Ok(())
     }
 
@@ -1631,6 +1847,96 @@ mod tests {
             })
             .collect();
         assert_eq!(kits, ["kit63"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_restart_leaves_a_pending_finish_with_the_old_round()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        let first = GameManifest::new("restart", "1").with_capability(Capability::Events);
+        host.activate(first, &std::fs::read(files.first)?)?;
+        let mut game = host.create_match(1, 1, "restart")?;
+        let player = Uuid::from_u128(1);
+        game.player_joined(player, "One");
+        assert!(game.start_round());
+        game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+        assert!(game.input(MatchInput::Hit {
+            player,
+            attacker: None,
+            damage: 2.
+        }));
+        game.end_round(RoundOutcome::Finished);
+        game.tick();
+        assert_eq!(game.data().finish, Some(RoundOutcome::Finished));
+        assert_eq!(game.data().play.deferred.len(), 1);
+
+        host.stage_reload(
+            GameManifest::new("restart", "2"),
+            &std::fs::read(files.next)?,
+        )?
+        .activate(Some(&mut game))?;
+        assert_eq!(game.build().manifest().version, "2");
+        assert_eq!(game.players(), [player]);
+        assert_eq!(game.round(), 2);
+        assert!(game.round_active());
+        assert!(game.data().play.deferred.is_empty());
+        game.tick();
+        assert!(game.round_active());
+        let rounds = game.take_unsettled();
+        assert_eq!(rounds.len(), 1);
+        assert_eq!(rounds[0].outcome, RoundOutcome::Aborted);
+        Ok(())
+    }
+
+    #[test]
+    fn a_low_fuel_round_end_keeps_the_assigned_build_for_the_next_start()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let files = guests()?;
+        let host = GameHost::new(HostPolicy::default())?;
+        let (first, _) = host.activate(
+            GameManifest::new("assigned", "1"),
+            &std::fs::read(files.first)?,
+        )?;
+        // The default policy would keep the previous build forever.
+        let (next, _) = host.activate(
+            GameManifest::new("assigned", "2").with_capability(Capability::Messages),
+            &std::fs::read(files.next)?,
+        )?;
+        for staged in [false, true] {
+            let mut game = host.create_match_on(1, 1, Arc::clone(&first))?;
+            let player = Uuid::from_u128(1);
+            game.player_joined(player, "One");
+            assert!(game.start_round());
+            game.assign(Arc::clone(&next));
+            if staged {
+                game.begin_sample();
+            }
+            game.data_mut().play.fuel_spent = game.budget.fuel_per_callback * 2;
+            game.end_round(RoundOutcome::Finished);
+            assert_eq!(game.reloads(), 0);
+            if !staged {
+                assert!(!game.start_round(), "the old build must not start again");
+            }
+            game.tick();
+            if staged {
+                assert_eq!(game.reloads(), 0);
+                assert!(game.finish_sample(true));
+            }
+            assert_eq!(game.build().manifest().version, "2");
+            assert!(game.data().play.fuel_spent > 0, "replay costs fuel");
+            assert!(game.start_round());
+            assert_eq!(game.round(), 2);
+            assert_eq!(game.players(), [player]);
+            assert!(matches!(game.take_effects().as_slice(),
+                [Effect::Message { player: recipient, text }]
+                if *recipient == player && text == "welcome One from build next"
+            ));
+            game.tick();
+            assert_eq!(game.reloads(), 1);
+            assert_eq!(game.status(), &MatchStatus::Running);
+        }
         Ok(())
     }
 

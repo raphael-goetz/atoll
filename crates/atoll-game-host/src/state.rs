@@ -111,6 +111,7 @@ impl MatchData {
 
     /// Forget what the current round counted. A restart seals it elsewhere.
     pub(crate) fn discard_round(&mut self) {
+        self.finish = None;
         self.round_stats.clear();
         self.result = None;
         self.team_result = false;
@@ -387,7 +388,10 @@ impl host::Host for MatchState {
         if !self.data.round_active {
             return Err(HostError::InvalidArgument);
         }
-        self.data.finish = Some(outcome.into());
+        // A later callback (including Down after Hit) cannot undo an abort.
+        if self.data.finish != Some(RoundOutcome::Aborted) {
+            self.data.finish = Some(outcome.into());
+        }
         Ok(())
     }
 
@@ -894,6 +898,35 @@ mod tests {
         assert!(stats::Host::add_stat(&mut state, 2, "hits".into(), 3).is_ok());
         assert_eq!(state.data.round_stats[&1].changes["hits"], 5);
         assert_eq!(state.data.round_stats[&2].changes["hits"], 3);
+    }
+
+    #[test]
+    fn a_departed_name_must_identify_exactly_one_current_winner() {
+        for count in 0..=2 {
+            let mut game = state(count);
+            game.data.departing.push("Blue".into());
+            for member in game.data.roster.values_mut() {
+                member.name = "BLUE".into();
+            }
+            let result = results::Host::commit(
+                &mut game,
+                results::RoundResult {
+                    winner: Some("blue".into()),
+                    summary: String::new(),
+                    placements: Vec::new(),
+                },
+            );
+            if count == 1 {
+                assert!(result.is_ok());
+                assert_eq!(
+                    game.data.result.unwrap().winner_player,
+                    Some(Uuid::from_u128(1))
+                );
+            } else {
+                assert!(matches!(result, Err(HostError::InvalidHandle)));
+                assert!(game.data.result.is_none());
+            }
+        }
     }
 
     #[test]

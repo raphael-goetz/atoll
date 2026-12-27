@@ -213,7 +213,8 @@ even if the world still holds the body. It removes all departures from the
 sample before calling the first `player-left` and waits for the remaining
 departure callbacks before settling. With `results.commit`, an unsealed
 result is withdrawn if its winner or a first-place finisher leaves.
-A label matching a departed name is refused for the rest of that sample.
+For the rest of that sample, a departed player's name can identify a
+winner only if it matches exactly one current roster member.
 An explicit team win survives a departure. The host removes the departing
 player's placement. When the same account returns, the old connection's
 cleanup cannot clear the new connection's claims.

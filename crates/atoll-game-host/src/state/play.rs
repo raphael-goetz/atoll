@@ -137,6 +137,18 @@ impl MatchData {
         }
     }
 
+    // A watch request can pass host checks and still be refused by the
+    // arena. Preserve newer commands and exits waiting for their receipt.
+    pub(crate) fn rollback_watch(&mut self, player: Uuid) {
+        if self.play.watching.contains(&player)
+            && !self.play.returns.contains_key(&player)
+            && !self.has_role_change(player)
+        {
+            self.play.watching.remove(&player);
+            self.play.eliminated_watchers.remove(&player);
+        }
+    }
+
     fn has_role_change(&self, id: Uuid) -> bool {
         self.effects.iter().any(|e| {
             matches!(
@@ -148,15 +160,23 @@ impl MatchData {
     }
 
     pub(crate) fn retry_returns(&mut self, closing: usize) {
-        let retries: Vec<_> = self
-            .play
-            .returns
-            .iter()
-            .filter(|(player, _)| !self.has_role_change(**player))
-            .map(|(_, action)| Effect::Player(action.clone()))
-            .collect();
-        // Retry before new discretionary traffic so a busy game can't starve a return.
-        self.effects.splice(closing..closing, retries);
+        if self.play.returns.is_empty() {
+            return;
+        }
+        // Keep the previous round and its cleanup ahead of the new role.
+        // Coalesce even a freshly changed destination into the priority slot.
+        let mut ordinary = Vec::new();
+        for effect in self.effects.split_off(closing) {
+            match &effect {
+                Effect::Clear(_) | Effect::RoundEnded => self.effects.push(effect),
+                Effect::Player(Action::Watch { player, .. } | Action::Revive { player, .. })
+                    if self.play.returns.contains_key(player) => {}
+                _ => ordinary.push(effect),
+            }
+        }
+        self.effects
+            .extend(self.play.returns.values().cloned().map(Effect::Player));
+        self.effects.append(&mut ordinary);
     }
 
     fn clear_projection(&mut self, player: Option<Uuid>) {
@@ -1587,6 +1607,56 @@ mod tests {
         assert_eq!(game.data.effects.len(), 2);
         assert!(game.data.play.down_deadlines.is_empty());
         assert!(game.data.log.is_empty());
+    }
+
+    #[test]
+    fn a_refused_watch_restores_scoring_but_preserves_newer_requests() {
+        let mut game = interactive();
+        game.data.play.confirm_returns = true;
+        let player = game.member(1).unwrap();
+        watching::Host::watch(&mut game, 1, true).unwrap();
+        // A sample taken before this signal cannot decide its outcome.
+        game.data.rollback_watch(player);
+        assert!(matches!(
+            scores::Host::set_score(&mut game, "wins".into(), 1, 1),
+            Err(Denied)
+        ));
+        game.data.effects.clear();
+        game.data.rollback_watch(player);
+        assert!(scores::Host::set_score(&mut game, "wins".into(), 1, 1).is_ok());
+    }
+
+    #[test]
+    fn changing_revive_destinations_keep_one_priority_slot() {
+        let mut game = interactive();
+        game.data.play.confirm_returns = true;
+        let player = game.member(1).unwrap();
+        watching::Host::watch(&mut game, 1, true).unwrap();
+        game.data.effects.clear();
+        watching::Host::revive(&mut game, 1, vector([1., 64., 0.])).unwrap();
+        game.data.effects.clear();
+        game.data.confirm_returns(&BTreeMap::new());
+
+        let notice = Effect::Broadcast {
+            text: "busy".into(),
+        };
+        game.data.effects.push(Effect::RoundEnded);
+        game.data.effects.push(notice.clone());
+        for x in [2., 3.] {
+            watching::Host::revive(&mut game, 1, vector([x, 64., 0.])).unwrap();
+        }
+        game.data.retry_returns(1);
+        assert_eq!(
+            game.data.effects,
+            [
+                Effect::RoundEnded,
+                Effect::Player(Action::Revive {
+                    player,
+                    at: [3., 64., 0.]
+                }),
+                notice,
+            ]
+        );
     }
 
     #[test]
