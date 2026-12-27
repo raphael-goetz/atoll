@@ -901,6 +901,35 @@ mod tests {
     }
 
     #[test]
+    fn a_departed_name_must_identify_exactly_one_current_winner() {
+        for count in 0..=2 {
+            let mut game = state(count);
+            game.data.departing.push("Blue".into());
+            for member in game.data.roster.values_mut() {
+                member.name = "BLUE".into();
+            }
+            let result = results::Host::commit(
+                &mut game,
+                results::RoundResult {
+                    winner: Some("blue".into()),
+                    summary: String::new(),
+                    placements: Vec::new(),
+                },
+            );
+            if count == 1 {
+                assert!(result.is_ok());
+                assert_eq!(
+                    game.data.result.unwrap().winner_player,
+                    Some(Uuid::from_u128(1))
+                );
+            } else {
+                assert!(matches!(result, Err(HostError::InvalidHandle)));
+                assert!(game.data.result.is_none());
+            }
+        }
+    }
+
+    #[test]
     fn winning_player_is_bound_by_the_roster_even_without_a_placement() {
         let mut state = state(2);
         let result = results::RoundResult {
