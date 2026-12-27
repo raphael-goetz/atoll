@@ -5,8 +5,9 @@ use std::{collections::BTreeMap, time::Duration};
 
 use atoll_types::{OperationDescriptor, Timestamp};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, Choice, EmptyKind, EmptyState, KeyValue,
-    NumberField, Select, Spinner, TextField,
+    Alert, AlertTone, Button, ButtonVariant, Choice, EmptyKind, EmptyState, KeyValue, NumberField,
+    Select, Spinner, TextField,
+    page::{Ago, CopyField, Details},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -225,7 +226,7 @@ fn Settings() -> Element {
                 Some(Ok(report)) => rsx! {
                     Periods { policy: report.policy.clone(), busy,
                         on_review: move |input| propose.call(("Save retention periods".into(), "All networks".into(), input, false)) }
-                    Card { title: "Eligible for cleanup",
+                    Details { label: "Eligible for cleanup",
                         div { class: "ui-stack",
                             p { class: "ui-caption", "These counts use the saved periods. Protected records stay in place." }
                             if report.eligible.values().all(|count| *count == 0) {
@@ -238,7 +239,8 @@ fn Settings() -> Element {
                                 disabled: change.read().is_some(), on_press: move |_| data.restart() }
                         }
                     }
-                    Card { title: "Retention holds",
+                    section { class:"ui-stack settings-block", h3 { "Retention holds" }
+                        p { class:"ui-caption", "A hold protects records that would otherwise be deleted." }
                         div { class: "ui-stack",
                             if report.protected.is_empty() {
                                 p { "No records are on hold." }
@@ -277,11 +279,13 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
     let input = configure(&draft.read());
     let unchanged = initial == *draft.read();
     rsx! {
-        Card { title: "Retention periods",
+        section { aria_label: "Retention periods",
             div { class: "ui-stack",
                 p { "These limits apply to all networks. Enter 1 to 3,650 days or 1 to 168 hours for exports." }
                 p { class: "ui-caption", "Live chat buffers keep at most 24 hours. Set private messages to 0 to turn off capture on every network. Raising the limit leaves capture off until staff enable it for a channel." }
-                div { class: "ui-directory",
+                table { class:"retention-table",
+                    thead { tr { th { scope:"col", "Records" } th { scope:"col", "Keep for" } } }
+                    tbody {
                     for (key, label) in PERIODS.iter().copied() {
                         {
                             let value = draft.read().get(key).cloned().unwrap_or_default();
@@ -289,15 +293,22 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
                             let max = maximum(key);
                             let error = (!value.parse::<i32>().is_ok_and(|n| (min..=max).contains(&n)))
                                 .then(|| format!("Enter a whole number from {min} to {max}."));
-                            rsx! { NumberField { key: "{key}", id: "retention-{key}", label: label.to_owned(),
+                            rsx! {
+                                tr { key: "{key}",
+                                    th {scope:"row", "{label}"}
+                                    td { NumberField { id: "retention-{key}", label: label.to_owned(),
                                 value, min, max, required: true, disabled: busy, error,
                                 unit: unit(key).to_string(),
                                 on_edit: move |v| { draft.write().insert(key.into(), v); } } }
+                                }
+                            }
                         }
                     }
+                    }
                 }
+                if !unchanged { p {role:"status","You have unsaved retention changes."} }
                 div { class: "ui-row",
-                    Button { id: "retention-review", label: "Review changes", disabled: busy || unchanged || input.is_none(),
+                    Button { id: "retention-review", label: "Save periods", variant:ButtonVariant::Game, disabled: busy || unchanged || input.is_none(),
                         on_press: move |_| if let Some(value) = input.clone() { on_review.call(value) } }
                     Button { label: "Reset", variant: ButtonVariant::Secondary, disabled: busy || unchanged,
                         on_press: move |_| draft.set(initial.clone()) }
@@ -320,27 +331,21 @@ fn HoldReview(
     let review = next_review(&date.read(), now)
         .filter(|at| !native_ban || hold.until.is_none_or(|end| *at <= end));
     let source = hold.source.replace('_', " ");
-    let target = format!("{source} · {}", hold.id);
+    let target = format!("{source} · {}", grounds(&hold.reason));
     let release = target.clone();
     let id = hold.id;
     let release_id = id.clone();
     let revision = hold.revision;
-    let mut facts = vec![
-        ("Reason".into(), grounds(&hold.reason).to_owned()),
-        ("Review due".into(), hold.review_at.to_string()),
-        (
-            "Expires".into(),
-            hold.until
-                .map_or_else(|| "When released".into(), |end| end.to_string()),
-        ),
-    ];
-    if hold.review_at <= now {
-        facts.push(("Status".into(), "Review overdue".into()));
-    }
     rsx! {
-        section { class: "ui-stack",
-            h3 { "{target}" }
-            KeyValue { items: facts }
+        section { class: "ui-stack settings-person",
+            h4 { "{target}" }
+            p {
+                if hold.review_at <= now { "Review overdue · " } else { "Review due " }
+                Ago { at:hold.review_at.to_string() }
+                if let Some(at)=hold.until { " · Expires " Ago { at:at.to_string() } }
+                else { " · Protected until released" }
+            }
+            Details { label:"Technical details", CopyField { label:"Hold reference", value:id.clone(), compact:true } }
             if native_ban {
                 p { class: "ui-caption", "End the ban on the server to release this hold. Review it before the ban expires." }
             }
