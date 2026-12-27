@@ -85,6 +85,15 @@ fn failures_offer_retry_and_keep_the_code_in_a_closed_disclosure() {
 }
 
 #[test]
+fn events_keep_their_age_for_a_day_then_show_the_local_date() {
+    let local = || "2026-03-01".to_string();
+    assert_eq!(event_time(21 * 60, local), "21 minutes ago");
+    assert_eq!(event_time(86_399, local), "23 hours ago");
+    assert_eq!(event_time(86_400, local), "2026-03-01");
+    assert_eq!(event_time(-60, local), "in 1 minute");
+}
+
+#[test]
 fn relative_times_change_units_and_direction() {
     assert_eq!(relative_time(-1), "in less than a minute");
     assert_eq!(relative_time(0), "just now");

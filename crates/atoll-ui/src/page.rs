@@ -273,7 +273,17 @@ pub fn relative_time(seconds: i64) -> String {
     }
 }
 
-/// Browser-local time on hover and for assistive technology. Static rendering
+#[cfg(any(test, target_arch = "wasm32"))]
+fn event_time(seconds: i64, local_date: impl FnOnce() -> String) -> String {
+    if seconds >= 86_400 {
+        local_date()
+    } else {
+        relative_time(seconds)
+    }
+}
+
+/// Show the age for one day, then the local date. Keep the full local time
+/// on hover and for assistive technology. Static rendering
 /// retains the original RFC 3339 value without guessing the visitor's zone.
 #[component]
 pub fn Ago(at: String) -> Element {
@@ -290,7 +300,14 @@ pub fn Ago(at: String) -> Element {
         let date = Date::new(&wasm_bindgen::JsValue::from_str(&at));
         if date.get_time().is_finite() {
             (
-                relative_time(((now() - date.get_time()) / 1000.).floor() as i64),
+                event_time(((now() - date.get_time()) / 1000.).floor() as i64, || {
+                    format!(
+                        "{:04}-{:02}-{:02}",
+                        date.get_full_year(),
+                        date.get_month() + 1,
+                        date.get_date()
+                    )
+                }),
                 String::from(date.to_string()),
             )
         } else {
