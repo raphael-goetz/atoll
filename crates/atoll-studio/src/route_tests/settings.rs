@@ -388,11 +388,25 @@ async fn integrations_show_destinations_and_take_the_discord_key_after_a_review(
 
     press(&mut dom, "Edit destination");
     interact(&mut dom, "hook-name", Some("Reports channel"));
+    // The destinations can arrive before the first connection check finishes.
+    settle(&mut dom, "an editable, connected destination", |html| {
+        assert!(!html.contains("Check the name, enter a full HTTPS address"));
+        html.contains("Reports channel")
+            && html
+                .split("<button")
+                .skip(1)
+                .filter_map(|s| s.split_once('>'))
+                .any(|(tag, _)| tag.contains("id=\"hook-save\"") && !tag.contains("disabled"))
+    })
+    .await;
     interact(&mut dom, "hook-save", None);
     let review = settle(
         &mut dom,
         "changing a destination without replacing its address",
-        |html| html.contains("Update destination") && html.contains("What will happen"),
+        |html| {
+            assert!(!html.contains("STUDIO-TOKEN-MARKER"));
+            html.contains("Update destination") && html.contains("What will happen")
+        },
     )
     .await;
     assert!(!review.contains("STUDIO-TOKEN-MARKER"));
