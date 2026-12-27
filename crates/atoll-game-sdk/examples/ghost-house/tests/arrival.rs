@@ -43,6 +43,7 @@ fn the_first_visit_teaches_one_step_at_a_time_and_keeps_aim_clear() {
             80 => assert!(line("4 shows the way")),
             160 => assert!(heard(assets::BEHIND[3])),
             180 => assert!(line("/pictures off")),
+            260 => assert!(line("You’ll get Trail")),
             340 => assert!(heard(assets::BEHIND[0])),
             360 => {
                 assert_eq!(state(&g).seats[0].kind, Some(Kind::Locksmith));
@@ -150,4 +151,32 @@ fn the_solo_goal_uses_the_authors_quota() {
     assert_eq!(state(&g).locks(), (0, 2));
     assert!(g.mock().take().iter().any(|a| matches!(a,
         Action::Message(Some(1), line) if line.contains("Turn two keys"))));
+}
+
+#[test]
+fn the_solo_trail_points_back_to_a_plate_out_of_view_only_while_active() {
+    let mut g = house_hunt(Kind::Locksmith);
+    use_item(&mut g, 0, Kind::Locksmith.item(), 0);
+    let lock = state(&g).seats[0].lock_at;
+    // Looking south, east is left. Keep the plate outside turning range.
+    for (tick, x, z, direction) in [
+        (1020, 0., 7., "Turn around"),
+        (1040, -7., 0., "Turn left"),
+        (1060, 7., 0., "Turn right"),
+        (1080, 0., -7., "Straight ahead"),
+        (1120, 0., -7., "key in slot 9"),
+    ] {
+        move_to(
+            &mut g,
+            0,
+            Vec3 {
+                x: lock.x + x,
+                y: lock.y - 1.5,
+                z: lock.z + z,
+            },
+        );
+        g.tick(tick);
+        assert!(g.mock().take().iter().any(|a| matches!(a,
+            Action::ActionBar(Some(1), line) if line.contains(direction))));
+    }
 }

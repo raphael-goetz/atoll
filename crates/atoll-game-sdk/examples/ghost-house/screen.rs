@@ -4,7 +4,7 @@ use super::{
     Life, Phase, Round, Seat, abilities, check,
     rules::{COLOURS, SECOND},
 };
-use atoll_game_sdk::{Bar, BarColor, Ctx, TitleCard};
+use atoll_game_sdk::{Bar, BarColor, Ctx, TitleCard, Vec3};
 
 pub(super) fn role(ctx: &Ctx, s: &Seat, phase: Phase) {
     if phase == Phase::Hiding && s.resume_at == 0 {
@@ -180,7 +180,9 @@ fn hiding(s: &Seat, round: &Round, now: u64) -> String {
         return "Held until the hunt · Listen for the door slam".into();
     }
     let Some(kind) = s.kind else {
-        let choice = if s.alone {
+        let choice = if s.alone && elapsed >= 10 * SECOND {
+            "No choice yet? You’ll get Trail"
+        } else if s.alone {
             "Right-click a gift · 4 shows the way"
         } else {
             "Right-click 1–6 to choose a gift"
@@ -230,22 +232,57 @@ fn floor(s: &Seat) -> &'static str {
     }
 }
 
+// A trail can start behind the player or cross a wall. Read the direction
+// relative to their view only while the same private trail is active.
+fn trail_hint(s: &Seat, look: Vec3) -> String {
+    let target = s.target();
+    let (x, z) = (target.x - s.pos.x, target.z - s.pos.z);
+    let forward = look.x * x + look.z * z;
+    let right = look.x * z - look.z * x;
+    let direction = if x.hypot(z) < 1.0 {
+        "Close by"
+    } else if look.x.hypot(look.z) < 0.01 {
+        "Look straight ahead"
+    } else if -forward > right.abs() {
+        "Turn around"
+    } else if forward > 2. * right.abs() {
+        "Straight ahead"
+    } else if right > 0. {
+        "Turn right"
+    } else {
+        "Turn left"
+    };
+    let goal = if s.found { "lock" } else { "key" };
+    format!(
+        "{} {goal} · {direction} · {}",
+        COLOURS[s.colour].0,
+        floor(s)
+    )
+}
+
 pub(super) fn line(ctx: &Ctx, s: &Seat, round: &Round) {
     let now = ctx.tick();
+    let trail = s.alone && abilities::following_trail(s, now);
+    let look = if round.phase == Phase::Hunt && s.opening.is_none() && (s.has_key() || trail) {
+        ctx.look(s.id).ok()
+    } else {
+        None
+    };
     let text = if let Some(lock) = s.opening {
         let tenths = lock.due.saturating_sub(now).div_ceil(2);
         let percent = 100 * (now - lock.start) / (lock.due - lock.start);
         format!("Opening · {percent}% · {}.{}s", tenths / 10, tenths % 10)
     } else if round.phase == Phase::Hunt && s.near_key() {
         "Key nearby · Right-click the floor under the glint".into()
-    } else if round.phase == Phase::Hunt && s.has_key() && ctx.look(s.id).is_ok_and(|v| s.aiming(v))
-    {
+    } else if s.has_key() && look.is_some_and(|v| s.aiming(v)) {
         "Lock in reach · Right-click with slot 9 and keep aiming".into()
     } else if round.phase == Phase::Hunt && now < s.missed_until {
         format!(
             "Face the {} glint within 3 blocks · Keep still while turning",
             COLOURS[s.colour].0
         )
+    } else if trail && let Some(look) = look {
+        trail_hint(s, look)
     } else if round.phase == Phase::Hiding {
         hiding(s, round, now)
     } else if round.lights && !s.ghost {

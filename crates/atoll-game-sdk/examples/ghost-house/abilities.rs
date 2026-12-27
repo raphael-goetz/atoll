@@ -422,12 +422,12 @@ impl Wisp {
     }
 }
 
+pub(super) fn following_trail(seat: &Seat, now: u64) -> bool {
+    seat.kind == Some(Kind::Locksmith) && !seat.opened && now < seat.power.hint_until
+}
+
 fn trail(seat: &Seat) -> Dust {
-    let target = if seat.found {
-        seat.lock_at
-    } else {
-        seat.key_at
-    };
+    let target = seat.target();
     // Only the first few blocks need to be bright. A fresh segment
     // follows the locksmith as they walk, even across a large house.
     let start = Vec3 {

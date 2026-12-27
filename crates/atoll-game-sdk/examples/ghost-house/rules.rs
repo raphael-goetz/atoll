@@ -190,6 +190,14 @@ impl Seat {
         !self.ghost && self.active() && !self.found && distance2(self.key_at, self.pos) <= 2.5 * 2.5
     }
 
+    pub(super) fn target(&self) -> Vec3 {
+        if self.found {
+            self.lock_at
+        } else {
+            self.key_at
+        }
+    }
+
     pub(super) fn aiming(&self, look: Vec3) -> bool {
         let eye = Vec3 {
             y: self.pos.y + 1.62,

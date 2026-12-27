@@ -135,7 +135,7 @@ pub(super) fn glint(ctx: &Ctx, s: &Seat) {
     if s.ghost || s.opened {
         return;
     }
-    let mut at = if s.found { s.lock_at } else { s.key_at };
+    let mut at = s.target();
     if distance2(s.pos, at) > 36.0 {
         return;
     }
