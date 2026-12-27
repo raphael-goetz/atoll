@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 mod navigation;
 mod search;
 mod status;
+pub(super) use navigation::settings_pages;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};

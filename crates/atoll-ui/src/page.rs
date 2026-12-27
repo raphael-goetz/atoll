@@ -326,7 +326,7 @@ pub fn Choice(
     rsx! {
         button { class: "ui-thing ui-choice", r#type: "button", aria_pressed: "{selected}", onclick: move |_| on_select.call(()),
             if let Some(picture) = picture { span { class: "ui-thing-picture", {picture} } }
-            strong { "{title}" }
+            strong { "{title}" if selected { crate::Icon { glyph: Glyph::Check } } }
             span { class: "ui-page-detail", "{detail}" }
         }
     }

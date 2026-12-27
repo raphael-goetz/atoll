@@ -126,6 +126,53 @@ fn preferred(pages: &[Destination], place: Place, saved: Option<usize>) -> Optio
         .map(|(page, _)| page)
 }
 
+pub(crate) fn settings_pages(
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+) -> Vec<Destination> {
+    let scope = || network.map(|id| id.to_string());
+    let mut pages = Vec::new();
+    pages.push(page(
+        "Appearance",
+        Route::AppearanceSettings { network: scope() },
+        Glyph::Sun,
+    ));
+    if catalog.iter().any(|op| op.name == "role.list") {
+        pages.push(page(
+            "Team and rights",
+            Route::TeamSettings { network: scope() },
+            Glyph::Shield,
+        ));
+    }
+    crate::assistant::settings::navigation(network, catalog, &mut pages);
+    crate::integrations::navigation(network, catalog, &mut pages);
+    if crate::retention::available(catalog) {
+        pages.push(page(
+            "Data retention",
+            crate::retention::route(),
+            Glyph::Clock,
+        ));
+    }
+    pages.push(page(
+        "Networks",
+        Route::NetworkSettings { network: scope() },
+        Glyph::Servers,
+    ));
+    pages.push(page(
+        "Developer console",
+        Route::operations(network, String::new()),
+        Glyph::Terminal,
+    ));
+    for page in &mut pages {
+        match page.href.parse::<Route>() {
+            Ok(Route::TernSettings { .. }) => page.name = ASSISTANT_NAME.into(),
+            Ok(Route::IntegrationSettings { .. }) => page.name = "Discord and webhooks".into(),
+            _ => {}
+        }
+    }
+    pages
+}
+
 pub(super) fn destinations(
     network: Option<NetworkId>,
     catalog: &[OperationDescriptor],
@@ -190,37 +237,7 @@ pub(super) fn destinations(
     let mut settings =
         Place::Settings.destination(Route::Settings { network: scope() }.to_string());
     pages.push(settings.clone());
-    pages.push(page(
-        "Appearance",
-        Route::AppearanceSettings { network: scope() },
-        Glyph::Sun,
-    ));
-    if offers("role.list") {
-        pages.push(page(
-            "Team and rights",
-            Route::TeamSettings { network: scope() },
-            Glyph::Shield,
-        ));
-    }
-    crate::assistant::settings::navigation(network, catalog, &mut pages);
-    crate::integrations::navigation(network, catalog, &mut pages);
-    if crate::retention::available(catalog) {
-        pages.push(page(
-            "Data retention",
-            crate::retention::route(),
-            Glyph::Clock,
-        ));
-    }
-    pages.push(page(
-        "Networks",
-        Route::NetworkSettings { network: scope() },
-        Glyph::Servers,
-    ));
-    pages.push(page(
-        "Developer console",
-        Route::operations(network, String::new()),
-        Glyph::Terminal,
-    ));
+    pages.extend(settings_pages(network, catalog));
 
     let mut links = Vec::new();
     let mut current = String::new();
@@ -301,6 +318,26 @@ pub(super) fn destinations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_and_search_expose_the_same_permitted_sections() {
+        let network = Some(NetworkId::generate());
+        let sections = settings_pages(network, &[]);
+        let names = sections
+            .iter()
+            .map(|section| section.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Appearance", "Networks", "Developer console"]);
+        let nav = destinations(network, &[], &Route::overview(network), 0);
+        for section in sections {
+            assert!(
+                nav.commands
+                    .iter()
+                    .any(|command| command.label == section.name
+                        && command.intent == CommandIntent::Navigate(section.href.clone()))
+            );
+        }
+    }
 
     #[test]
     fn a_tab_preference_uses_the_current_network_and_respects_revoked_access() {
