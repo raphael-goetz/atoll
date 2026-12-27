@@ -805,10 +805,11 @@ fn PreviewPane(
                 details { class:"ui-disclosure", open:languages(),
                     summary { onclick:move |event| {event.prevent_default(); languages.toggle();}, "Language preview" }
                     if languages() {
-                        if dirty { p { "Last saved version" } }
-                        Preview { key: "{saved.draft}/{saved.id}/{saved.expected}",
-                            draft:saved.draft.clone(), id:saved.id.clone(),
-                            entry:json!({"id":saved.id,"key":saved.key,"schema":family,"schema_version":version,"payload":saved.base}) }
+                        div { key: "{saved.draft}/{saved.id}/{saved.expected}", class:"kr-stack",
+                            if dirty { p { "Last saved version" } }
+                            Preview { draft:saved.draft.clone(), id:saved.id.clone(),
+                                entry:json!({"id":saved.id,"key":saved.key,"schema":family,"schema_version":version,"payload":saved.base}) }
+                        }
                     }
                 }
             }
