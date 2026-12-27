@@ -33,6 +33,7 @@ fn field(path: &str) -> String {
         .trim_start_matches('/');
     match path {
         "key" => "Name in code".into(),
+        "material" => "Base item".into(),
         "display_name" => "Name".into(),
         "lore" => "Description".into(),
         "" | "payload" => "Content".into(),
@@ -87,19 +88,27 @@ pub(super) fn player_effect(changes: &[Value]) -> String {
             )
         })
     });
+    let base_item = changes.iter().any(|change| {
+        change["after"]["schema"] == "atoll.item"
+            && change["fields"]
+                .as_array()
+                .is_some_and(|fields| fields.iter().any(|field| field == "/payload/material"))
+    });
     let timing = if replacement {
-        "Servers using these blocks or scenes need a restart. Players can finish their current round."
+        "Servers using these blocks or scenes need a restart."
+    } else if base_item {
+        "The base item changed. Servers using it need a restart."
     } else if changes.iter().any(|change| {
         ["before", "after"]
             .iter()
             .any(|side| change[*side]["schema"] == "atoll.menu")
     }) {
-        "Players can finish their current round. Open menus close when the new menus arrive."
+        "Open menus close when the new menus arrive."
     } else {
-        "Players can finish their current round. Compatible changes take effect while people play."
+        "Compatible changes take effect while people play."
     };
     format!(
-        "{timing} A world that needs to restart disconnects its players. If the resource pack changes, players will be asked to load it."
+        "{timing} A round in progress keeps its current version. Players in a world that restarts will need to rejoin. If the resource pack changes, players will be asked to load it."
     )
 }
 
@@ -196,7 +205,9 @@ fn side(label: &str, entry: Option<&Value>, row: &Value) -> Element {
                     p { "{message}" }
                 }
                 for path in row["fields"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-                    if let Some(value) = simple(entry.pointer(path)) {
+                    if path == "/payload/material" && let Some(key) = entry.pointer(path).and_then(Value::as_str) {
+                        p { key: "{path}", span { class: "kr-subtle", "Base item · " } {crate::kraken::names::words(key)} }
+                    } else if let Some(value) = simple(entry.pointer(path)) {
                         p { key: "{path}", span { class: "kr-subtle", {field(path)} " · " } "{value}" }
                     }
                 }
@@ -275,5 +286,9 @@ mod tests {
         assert!(player_effect(&[removed]).contains("need a restart"));
         let message = json!({"before":null, "after":{"schema":"atoll.message"}});
         assert!(player_effect(&[message]).contains("Compatible changes"));
+        let sword = json!({"before":{"schema":"atoll.item"}, "after":{"schema":"atoll.item"},
+            "fields":["/payload/material"]});
+        assert_eq!(description(&sword), "Base item");
+        assert!(player_effect(&[sword]).contains("Servers using it need a restart"));
     }
 }

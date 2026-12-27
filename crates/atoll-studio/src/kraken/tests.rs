@@ -283,7 +283,7 @@ async fn author_review_publish_and_promote_a_pinned_message() {
             "Before",
             "After",
             "Willkommen an Bord",
-            "class=\"ui-diff\"",
+            "Text · translations · de",
         ],
     )
     .await;
