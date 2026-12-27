@@ -168,11 +168,33 @@ async fn a_click_before_the_serving_heartbeat_can_be_retried_with_its_original_a
         registry: &host.registry,
         ctx: auth.context(node.ctx.principal.clone()),
     };
+    // A click counts only for a player who is on the server and on the
+    // visit that made it.
+    let proxy = InstanceId::generate();
+    let destination = |backend| Destination {
+        proxy,
+        backend,
+        world: "minecraft:overworld".into(),
+    };
+    let player = atoll_types::PlayerId(Default::default());
+    let subject = Subject {
+        network: f.network,
+        player,
+    };
+    let profile = Profile {
+        name: "Visitor".into(),
+        skin: None,
+    };
+    let login = auth
+        .player_login(subject, profile, destination(InstanceId::generate()))
+        .unwrap();
+    let id = serde_json::from_value(server["id"].clone()).unwrap();
+    let visit = auth.player_transfer(&login, destination(id)).unwrap();
     let at = Timestamp::now();
     let click = |release, sequence, at| {
         json!({
             "instance_id": server["id"], "generation": server["generation"],
-            "player": atoll_types::PlayerId(Default::default()), "menu": atoll_types::ContentId::generate(),
+            "player": player, "arrival": visit.transferred_from(), "menu": atoll_types::ContentId::generate(),
             "page": 0, "slot": 0, "release": release, "sequence": sequence, "at": at,
         })
     };
