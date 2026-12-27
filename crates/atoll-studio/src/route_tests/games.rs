@@ -264,6 +264,11 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
             assert!(html.contains("No spawn or marker problems reported"));
             assert!(html.contains("The picture of this map is being made."));
             assert!(!html.contains("0 0 64 34"));
+        } else if tab == "versions" {
+            assert!(
+                html.contains("Try it yourself first") && html.contains("Start a private copy")
+            );
+            assert!(!html.contains("Deploy to development"));
         }
     }
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));

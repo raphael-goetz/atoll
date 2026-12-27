@@ -249,7 +249,7 @@ fn GamePage(
             },
             "map" => rsx! { GameMap { game:game.clone(),pin } },
             "rounds" => rsx! { Rounds { game_key:game.key.clone(),ghost_house:game.template=="ghost-house",full:true,refresh } },
-            "versions" => rsx! { Versions { game:game.clone(),history } },
+            "versions" => rsx! { Versions { game:game.clone(),history,ready_since:counts.ready_since } },
             _ => rsx! {
                 div { class:"games-overview",
                     div { class:"games-sections",

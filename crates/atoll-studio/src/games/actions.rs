@@ -66,7 +66,7 @@ impl Change {
             Self::Publish => "Publish",
             Self::Launch { .. } => "Open to players",
             Self::Close { .. } => "Close for players",
-            Self::Deploy => "Deploy to development",
+            Self::Deploy => "Start a private copy",
             Self::Rollback(_) => "Use this build",
         }
     }
@@ -82,8 +82,8 @@ impl Change {
             Self::Publish => "Version published.",
             Self::Launch { .. } => "Opening the game to players.",
             Self::Close { .. } => "Closed for players. No one was disconnected.",
-            Self::Deploy => "Starting the development server.",
-            Self::Rollback(_) => "Switching the development server to the chosen build.",
+            Self::Deploy => "Starting the private copy.",
+            Self::Rollback(_) => "Switching the private copy to the chosen build.",
         }
     }
 }
@@ -143,8 +143,18 @@ impl Review {
                 "No one will be disconnected. The room can close only after the queue clears and rounds finish.".into(),
                 "The server stays available. Check the address and room settings when you reopen.".into(),
             ],
-            Change::Deploy => vec!["Start the tested build on a development server. Player rounds stay on the published version.".into()],
-            Change::Rollback(n) => vec![format!("Use build {n} for development. This won’t change the version open to players.")],
+            Change::Deploy => {
+                let mut lines = vec![if changes["component"]["before"].is_null() {
+                    "Start a separate copy for your team.".into()
+                } else {
+                    "Replace the build on your team’s private server.".into()
+                }, "These rounds stay separate from player results and pay no rewards.".into()];
+                if let Some(host) = changes["add_room"]["host"].as_str() {
+                    lines.push(format!("The test address will be {host}. Share it only with your team."));
+                }
+                lines
+            }
+            Change::Rollback(n) => vec![format!("Use build {n} for the private copy. This won’t change the version open to players.")],
         }
     }
 }
@@ -429,7 +439,7 @@ pub(super) fn Feedback() -> Element {
         if let Some(error) = error {
             div { role:"alert", class:"games-error",
                 p { "{read_message(&error)}" }
-                Details { label:"Technical details",
+                Details { label:"Error details",
                     p { "{error.code} · {error.message}" }
                     if let Some(help) = error.guidance() { p { "{help}" } }
                 }

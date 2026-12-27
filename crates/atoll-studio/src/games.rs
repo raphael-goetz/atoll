@@ -124,6 +124,9 @@ fn read_message(error: &ApiError) -> String {
             "No passing test matches this release on the current server build" => {
                 return "This version needs a passing test on the current Atoll server. Check the game in Overview before opening it.".into();
             }
+            "The newest test did not start exactly this build" => {
+                return "Test this version with bots before starting a private copy.".into();
+            }
             _ => {}
         }
     }
