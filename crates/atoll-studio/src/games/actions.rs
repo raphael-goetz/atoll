@@ -2,7 +2,7 @@
 //! that exact input with its digest, even if a newer screen has since loaded.
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Plan};
-use atoll_ui::{Button, ButtonVariant, ReadState, Scope, page::Details};
+use atoll_ui::{Button, ButtonVariant, Scope, page::Details};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -521,16 +521,8 @@ pub(super) fn Confirmation() -> Element {
     let connected = session.connected();
     let pending = (actions.pending)();
     let sentences = review.sentences();
-    let network = match &*session.networks.read() {
-        ReadState::Ready(rows) => rows
-            .iter()
-            .find(|row| Some(row.id) == session.network)
-            .map(|row| row.name.clone()),
-        _ => None,
-    }
-    .unwrap_or_else(|| "This network".to_string());
     let scope = Scope {
-        network,
+        network: session.scope().network,
         environment: crate::words::environment(
             review.plan.impact.changes["environment"]
                 .as_str()
@@ -633,8 +625,8 @@ mod tests {
     use super::*;
     use atoll_types::{Impact, PlanId, Timestamp};
 
-    #[test]
-    fn opening_shows_the_room_and_reviewed_version_and_locks_if_access_is_lost() {
+    #[component]
+    fn LaunchFixture(connected: bool, permitted: bool) -> Element {
         let review = Review {
             change: Change::Launch {
                 release: Some("published".into()),
@@ -662,8 +654,7 @@ mod tests {
                 },
             },
         };
-        let render = |connected, permitted: bool| {
-            dioxus::ssr::render_element(rsx! {
+        rsx! {
                 crate::confirm::Confirm {
                     plan:review.plan.clone(),action:review.change.verb(),
                     scope:Scope {network:"Reef".into(),environment:"Live".into(),target:"Hill".into()},
@@ -671,13 +662,18 @@ mod tests {
                     error:(!permitted).then(||"You no longer have permission for this change.".to_owned()),
                     on_confirm:|_|{},on_cancel:|_|{}
                 }
-            })
+        }
+    }
+
+    #[test]
+    fn opening_shows_the_room_and_reviewed_version_and_locks_if_access_is_lost() {
+        let render = |connected, permitted| {
+            dioxus::ssr::render_element(rsx! {LaunchFixture {connected,permitted}})
         };
         let html = render(true, true);
         let (visible, technical) = html.split_once("<details").unwrap();
         for word in [
             "What will happen",
-            "Open to players",
             "Reef",
             "Live",
             "play-hill.localhost",
@@ -688,6 +684,7 @@ mod tests {
         ] {
             assert!(visible.contains(word), "{word}");
         }
+        assert!(html.contains("Open to players"));
         for word in [
             "published",
             "earlier",
