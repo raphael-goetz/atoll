@@ -46,6 +46,7 @@ pub struct Client {
     confirmation: Option<String>,
     approval_token: Option<String>,
     timeout: Duration,
+    pause: Option<fn() -> bool>,
 }
 
 impl Client {
@@ -88,7 +89,23 @@ impl Client {
             confirmation: None,
             approval_token: None,
             timeout: Duration::from_secs(35),
+            pause: None,
         })
+    }
+
+    /// Defer reads and subscriptions while the caller is in the background.
+    /// The predicate runs before each page and reconnect. Waiting is outside
+    /// the request timeout and is cancelled by dropping the future. Plans and
+    /// writes are never queued.
+    pub fn pause_reads_while(mut self, paused: fn() -> bool) -> Self {
+        self.pause = Some(paused);
+        self
+    }
+
+    async fn wait_for_reads(&self) {
+        while self.pause.is_some_and(|paused| paused()) {
+            transport::sleep(1_000).await;
+        }
     }
 
     /// Use a delegated API credential and omit ambient cookies.
@@ -138,6 +155,7 @@ impl Client {
         &self,
         cursor: Option<&Cursor>,
     ) -> Result<Page<OperationDescriptor>, ApiError> {
+        self.wait_for_reads().await;
         let mut url = self.endpoint("/v1/operations");
         if let Some(cursor) = cursor {
             url.query_pairs_mut().append_pair("cursor", cursor.as_str());
@@ -180,7 +198,14 @@ impl Client {
             return Err(invalid("Use a dotted operation name"));
         }
         let path = format!("/v1/operations/{operation}");
+        if call.mode == Mode::DryRun {
+            self.wait_for_reads().await;
+        }
         let mut request = self.post(&path, operation == "auth.login").await?;
+        // A tab can be hidden during the browser's proof request.
+        if call.mode == Mode::DryRun && self.uses_cookie() {
+            self.wait_for_reads().await;
+        }
         if call.mode == Mode::Apply
             && let Some(digest) = &self.confirmation
         {
@@ -342,6 +367,7 @@ impl Client {
             return Err(invalid("Use a 64-digit asset hash"));
         }
         let url = self.endpoint(&format!("/v1/assets/{hash}"));
+        self.wait_for_reads().await;
         self.send_raw(self.http.get(url)).await
     }
 

@@ -12,7 +12,7 @@ use atoll_ops::{
     auth::{Contract, Login},
     control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
 };
-use atoll_types::{ApiError, ErrorCode, OperationId, Scope};
+use atoll_types::{ApiError, ErrorCode, OperationId, Scope, TokenId};
 use axum::{
     extract::{ConnectInfo, Request, State},
     http::{
@@ -44,38 +44,72 @@ pub(super) fn limited() -> ApiError {
 struct Bucket {
     last: Instant,
     available: f64,
+}
+
+struct Subject {
+    rates: HashMap<Option<TokenId>, Bucket>,
     slots: Arc<Semaphore>,
 }
 
 #[derive(Default)]
-pub(super) struct Quotas(Mutex<HashMap<String, Bucket>>);
+pub(super) struct Quotas(Mutex<HashMap<String, Subject>>);
 
 impl Quotas {
-    pub(super) fn enter(&self, subject: &str, api: &Api) -> Result<OwnedSemaphorePermit, ApiError> {
-        let now = Instant::now();
-        let limit = f64::from(api.limits.requests_per_minute);
-        let concurrency = api.limits.concurrent.min(Semaphore::MAX_PERMITS);
-        let mut buckets = self.0.lock().map_err(|_| internal())?;
-        if !buckets.contains_key(subject) {
-            buckets.retain(|_, bucket| {
-                now.duration_since(bucket.last) < Duration::from_secs(60)
-                    || bucket.slots.available_permits() != concurrency
+    pub(super) fn enter(
+        &self,
+        principal: &Principal,
+        api: &Api,
+    ) -> Result<OwnedSemaphorePermit, ApiError> {
+        // Only the authenticator can grant the interactive budget. Scope
+        // changes, tabs and event tickets all retain the same credential.
+        let session = principal
+            .credential()
+            .filter(|_| principal.kind() == PrincipalKind::Staff);
+        self.take(&principal.id, session, api.limits, Instant::now())
+    }
+
+    fn take(
+        &self,
+        id: &str,
+        session: Option<TokenId>,
+        limits: crate::Limits,
+        now: Instant,
+    ) -> Result<OwnedSemaphorePermit, ApiError> {
+        let limit = f64::from(if session.is_some() {
+            limits.session_requests_per_minute
+        } else {
+            limits.requests_per_minute
+        });
+        let concurrency = limits.concurrent.min(Semaphore::MAX_PERMITS);
+        let mut subjects = self.0.lock().map_err(|_| internal())?;
+        let recent =
+            |bucket: &Bucket| now.saturating_duration_since(bucket.last) < Duration::from_secs(60);
+        if !subjects.contains_key(id) {
+            subjects.retain(|_, subject| {
+                subject.slots.available_permits() != concurrency
+                    || subject.rates.values().any(recent)
             });
         }
-        let bucket = buckets.entry(subject.into()).or_insert_with(|| Bucket {
-            last: now,
-            available: limit,
+        let subject = subjects.entry(id.into()).or_insert_with(|| Subject {
+            rates: HashMap::new(),
             slots: Arc::new(Semaphore::new(concurrency)),
         });
+        if !subject.rates.contains_key(&session) {
+            subject.rates.retain(|_, bucket| recent(bucket));
+        }
+        let bucket = subject.rates.entry(session).or_insert(Bucket {
+            last: now,
+            available: limit,
+        });
         bucket.available = (bucket.available
-            + now.duration_since(bucket.last).as_secs_f64() * limit / 60.0)
+            + now.saturating_duration_since(bucket.last).as_secs_f64() * limit / 60.0)
             .min(limit);
-        bucket.last = now;
+        bucket.last = bucket.last.max(now);
         if bucket.available < 1.0 {
             return Err(limited());
         }
         bucket.available -= 1.0;
-        bucket
+        subject
             .slots
             .clone()
             .try_acquire_owned()
@@ -338,7 +372,7 @@ pub(super) async fn guard(
         let mut ctx = authenticate(&api, &mut request, trace, &mut attempt).await?;
         ctx.request_id = trace;
         attempt = Attempt::Identified(ctx.principal.clone());
-        let _permit = api.quotas.enter(&ctx.principal.id, &api)?;
+        let _permit = api.quotas.enter(&ctx.principal, &api)?;
         request.extensions_mut().insert(ctx);
         let response = next.run(request).await;
         // Registered operations, tiles and assets already audit in dispatch.
@@ -369,4 +403,38 @@ pub(super) async fn guard(
         crate::trace_header(&mut response, trace);
     }
     response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn browser_sessions_have_separate_rates_and_share_the_subjects_slots() {
+        let quotas = Quotas::default();
+        let limits = crate::Limits::default();
+        let now = Instant::now();
+        let first = Some(TokenId::generate());
+        let second = Some(TokenId::generate());
+        for (session, capacity) in [(first, 1_200), (None, 240), (second, 1_200)] {
+            for _ in 0..capacity {
+                drop(quotas.take("owner", session, limits, now).unwrap());
+            }
+            assert_eq!(
+                quotas.take("owner", session, limits, now).unwrap_err().code,
+                ErrorCode::RateLimited
+            );
+        }
+        let later = now + Duration::from_millis(50);
+        drop(quotas.take("owner", first, limits, later).unwrap());
+        assert!(quotas.take("owner", None, limits, later).is_err());
+        let later = now + Duration::from_secs(60);
+        let slots: Vec<_> = (0..16)
+            .map(|_| quotas.take("owner", first, limits, later).unwrap())
+            .collect();
+        assert!(quotas.take("owner", second, limits, later).is_err());
+        assert!(quotas.take("owner", None, limits, later).is_err());
+        drop(slots);
+        drop(quotas.take("owner", second, limits, later).unwrap());
+    }
 }

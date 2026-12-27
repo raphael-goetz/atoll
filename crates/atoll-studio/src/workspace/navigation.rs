@@ -178,6 +178,7 @@ pub(super) fn destinations(
     network: Option<NetworkId>,
     catalog: &[OperationDescriptor],
     route: &Route,
+    attention: u64,
     waiting: u64,
 ) -> Navigation {
     let scope = || network.map(|id| id.to_string());
@@ -241,6 +242,7 @@ pub(super) fn destinations(
     pages.extend(settings_pages(network, catalog));
 
     let mut links = Vec::new();
+    let mut places = Vec::new();
     let mut current = String::new();
     let active = Place::of(route);
     for place in [
@@ -252,7 +254,9 @@ pub(super) fn destinations(
         Place::Maps,
         Place::Settings,
     ] {
-        let saved = if place == active {
+        let saved = if place == Place::Home {
+            None
+        } else if place == active {
             Some(tab(route))
         } else {
             atoll_ui::preferences::read("tab", place.label())
@@ -264,9 +268,13 @@ pub(super) fn destinations(
         if active == place {
             current.clone_from(&link.href);
         }
-        if place == Place::Players && waiting > 0 {
-            link.count = Some(waiting.to_string());
-        }
+        let count = match place {
+            Place::Home => attention,
+            Place::Players => waiting,
+            _ => 0,
+        };
+        link.count = (count > 0).then(|| count.to_string());
+        places.push(link.clone());
         if place == Place::Settings {
             settings = link;
         } else {
@@ -274,11 +282,15 @@ pub(super) fn destinations(
         }
     }
 
+    // Keep the compact menu and the full directory in the same permission
+    // order, with exactly one result per name. Subpages appear on typing.
+    pages.retain(|page| !places.iter().any(|place| place.name == page.name));
+    places.extend(pages);
     Navigation {
         links,
         settings,
         current,
-        pages,
+        pages: places,
     }
 }
 
@@ -292,7 +304,15 @@ pub(super) fn commands(
     let mut commands: Vec<_> = pages
         .into_iter()
         .map(|p| Command {
-            id: format!("page-{}", p.name.to_lowercase().replace(' ', "-")),
+            id: {
+                let prefix = match p.name.as_str() {
+                    "Home" | "Games" | "Servers" | "Players" | "Content" | "Maps" | "Settings" => {
+                        "place"
+                    }
+                    _ => "page",
+                };
+                format!("{prefix}-{}", p.name.to_lowercase().replace(' ', "-"))
+            },
             group: "Go to".into(),
             label: p.name,
             context: String::new(),
@@ -339,7 +359,7 @@ mod tests {
             .map(|section| section.name.as_str())
             .collect::<Vec<_>>();
         assert_eq!(names, ["Appearance", "Networks", "Developer console"]);
-        let nav = destinations(network, &[], &Route::overview(network), 0);
+        let nav = destinations(network, &[], &Route::overview(network), 0, 0);
         let results = commands(nav.pages, network, &[], &Route::overview(network));
         for section in sections {
             assert!(results.iter().any(|command| command.label == section.name
@@ -401,7 +421,13 @@ mod tests {
 
     #[test]
     fn missing_permissions_hide_places_and_their_counts() {
-        let nav = destinations(Some(NetworkId::generate()), &[], &Route::overview(None), 8);
+        let nav = destinations(
+            Some(NetworkId::generate()),
+            &[],
+            &Route::overview(None),
+            0,
+            8,
+        );
         assert_eq!(nav.links.len(), 1);
         assert_eq!(nav.links[0].name, "Home");
         assert_eq!(nav.settings.name, "Settings");

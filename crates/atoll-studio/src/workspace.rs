@@ -10,8 +10,7 @@ use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
 use atoll_ui::{
     ASSISTANT_NAME, AlertTone, Banner, Button, ButtonVariant, Command, CommandIntent, Destination,
-    Glyph, Modal, Notification, NotificationCenter, Popover, ReadState, Scope, ShellNavigation,
-    StudioFrame, WriteState,
+    Glyph, Modal, Popover, ReadState, Scope, Sheet, ShellNavigation, StudioFrame, WriteState,
 };
 use dioxus::prelude::*;
 
@@ -26,6 +25,35 @@ use crate::{
 /// A session or network change discards it with the rest of the workspace.
 #[derive(Clone, Default, PartialEq)]
 pub(crate) struct JoinAddress(pub Option<String>);
+
+#[derive(Clone, Copy, PartialEq)]
+struct HomeCount {
+    total: u64,
+    outside_inbox: u64,
+}
+
+impl HomeCount {
+    fn badge(self, home: bool, inbox: u64) -> u64 {
+        if home {
+            self.total
+        } else {
+            self.outside_inbox.saturating_add(inbox)
+        }
+    }
+}
+
+/// Keep only counts when leaving Home. Elsewhere the Inbox can change
+/// without running all of Home's health and backup reads in the background.
+pub(crate) fn use_home_count(total: usize, outside_inbox: usize) {
+    let mut count = use_context::<Signal<Option<HomeCount>>>();
+    let current = HomeCount {
+        total: total as u64,
+        outside_inbox: outside_inbox as u64,
+    };
+    use_effect(use_reactive((&current,), move |(current,)| {
+        count.set(Some(current));
+    }));
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
@@ -77,22 +105,59 @@ pub(crate) fn assistant_available(
     network.is_some() && catalog.iter().any(|op| op.name == "assistant.status")
 }
 
-// Subscriptions carry an ordered commit cursor, not a wall-clock event time.
-// Always derive the bell from the same paused, permission-filtered window as
-// the overview. The owner remembers only acknowledged cursors in this scope.
-fn notifications(snapshot: &live::Snapshot, read: &BTreeSet<u64>) -> Vec<Notification> {
+#[derive(Debug, PartialEq)]
+struct Change {
+    cursor: u64,
+    at: Option<atoll_types::Timestamp>,
+    summary: &'static str,
+    unread: bool,
+}
+
+// Use the same paused, permission-filtered window as Home. Event cursors
+// establish order, but only the event itself supplies a time.
+fn changes(snapshot: &live::Snapshot, read: &BTreeSet<u64>) -> Vec<Change> {
     snapshot
         .events
         .iter()
         .rev()
-        .map(|(cursor, name)| Notification {
-            id: cursor.to_string(),
-            day: crate::words::term("cursor").into(),
-            time: String::new(),
-            summary: crate::words::change(name).into(),
+        .map(|(cursor, name)| Change {
+            cursor: *cursor,
+            at: snapshot.occurred.get(cursor).copied(),
+            summary: crate::words::change(name),
             unread: !read.contains(cursor),
         })
         .collect()
+}
+
+#[component]
+fn RecentChanges(mut read: Signal<BTreeSet<u64>>, on_dismiss: EventHandler<()>) -> Element {
+    let session = use_context::<Session>();
+    let items = changes(session.live.read().visible(), &read.read());
+    // Acknowledge only what was on screen when the button was pressed.
+    let shown: BTreeSet<_> = items.iter().map(|item| item.cursor).collect();
+    rsx! {
+        Sheet { id: "studio-changes", title: "Recent changes", on_dismiss,
+            if items.is_empty() {
+                p { class: "ui-caption", "No changes yet." }
+            }
+            if items.iter().any(|item| item.unread) {
+                Button { label: "Mark all read", variant: ButtonVariant::Quiet,
+                    on_press: move |_| read.set(shown.clone()) }
+            }
+            for item in items {
+                div { key: "{item.cursor}", class: "ui-page-row",
+                    div { class: "ui-row-text",
+                        if item.unread {
+                            strong { span { class: "ui-sr-only", "Unread. " } "{item.summary}" }
+                        } else { "{item.summary}" }
+                        if let Some(at) = item.at {
+                            div { class: "ui-page-detail", atoll_ui::page::Ago { at: at.to_string() } }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[component]
@@ -136,13 +201,15 @@ fn ScopedWorkspace(
     on_expired: EventHandler<()>,
 ) -> Element {
     let address = use_context_provider(|| Signal::new(JoinAddress::default()));
+    let home_count = use_context_provider(|| Signal::new(None::<HomeCount>));
     let mut switcher = use_signal(|| false);
     let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
     let mut attempts = use_signal(|| 0u64);
     let mut generation = use_signal(|| 0u64);
     let mut live = use_signal(Live::default);
-    let mut read = use_signal(BTreeSet::new);
+    let read = use_signal(BTreeSet::new);
+    let mut changes_open = use_signal(|| false);
     let route = use_route::<Route>();
     let overview = matches!(route, Route::Overview { .. });
     let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
@@ -200,7 +267,7 @@ fn ScopedWorkspace(
         Route::Groups { .. } | Route::Group { .. } | Route::Instance { .. } => "Servers",
         Route::Operations { .. } | Route::Operation { .. } => "Developer console",
     };
-    let topics = if overview {
+    let topics = if overview || changes_open() {
         live::topics(&catalog.read())
     } else {
         Vec::new()
@@ -208,38 +275,50 @@ fn ScopedWorkspace(
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
-    let details = use_context::<atoll_ui::page::TechnicalDetails>();
+    let details = use_context_provider(|| {
+        try_consume_context::<atoll_ui::page::TechnicalDetails>()
+            .unwrap_or_else(atoll_ui::page::TechnicalDetails::load)
+    });
     let show_details = (details.0)();
     let toggle_details = use_callback(move |()| details.set(!(details.0)()));
-    crate::actions::use_actions(vec![crate::actions::Action::callback(
-        if show_details {
-            "Hide technical details"
-        } else {
-            "Show technical details"
-        },
-        "show hide technical details identifiers",
-        Glyph::Settings,
-        toggle_details,
-    )]);
+    let show_changes = use_callback(move |()| changes_open.set(true));
+    crate::actions::use_actions(vec![
+        crate::actions::Action::callback(
+            if show_details {
+                "Hide technical details"
+            } else {
+                "Show technical details"
+            },
+            "show hide technical details identifiers",
+            Glyph::Settings,
+            toggle_details,
+        ),
+        crate::actions::Action::callback(
+            "Recent changes",
+            "notifications bell events history",
+            Glyph::Clock,
+            show_changes,
+        ),
+    ]);
     crate::actions::provide_feedback();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
-    let waiting = status::use_waiting(session);
+    let waiting = crate::support::use_waiting(session);
+    let attention = home_count().map_or(waiting, |count| count.badge(overview, waiting));
     let selected = network.or_else(|| networks::sole(&networks.read()));
     let navigation::Navigation {
         links,
         settings,
         current,
         pages,
-    } = navigation::destinations(selected, &catalog.read(), &route, waiting);
+    } = navigation::destinations(selected, &catalog.read(), &route, attention, waiting);
     let commands = if palette_open() {
         let pages = navigation::commands(pages, selected, &catalog.read(), &route);
         index.commands(session, registry.commands(), pages)
     } else {
         Vec::new()
     };
-    let items = notifications(live.read().visible(), &read.read());
     let editor = matches!(
         route,
         Route::MapViewer { .. }
@@ -307,10 +386,6 @@ fn ScopedWorkspace(
                     Button { id: "studio-assistant-open", label: ASSISTANT_NAME, variant: ButtonVariant::Quiet,
                         icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
                 }
-                NotificationCenter { id: "studio-notifications", compact: true, items,
-                    empty_guidance: "Changes you follow on the overview will appear here.",
-                    on_mark_all_read: move |_| read.set(live.peek().visible().events.keys().copied().collect())
-                }
                 Popover { id: "studio-account", label: "Account", compact_label: initial, title: "Account",
                     if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
                     else { p { "Signed in to Studio" } }
@@ -329,6 +404,9 @@ fn ScopedWorkspace(
             Outlet::<Route> {}
         }
         crate::actions::Receipts {}
+        if changes_open() {
+            RecentChanges { read, on_dismiss: move |_| changes_open.set(false) }
+        }
         if let Some(value) = address().0.filter(|s| !s.trim().is_empty()) {
             search::CopyAddress { value }
         }
@@ -400,18 +478,29 @@ mod tests {
     }
 
     #[test]
-    fn bell_tracks_the_visible_window_and_does_not_acknowledge_late_events() {
+    fn the_home_number_counts_inbox_work_once_and_follows_replies_elsewhere() {
+        let count = HomeCount {
+            total: 4,
+            outside_inbox: 1,
+        };
+        assert_eq!(count.badge(true, 3), 4);
+        assert_eq!(count.badge(false, 2), 3);
+        assert_eq!(count.badge(false, 0), 1);
+    }
+
+    #[test]
+    fn recent_changes_track_the_visible_window_without_acknowledging_late_events() {
         let mut frame = live::Snapshot::default();
         frame.events.insert(8, "group.scale".into());
         let read = BTreeSet::from([8]);
         frame.events.insert(6, "role.create".into());
-        let items = notifications(&frame, &read);
+        let items = changes(&frame, &read);
         assert_eq!(items.len(), 2);
         assert_eq!(items[0].summary, "Changed how many servers run");
         assert!(!items[0].unread);
         assert_eq!(items[1].summary, "Created a role");
         assert!(items[1].unread);
         frame.events.remove(&8);
-        assert_eq!(notifications(&frame, &read), items[1..]);
+        assert_eq!(changes(&frame, &read), items[1..]);
     }
 }

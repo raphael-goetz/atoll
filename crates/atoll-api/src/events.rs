@@ -214,7 +214,7 @@ pub(super) async fn upgrade(
     let fail = |e| Failure::new(trace, e);
     let ticket = redeem(&api, &headers).map_err(fail)?;
     let ws = upgrade.map_err(|_| fail(invalid("Expected a WebSocket upgrade")))?;
-    let permit = api.quotas.enter(&ticket.principal.id, &api).map_err(fail)?;
+    let permit = api.quotas.enter(&ticket.principal, &api).map_err(fail)?;
     ticket.check().await.map_err(fail)?;
     Ok(ws
         .protocols(["atoll.v1"])

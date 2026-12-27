@@ -531,6 +531,30 @@ fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_li
 }
 
 #[test]
+fn palette_names_an_answer_only_when_the_operator_can_reply() {
+    let network = NetworkId::generate();
+    let mut access = Access::default();
+    let facts = Facts {
+        directory: Some(parse(
+            json!({"total":1,"players":[{"reference":"guest","name":"Guest42"}]}),
+        )),
+        support: Some(parse(
+            json!([{"id":TicketId::generate(),"player":"guest","waiting_since":Timestamp::now(),"unanswered":1}]),
+        )),
+        ..Default::default()
+    };
+    let command = |access: &Access| {
+        Home::new(&facts, access, Some(network), None, Timestamp::now())
+            .needs
+            .remove(0)
+            .command
+    };
+    assert_eq!(command(&access), "Read Guest42’s message");
+    access.actions.insert("support.reply".into());
+    assert_eq!(command(&access), "Answer Guest42");
+}
+
+#[test]
 fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
     let network = NetworkId::generate();
     let case = atoll_types::CaseId::generate();
@@ -548,11 +572,13 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
         },
     );
     let items = home(&facts, network).needs;
+    assert_eq!(items[0].command, "Look at the report about Guest42");
     let html = dioxus::ssr::render_element(rsx! { Needs { items } });
     assert!(html.contains("Guest42 was reported") && html.contains("Advertising in chat"));
     assert!(!html.contains("<b>again</b>") && !html.contains("<h2"));
     assert!(html.contains(&format!("case={case}")));
     facts.report_details.clear();
+    assert_eq!(home(&facts, network).needs[0].command, "Look at the report");
     assert_eq!(
         home(&facts, network).needs[0].title,
         "A player was reported"
@@ -577,6 +603,7 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(warning.title, "There is no backup of your network yet");
     assert_eq!(warning.detail, "One damaged disk and everything is gone");
     assert_eq!(warning.button, "Set up backups");
+    assert_eq!(warning.command, "Set up backups");
     assert_eq!(
         warning.href,
         Route::operations(None, "backup.configure".into()).to_string()

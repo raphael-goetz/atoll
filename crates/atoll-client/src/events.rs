@@ -27,9 +27,11 @@ impl Client {
     }
 
     async fn connect(&self, subscription: &EventSubscription) -> Result<Socket, ApiError> {
+        self.wait_for_reads().await;
         // Obtain a new single-use ticket on every reconnect. Credentials and
         // subscription data stay out of request URLs and browser history.
         let request = self.post("/v1/events/ticket", false).await?;
+        self.wait_for_reads().await;
         let ticket: EventTicket = self.send(request.json(subscription)).await?;
         let mut endpoint = self.endpoint("/v1/events");
         let scheme = if endpoint.scheme() == "https" {
@@ -70,6 +72,10 @@ impl EventStream {
         }
         let mut retries = 0;
         loop {
+            if self.client.pause.is_some_and(|paused| paused()) {
+                self.socket = None;
+                self.client.wait_for_reads().await;
+            }
             let Some(socket) = self.socket.as_mut() else {
                 if retries >= MAX_RETRIES {
                     return Err(unavailable());
@@ -96,6 +102,12 @@ impl EventStream {
                     continue;
                 }
             };
+            // If visibility changed during recv, reconnect at the last
+            // delivered cursor instead of consuming a background stream.
+            if self.client.pause.is_some_and(|paused| paused()) {
+                self.socket = None;
+                continue;
+            }
             let ack = serde_json::to_string(&EventAck {
                 cursor: event.cursor,
             })

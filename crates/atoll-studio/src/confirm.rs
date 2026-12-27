@@ -98,7 +98,7 @@ pub fn Confirm(
     // name is only a display value and must never select a different target.
     let name = match (network, session) {
         (Some(_), Some(session)) => crate::networks::label(network, &session.networks.read()),
-        (Some(_), None) => "Network shown in Technical details".to_owned(),
+        (Some(_), None) => "Selected network".to_owned(),
         (None, _) => scope.network.clone(),
     };
     let plan = review.0;
@@ -144,7 +144,8 @@ pub fn Confirm(
                     } }
             },
             div { class: "ui-stack",
-                p { "{name} · {scope.environment}" if !scope.target.is_empty() { " · {scope.target}" } }
+                p { "{name} · {scope.environment}" }
+                if !scope.target.is_empty() { strong { "{scope.target}" } }
                 if let Some(message) = unavailable { p { role: "alert", "{message}" } }
                 if let Some(message) = error { p { role: "alert", "{message}" } }
                 if !changed {
@@ -237,6 +238,8 @@ mod tests {
         let html = dioxus::ssr::render(&dom);
         let (visible, technical) = html.split_once("<details").unwrap();
         assert!(visible.contains("Live") && visible.contains("Harbor"));
+        assert!(!visible.contains("Technical details"));
+        assert!(!visible.contains(" · Harbor"));
         assert!(!visible.contains(&network.to_string()));
         assert!(technical.contains("Copy Network ID") && technical.contains(&network.to_string()));
     }

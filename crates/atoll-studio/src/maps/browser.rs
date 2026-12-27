@@ -41,6 +41,7 @@ async fn get(url: &str, session: Session, abort: &AbortController) -> Result<Res
         let scope = serde_json::to_string(&Scope::Network(id)).map_err(|_| JsValue::NULL)?;
         request.headers().set("x-atoll-scope", &scope)?;
     }
+    crate::live::wait_until_visible().await;
     let response: Response = JsFuture::from(win.fetch_with_request(&request))
         .await?
         .dyn_into()?;
