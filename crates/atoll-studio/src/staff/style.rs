@@ -1,8 +1,106 @@
 r#"
-.studio-player-search > .ui-field { flex:1 1 18rem; max-inline-size:36rem }
-.studio-support-inbox { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,24rem),1fr)); gap:var(--ui-gap); align-items:start }
-.studio-support-list { margin:0; padding:0; list-style:none }
-.studio-support-notes { padding:var(--space-4); border:var(--stroke-strong,2px) dashed var(--warning); background:var(--canvas-band,var(--surface)) }
-.studio-support-notes ul { margin:0; padding:0; list-style:none }
+.players-desk { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; overflow-wrap:anywhere }
+.players-main { min-inline-size:0; container:players / inline-size }
+.players-main .ui-page-tabs { margin-block-end:var(--space-3) }
+.players-main .ui-page-head { margin-block-end:var(--space-6) }
+.players-main .ui-page-actions { max-inline-size:100% }
+.players-search { display:flex; align-items:start; gap:var(--space-2); max-inline-size:100% }
+.players-search .ui-field { flex:1 1 15rem; min-inline-size:0 }
+.players-search label,.players-desk .ui-side-panel > .ui-panel-title h2 {
+  position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap }
+.players-filter { margin-block:var(--space-2); color:var(--muted); inline-size:min(100%,20rem) }
+.players-filter summary { padding-block:var(--space-1); cursor:pointer; font:400 .875rem/1.5 var(--font-body) }
+.players-table { border-collapse:collapse; text-align:start; inline-size:100%; table-layout:fixed }
+.players-table :is(th,td) { text-align:start; padding:.5rem .75rem .5rem 0; border-block-end:1px solid var(--card-edge) }
+.players-table thead th { padding-block:0; border-color:var(--border); font:400 .8125rem/1.5 var(--font-body); color:var(--muted) }
+.players-table th:first-child { inline-size:31% }
+.players-table th:last-child { inline-size:24% }
+.players-table thead button { padding:0; min-block-size:2.5rem; border:0; color:inherit; font:inherit; background:none; cursor:pointer }
+.players-table [aria-sort=descending] button::after { content:' ↓' }
+.players-table [aria-sort=ascending] button::after { content:' ↑' }
+.players-table tbody tr { position:relative; height:3.25rem }
+.players-table tbody tr:hover,.players-inbox-list :is(button,a):hover { background:var(--raised) }
+.players-table a,.players-name { font-weight:700; color:var(--text); text-decoration:none }
+.players-table a::after { content:""; position:absolute; inset:0 }
+.players-table a:focus-visible::after { outline:2px solid var(--focus); outline-offset:-2px }
+.players-name:hover,.players-table a:hover { text-decoration:underline }
+.players-muted,.players-advice,.players-snippet { color:var(--muted) }
+.players-selected,.players-inbox-list li > [aria-pressed=true] { background:var(--selected) }
+.players-desk .ui-side-panel { overflow:auto; overflow-wrap:anywhere; max-block-size:none; max-inline-size:100% }
+.players-desk .ui-side-panel > .ui-panel-title { position:absolute; inset-inline-end:var(--space-3); inset-block-start:var(--space-3) }
+.players-profile,.players-history { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-4) }
+.players-profile { gap:var(--space-6) }
+.players-profile > header { gap:var(--space-4); padding-inline-end:var(--space-7,1.75rem); flex-wrap:nowrap }
+.players-profile h2 { font:400 2.25rem/1 var(--font-display) }
+.players-profile h3,.players-report h3 { font:400 1.75rem/1.1 var(--font-display) }
+.players-profile :is(p,h2,h3),.players-report p,.players-chat p { margin:0 }
+.players-head { flex:none; image-rendering:pixelated }
+.players-actions,.players-action { gap:var(--space-2) }
+.players-actions .ui-btn { padding-inline:.8rem }
+.players-profile .ui-page-details + .ui-page-details { margin-block-start:calc(-1 * var(--space-4)) }
+.players-day { display:grid; grid-template-columns:auto minmax(0,1fr); gap:var(--space-2) }
+.players-day p + p { margin-block-start:.5rem }
+.players-link { justify-self:start; color:var(--text); padding:.5rem 1rem; text-decoration:none; font-weight:600;
+  font-size:.875rem; border:1px solid var(--edge); background:var(--raised) }
+.players-link:hover { border-color:var(--text) }
+.players-observation { position:sticky; inset-block-end:0; background:var(--canvas-band); padding:var(--space-3); border-block-start:1px solid var(--border) }
+.players-chat-log,.players-events,.players-inbox-list,.studio-support-notes ul { margin:0; padding:0; list-style:none }
+.players-filters { align-items:end; margin-block:var(--space-4) }
+.players-filters > .ui-field { min-inline-size:min(13rem,100%) }
+.players-filters summary { padding-block:.5rem; color:var(--muted) }
+.players-chat-tools { margin-block-end:var(--space-3) }
+.players-chat-log { max-inline-size:55rem; max-block-size:calc(100dvh - 20rem); min-block-size:10rem; overflow:auto }
+.players-chat-log li { display:grid; grid-template-columns:8rem minmax(0,1fr); gap:var(--space-4);
+  padding-block:.625rem; line-height:1.55; border-block-end:1px solid var(--card-edge) }
+.players-chat-log li > .ui-caption { padding-block-start:.25rem }
+.players-chat-log p,.players-events p,.players-evidence p { white-space:pre-wrap; overflow-wrap:anywhere }
+.players-mask { color:var(--warning); font:600 .8125rem/1.5 var(--font-body) }
+.players-inbox { margin-block:var(--space-5); display:grid; grid-template-columns:minmax(14rem,30%) minmax(0,1fr);
+  align-items:start; gap:var(--space-8) }
+.players-inbox > * { min-inline-size:0 }
+.players-inbox-list { overflow:auto; max-block-size:max(15rem,calc(100dvh - 24rem)); scroll-padding:var(--space-1) }
+.players-inbox-list li { border-block-end:1px solid var(--card-edge) }
+.players-inbox-list :is(a,button) { display:grid; grid-template-columns:minmax(0,1fr); gap:var(--space-1);
+  inline-size:100%; background-color:transparent; color:inherit; text-align:start; font:inherit; text-decoration:none;
+  padding:var(--space-3); cursor:pointer; border:0; outline-offset:-3px }
+.players-inbox-list .players-selected { background:var(--selected) }
+.players-snippet { overflow:hidden; white-space:nowrap; text-overflow:ellipsis }
+.players-profile .players-snippet { white-space:normal; display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:3 }
+.studio-support-thread :is(.ui-thread,.ui-message) { border:0; background:transparent }
+.studio-support-thread .ui-thread-log { max-block-size:clamp(10rem,calc(100dvh - 38rem),33rem); padding-inline:0 }
+.studio-support-thread .ui-composer { position:sticky; inset-block-end:0; z-index:1; padding:var(--space-3) 0;
+  background:var(--canvas); border:0; border-block-start:1px solid var(--border) }
+.studio-support-notes,.players-note,.players-evidence { margin:0; padding-inline-start:var(--space-4); border-inline-start:3px solid var(--warning) }
 .studio-support-notes li p { margin:0; overflow-wrap:anywhere }
+.players-evidence { border-color:var(--border) }
+.players-events li { margin-block-end:var(--space-3) }
+.players-advice { display:grid; gap:var(--space-2); line-height:1.5 }
+.players-figures { margin:0; max-inline-size:42rem }
+.players-figures > div { display:flex; justify-content:space-between; flex-wrap:wrap; gap:.25rem 1rem;
+  padding-block:.5rem; border-block-end:1px solid var(--card-edge) }
+.players-figures dt { color:var(--muted) }
+.players-figures dd { margin:0; font-variant-numeric:tabular-nums }
+@media (width >= 70rem) {
+  .players-desk:has(.ui-side-panel) { grid-template-columns:minmax(0,1fr) 26.25rem; column-gap:var(--ui-gutter);
+    margin-inline-end:calc(-1 * var(--ui-gutter)) }
+  .players-desk .ui-side-panel { position:sticky; inset-block-start:calc(-1 * var(--space-8));
+    block-size:calc(100dvh - 3.5rem); margin-block:calc(-1 * var(--space-8)) calc(-1 * var(--ui-gutter)) }
+}
+@media (width < 70rem) {
+  .players-desk .ui-side-panel { grid-row:1; inline-size:100%; border:0; border-block-end:1px solid var(--border); margin-block-end:var(--space-6) }
+}
+@container players (width < 47rem) {
+  .players-inbox { grid-template-columns:minmax(0,1fr); gap:var(--space-5) }
+  .players-inbox-list { max-block-size:14rem }
+  .players-main .ui-page-tabs { column-gap:var(--space-3) }
+}
+@container players (width < 30rem) {
+  .players-table :is(th,td) { padding-inline-end:.375rem; font-size:.875rem }
+  .players-table th:last-child { inline-size:30% }
+  .players-chat-log li { grid-template-columns:minmax(0,1fr); gap:.125rem }
+  .players-day { grid-template-columns:minmax(0,1fr) }
+}
+@media (forced-colors:active) {
+  .players-selected,.players-inbox-list [aria-pressed=true] { outline:2px solid Highlight; outline-offset:-2px }
+}
 "#
