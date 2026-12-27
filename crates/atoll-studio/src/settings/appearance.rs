@@ -114,11 +114,11 @@ pub(super) fn Appearance() -> Element {
         div { class: "ui-stack settings-preference", h3 { "Theme" } crate::theme::Palette {} }
         div { class: "ui-stack settings-preference", h3 { "Text size" }
             SegmentedControl { id: "settings-size", label: "Text size", options: choices(Preference::Size),
-                selected: size(), on_select: move |v| { saved.set(Some(Preference::Size.save(&v))); size.set(v); } }
+                selected: size(), on_select: move |v: String| { saved.set(Some(Preference::Size.save(&v))); size.set(v); } }
         }
         div { class: "ui-stack settings-preference", h3 { "Motion" }
             SegmentedControl { id: "settings-motion", label: "Motion", options: choices(Preference::Motion),
-                selected: motion(), on_select: move |v| { saved.set(Some(Preference::Motion.save(&v))); motion.set(v); } }
+                selected: motion(), on_select: move |v: String| { saved.set(Some(Preference::Motion.save(&v))); motion.set(v); } }
         }
         if let Some(ok) = saved() {
             p { role: "status",

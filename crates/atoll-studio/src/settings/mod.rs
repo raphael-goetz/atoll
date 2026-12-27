@@ -6,7 +6,6 @@ pub(crate) mod change;
 mod directory;
 mod team;
 
-use atoll_client::Client;
 use atoll_types::{NetworkId, OperationDescriptor};
 use atoll_ui::{
     Button, EmptyKind, EmptyState, ReadState,
