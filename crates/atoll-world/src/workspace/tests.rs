@@ -38,7 +38,7 @@ fn region(chunks: &[u8]) -> Vec<u8> {
     let mut bytes = vec![0; 8192];
     for (i, value) in chunks.iter().enumerate() {
         bytes[4 * i..4 * i + 4].copy_from_slice(&[0, 0, (i + 2) as u8, 1]);
-        let mut nbt = b"\x0a\0\0\x08\0\x06Status\0\x05empty\x01\0\x01v".to_vec();
+        let mut nbt = b"\x0a\0\0\x08\0\x06Status\0\x0fminecraft:empty\x01\0\x01v".to_vec();
         nbt.extend([*value, 0]);
         bytes.extend((nbt.len() as u32 + 1).to_be_bytes());
         bytes.push(3);
