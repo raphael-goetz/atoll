@@ -437,7 +437,7 @@ fn LogStream(
         epoch += 1;
     };
     let mut apply_filter = restart;
-    let level_value = min_level().map_or("", LogLevel::as_str).to_owned();
+    let level_value = min_level().map_or("", LogLevel::as_str);
     let invalid = LogFilter {
         contains: Some(draft()),
         ..LogFilter::default()
