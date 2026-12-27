@@ -23,6 +23,13 @@ use crate::{
 /// One effect as a stock client receives it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Effect {
+    /// An update to the daylight clock, independent of server uptime.
+    Daylight {
+        /// Ticks since the start of the first day.
+        ticks: i64,
+        /// Whether the sky should remain still.
+        frozen: bool,
+    },
     /// An update of the shared entity flags alone, including private outlines.
     Flags {
         /// Entity ID within this viewer's world.
@@ -92,6 +99,24 @@ pub fn decode(packet: &[u8]) -> Result<Option<Effect>, WireError> {
     let mut body = packet;
     let packet_id = PacketId(read_varint(&mut body)?);
     Ok(Some(match packet_id {
+        id::SET_TIME => {
+            let _age = body.get_i64_be().map_err(WireError::codec)?;
+            // Periodic uptime syncs can omit the clocks entirely. The day
+            // clock is registry entry zero on the pinned client.
+            for _ in 0..read_varint(&mut body)? {
+                let clock = read_varint(&mut body)?;
+                let ticks = body.get_var_long().map_err(WireError::codec)?.0;
+                let _partial = body.get_f32_be().map_err(WireError::codec)?;
+                let rate = body.get_f32_be().map_err(WireError::codec)?;
+                if clock == 0 {
+                    return Ok(Some(Effect::Daylight {
+                        ticks,
+                        frozen: rate == 0.,
+                    }));
+                }
+            }
+            return Ok(None);
+        }
         id::ADD_ENTITY => {
             let spawn = CSpawnEntity::read_packet_data(&mut body, &CURRENT_MC_VERSION)
                 .map_err(WireError::codec)?;
@@ -184,6 +209,22 @@ mod tests {
     };
 
     use super::*;
+
+    #[test]
+    fn a_frozen_sky_is_independent_of_uptime() -> Result<(), WireError> {
+        use pumpkin_protocol::java::client::play::CUpdateTime;
+        let night = CUpdateTime::new(73, 18000, false);
+        assert_eq!(
+            decode(&crate::encode(&night)?)?,
+            Some(Effect::Daylight {
+                ticks: 18000,
+                frozen: true
+            })
+        );
+        let other = CUpdateTime::new_clock(74, 1, 6000, 0., 1.);
+        assert_eq!(decode(&crate::encode(&other)?)?, None);
+        Ok(())
+    }
 
     #[test]
     fn reports_private_flags_and_status_lifetimes() -> Result<(), WireError> {
