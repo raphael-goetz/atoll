@@ -23,6 +23,7 @@ r#"
   display:grid; grid-template-columns:8rem minmax(0,1fr) 7rem; align-items:center;
   gap:var(--space-2); font-variant-numeric:tabular-nums
 }
+.trends-bar > span { overflow-wrap:anywhere }
 .trends-bar strong { text-align:end; overflow-wrap:anywhere }
 .trends-track { background:var(--raised); block-size:0.75rem }
 .trends-track span { display:block; block-size:100%; background:var(--series-1) }

@@ -147,6 +147,7 @@ fn a_retired_group_remains_selectable_without_its_name() {
         &[Group {
             id: active,
             name: "Harbor".into(),
+            kind: "lobby".into(),
         }],
         &[active, retired],
         Some(retired),
