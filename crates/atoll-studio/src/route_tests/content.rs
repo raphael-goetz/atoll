@@ -76,7 +76,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     settle(&mut dom, "a saved item with an editor link", |html| {
         html.contains("Moon sword")
             && html.contains("Saved")
-            && html.contains("Publish")
+            && html.contains("Publish 1 change")
             && history.current_route().contains("draft=")
     })
     .await;
@@ -88,6 +88,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         |html| {
             html.contains("uses the look of minecraft:iron_sword")
                 && html.contains("Edit version 2")
+                && html.contains("Publish 1 change")
                 && html.contains("Saved")
         },
     )

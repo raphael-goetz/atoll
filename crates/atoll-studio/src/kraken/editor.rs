@@ -90,6 +90,7 @@ struct Record {
     base: Value,
     candidate: Option<String>,
     staged: bool,
+    changes: usize,
     read_only: Option<String>,
 }
 
@@ -226,6 +227,7 @@ async fn load(
             base,
             candidate: details["candidate"].as_str().map(str::to_owned),
             staged,
+            changes: changes.len(),
             read_only,
         },
         definition: Rc::new(Definition { schema, targets }),
@@ -314,6 +316,11 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
     let latest = if expected != record.expected {
         record.expected = expected;
         record.candidate = details["candidate"].as_str().map(str::to_owned);
+        let changes = cms
+            .pages("draft.diff", json!({"draft_id":record.draft}))
+            .await?;
+        record.changes = changes.len();
+        record.staged = changes.iter().any(|row| row["id"] == record.id);
         cms.read(
             "draft.entry",
             json!({"draft_id":record.draft,"id":record.id}),
@@ -340,6 +347,7 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
         record.expected = 0;
         record.candidate = None;
         record.staged = false;
+        record.changes = 0;
         head
     };
     record.head = if new_draft {
@@ -449,6 +457,7 @@ impl Editing {
             saved.draft.clear();
             saved.expected = 0;
             saved.staged = false;
+            saved.changes = 0;
             saved.candidate = None;
             "The original was removed. Give your copy a new key and save it to a new draft."
         } else if comparison.new_draft {
@@ -528,6 +537,7 @@ impl Editing {
                 })?;
                 record.base = restore.map_or(payload, |(_, payload)| payload);
                 record.candidate = None;
+                record.changes += usize::from(!record.staged);
                 record.staged = true;
                 self.record.set(record.clone());
                 self.require_save.set(false);
@@ -934,7 +944,8 @@ fn Editor(doc: Document, history: bool) -> Element {
             }
         }
         if !draft.is_empty() && !history {
-            Button { label:"Publish", icon: Glyph::ArrowRight, disabled:pending() || dirty || comparison.read().is_some() || !saved.staged,
+            Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
+                disabled:pending() || dirty || comparison.read().is_some() || !saved.staged,
                 on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
         }
     };
@@ -1057,6 +1068,7 @@ mod tests {
             base: Value::Null,
             candidate: None,
             staged: false,
+            changes: 0,
             read_only: None,
         };
         let payload = json!({"title":"Arrival","enabled":true, "cost":4});

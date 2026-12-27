@@ -171,7 +171,7 @@ pub(super) fn Explorer(
     }
 }
 
-fn publish_label(count: usize) -> String {
+pub(super) fn publish_label(count: usize) -> String {
     match count {
         0 => "Publish".into(),
         1 => "Publish 1 change".into(),
