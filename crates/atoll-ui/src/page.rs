@@ -136,8 +136,7 @@ pub fn Row(
 pub fn ThingCard(
     title: String,
     href: String,
-    #[props(default)]
-    top_level: bool,
+    #[props(default)] top_level: bool,
     picture: Option<Element>,
     state: Option<Element>,
     detail: Option<String>,
