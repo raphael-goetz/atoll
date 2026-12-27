@@ -228,6 +228,7 @@ pub(super) fn activity(data: &Activity, period: Period, numbers: bool) -> Elemen
     }
     rsx! {
         section { class: "trends-section", aria_label: "Player activity",
+            h2 { "When do people play?" }
             {players(data, period, numbers)}
             {window(data.coverage)}
         }
