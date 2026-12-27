@@ -211,11 +211,18 @@ impl Book {
             if self.entries.len() >= 65536 {
                 return Err(SeatError::GlobalFull);
             }
-            let capacity = room.map_or(policy.capacity, |r| r.capacity);
+            let capacity = room.map_or(policy.capacity, super::RoomPolicy::queue_depth);
+            // A frozen managed roster cannot grow. A new ticket waits for
+            // the next selection, including a partner needed by this one.
+            let locked = room.is_some_and(|rule| {
+                rule.matchmaking.is_none()
+                    && self
+                        .rooms
+                        .get(&rule.group)
+                        .is_some_and(|r| !r.locked.is_empty())
+            });
             if self.entries.values().filter(|t| t.room == group).count() >= capacity as usize
-                || group
-                    .and_then(|id| self.rooms.get(&id))
-                    .is_some_and(|r| !r.locked.is_empty())
+                || locked
             {
                 // Only a mode refusal can fall back to the network queue.
                 return Err(if room.is_some() {

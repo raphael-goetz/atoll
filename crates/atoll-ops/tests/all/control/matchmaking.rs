@@ -26,6 +26,47 @@ struct Room {
 }
 
 impl Room {
+    fn form_party(host: &Host, network: NetworkId, players: [Member; 2]) {
+        let [leader, member] = players.map(|p| p.reference.unwrap());
+        let now = Timestamp::now();
+        host.store
+            .write(|tx| {
+                for (actor, target, action) in [
+                    (leader, member, FriendAction::Request),
+                    (member, leader, FriendAction::Accept),
+                ] {
+                    commit(
+                        tx,
+                        network,
+                        actor,
+                        &Change::Friend(FriendChange { target, action }),
+                        now,
+                    )?;
+                }
+                for action in [
+                    PartyAction::Create,
+                    PartyAction::Invite {
+                        request: InviteRequest { recipient: member },
+                    },
+                ] {
+                    commit(tx, network, leader, &Change::Party(action), now)?;
+                }
+                let invite = overview(tx, network, leader, now)?.party.unwrap().invites[0];
+                commit(
+                    tx,
+                    network,
+                    member,
+                    &Change::Party(PartyAction::Accept {
+                        party: invite.party,
+                        invite: invite.id,
+                    }),
+                    now,
+                )?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
     async fn new(dir: &TempDir) -> Self {
         Self::with_kind(dir, "arena", None).await
     }
@@ -77,44 +118,7 @@ impl Room {
         )
         .await;
         let players = ["Leader", "Member"].map(|name| host.login(network, name));
-        let [leader, member] = players.map(|p| p.reference.unwrap());
-        let now = Timestamp::now();
-        host.store
-            .write(|tx| {
-                for (actor, target, action) in [
-                    (leader, member, FriendAction::Request),
-                    (member, leader, FriendAction::Accept),
-                ] {
-                    commit(
-                        tx,
-                        network,
-                        actor,
-                        &Change::Friend(FriendChange { target, action }),
-                        now,
-                    )?;
-                }
-                for action in [
-                    PartyAction::Create,
-                    PartyAction::Invite {
-                        request: InviteRequest { recipient: member },
-                    },
-                ] {
-                    commit(tx, network, leader, &Change::Party(action), now)?;
-                }
-                let invite = overview(tx, network, leader, now)?.party.unwrap().invites[0];
-                commit(
-                    tx,
-                    network,
-                    member,
-                    &Change::Party(PartyAction::Accept {
-                        party: invite.party,
-                        invite: invite.id,
-                    }),
-                    now,
-                )?;
-                Ok(())
-            })
-            .unwrap();
+        Self::form_party(&host, network, players);
         let seats = admission::Authority::managed(host.store.clone(), network);
         let keys = if menu {
             let group = serde_json::from_value(f.group["group_id"].clone()).unwrap();

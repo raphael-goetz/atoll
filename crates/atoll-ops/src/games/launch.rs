@@ -453,6 +453,7 @@ impl Mutation for Launch {
                     "release_id": release, "on_trial": on_trial, "previous_release": previous_release,
                     "component": game.candidate.component, "world": game.candidate.world,
                     "dynamic_light": game.dynamic_light, "room": room, "previous_room": old_room,
+                    "queue_depth": room.queue_depth(),
                     "policy": policy, "replicas": match policy {
                         Policy::Fixed { replicas } => replicas,
                         Policy::ReadyBuffer { ready, .. } => ready,

@@ -85,6 +85,19 @@ pub struct RoomPolicy {
     pub short_seconds: u32,
 }
 
+impl RoomPolicy {
+    /// Outstanding tickets, including reconnect grace. Managed rooms can
+    /// hold several rounds while the allocator waits for complete parties.
+    /// A larger configured capacity still applies, up to the room limit.
+    pub fn queue_depth(&self) -> u32 {
+        self.matchmaking.as_ref().map_or(self.capacity, |rules| {
+            self.capacity
+                .max(rules.seats().saturating_mul(4))
+                .clamp(32, 4096)
+        })
+    }
+}
+
 impl QueuePolicy {
     pub(crate) fn accepts_counter(&self, group: &crate::Group) -> bool {
         let Some(counter) = &group.counter else {

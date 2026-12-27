@@ -362,6 +362,7 @@ async fn a_launch_pins_the_published_build_map_light_and_results_name_even_with_
     assert_eq!(changes["component"], original["component"]);
     assert_eq!(changes["room"]["minimum"], 2);
     assert_eq!(changes["room"]["capacity"], 8);
+    assert_eq!(changes["queue_depth"], 32);
     assert_eq!(changes["room"]["countdown_seconds"], 2);
     assert_eq!(changes["dynamic_light"], true);
     assert_eq!(f.groups().await.as_array().unwrap().len(), 1);
