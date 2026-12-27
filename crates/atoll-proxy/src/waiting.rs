@@ -347,17 +347,11 @@ impl<'a> Waiting<'a> {
             Some(Err(_)) => return Ok(Pulse::Lost),
         };
         let release = position.may_try && Instant::now() >= self.next_attempt;
-        if let Some(rank) = position.rank {
-            let text = message(
-                rank,
-                &position,
-                locale.starts_with("de_"),
-                !self.returning(),
-            );
-            if self.last_message.as_ref() != Some(&text) {
-                client.send(limbo::status(&text)?).await?;
-                self.last_message = Some(text);
-            }
+        if let Some(text) = message(&position, locale.starts_with("de_"), !self.returning())
+            && self.last_message.as_ref() != Some(&text)
+        {
+            client.send(limbo::status(&text)?).await?;
+            self.last_message = Some(text);
         }
         self.position = Some(position);
         Ok(if release { Pulse::Try } else { Pulse::Wait })
@@ -473,50 +467,42 @@ impl<'a> Waiting<'a> {
     }
 }
 
-fn message(rank: u32, position: &Position, german: bool, cancellable: bool) -> String {
+fn message(position: &Position, german: bool, cancellable: bool) -> Option<String> {
     use atoll_routing::matchmaking::Deferred;
-    let title = match (position.deferred, german) {
-        (Some(Deferred::Party), false) => "Waiting for your party.",
-        (Some(Deferred::Party), true) => "Warte auf deine Gruppe.",
-        (Some(Deferred::Team), false) => "Waiting for compatible teams.",
-        (Some(Deferred::Team), true) => "Warte auf passende Teams.",
-        (Some(Deferred::Rating), false) => "Waiting for a similar rating.",
-        (Some(Deferred::Rating), true) => "Warte auf eine ähnliche Wertung.",
-        (Some(Deferred::Latency), false) => "Waiting for a suitable connection.",
-        (Some(Deferred::Latency), true) => "Warte auf eine passende Verbindung.",
-        (Some(Deferred::Capacity), false) => "Waiting for a free game.",
-        (Some(Deferred::Capacity), true) => "Warte auf ein freies Spiel.",
-        (Some(Deferred::Preparation), false) => "Game unavailable. Retrying.",
-        (Some(Deferred::Preparation), true) => "Spiel nicht verfügbar. Neuer Versuch.",
-        _ => match (position.room, german) {
-            (false, false) => "Waiting for a lobby.",
-            (false, true) => "Warte auf eine Lobby.",
-            (true, false) => "Waiting for players.",
-            (true, true) => "Warte auf Spieler.",
-        },
+    let hint = match (cancellable, german) {
+        (false, _) => "",
+        (true, false) => " Use /cancel to leave.",
+        (true, true) => " Mit /cancel abbrechen.",
     };
-    let clock = match (position.remaining, german) {
-        (Some(0), false) => " Roster locked.".to_string(),
-        (Some(0), true) => " Gruppe geschlossen.".to_string(),
-        (Some(n), false) => format!(" Starts in {n} s."),
-        (Some(n), true) => format!(" Start in {n} s."),
-        _ => String::new(),
+    let title = match (position.deferred, position.remaining, german) {
+        (Some(Deferred::Party), _, false) => "Waiting for your party.",
+        (Some(Deferred::Party), _, true) => "Warte auf deine Gruppe.",
+        (Some(Deferred::Team), _, false) => "Waiting for compatible teams.",
+        (Some(Deferred::Team), _, true) => "Warte auf passende Teams.",
+        (Some(Deferred::Rating), _, false) => "Waiting for a similar rating.",
+        (Some(Deferred::Rating), _, true) => "Warte auf eine ähnliche Wertung.",
+        (Some(Deferred::Latency), _, false) => "Waiting for a suitable connection.",
+        (Some(Deferred::Latency), _, true) => "Warte auf eine passende Verbindung.",
+        (Some(Deferred::Preparation), _, false) => "Game unavailable. Retrying.",
+        (Some(Deferred::Preparation), _, true) => "Spiel nicht verfügbar. Neuer Versuch.",
+        (_, Some(0), false) => return Some(format!("Getting your game ready.{hint}")),
+        (_, Some(0), true) => return Some(format!("Dein Spiel wird vorbereitet.{hint}")),
+        (_, Some(n), false) => return Some(format!("Your game starts in {n} s.{hint}")),
+        (_, Some(n), true) => return Some(format!("Dein Spiel startet in {n} s.{hint}")),
+        (Some(Deferred::Capacity), _, false) => "Waiting for a free game.",
+        (Some(Deferred::Capacity), _, true) => "Warte auf ein freies Spiel.",
+        (_, _, false) if position.room => "Waiting for players.",
+        (_, _, true) if position.room => "Warte auf Spieler.",
+        (_, _, false) => "Waiting for a lobby.",
+        (_, _, true) => "Warte auf eine Lobby.",
     };
-    if german {
-        let hint = if cancellable {
-            " Mit /cancel abbrechen."
-        } else {
-            ""
-        };
-        format!("{title} Platz {rank}.{clock}{hint}")
+    // The room clock can start before the next shared ranking pass.
+    let rank = position.rank?;
+    Some(if german {
+        format!("{title} Platz {rank}.{hint}")
     } else {
-        let hint = if cancellable {
-            " Use /cancel to leave."
-        } else {
-            ""
-        };
-        format!("{title} Position {rank}.{clock}{hint}")
-    }
+        format!("{title} Position {rank}.{hint}")
+    })
 }
 
 impl Drop for Waiting<'_> {
@@ -538,10 +524,119 @@ mod tests {
         admission::Authority,
         queues::{QueuePolicy, RoomPolicy},
     };
+    use atoll_routing::matchmaking::Deferred;
     use atoll_types::GroupId;
 
     use super::*;
     use crate::{MojangVerifier, Profile, ProxyConfig, StaticDirectory};
+
+    fn room_position(rank: u32, remaining: Option<u64>, deferred: Option<Deferred>) -> Position {
+        Position {
+            menu_host: None,
+            game_refused: false,
+            deferred,
+            offer: None,
+            rank: Some(rank),
+            group: Some(GroupId::generate()),
+            room: true,
+            remaining,
+            may_try: false,
+        }
+    }
+
+    #[test]
+    fn room_messages_follow_the_game_clock_in_both_languages() {
+        for (rank, remaining, deferred, english, german) in [
+            (
+                2,
+                None,
+                None,
+                "Waiting for players. Position 2.",
+                "Warte auf Spieler. Platz 2.",
+            ),
+            (
+                1,
+                Some(3),
+                None,
+                "Your game starts in 3 s.",
+                "Dein Spiel startet in 3 s.",
+            ),
+            (
+                1,
+                None,
+                Some(Deferred::Capacity),
+                "Waiting for a free game. Position 1.",
+                "Warte auf ein freies Spiel. Platz 1.",
+            ),
+            (
+                2,
+                Some(0),
+                None,
+                "Getting your game ready.",
+                "Dein Spiel wird vorbereitet.",
+            ),
+        ] {
+            for (locale, expected, hint) in [
+                (false, english, " Use /cancel to leave."),
+                (true, german, " Mit /cancel abbrechen."),
+            ] {
+                let mut position = room_position(rank, remaining, deferred);
+                assert_eq!(message(&position, locale, false).as_deref(), Some(expected));
+                assert_eq!(
+                    message(&position, locale, true),
+                    Some(format!("{expected}{hint}"))
+                );
+                position.rank = None;
+                assert_eq!(
+                    message(&position, locale, false).as_deref(),
+                    remaining.map(|_| expected)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn specific_waiting_reasons_take_priority_over_the_room_clock() {
+        for (reason, english, german) in [
+            (
+                Deferred::Party,
+                "Waiting for your party.",
+                "Warte auf deine Gruppe.",
+            ),
+            (
+                Deferred::Team,
+                "Waiting for compatible teams.",
+                "Warte auf passende Teams.",
+            ),
+            (
+                Deferred::Rating,
+                "Waiting for a similar rating.",
+                "Warte auf eine ähnliche Wertung.",
+            ),
+            (
+                Deferred::Latency,
+                "Waiting for a suitable connection.",
+                "Warte auf eine passende Verbindung.",
+            ),
+            (
+                Deferred::Preparation,
+                "Game unavailable. Retrying.",
+                "Spiel nicht verfügbar. Neuer Versuch.",
+            ),
+        ] {
+            for remaining in [Some(3), Some(0)] {
+                let position = room_position(2, remaining, Some(reason));
+                assert_eq!(
+                    message(&position, false, false),
+                    Some(format!("{english} Position 2."))
+                );
+                assert_eq!(
+                    message(&position, true, false),
+                    Some(format!("{german} Platz 2."))
+                );
+            }
+        }
+    }
 
     #[tokio::test]
     async fn a_menu_selects_the_room_host_and_cancel_preserves_limbo_readiness()

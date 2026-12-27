@@ -952,7 +952,8 @@ async fn a_player_whom_a_mode_refuses_waits_for_a_lobby() -> Result {
     let mut first = Bot::connect(edge.addr, to_mode("First")).await?;
     first
         .wait_for(
-            |event| matches!(event, BotEvent::SystemMessage(text) if text.contains("Waiting for players")),
+            |event| matches!(event, BotEvent::SystemMessage(text)
+                if text.contains("Your game starts in ") && text.contains("/cancel") && !text.contains("Position ")),
             WAIT,
         )
         .await?;
