@@ -114,7 +114,7 @@ pub(super) fn LeavePrompt(
     rsx! {
         Modal { id:"kr-unsaved",title:"Leave without saving?",kind:ModalKind::Confirmation,
             on_dismiss:move |_| guard.dismiss(), pending, actions,
-            if pending { p { role:"status", "Waiting for Kraken to finish saving…" } }
+            if pending { p { role:"status", "Waiting for your changes to save…" } }
             else { p { "Leaving this page discards your unsaved edits. Cancel to keep editing." } }
         }
     }

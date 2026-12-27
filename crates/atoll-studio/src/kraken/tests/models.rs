@@ -202,12 +202,23 @@ mod library {
         };
         open(
             &base,
+            &View::Explorer.route(Some(n), "dev").to_string(),
+            &[
+                "Lantern",
+                "Publish 1 change",
+                "canvas",
+                "Changed, not published",
+            ],
+        )
+        .await;
+        open(
+            &base,
             &entry.route(Some(n), "dev").to_string(),
             &[
-                "Bound to",
+                "File details",
                 "demo:models/lantern.bbmodel",
                 "Upload a new file",
-                "Matches model.hash in this definition",
+                "Matches the selected model",
             ],
         )
         .await;
@@ -225,15 +236,14 @@ mod library {
             .with_root_context(base.clone());
         dom.rebuild_in_place();
         let html = settle(&mut dom, "the new item form", |html| {
-            html.contains("Add Model")
+            html.contains("Add model")
         })
         .await;
         assert!(html.contains("uses the look of"));
-        assert!(!html.contains("No file is bound yet"));
+        assert!(!html.contains("Choose a file"));
         interact(&mut dom, "kr-value2f6d6f64656c-add", None);
         settle(&mut dom, "the asset picker", |html| {
-            html.contains("Choose a file from this network")
-                && html.contains("No file is bound yet")
+            html.contains("Choose a file")
         })
         .await;
         open(
@@ -244,4 +254,139 @@ mod library {
         .await;
         server.abort();
     }
+}
+
+#[tokio::test]
+async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versions() {
+    use crate::route_tests::{interact, settle};
+    use dioxus::prelude::VirtualDom;
+    use dioxus_history::{History, MemoryHistory};
+    use std::rc::Rc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (base, server, _, _) = serve_raw(
+        &store,
+        Limits {
+            requests_per_minute: 2000,
+            ..Limits::default()
+        },
+    )
+    .await;
+    let network = change(
+        &base,
+        "network.create",
+        json!({
+            "name":"atelier","budget":{"cpu_millis":1000,"memory_mib":1024}
+        }),
+    )
+    .await;
+    let n = serde_json::from_value(network["id"].clone()).unwrap();
+    let staff = base.clone().with_scope(Scope::Network(n));
+    change(&staff, "kraken.schema.install_packs", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Compass"}),
+    )
+    .await;
+    let add=change(&staff,"kraken.draft.add",json!({
+        "draft_id":draft["draft_id"],"expected":0,"key":"port:compass","schema":"atoll.item","version":1,
+        "payload":{"display_name":[{"text":"Compass"}],"material":"minecraft:compass"}
+    })).await;
+    let id = add["entry_id"].as_str().unwrap().to_owned();
+    let publish = async |draft: &Value, expected: u64| {
+        let submitted = change(
+            &staff,
+            "kraken.review.request",
+            json!({"draft_id":draft,"expected":expected}),
+        )
+        .await;
+        change(
+            &staff,
+            "kraken.release.publish",
+            json!({"draft_id":draft,"candidate":submitted["candidate"]}),
+        )
+        .await;
+    };
+    publish(&draft["draft_id"], 1).await;
+
+    let mount = |view: View| {
+        let path = view.route(Some(n), "dev").to_string();
+        let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+        let mut dom = VirtualDom::new(crate::App)
+            .with_root_context(history.clone())
+            .with_root_context(base.clone());
+        dom.rebuild_in_place();
+        (dom, history)
+    };
+    let saved_id = |history: &dyn History| {
+        let Route::Kraken {
+            draft: Some(draft), ..
+        } = history.current_route().parse::<Route>().unwrap()
+        else {
+            panic!("saved draft link missing")
+        };
+        json!(draft)
+    };
+    let (mut dom, history) = mount(View::Entry {
+        schema: "atoll.item".into(),
+        version: 1,
+        id: id.clone(),
+        draft: String::new(),
+    });
+    let name = "kr-value2f646973706c61795f6e616d65";
+    settle(&mut dom, "the editable name", |html| html.contains(name)).await;
+    interact(&mut dom, name, Some("Night compass"));
+    settle(&mut dom, "the automatic first save", |html| {
+        html.contains("Edit version 1")
+            && html.contains("Saved")
+            && history.current_route().contains("draft=")
+    })
+    .await;
+    let draft = saved_id(&*history);
+    interact(&mut dom, "kr-undo", None);
+    settle(&mut dom, "an undo saved to the same draft", |html| {
+        html.contains("Edit version 2") && html.contains("Saved")
+    })
+    .await;
+    let read_name = async |draft: &Value| {
+        read(&staff,"draft.entry",json!({"draft_id":draft,"id":id})).await["payload"]["display_name"][0]["text"].clone()
+    };
+    assert_eq!(read_name(&draft).await, "Compass");
+    interact(&mut dom, "kr-redo", None);
+    settle(&mut dom, "a saved redo", |html| {
+        html.contains("Edit version 3") && html.contains("Saved")
+    })
+    .await;
+    assert_eq!(read_name(&draft).await, "Night compass");
+    drop(dom);
+    publish(&draft, 3).await;
+
+    let (mut dom, history) = mount(View::History {
+        id: id.clone(),
+        draft: String::new(),
+    });
+    settle(&mut dom, "item history", |html| {
+        html.contains("View version 1") && html.contains("View version 2")
+    })
+    .await;
+    interact(&mut dom, "kr-inspect-1", None);
+    settle(&mut dom, "the older version", |html| {
+        html.contains("Bring this version back")
+    })
+    .await;
+    interact(&mut dom, "kr-restore-1", None);
+    settle(&mut dom, "the restored change", |html| {
+        html.contains("Saved") && history.current_route().contains("draft=")
+    })
+    .await;
+    assert_eq!(read_name(&saved_id(&*history)).await, "Compass");
+    let latest = read(&staff, "entry.get", json!({"id":id})).await;
+    assert_eq!(latest["revision"], 2);
+    assert_eq!(
+        latest["payload"]["display_name"][0]["text"],
+        "Night compass"
+    );
+    server.abort();
 }

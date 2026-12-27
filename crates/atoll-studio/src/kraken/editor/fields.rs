@@ -16,10 +16,29 @@ pub(super) struct Definition {
 pub(super) struct Body {
     pub payload: Value,
     pub tick: u64,
+    pub undo: undo::Stack,
 }
 
 impl Body {
-    fn set(&mut self, path: &str, value: Value) {
+    pub fn new(payload: Value) -> Self {
+        Self {
+            payload,
+            tick: 0,
+            undo: undo::Stack::default(),
+        }
+    }
+
+    pub fn step(&mut self, redo: bool) {
+        if self.undo.step(&mut self.payload, redo) {
+            self.tick += 1;
+        }
+    }
+
+    pub fn set(&mut self, path: &str, value: Value) {
+        if self.payload.pointer(path) == Some(&value) {
+            return;
+        }
+        self.undo.remember(&self.payload);
         if let Some((parent, name)) = path.rsplit_once('/')
             && let Some(map) = self
                 .payload
@@ -34,6 +53,7 @@ impl Body {
     }
 
     fn remove(&mut self, parent: &str, name: &str) {
+        self.undo.remember(&self.payload);
         if let Some(map) = self
             .payload
             .pointer_mut(parent)
@@ -201,7 +221,7 @@ fn initial(root: &Value, node: &Value, depth: usize, budget: &mut usize) -> Valu
     }
 }
 
-pub(super) fn seed(root: &Value, node: &Value) -> Value {
+pub(in crate::kraken) fn seed(root: &Value, node: &Value) -> Value {
     initial(root, node, 0, &mut 1024)
 }
 
@@ -529,9 +549,125 @@ fn row_key(index: usize, row: &Value) -> String {
         .map_or_else(|| format!("item-{index}"), |id| format!("id-{id}"))
 }
 
+/// Keep the data and the schema intact. Group only controls a person sees.
+/// A required option, or one with a problem, always stays in reach.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Group {
+    Plain,
+    Looks,
+    Name,
+    Behavior,
+    Origin,
+    More,
+}
+
+impl Group {
+    fn title(self) -> &'static str {
+        match self {
+            Self::Plain => "",
+            Self::Looks => "Looks",
+            Self::Name => "Name and description",
+            Self::Behavior => "What it does",
+            Self::Origin => "Where it comes from",
+            Self::More => "More options",
+        }
+    }
+
+    fn for_field(path: &str, name: &str, required: bool, present: bool) -> Self {
+        if !path.is_empty() {
+            if !required
+                && !present
+                && !path.ends_with("/translations")
+                && !matches!(
+                    name,
+                    "max_stack_size" | "rarity" | "durability" | "model" | "color"
+                )
+            {
+                return Self::More;
+            }
+            return Self::Plain;
+        }
+        match name {
+            "material" | "model" | "shape" | "textures" | "display" | "skin" | "icon"
+            | "animations" | "glyphs" | "color" | "background" | "font" | "image" => Self::Looks,
+            "display_name" | "name" | "description" | "lore" | "title" | "text" | "lines"
+            | "translations" | "locales" | "header" | "footer" | "message" => Self::Name,
+            "item" | "source" | "spawn_rules" | "drops" | "files" | "sounds" | "asset" => {
+                Self::Origin
+            }
+            "tags" | "permission" | "fallback" | "variants" | "properties" | "orientation"
+            | "rotation"
+                if !required =>
+            {
+                Self::More
+            }
+            "components" | "stats" | "goals" | "hardness" | "events" | "actions" | "slots"
+            | "tracks" | "pages" | "collision" | "hitboxes" | "light" => Self::Behavior,
+            _ if !required && !present => Self::More,
+            _ => Self::Behavior,
+        }
+    }
+}
+
+fn field_label(path: &str, name: &str) -> String {
+    if path.ends_with("/translations") {
+        return name.into();
+    }
+    match name {
+        "lore" => "Description".into(),
+        "components" => "Item properties".into(),
+        "material" => "Base item".into(),
+        "max_stack_size" => "Stack limit".into(),
+        "carrier" => "Base block".into(),
+        _ => caption(name),
+    }
+}
+
+fn property_control(form: &Form, node: &Value, path: &str, value: &Value, name: &str) -> Element {
+    let mut body = form.body;
+    let key = child(path, name);
+    let label = field_label(path, name);
+    let required = required(node, name);
+    let schema = property(node, name);
+    let present = value.get(name).is_some_and(|v| !v.is_null());
+    let action = if path.ends_with("/translations") {
+        label.clone()
+    } else {
+        label.to_lowercase()
+    };
+    rsx! {
+        div { class: "kr-stack",
+            if present {
+                Node { form: form.clone(), node: schema.clone(), path: key.clone(), label, required }
+                if !required {
+                    div { class: "ui-row",
+                        Button { label: "Remove {action}", variant: ButtonVariant::Quiet, size: ControlSize::Small,
+                            on_press: {
+                                let path = path.to_owned();
+                                let name = name.to_owned();
+                                move |_| body.write().remove(&path,&name)
+                            }
+                        }
+                    }
+                }
+            } else {
+                div { class: "ui-row",
+                    Button { id: format!("{}-add", field_id(&key)), label: "Add {action}", size: ControlSize::Small,
+                        on_press: {
+                            let initial = seed(&form.def.schema["json_schema"],schema);
+                            let key = key.clone();
+                            move |_| body.write().set(&key,initial.clone())
+                        }
+                    }
+                    if let Some(error) = form.errors.get(&key) { span { class: "ui-field-error", "{error}" } }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: bool) -> Element {
-    let mut body = form.body;
     let names = node["properties"]
         .as_object()
         .into_iter()
@@ -539,42 +675,43 @@ fn ObjectFields(form: Form, node: Value, path: String, value: Value, tagged: boo
         .chain(value.as_object().into_iter().flat_map(|map| map.keys()))
         .filter(|name| !tagged || name.as_str() != "kind")
         .collect::<BTreeSet<_>>();
+    let mut sections = BTreeMap::<Group, Vec<&str>>::new();
+    for name in names {
+        let present = value.get(name).is_some_and(|v| !v.is_null());
+        let group = Group::for_field(&path, name, required(&node, name), present);
+        sections.entry(group).or_default().push(name);
+    }
     rsx! {
-        for name in names {
+        for (group, names) in sections {
             {
-                let key = child(&path, name);
-                let label = if path.ends_with("/translations") { name.clone() } else { caption(name) };
-                let required = required(&node, name);
-                let schema = property(&node,name);
-                let present = value.get(name).is_some_and(|v| !v.is_null());
-                rsx! {
-                    div { class: "k-stack", key: "{key}",
-                        if present {
-                            Node { form: form.clone(), node: schema.clone(), path: key.clone(), label: label.clone(), required }
-                            if !required {
-                                div { class: "ui-row",
-                                    Button { label: "Remove {label}", variant: ButtonVariant::Quiet, size: ControlSize::Small,
-                                        on_press: {
-                                            let path = path.clone();
-                                            let name = name.clone();
-                                            move |_| body.write().remove(&path,&name)
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            div { class: "ui-row",
-                                Button { id: format!("{}-add", field_id(&key)), label: "Add {label}", size: ControlSize::Small,
-                                    on_press: {
-                                        let initial = seed(&form.def.schema["json_schema"],schema);
-                                        let key = key.clone();
-                                        move |_| body.write().set(&key,initial.clone())
-                                    }
-                                }
-                                if let Some(error) = form.errors.get(&key) { span { class: "ui-field-error", "{error}" } }
+                let title = group.title();
+                let controls = rsx! {
+                    div { class:"k-stack",
+                        for name in &names {
+                            div { key:"{name}", {property_control(&form, &node, &path, &value, name)} }
+                        }
+                    }
+                };
+                match group {
+                    Group::Plain => controls,
+                    Group::More => {
+                        let problems = names.iter().any(|name| {
+                            let key = child(&path,name);
+                            form.errors.keys().any(|p| p == &key || p.strip_prefix(&key).is_some_and(|s| s.starts_with('/')))
+                        });
+                        rsx! {
+                            details { class:"ui-disclosure", open:problems,
+                                summary { "{title}" }
+                                {controls}
                             }
                         }
                     }
+                    _ => rsx! {
+                        section { class:"ce-section k-stack",
+                            h3 { "{title}" }
+                            {controls}
+                        }
+                    },
                 }
             }
         }
@@ -627,6 +764,69 @@ fn ListFields(form: Form, node: Value, path: String, items: Vec<Value>) -> Eleme
     }
 }
 
+// A short list of starting shapes. Keep the text control available for every
+// other item supported by the content profile, including existing selections.
+const BASE_ITEMS: &[(&str, &str)] = &[
+    ("minecraft:paper", "Paper"),
+    ("minecraft:iron_sword", "Iron sword"),
+    ("minecraft:diamond_sword", "Diamond sword"),
+    ("minecraft:bow", "Bow"),
+    ("minecraft:trident", "Trident"),
+    ("minecraft:iron_pickaxe", "Iron pickaxe"),
+    ("minecraft:shield", "Shield"),
+    ("minecraft:compass", "Compass"),
+    ("minecraft:book", "Book"),
+    ("minecraft:apple", "Apple"),
+];
+
+#[component]
+fn BaseItem(id: String, value: String, error: Option<String>, mut body: Signal<Body>) -> Element {
+    let mut custom = use_signal(|| false);
+    let other = custom() || !BASE_ITEMS.iter().any(|(key, _)| *key == value);
+    let options = BASE_ITEMS
+        .iter()
+        .map(|(key, name)| Choice::new(*key, *name))
+        .chain([Choice::new("other", "Other item…")])
+        .collect::<Vec<_>>();
+    rsx! {
+        div { class:"kr-stack",
+            Select { id:"kr-base-kind", label:"Base item", required:true, options,
+                value:if other { "other".to_owned() } else { value.clone() },
+                hint:"This is what players see until you add a custom model.",
+                error:if other { None } else { error.clone() },
+                on_select:move |key:String| {
+                    custom.set(key == "other");
+                    if key != "other" {
+                        body.write().set("/material", Value::String(key));
+                    }
+                } }
+            if other {
+                TextField { id, label:"Item key", required:true, value, error,
+                    hint:"Use the full item key, such as minecraft:golden_axe.",
+                    on_edit:move |key|body.write().set("/material", Value::String(key)) }
+            }
+        }
+    }
+}
+
+fn guidance(path: &str) -> Option<String> {
+    Some(
+        match path {
+            "/carrier" => {
+                "The block the game uses to show your design. It stays the same after you publish."
+            }
+            "/hardness" => "A higher number takes longer to mine. Use zero to break it instantly.",
+            "/collision" => "Choose how much space this block takes up when players walk into it.",
+            "/item" => "Choose the item players use to place this in the world.",
+            "/permission" => "Only players with this permission can use it.",
+            "/components/durability" => "How much damage the item can take before it breaks.",
+            "/components/max_stack_size" => "How many fit in one inventory slot.",
+            _ => return None,
+        }
+        .into(),
+    )
+}
+
 #[component]
 pub(super) fn Node(
     form: Form,
@@ -652,9 +852,13 @@ pub(super) fn Node(
         .unwrap_or_default();
     let (node, branches) = resolve(&form.def.schema["json_schema"], &node, &value);
     let error = form.errors.get(&path).cloned();
+    if path == "/material" && form.def.schema["id"] == "atoll.item" {
+        return rsx! { BaseItem { id, value:text(&value), error, body } };
+    }
     let help = hint["hint"]
         .as_str()
         .map(str::to_owned)
+        .or_else(|| guidance(&path))
         .or_else(|| node["description"].as_str().and_then(author_help));
     let set = {
         let path = path.clone();
@@ -674,6 +878,21 @@ pub(super) fn Node(
         };
     }
     if let Some(items) = value.as_array() {
+        if path == "/display_name"
+            && items.len() == 1
+            && let Some(name) = items[0]["text"].as_str()
+        {
+            let text_path = format!("{path}/0/text");
+            let problem = form.errors.get(&text_path).cloned().or(error);
+            return rsx! {
+                TextField { id, label:"Name", value:name.to_owned(), required, error:problem,
+                    on_edit: move |name| body.write().set(&text_path,Value::String(name)) }
+                details { class:"ui-disclosure", open: form.errors.keys().any(|key|key.starts_with("/display_name/")),
+                    summary { "Colors and formatting" }
+                    ListFields { form: form.clone(), node: node.clone(), path, items: items.clone() }
+                }
+            };
+        }
         return rsx! {
             Fieldset { legend: "{label} · {items.len()}",
                 if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
@@ -682,6 +901,12 @@ pub(super) fn Node(
         };
     }
     if value.is_object() {
+        if path.is_empty() && branches.is_none() {
+            return rsx! {
+                if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
+                ObjectFields { form:form.clone(), node:node.clone(), path, value, tagged:false }
+            };
+        }
         return rsx! {
             Fieldset { legend: label,
                 if let Some(error) = error { span { class: "ui-field-error", "{error}" } }
@@ -744,11 +969,12 @@ pub(super) fn Node(
                 value
                     .as_str()
                     .filter(|s| !s.is_empty())
-                    .map(|s| Choice::new(s, s))
+                    .map(|s| Choice::new(s, "Unavailable"))
             });
+        let target = super::super::kind_name(target);
         return rsx! {
             ComboBox { id, label: if required { format!("{label} (required)") } else { label },
-                options: ReadState::Ready(options), selected, hint: "Choose a {target} entry.", error,
+                options: ReadState::Ready(options), selected, hint: help.unwrap_or_else(|| format!("Choose an existing {target}.")), error,
                 on_retry: |_| {}, on_select: { let mut set = set; move |id| set(Value::String(id)) } }
         };
     }
@@ -830,10 +1056,7 @@ mod tests {
     fn Fixture() -> Element {
         let def = Rc::new(fixture());
         let schema = def.schema["json_schema"].clone();
-        let body = use_signal(|| Body {
-            payload: seed(&schema, &schema),
-            tick: 0,
-        });
+        let body = use_signal(|| Body::new(seed(&schema, &schema)));
         let errors = Rc::new(validate(&def, &body.read().payload));
         rsx! { Node { form:Form{def,body,errors}, node:schema, path:"", label:"Entry", required:true } }
     }
@@ -859,10 +1082,7 @@ mod tests {
         };
         let root = &def.schema["json_schema"];
         let track = &root["properties"]["tracks"]["items"];
-        let mut body = Body {
-            payload: seed(root, root),
-            tick: 0,
-        };
+        let mut body = Body::new(seed(root, root));
         for (index, row) in payload["tracks"]
             .as_array()
             .ok_or("tracks")?

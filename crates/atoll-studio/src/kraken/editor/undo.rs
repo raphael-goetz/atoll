@@ -1,0 +1,126 @@
+//! Browser-memory only. One record owns one undo stack across autosaves.
+//! Never apply it to a newer server edit, a different draft or a fresh route.
+use std::collections::VecDeque;
+
+use super::*;
+
+const LIMIT: usize = 48;
+const MAX_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Default, PartialEq)]
+pub(super) struct Stack {
+    past: VecDeque<Vec<u8>>,
+    future: Vec<Vec<u8>>,
+}
+
+impl Stack {
+    pub fn remember(&mut self, value: &Value) {
+        self.future.clear();
+        // Keep serialized snapshots to bound memory even for nested documents.
+        let Ok(bytes) = serde_json::to_vec(value) else {
+            self.past.clear();
+            return;
+        };
+        self.past.push_back(bytes);
+        while self.past.len() > LIMIT || self.past.iter().map(Vec::len).sum::<usize>() > MAX_BYTES {
+            self.past.pop_front();
+        }
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.past.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.future.is_empty()
+    }
+
+    pub fn step(&mut self, current: &mut Value, redo: bool) -> bool {
+        let next = if redo {
+            self.future.last()
+        } else {
+            self.past.back()
+        };
+        let Some(next) = next.and_then(|bytes| serde_json::from_slice(bytes).ok()) else {
+            return false;
+        };
+        let Ok(old) = serde_json::to_vec(current) else {
+            return false;
+        };
+        if redo {
+            self.future.pop();
+            self.past.push_back(old);
+        } else {
+            self.past.pop_back();
+            self.future.push(old);
+        }
+        *current = next;
+        true
+    }
+}
+
+pub(super) struct Handoff {
+    id: String,
+    draft: String,
+    expected: u64,
+    undo: Stack,
+}
+
+impl Handoff {
+    pub fn new(record: &Record, undo: Stack) -> Self {
+        Self {
+            id: record.id.clone(),
+            draft: record.draft.clone(),
+            expected: record.expected,
+            undo,
+        }
+    }
+
+    pub fn resume(self, record: &Record) -> Option<Stack> {
+        (self.id == record.id && self.draft == record.draft && self.expected == record.expected)
+            .then_some(self.undo)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn undo_redo_survive_a_save_and_a_fresh_edit_forks_the_history() {
+        let mut body = Body::new(json!({"name":"Apple","values":[1,2]}));
+        body.set("/name", json!("Pear"));
+        body.set("/values", json!([2, 1]));
+        body.tick = 0;
+        body.step(false);
+        assert_eq!(body.payload, json!({"name":"Pear","values":[1,2]}));
+        assert_eq!(body.tick, 1);
+        body.step(true);
+        assert_eq!(body.payload["values"], json!([2, 1]));
+        body.step(false);
+        body.step(false);
+        assert_eq!(body.payload["name"], "Apple");
+        body.set("/name", json!("Plum"));
+        assert!(!body.undo.can_redo());
+    }
+
+    #[test]
+    fn undo_never_crosses_a_newer_save() {
+        let mut record = Record {
+            id: "one".into(),
+            draft: "fruit".into(),
+            expected: 5,
+            ..Record::default()
+        };
+        let mut stack = Stack::default();
+        for n in 0..=LIMIT {
+            stack.remember(&json!(n));
+        }
+        assert_eq!(stack.past.len(), LIMIT);
+        let same = Handoff::new(&record, stack.clone());
+        assert!(same.resume(&record).is_some());
+        let stale = Handoff::new(&record, stack);
+        record.expected += 1;
+        assert!(stale.resume(&record).is_none());
+    }
+}
