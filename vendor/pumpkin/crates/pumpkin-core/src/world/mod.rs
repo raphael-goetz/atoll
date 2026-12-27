@@ -3192,70 +3192,83 @@ impl World {
         updates: pumpkin_world::lighting::runtime::LightUpdates,
         mut before_enqueue: impl FnMut(),
     ) {
-        if updates.is_empty() {
-            return;
-        }
-        let players = self.players.load();
         for (pos, changed) in updates {
-            let viewers: Vec<_> = players
-                .iter()
-                .filter_map(|player| {
-                    let epoch = player.chunk_send_epoch.load(Relaxed);
-                    let client = player.client.java()?;
-                    (std::ptr::eq(player.world().as_ref(), self)
-                        && player.watched_section.load().is_within_distance(pos.x, pos.y))
-                    .then_some((player, client, epoch))
-                })
-                .collect();
-            if viewers.is_empty() {
-                continue;
-            }
-            let Some(chunk) = self
-                .level
-                .loaded_chunks
-                .get(&pos)
-                .map(|c| c.value().clone())
-            else {
+            let Some(chunk) = self.level.read_chunk_sync(&pos, Arc::clone) else {
                 continue;
             };
-            let encoded = crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed)
-                .and_then(|packet| {
-                    JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION)
-                });
-            let data = match encoded {
-                Ok(data) => data,
-                Err(error) => {
-                    warn!(?pos, %error, "Could not encode a chunk light update");
-                    continue;
-                }
-            };
-            // No chunk or light lock survives into the sender critical section.
-            before_enqueue();
-            let mut observers = crate::net::java::BroadcastObservers::default();
-            for (player, client, epoch) in viewers {
-                let mut sender = player
-                    .chunk_sender
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !std::ptr::eq(player.world().as_ref(), self)
-                    || !sender.is_chunk_sent(&pos)
-                    || !player.watched_section.load().is_within_distance(pos.x, pos.y)
-                {
-                    continue;
-                }
-                if player.chunk_send_epoch.load(Relaxed) != epoch {
-                    // A same-world teleport may retain this chunk. Refresh it
-                    // through the current sender instead of using stale bytes.
-                    sender.enqueue_chunk(pos);
-                    continue;
-                }
-                client.enqueue_broadcast(data.clone(), &mut observers);
-            }
+            self.broadcast_terrain_with(
+                pos,
+                || crate::net::java::chunk_data::light::changed_light_packet(&chunk, &changed),
+                &mut before_enqueue,
+            );
         }
     }
 
-    #[expect(clippy::too_many_lines)]
+    pub(crate) fn broadcast_terrain<P: ClientPacket>(&self, pos: Vector2<i32>, packet: P) {
+        self.broadcast_terrain_with(pos, || Ok(packet), || {});
+    }
+
+    /// Keep a transfer from crossing the serialization of a terrain update.
+    /// No section, light or sender lock is held during encoding.
+    fn broadcast_terrain_with<P: ClientPacket>(
+        &self,
+        pos: Vector2<i32>,
+        packet: impl FnOnce() -> Result<P, pumpkin_protocol::ser::WritingError>,
+        before_enqueue: impl FnOnce(),
+    ) {
+        let players = self.players.load();
+        let viewers: Vec<_> = players
+            .iter()
+            .filter_map(|player| {
+                let client = player.client.java()?;
+                if !player.watched_section.load().is_within_distance(pos.x, pos.y) {
+                    return None;
+                }
+                let sender = player.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let epoch = player.chunk_send_epoch.load(Relaxed);
+                (std::ptr::eq(player.world().as_ref(), self) && sender.is_chunk_sent(&pos))
+                    .then_some((player, client, epoch))
+            })
+            .collect();
+        if viewers.is_empty() {
+            return;
+        }
+        let encoded = packet().and_then(|packet| {
+            JavaClient::serialize_packet_for_version(&packet, CURRENT_MC_VERSION)
+        });
+        let data = match encoded {
+            Ok(data) => data,
+            Err(error) => {
+                warn!(?pos, %error, "Could not encode a terrain update");
+                return;
+            }
+        };
+        before_enqueue();
+        let mut observers = crate::net::java::BroadcastObservers::default();
+        for (player, client, epoch) in viewers {
+            let mut sender = player.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !std::ptr::eq(player.world().as_ref(), self)
+                || !sender.is_chunk_sent(&pos)
+                || !player.watched_section.load().is_within_distance(pos.x, pos.y)
+            {
+                continue;
+            }
+            if player.chunk_send_epoch.load(Relaxed) != epoch {
+                // A same-world teleport may retain this chunk. Refresh the
+                // current copy instead of sending bytes from an earlier view.
+                sender.enqueue_chunk(pos);
+                continue;
+            }
+            client.enqueue_broadcast(data.clone(), &mut observers);
+        }
+    }
+
     pub fn flush_block_updates(&self) {
+        self.flush_block_updates_with(|| {});
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn flush_block_updates_with(&self, mut before_enqueue: impl FnMut()) {
         let mut block_state_updates_by_chunk_section: HashMap<
             Vector3<i32>,
             Vec<(BlockPos, BlockStateId)>,
@@ -3275,7 +3288,6 @@ impl World {
                 .push((position, block_state_id));
         }
 
-        // TODO: only send packet to players who have the chunks loaded
         for (chunk_section, updates) in block_state_updates_by_chunk_section {
             if updates.is_empty() {
                 continue;
@@ -3284,18 +3296,22 @@ impl World {
             if updates.len() == 1 {
                 let (block_pos, block_state_id) = updates[0];
                 let be_block_id = BlockState::to_be_network_id(block_state_id);
-                self.broadcast_to_chunk_editioned(
+                self.broadcast_terrain_with(
                     chunk_pos,
-                    &CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into()),
+                    || Ok(CBlockUpdate::new(block_pos, i32::from(block_state_id.as_u16()).into())),
+                    &mut before_enqueue,
+                );
+                self.broadcast_to_chunk_bedrock(
+                    chunk_pos,
                     &pumpkin_protocol::bedrock::client::CUpdateBlock::new(block_pos, be_block_id),
                 );
                 if let Some(block_entity) = self.get_block_entity(&block_pos)
                     && let Some(nbt) = block_entity.update_packet_nbt()
                 {
                     let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                    self.broadcast_to_chunk(
+                    self.broadcast_terrain(
                         chunk_pos,
-                        &CBlockEntityData::new(
+                        CBlockEntityData::new(
                             block_pos,
                             VarInt(block_entity.get_id() as i32),
                             bytes.as_ref().into(),
@@ -3310,7 +3326,6 @@ impl World {
                 }
             } else {
                 let players = self.players.load();
-                let mut java_recipients = Vec::new();
 
                 let recipients = players.iter().filter(|p| {
                     p.watched_section
@@ -3333,12 +3348,8 @@ impl World {
 
                 let mut bedrock_recipients = Vec::new();
                 for p in recipients {
-                    match p.client.as_ref() {
-                        ClientPlatform::Java(java_client) => java_recipients.push(java_client),
-                        ClientPlatform::Bedrock(be_client) => {
-                            bedrock_recipients.push(be_client);
-                        }
-                        ClientPlatform::SimulatedPlayer(_) => {}
+                    if let ClientPlatform::Bedrock(be_client) = p.client.as_ref() {
+                        bedrock_recipients.push(be_client);
                     }
                 }
 
@@ -3355,9 +3366,10 @@ impl World {
                     }
                 }
 
-                Self::broadcast_java_clients(
-                    &CMultiBlockUpdate::new(&updates),
-                    java_recipients.into_iter(),
+                self.broadcast_terrain_with(
+                    chunk_pos,
+                    || Ok(CMultiBlockUpdate::new(&updates)),
+                    &mut before_enqueue,
                 );
 
                 for (block_pos, _) in &updates {
@@ -3365,9 +3377,9 @@ impl World {
                         && let Some(nbt) = block_entity.update_packet_nbt()
                     {
                         let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-                        self.broadcast_to_chunk(
+                        self.broadcast_terrain(
                             chunk_pos,
-                            &CBlockEntityData::new(
+                            CBlockEntityData::new(
                                 *block_pos,
                                 VarInt(block_entity.get_id() as i32),
                                 bytes.as_ref().into(),
@@ -9788,9 +9800,9 @@ impl World {
 
         if let Some(nbt) = block_entity.update_packet_nbt() {
             let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_to_chunk(
+            self.broadcast_terrain(
                 chunk_pos,
-                &CBlockEntityData::new(
+                CBlockEntityData::new(
                     block_entity.get_position(),
                     VarInt(block_entity.get_id() as i32),
                     bytes.as_ref().into(),
@@ -9964,9 +9976,9 @@ impl World {
 
         if let Some(nbt) = block_entity.update_packet_nbt() {
             let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
-            self.broadcast_to_chunk(
+            self.broadcast_terrain(
                 chunk_pos,
-                &CBlockEntityData::new(
+                CBlockEntityData::new(
                     block_entity.get_position(),
                     VarInt(block_entity.get_id() as i32),
                     bytes.as_ref().into(),
@@ -11296,7 +11308,7 @@ mod tests {
         use crate::entity::ai::test_support;
         use pumpkin_data::{
             dimension::Dimension,
-            packet::{CURRENT_MC_VERSION, clientbound::play::LIGHT_UPDATE},
+            packet::{CURRENT_MC_VERSION, clientbound::play::{BLOCK_UPDATE, LIGHT_UPDATE, SECTION_BLOCKS_UPDATE}},
         };
         use pumpkin_protocol::java::{
             client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder,
@@ -11332,6 +11344,22 @@ mod tests {
             updates
         };
 
+        let changes = [
+            (BlockPos::new(0, 64, 0), Block::STONE.default_state.id),
+            (BlockPos::new(1, 64, 0), Block::STONE.default_state.id),
+        ];
+        for batch in [&changes[..1], &changes[..]] {
+            world.queue_block_updates(batch);
+            world.flush_block_updates();
+            world.queue_block_updates(batch);
+            world.flush_block_updates_with(|| {
+                player.change_world_chunks(&world.level, &next);
+                mark();
+            });
+            assert!(Arc::ptr_eq(&player.world(), &next));
+            player.change_world_chunks(&next.level, &world);
+            mark();
+        }
         world.flush_light_updates(updates());
         world.flush_light_updates_with(updates(), || {
             player.change_world_chunks(&world.level, &world);
@@ -11353,13 +11381,12 @@ mod tests {
             marker,
         )
         .await?;
-        assert_eq!(
-            packets
-                .iter()
-                .filter(|packet| packet.id == LIGHT_UPDATE.to_id(CURRENT_MC_VERSION))
-                .count(),
-            1
-        );
+        for kind in [BLOCK_UPDATE, SECTION_BLOCKS_UPDATE, LIGHT_UPDATE] {
+            assert_eq!(
+                packets.iter().filter(|packet| packet.id == kind.to_id(CURRENT_MC_VERSION)).count(),
+                1
+            );
+        }
         Ok(())
     }
 
