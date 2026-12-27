@@ -69,6 +69,31 @@ pub(super) fn row() -> GroupRow {
 }
 
 #[test]
+fn copy_names_ignore_stopped_starting_canary_and_retiring_assignments() {
+    let mut row = row();
+    let id = row.group.id;
+    let mut retiring = replica(id, "allocated", Some(report(1)));
+    retiring.retiring = true;
+    let mut canary = replica(id, "ready", Some(report(0)));
+    canary.canary = true;
+    row.replicas.truncate(1);
+    row.replicas.extend([
+        replica(id, "stopped", None),
+        replica(id, "starting", None),
+        retiring,
+        canary,
+    ]);
+    assert_eq!(row.name(&row.replicas[0]), "Lobbies");
+    row.replicas.push(replica(id, "allocated", Some(report(2))));
+    let first = row.name(&row.replicas[0]);
+    let second = row.name(&row.replicas[5]);
+    assert_ne!(first, second);
+    row.replicas.reverse();
+    assert_eq!(first, row.name(&row.replicas[5]));
+    assert_eq!(second, row.name(&row.replicas[0]));
+}
+
+#[test]
 fn only_a_current_ready_report_counts_as_healthy() {
     let row = row();
     assert_eq!(row.replicas[0].status(), atoll_ui::Status::Healthy);

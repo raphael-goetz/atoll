@@ -412,6 +412,15 @@ pub(crate) fn audit_cutoff(tx: &impl ReadTransaction) -> Result<Timestamp, ApiEr
         .ok_or_else(unavailable)
 }
 
+/// Read the live limit without loading unrelated holds in the access audit.
+pub(crate) fn history_cutoff(
+    tx: &impl ReadTransaction,
+    now: Timestamp,
+) -> Result<Timestamp, ApiError> {
+    now.checked_sub(days(policy(tx)?.1.history))
+        .ok_or_else(unavailable)
+}
+
 fn hold(
     tx: &impl ReadTransaction,
     id: ExceptionId,

@@ -85,9 +85,18 @@ pub(super) fn ServerLink(label: String, href: String) -> Element {
         }
     }
 }
-async fn load_rows(client: &Client, network: NetworkId) -> Result<Vec<GroupRow>, ApiError> {
+async fn load_rows(
+    client: &Client,
+    network: NetworkId,
+    games: bool,
+) -> Result<Vec<GroupRow>, ApiError> {
     let input = json!({"network_id": network});
     let groups = control::list::<GroupInfo>(client, "group.list", input.clone()).await?;
+    let names = crate::words::ServerNames::load(
+        client,
+        groups.iter().filter(|_| games).map(|g| g.name.as_str()),
+    )
+    .await?;
     let mut replicas = std::collections::BTreeMap::<_, Vec<_>>::new();
     for replica in control::list::<Replica>(client, "instance.list", input).await? {
         replicas
@@ -100,7 +109,7 @@ async fn load_rows(client: &Client, network: NetworkId) -> Result<Vec<GroupRow>,
         .into_iter()
         .map(|group| {
             let own = replicas.remove(&group.id).unwrap_or_default();
-            GroupRow::new(group, own, now)
+            GroupRow::new(group, own, now).named(&names)
         })
         .collect();
     rows.sort_by(|a, b| a.group.name.cmp(&b.group.name));
@@ -151,7 +160,7 @@ fn Directory(network: NetworkId) -> Element {
     let mut updated = use_signal(String::new);
     let mut refresh = use_future(move || async move {
         loop {
-            match load_rows(&client(), network).await {
+            match load_rows(&client(), network, allowed(&session, "game.get")).await {
                 Err(error) if error.code == ErrorCode::Unauthorized => {
                     expired.call(());
                     return;
@@ -235,7 +244,7 @@ fn Directory(network: NetworkId) -> Element {
                 upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
         }
         if adding() && create && !matches!(state, ReadState::Failed { .. }) {
-            AddServers { network, fresh:data.is_some(), names: data.unwrap_or_default().iter().map(|row| row.group.name.clone()).collect::<Vec<_>>(),
+            AddServers { network, fresh:data.is_some(), names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
                 on_cancel: move |_| adding.set(false), on_created: move |_| { adding.set(false); refresh.restart(); } }
         }
         if restart().is_some() {

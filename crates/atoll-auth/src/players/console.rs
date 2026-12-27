@@ -178,6 +178,7 @@ fn list(
         Ok(())
     })?;
     let mut players = Vec::new();
+    let as_of = Timestamp::now();
     for (subject, session) in live {
         let Some(profile) = tx.get(PROFILES, &subject)? else {
             continue;
@@ -190,6 +191,7 @@ fn list(
             || input.server.is_some_and(|s| s != route.backend)
             || input.proxy.is_some_and(|p| p != route.proxy)
             || input.world.as_ref().is_some_and(|w| *w != route.world)
+            || !profile.visible(tx, network, as_of)?
         {
             continue;
         }
@@ -217,7 +219,7 @@ fn list(
     Ok(Directory {
         players,
         total,
-        as_of: Timestamp::now(),
+        as_of,
         sessions,
     })
 }

@@ -22,11 +22,12 @@ use dioxus::prelude::*;
 use serde_json::{Value, json};
 
 use super::{
-    Cms, Picture, View, back, editor, environment_label, kind_name,
+    Cms, Picture, View, back, environment_label, kind_name,
     names::{self, plural, words},
     picture, title,
 };
 use catalog::{Catalog, Entry, Face, Faces, Kind};
+pub(super) use create::Start;
 pub(super) use options::Types;
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -170,7 +171,7 @@ pub(super) fn Explorer(
     }
 }
 
-fn publish_label(count: usize) -> String {
+pub(super) fn publish_label(count: usize) -> String {
     match count {
         0 => "Publish".into(),
         1 => "Publish 1 change".into(),
@@ -281,6 +282,7 @@ fn Library(
         use_signal(|| create && !map && cms.can("draft.add") && cms.can("draft.create"));
     let selected_version = use_signal(|| initial_version);
     let target = use_signal(String::new);
+    let mut filtering = use_signal(|| preferences::read("details", "content.options") == Some(1));
     let faces = use_signal(Faces::new);
     let label = kind_name(&schema);
     let heading = format!("New {label}");
@@ -366,7 +368,7 @@ fn Library(
                         SearchField { id:"kr-find", label:prompt.clone(), placeholder:prompt, value:f.search,
                             on_edit: move |v| filters.write().search = v }
                         Select { id:"kr-sort", label:"Sort by", value:if f.changed { "changed" } else { "name" },
-                            options: vec![Choice::new("name","Name"),Choice::new("changed","Unpublished first")],
+                            options: vec![Choice::new("name","Sorted by name"),Choice::new("changed","Last changed first")],
                             on_select:move |value:String| {
                                 let mut f=filters.write();
                                 f.changed = value == "changed";
@@ -376,7 +378,17 @@ fn Library(
                     if matches!(schema.as_str(),"atoll.rig" | "atoll.mob") {
                         Link { to: View::Models.route(Some(cms.network),cms.env), "Model editor" }
                     }
-                    options::Options { data:data.clone(), kind:kind.clone(), selected_version, target, on_refresh }
+                    Button { id:"kr-filter", label:if kind.count > 0 { "Filter" } else { "Options" },
+                        variant:ButtonVariant::Quiet, expanded:filtering(),
+                        on_press:move |_| {
+                            filtering.toggle();
+                            preferences::write("details","content.options",usize::from(filtering()));
+                        } }
+                    if filtering() {
+                        div {class:"k-advanced",
+                            options::Preferences { data:data.clone(), kind:kind.clone(), selected_version, target, on_refresh }
+                        }
+                    }
                 }
                 if active_filters {
                     div { class: "ui-row", role: "status",
@@ -394,6 +406,9 @@ fn Library(
                 } else {
                     p { class:"ui-field-help", "There’s no content of this kind yet." }
                 }
+                if filtering() {
+                    options::Technical { data:data.clone(), schema:schema.clone(), version:selected_version(), target:target() }
+                }
             }
         }
         if creating() {
@@ -403,6 +418,24 @@ fn Library(
 }
 
 const PAGE: usize = 24;
+
+// Choose the layout once per kind. Resolving a title or a texture should
+// never move an item from a table to another part of the page.
+fn uses_cards(schema: &str) -> bool {
+    crate::content::supported(schema)
+        || matches!(
+            schema,
+            "atoll.rig" | "atoll.mob" | "atoll.font" | "atoll.server_list"
+        )
+}
+
+fn thumbnail(name: &str, face: Option<&Rc<Face>>) -> Element {
+    if let Some((schema, payload)) = face.and_then(|f| f.picture.as_ref()) {
+        return rsx! { Picture { schema:schema.clone(), payload:payload.clone() } };
+    }
+    let initial = name.chars().next().unwrap_or('?').to_uppercase();
+    rsx! { span { class:"k-initial", aria_hidden:"true", "{initial}" } }
+}
 
 #[component]
 fn Results(data: Rc<Catalog>, kind: Kind, mut faces: Signal<Faces>) -> Element {
@@ -445,47 +478,67 @@ fn Results(data: Rc<Catalog>, kind: Kind, mut faces: Signal<Faces>) -> Element {
             missed
         },
     ));
+    let by_change = use_memo(move || filters.read().changed);
+    let mut edits = use_resource(use_reactive(
+        (&data, &kind),
+        move |(data, kind)| async move {
+            if by_change() {
+                data.edits(cms, &kind.schema).await
+            } else {
+                Ok(BTreeMap::new())
+            }
+        },
+    ));
     let f = filters();
     let faces = faces.read();
-    let rows = data.visible(&kind.schema, &f, &faces);
-    let mut illustrated = Vec::new();
-    let mut plain = Vec::new();
-    for (row, name) in rows.iter().take(shown()) {
-        let href = row.edit().route(Some(cms.network), cms.env).to_string();
-        let detail = row.detail(&data);
-        let key = row.selection();
-        if let Some((schema, payload)) = faces.get(&key).and_then(|face| face.picture.as_ref()) {
-            illustrated.push(rsx! {
-                ThingCard { key: "{key}", href, title:name.clone(), detail,
-                    picture:rsx! { Picture { schema:schema.clone(), payload:payload.clone() } } }
-            });
-        } else {
-            plain.push(rsx! {
-                tr { key: "{key}",
-                    th { scope: "row", Link { to: row.edit().route(Some(cms.network),cms.env), "{name}" } }
-                    td { "{detail}" }
-                }
-            });
-        }
+    let mut rows = data.visible(&kind.schema, &f, &faces);
+    if f.changed {
+        let order = edits.read();
+        let fallback = BTreeMap::new();
+        catalog::recent_first(
+            &mut rows,
+            order
+                .as_ref()
+                .and_then(|r| r.as_ref().ok())
+                .unwrap_or(&fallback),
+        );
     }
     let count = rows.len();
     rsx! {
+        if f.changed && matches!(edits.read().as_ref(),Some(Err(_))) {
+            div {class:"ui-row", role:"status",
+                "Couldn’t load edit history. Showing the newest drafts first."
+                Button { label:"Try again", on_press:move |_| edits.restart() }
+            }
+        }
         if loading() == Some(true) {
             div { class: "ui-row", role:"status",
                 "Some names and pictures couldn’t load."
                 Button { label: "Try again", on_press: move |_| loading.restart() }
             }
         }
-        if !illustrated.is_empty() {
-            div { class: "k-cards", {illustrated.into_iter()} }
-        }
-        if !plain.is_empty() {
+        if count > 0 && uses_cards(&kind.schema) {
+            div { class: "k-cards",
+                for (row, name) in rows.iter().take(shown()) {
+                    ThingCard { key: "{row.pin.id}",
+                        href:row.edit().route(Some(cms.network),cms.env).to_string(),
+                        title:name.clone(), detail:row.detail(&data),
+                        picture:thumbnail(name, faces.get(&row.selection())) }
+                }
+            }
+        } else if count > 0 {
             table { class: "k-plain", aria_label:plural(&kind.schema),
                 thead { tr { th { scope:"col", "Name" } th { scope:"col", "Used in or status" } } }
-                tbody { {plain.into_iter()} }
+                tbody {
+                    for (row, name) in rows.iter().take(shown()) {
+                        tr { key:"{row.pin.id}",
+                            th { scope:"row", Link { to:row.edit().route(Some(cms.network),cms.env), "{name}" } }
+                            td { {row.detail(&data)} }
+                        }
+                    }
+                }
             }
-        }
-        if count == 0 {
+        } else {
             if loading().is_none() {
                 p { role: "status", "Looking for names…" }
             } else {

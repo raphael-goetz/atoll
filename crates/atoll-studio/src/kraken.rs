@@ -188,6 +188,14 @@ impl Route {
     pub(super) fn kraken(id: Option<NetworkId>) -> Self {
         View::Explorer.route(id, "dev")
     }
+
+    pub(super) fn new_item(network: NetworkId, version: u32) -> Self {
+        View::New {
+            schema: "atoll.item".into(),
+            version,
+        }
+        .route(Some(network), "dev")
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -350,7 +358,7 @@ fn Environment(
 ) -> Element {
     let filters = use_signal(explorer::Filters::remembered);
     use_context_provider(|| filters);
-    let start = use_signal(|| None::<editor::Start>);
+    let start = use_signal(|| None::<explorer::Start>);
     use_context_provider(|| start);
     editor::use_undo_handoff();
     // A verified registration survives the designer-to-explorer navigation

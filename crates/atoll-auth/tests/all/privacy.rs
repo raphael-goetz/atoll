@@ -530,6 +530,20 @@ async fn erasure_preserves_an_active_ban_across_login_until_its_deadline() {
     assert!(names.contains(&"OwnProfile".into()), "{names:?}");
     host.finish(&staff, erase).await;
     assert!(host.auth.player_context(&f.game).is_err());
+    // The enforcement hold retains an opaque reference. It must not recreate
+    // a player in the staff directory or leave a hole in the page.
+    let visible = host
+        .read(&staff, "player.list", json!({"limit":2}))
+        .await
+        .unwrap();
+    let names = visible["items"].as_array().unwrap();
+    assert_eq!(names.len(), 2);
+    assert!(
+        names
+            .iter()
+            .all(|row| row["reference"] != json!(f.reference))
+    );
+    assert!(visible["next_cursor"].is_null());
     assert!(
         host.read(&staff, "player.lookup", json!({"name":"OwnProfile"}))
             .await

@@ -38,6 +38,8 @@ struct Proposal {
 pub(super) struct Entry {
     pub pin: Pin,
     pub author: String,
+    /// Originating change set, even when viewing a promoted revision.
+    pub origin: String,
     pub status: &'static str,
     pub draft: String,
     pub name: String,
@@ -45,6 +47,12 @@ pub(super) struct Entry {
 }
 
 impl Entry {
+    pub(super) fn label(&self, faces: &Faces) -> String {
+        faces
+            .get(&self.selection())
+            .map_or_else(|| words(&self.pin.key), |f| f.name.clone())
+    }
+
     pub(super) fn selection(&self) -> String {
         format!("{}:{}", self.pin.id, self.draft)
     }
@@ -67,13 +75,13 @@ impl Entry {
         if self.pin.tombstone {
             return "Marked for removal".into();
         }
-        if !self.draft.is_empty() {
-            return "Changed, not published".into();
+        let place = data.used_by.get(&self.selection());
+        match (self.draft.is_empty(), place) {
+            (true, Some(place)) => place.clone(),
+            (true, None) => "Published".into(),
+            (false, Some(place)) => format!("{place} · Changed, not published"),
+            (false, None) => "Changed, not published".into(),
         }
-        data.used_by
-            .get(&self.pin.id)
-            .cloned()
-            .unwrap_or_else(|| "Published".into())
     }
 
     fn matches(&self, filters: &Filters, label: &str, term: &str, data: &Catalog) -> bool {
@@ -88,6 +96,10 @@ impl Entry {
             ]
             .iter()
             .any(|value| value.to_lowercase().contains(term))
+                || data
+                    .used_by
+                    .get(&self.selection())
+                    .is_some_and(|place| place.to_lowercase().contains(term))
                 || self.pin.dependencies.iter().any(|edge| {
                     edge.id.to_lowercase().contains(term)
                         || data
@@ -208,7 +220,10 @@ impl Catalog {
                 Some("approved") => "Approved",
                 _ if proposal.status.get("published").is_some() => {
                     for change in proposal.changes {
-                        authors.insert((change.id, change.revision), proposal.author.clone());
+                        authors.insert(
+                            (change.id, change.revision),
+                            (proposal.author.clone(), proposal.draft_id.clone()),
+                        );
                     }
                     continue;
                 }
@@ -235,6 +250,7 @@ impl Catalog {
                 catalog.entries.push(Entry {
                     pin,
                     author: proposal.author.clone(),
+                    origin: proposal.draft_id.clone(),
                     status,
                     draft: proposal.draft_id.clone(),
                     name: proposal.name.clone(),
@@ -259,24 +275,22 @@ impl Catalog {
                     let proposal: Proposal = decode(row)?;
                     for pin in proposal.changes {
                         if live.get(&pin.id) == Some(&pin) {
-                            authors.insert((pin.id, pin.revision), proposal.author.clone());
+                            authors.insert(
+                                (pin.id, pin.revision),
+                                (proposal.author.clone(), proposal.draft_id.clone()),
+                            );
                         }
                     }
                 }
             }
         }
         for (id, pin) in live {
-            let author = authors.remove(&(id, pin.revision)).unwrap_or_default();
+            let (author, origin) = authors.remove(&(id, pin.revision)).unwrap_or_default();
             if !pin.tombstone {
-                for edge in &pin.dependencies {
-                    catalog
-                        .used_by
-                        .entry(edge.id.clone())
-                        .or_insert_with(|| words(&pin.key));
-                }
                 catalog.entries.push(Entry {
                     pin,
                     author,
+                    origin,
                     status: "Published",
                     draft: String::new(),
                     name: String::new(),
@@ -287,7 +301,76 @@ impl Catalog {
         for row in &catalog.entries {
             catalog.keys.insert(row.pin.id.clone(), row.pin.key.clone());
         }
+        let games = if catalog
+            .entries
+            .iter()
+            .any(|e| names::game_path(&e.pin.key).is_some())
+            && cms
+                .session
+                .catalog
+                .read()
+                .iter()
+                .any(|op| op.name == "game.list")
+        {
+            // A missing directory must not prevent use of the library.
+            match crate::control::list::<Value>(&(cms.session.client)(), "game.list", json!({}))
+                .await
+            {
+                Ok(rows) => rows,
+                Err(error) if error.code == ErrorCode::Unauthorized => {
+                    cms.session.expired.call(());
+                    return Err(error);
+                }
+                Err(_) => Vec::new(),
+            }
+        } else {
+            Vec::new()
+        };
+        catalog.locate(&games);
         Ok(Rc::new(catalog))
+    }
+
+    pub(super) fn locate(&mut self, games: &[Value]) {
+        let titles: BTreeMap<_, _> = games
+            .iter()
+            .filter_map(|row| Some((row["key"].as_str()?, row["name"].as_str()?)))
+            .collect();
+        // Keep proposals separate. Prefer an actual kit edge over a game
+        // reference, regardless of iteration order in the manifest.
+        let mut parents = BTreeMap::new();
+        for owner in self.entries.iter().filter(|e| !e.pin.tombstone) {
+            for edge in &owner.pin.dependencies {
+                let key = (owner.draft.as_str(), edge.id.as_str());
+                if owner.pin.schema == "atoll.kit" {
+                    parents.insert(key, &owner.pin);
+                } else {
+                    parents.entry(key).or_insert(&owner.pin);
+                }
+            }
+        }
+        for row in &self.entries {
+            let id = row.pin.id.as_str();
+            let parent = parents
+                .get(&(row.draft.as_str(), id))
+                .or_else(|| parents.get(&("", id)));
+            let game = parent
+                .and_then(|pin| names::game_path(&pin.key))
+                .or_else(|| names::game_path(&row.pin.key))
+                .map(|(key, _)| {
+                    titles
+                        .get(key)
+                        .map_or_else(|| words(key), |title| (*title).to_owned())
+                });
+            let place = match (parent, game) {
+                (Some(kit), Some(name)) if kit.schema == "atoll.kit" => {
+                    format!("{} of {name}", words(&kit.key))
+                }
+                (_, Some(name)) => name,
+                (Some(owner), None) => words(&owner.key),
+                (None, None) => continue,
+            };
+            self.used_by.insert(row.selection(), place);
+        }
     }
 
     pub(super) fn kinds(&self) -> Vec<Kind> {
@@ -313,6 +396,54 @@ impl Catalog {
         kinds
     }
 
+    /// The audit records edits at draft granularity. Read newest first and
+    /// stop as soon as every change set for the selected kind is accounted
+    /// for. A vote, a later publish or a promotion is not another edit.
+    pub(super) async fn edits(
+        &self,
+        cms: Cms,
+        schema: &str,
+    ) -> Result<BTreeMap<String, u64>, ApiError> {
+        let mut order = BTreeMap::new();
+        if !cms.can("history.audit") {
+            return Ok(order);
+        }
+        let mut wanted: BTreeMap<_, _> = self
+            .entries
+            .iter()
+            .filter(|row| row.pin.schema == schema && !row.origin.is_empty())
+            .map(|row| {
+                (
+                    crate::kraken::api::evidence_key(&mut json!(row.origin)),
+                    &row.origin,
+                )
+            })
+            .collect();
+        let mut cursor = None;
+        while wanted.len() > 1 {
+            let page = cms.audit(cursor.clone()).await?;
+            for record in page.items {
+                if matches!(
+                    record.action.as_str(),
+                    "kraken.draft.add"
+                        | "kraken.draft.save"
+                        | "kraken.draft.patch"
+                        | "kraken.draft.rename"
+                        | "kraken.draft.tombstone"
+                        | "kraken.entry.restore"
+                ) && let Some(origin) = wanted.remove(&record.target)
+                {
+                    order.insert(origin.clone(), record.sequence);
+                }
+            }
+            if page.next_cursor.is_none() || page.next_cursor == cursor {
+                break;
+            }
+            cursor = page.next_cursor;
+        }
+        Ok(order)
+    }
+
     pub(super) fn visible<'a>(
         &'a self,
         schema: &str,
@@ -325,21 +456,25 @@ impl Catalog {
         // draft.list returns newest proposals first. Filtering comes before
         // grouping, so Published can still open the deployed version.
         for row in self.entries.iter().filter(|r| r.pin.schema == schema) {
-            let label = faces
-                .get(&row.selection())
-                .map_or_else(|| words(&row.pin.key), |f| f.name.clone());
+            let label = row.label(faces);
             if row.matches(filters, &label, &term, self) && seen.insert(&row.pin.id) {
                 rows.push((row, label));
             }
         }
-        rows.sort_by_cached_key(|(row, label)| {
-            (
-                filters.changed && row.draft.is_empty(),
-                label.to_lowercase(),
-            )
-        });
+        rows.sort_by_cached_key(|(_, label)| label.to_lowercase());
         rows
     }
+}
+
+pub(super) fn recent_first(rows: &mut [(&Entry, String)], edits: &BTreeMap<String, u64>) {
+    // The change list itself is ordered by its time-sortable draft IDs.
+    // Keep that order when the role cannot read audit evidence.
+    rows.sort_by(|(a, _), (b, _)| {
+        edits
+            .get(&b.origin)
+            .cmp(&edits.get(&a.origin))
+            .then_with(|| b.origin.cmp(&a.origin))
+    });
 }
 
 pub(super) type Faces = BTreeMap<String, Rc<Face>>;

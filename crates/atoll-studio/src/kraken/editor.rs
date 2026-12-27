@@ -20,24 +20,13 @@ use atoll_ui::{
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use super::{Cms, View, review::Preview};
+use super::{Cms, View, explorer::Start, review::Preview};
 pub(super) use designer::Designer;
-pub(super) use fields::seed;
 use fields::{Body, Definition, Form, Node};
 pub(crate) use guard::{Guard, use_guard};
 use guard::{LeavePrompt, use_edits};
 use merge::{Conflict, Merge};
 use undo::Handoff;
-
-/// A library starter belongs only to the current network and environment.
-/// The payload and name never travel in the URL or browser storage.
-#[derive(Clone, PartialEq)]
-pub(super) struct Start {
-    pub schema: String,
-    pub version: u32,
-    pub key: String,
-    pub payload: Value,
-}
 
 pub(super) fn use_undo_handoff() {
     let undo = use_signal(|| None::<Handoff>);
@@ -101,6 +90,7 @@ struct Record {
     base: Value,
     candidate: Option<String>,
     staged: bool,
+    changes: usize,
     read_only: Option<String>,
 }
 
@@ -237,6 +227,7 @@ async fn load(
             base,
             candidate: details["candidate"].as_str().map(str::to_owned),
             staged,
+            changes: changes.len(),
             read_only,
         },
         definition: Rc::new(Definition { schema, targets }),
@@ -269,8 +260,7 @@ pub(super) fn Entry(
         },
         Some(Ok(mut doc)) => {
             if let Some(start) = initial {
-                doc.record.key = start.key;
-                doc.record.base = start.payload;
+                (doc.record.key, doc.record.base) = start.fill(doc.record.base);
             }
             rsx! { Editor { doc, history } }
         }
@@ -326,6 +316,11 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
     let latest = if expected != record.expected {
         record.expected = expected;
         record.candidate = details["candidate"].as_str().map(str::to_owned);
+        let changes = cms
+            .pages("draft.diff", json!({"draft_id":record.draft}))
+            .await?;
+        record.changes = changes.len();
+        record.staged = changes.iter().any(|row| row["id"] == record.id);
         cms.read(
             "draft.entry",
             json!({"draft_id":record.draft,"id":record.id}),
@@ -352,6 +347,7 @@ async fn compare(cms: Cms, mut record: Record, proposed: Value) -> Result<Compar
         record.expected = 0;
         record.candidate = None;
         record.staged = false;
+        record.changes = 0;
         head
     };
     record.head = if new_draft {
@@ -461,6 +457,7 @@ impl Editing {
             saved.draft.clear();
             saved.expected = 0;
             saved.staged = false;
+            saved.changes = 0;
             saved.candidate = None;
             "The original was removed. Give your copy a new key and save it to a new draft."
         } else if comparison.new_draft {
@@ -540,6 +537,7 @@ impl Editing {
                 })?;
                 record.base = restore.map_or(payload, |(_, payload)| payload);
                 record.candidate = None;
+                record.changes += usize::from(!record.staged);
                 record.staged = true;
                 self.record.set(record.clone());
                 self.require_save.set(false);
@@ -946,7 +944,8 @@ fn Editor(doc: Document, history: bool) -> Element {
             }
         }
         if !draft.is_empty() && !history {
-            Button { label:"Publish", icon: Glyph::ArrowRight, disabled:pending() || dirty || comparison.read().is_some() || !saved.staged,
+            Button { id:"kr-publish", label:super::explorer::publish_label(saved.changes), variant:ButtonVariant::Game,
+                disabled:pending() || dirty || comparison.read().is_some() || !saved.staged,
                 on_press: move |_| cms.go(View::Review{draft:record.peek().draft.clone()}) }
         }
     };
@@ -1069,6 +1068,7 @@ mod tests {
             base: Value::Null,
             candidate: None,
             staged: false,
+            changes: 0,
             read_only: None,
         };
         let payload = json!({"title":"Arrival","enabled":true, "cost":4});

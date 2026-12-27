@@ -8,7 +8,7 @@ mod preview;
 
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
-    Badge, Button, ButtonVariant, Glyph, TextField, TextKind,
+    Button, ButtonVariant, Glyph, TextField, TextKind,
     page::{Ago, CopyField, Details, PageHead},
 };
 use dioxus::prelude::*;
@@ -39,12 +39,24 @@ struct ReviewPin {
     expected: Signal<Value>,
     stale: Signal<bool>,
     compared: Signal<bool>,
+    open_plan: Signal<bool>,
 }
 
 fn pin(row: &Value) -> Value {
     json!({"draft_id":row["draft_id"], "environment":row["environment"],
         "edit_version":row["edit_version"], "candidate":row["candidate"],
         "closed":!row["status"].is_string()})
+}
+
+// Only continue a solo author's click when the refreshed list identifies
+// the exact approved submission. Opening a link never creates a plan.
+fn continue_to_plan(receipt: Option<&Value>, row: &Value) -> bool {
+    receipt.is_some_and(|saved| {
+        saved["status"] == "approved"
+            && row["status"] == "approved"
+            && saved["candidate"].is_string()
+            && pin(saved) == pin(row)
+    })
 }
 
 async fn verify(cms: Cms, guard: Option<ReviewPin>) -> Result<(), ApiError> {
@@ -125,7 +137,9 @@ pub(super) fn Review(draft: String) -> Element {
     });
     let mut round = use_signal(|| 0u64);
     let mut limit = use_signal(|| 10usize);
-    let mut refresh = move || {
+    let mut submitted = use_signal(|| None::<Value>);
+    let mut refresh = move |receipt: Option<Value>| {
+        submitted.set(receipt);
         round += 1;
         listing.restart();
     };
@@ -136,7 +150,7 @@ pub(super) fn Review(draft: String) -> Element {
         Some(Err(error)) => {
             return rsx! {
                 p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
-                Button { label: "Try again", on_press: move |_| refresh() }
+                Button { label: "Try again", on_press: move |_| refresh(None) }
             };
         }
         None => return rsx! { p { role: "status", "Finding changes to publish…" } },
@@ -147,7 +161,12 @@ pub(super) fn Review(draft: String) -> Element {
         .collect::<Vec<_>>();
     let chosen = selected(rows, &draft);
     let listed = chosen.is_none() && draft.is_empty();
-    let subject = chosen.map(|row| text(row, "name")).unwrap_or_default();
+    // A one-item draft keeps its original title after a rename. The change
+    // below shows the current name from the exact revision instead.
+    let subject = chosen
+        .filter(|row| row["changes"].as_array().is_none_or(|rows| rows.len() != 1))
+        .map(|row| text(row, "name"))
+        .unwrap_or_default();
     let published = chosen.is_some_and(|r| r["status"]["published"].is_string());
     let summary = if subject.is_empty() {
         env
@@ -164,7 +183,7 @@ pub(super) fn Review(draft: String) -> Element {
                     if !listed && pending.len() > 1 {
                         Link { to: View::Review { draft: String::new() }.route(Some(cms.network),cms.env), "All changes" }
                     }
-                    Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| refresh() }
+                    Button { label: "Refresh", icon: Glyph::Retry, on_press: move |_| refresh(None) }
                 }
             }
             if draft.is_empty() {
@@ -175,7 +194,7 @@ pub(super) fn Review(draft: String) -> Element {
             } else if let Some(row) = chosen {
                 for id in [text(row, "draft_id").to_owned()] {
                     DraftReview { key: "{id}/{round}", draft: id, listed: row.clone(),
-                        on_refresh: move |_| refresh() }
+                        open_plan: continue_to_plan(submitted.read().as_ref(), row), on_refresh: refresh }
                 }
             } else if !draft.is_empty() {
                 p { role: "alert", "This change is no longer available." }
@@ -186,7 +205,6 @@ pub(super) fn Review(draft: String) -> Element {
             } else {
                 section { class: "kr-stack",
                     h2 { "Choose what to publish" }
-                    p { class: "kr-subtle", "Each set of changes is checked and published together." }
                     for row in pending.iter().take(limit()) {
                         article { class: "ui-row kr-list-line", key: "{text(row, \"draft_id\")}",
                             Link { to: View::Review { draft: text(row,"draft_id").into() }
@@ -208,18 +226,25 @@ pub(super) fn Review(draft: String) -> Element {
 }
 
 #[component]
-fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> Element {
+fn DraftReview(
+    draft: String,
+    listed: Value,
+    open_plan: bool,
+    on_refresh: EventHandler<Option<Value>>,
+) -> Element {
     let cms = use_context::<Cms>();
     let mut published = use_signal(|| None::<Value>);
     let installation = use_hook(crate::origin_client);
     let mut names = use_resource(move || release::staff_names(cms, installation.clone()));
     let expected = use_signal(|| pin(&listed));
+    let open_plan = use_signal(|| open_plan);
     let stale = use_signal(|| false);
     let compared = use_signal(|| false);
     use_context_provider(|| ReviewPin {
         expected,
         stale,
         compared,
+        open_plan,
     });
     let target = draft.clone();
     let mut data = use_resource(move || {
@@ -236,7 +261,7 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
         Some(Err(error)) => {
             return rsx! {
                 p { role: "alert", class: "ui-field-error", "{diagnostic(error)}" }
-                Button { label: "Refresh", on_press: on_refresh }
+                Button { label: "Refresh", on_press: move |_| on_refresh.call(None) }
             };
         }
         None => return rsx! { p { role: "status", "Checking what changed…" } },
@@ -254,6 +279,33 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
     let needs_review = requires_review(item);
     let directory = names.read();
     let people = directory.as_ref().and_then(|result| result.as_ref().ok());
+    let details = rsx! {
+        div { class: "k-stack",
+            if let Some(source) = item["brief"]["source"].as_str() {
+                CopyField { label: "Proposal source", value: source, compact: true }
+            }
+            CopyField { label: "Author", value: text(item, "author"), compact: true }
+            if let Some(name) = item["name"].as_str() { p { "Draft name · {name}" } }
+            CopyField { label: "Draft", value: draft.clone(), compact: true }
+            p { "Edit {version}" }
+            if let Some(id) = item["source_release"].as_str() {
+                CopyField { label: "Locked source", value: id, compact: true }
+            }
+            if !round.is_empty() {
+                CopyField { label: "Checked changes", value: round, compact: true }
+            }
+            if !baseline.is_empty() {
+                CopyField { label: "Previous version", value: baseline.clone(), compact: true }
+            }
+            for (index, row) in review.discussion.iter().enumerate() {
+                if let Some(id) = row["reviewer"].as_str() {
+                    CopyField { label: format!("Reviewer for decision {}", index + 1), value: id, compact: true }
+                }
+            }
+            release::EffectiveSettings { environment: cms.environment() }
+            Comparison { draft: draft.clone(), baseline, changes: review.changes.clone() }
+        }
+    };
     rsx! {
         if stale() {
             p { role: "alert", class: "ui-field-error", "Someone edited these changes. Refresh before continuing." }
@@ -265,7 +317,7 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
                     span { class: "kr-subtle", "By {name}" }
                 }
                 if delegated { span { class: "kr-subtle", "Submitted by a tool" } }
-                span { {status(item)} }
+                span { class: "kr-subtle", {status(item)} }
             }
             if matches!(directory.as_ref(), Some(Err(_))) {
                 div { class: "ui-row",
@@ -274,7 +326,7 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
                 }
             }
             if !item["source_release"].is_null() {
-                p { "These changes come from a published version. You can compare them here." }
+                p { "From a published version" }
             }
             {brief(&item["brief"])}
             if delegated && !immutable && !stale() && !review.overlay.is_empty() && cms.can("draft.create") {
@@ -283,27 +335,6 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
             if !review.changes.is_empty() {
                 ChangedEntries { draft: draft.clone(), changes: review.changes.clone(),
                     editable: !immutable && !delegated && cms.can("draft.patch") }
-            }
-            Details { label: "Technical details", remember: "content.publish.changes",
-                div { class: "k-stack",
-                    if let Some(source) = item["brief"]["source"].as_str() {
-                        CopyField { label: "Proposal source", value: source, compact: true }
-                    }
-                    CopyField { label: "Author", value: text(item, "author"), compact: true }
-                    CopyField { label: "Draft", value: draft.clone(), compact: true }
-                    p { "Edit {version}" }
-                    if let Some(id) = item["source_release"].as_str() {
-                        CopyField { label: "Locked source", value: id, compact: true }
-                    }
-                    if !round.is_empty() {
-                        CopyField { label: "Checked changes", value: round, compact: true }
-                    }
-                    if !baseline.is_empty() {
-                        CopyField { label: "Previous version", value: baseline.clone(), compact: true }
-                    }
-                    release::EffectiveSettings { environment: cms.environment() }
-                    Comparison { draft: draft.clone(), baseline, changes: review.changes.clone() }
-                }
             }
         }
         if needs_review || !review.discussion.is_empty() {
@@ -321,9 +352,12 @@ fn DraftReview(draft: String, listed: Value, on_refresh: EventHandler<()>) -> El
                 empty: !immutable && review.changes.is_empty() && review.overlay.is_empty(),
                 effect: changes::player_effect(&review.changes),
                 on_change: move |_| data.restart(), on_submit: on_refresh,
-                on_publish: move |receipt| published.set(Some(receipt)) }
+                on_publish: move |receipt| published.set(Some(receipt)),
+                {details}
+            }
         } else {
             Link { to: View::Release { draft: String::new() }.route(Some(cms.network), cms.env), "See published versions" }
+            Details { label: "Technical details", remember: "content.publish.changes", {details} }
         }
     }
 }
@@ -380,20 +414,14 @@ fn comment(row: &Value, round: &str, name: Option<&String>) -> Element {
     let at = text(row, "at");
     rsx! {
         article { class: "kr-stack",
-            div { class: "ui-row",
+            div { class: "ui-row kr-subtle",
                 if let Some(name) = name { strong { "{name}" } }
-                Badge { label }
-                if row["candidate"] != round { Badge { label: "Earlier submission" } }
-                if !row["agent"].is_null() { Badge { label: "From a tool" } }
+                span { "{label}" }
+                if row["candidate"] != round { span { "Earlier submission" } }
+                if !row["agent"].is_null() { span { "From a tool" } }
                 if !at.is_empty() { Ago { at: at.to_owned() } }
             }
             if let Some(note) = note { p { "{note}" } }
-            if let Some(reviewer) = row["reviewer"].as_str() {
-                details { class: "ui-disclosure",
-                    summary { "Technical details" }
-                    CopyField { label: "Reviewer", value: reviewer, compact: true }
-                }
-            }
         }
     }
 }
@@ -497,8 +525,9 @@ fn Decision(
     empty: bool,
     effect: String,
     on_change: EventHandler<()>,
-    on_submit: EventHandler<()>,
+    on_submit: EventHandler<Option<Value>>,
     on_publish: EventHandler<Value>,
+    children: Element,
 ) -> Element {
     let cms = use_context::<Cms>();
     let guard = use_context::<ReviewPin>();
@@ -524,6 +553,8 @@ fn Decision(
     let note_invalid = note.read().trim().is_empty() || too_long;
     let unavailable = refreshing || !cms.connected();
     let busy = pending().is_some();
+    let required = requires_review(&item);
+    let solo = !required && cms.can("release.publish");
     let act = {
         let snapshot = item.clone();
         use_callback(move |op: &'static str| {
@@ -547,7 +578,9 @@ fn Decision(
                 .cloned();
             spawn(async move {
                 match decide(cms, op, input, checked).await {
-                    Ok(_) if op == "review.request" => on_submit.call(()),
+                    Ok(receipt) if op == "review.request" => {
+                        on_submit.call(solo.then_some(receipt));
+                    }
                     Ok(_) => {
                         receipt.set(
                             match op {
@@ -572,7 +605,6 @@ fn Decision(
     let approved = item["status"] == "approved";
     let candidate = text(&item, "candidate");
     let can_submit = cms.can("review.request") && item["agent"].is_null();
-    let required = requires_review(&item);
     let id = text(&item, "draft_id");
     let ready = !unavailable && !busy && verified && compared && !empty;
     rsx! {
@@ -594,7 +626,7 @@ fn Decision(
                             on_press: move |_| act.call("review.request_changes") }
                     }
                     if cms.can("review.approve") {
-                        Button { label: "Approve", disabled: !ready,
+                        Button { id: "kr-approve", label: "Approve", disabled: !ready,
                             variant: if approved { ButtonVariant::Neutral } else { ButtonVariant::Game },
                             on_press: move |_| act.call("review.approve") }
                     }
@@ -620,12 +652,6 @@ fn Decision(
                         for warning in warnings(report) {
                             p { key: "{warning}", class: "ui-field-help", "{warning}" }
                         }
-                        details { class: "ui-disclosure",
-                            summary { "Technical details" }
-                            p { {format!("Version {} · {} entries · {} artifacts · Settings v{}",
-                                report["generation"], report["entries"], report["artifacts"], report["settings_version"])} }
-                            CopyField { label: "Snapshot", value: text(report, "digest"), compact: true }
-                        }
                     },
                     Some(Err(e)) => rsx! {
                         p { class: "ui-field-error", role: "alert", "Checks failed · {diagnostic(e)}" }
@@ -641,25 +667,33 @@ fn Decision(
             if empty {
                 p { "Save a change in Content before publishing." }
             } else if !compared {
-                p { role: "status", "Waiting for the comparison. Open Technical details above to retry." }
+                p { role: "status", "Waiting for the comparison. Open Technical details to retry." }
             }
             if submit {
                 if can_submit {
-                    p { class: "kr-subtle", "Only the author can prepare these changes. Editing them again starts a new check." }
-                    Button { id: "kr-submit", label: if required { "Request review" } else { "Prepare to publish" },
+                    Button { id: "kr-submit", label: if required { "Request review" } else if solo { "Review and publish" } else { "Submit changes" },
                         variant: ButtonVariant::Game, disabled: !ready, pending: busy.then(|| "Preparing…".to_owned()),
                         on_press: move |_| act.call("review.request") }
                 } else {
                     p { "Ask the original author to prepare these changes." }
                 }
             } else if approved && ready {
-                release::Publication { draft: id.to_owned(), candidate: candidate.to_owned(), on_reload: on_submit, on_publish }
+                release::Publication { draft: id.to_owned(), candidate: candidate.to_owned(),
+                    open_plan: guard.open_plan, on_reload: move |_| on_submit.call(None), on_publish }
             } else if !approved && !busy {
                 p { "Waiting for approval before publishing." }
             }
-            if busy { p { role: "status", "Saving…" } }
+            if busy && !submit { p { role: "status", "Saving…" } }
             if !error.read().is_empty() { p { class: "ui-field-error", role: "alert", "{error}" } }
             if !receipt.read().is_empty() { p { role: "status", "{receipt}" } }
+        }
+        Details { label: "Technical details", remember: "content.publish.changes",
+            if let Some(Ok(report)) = checks.read().as_ref() {
+                p { {format!("Version {} · {} entries · {} artifacts · Settings v{}",
+                    report["generation"], report["entries"], report["artifacts"], report["settings_version"])} }
+                CopyField { label: "Snapshot", value: text(report, "digest"), compact: true }
+            }
+            {children}
         }
     }
 }
@@ -667,6 +701,27 @@ fn Decision(
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_fresh_solo_submission_can_open_its_own_confirmation() {
+        let receipt = json!({"status":"approved","environment":"dev","draft_id":"a",
+            "candidate":"snapshot","edit_version":3});
+        assert!(continue_to_plan(Some(&receipt), &receipt));
+        assert!(!continue_to_plan(None, &receipt));
+        for (field, changed) in [
+            ("status", json!("in_review")),
+            ("status", json!("changes_requested")),
+            ("draft_id", json!("b")),
+            ("environment", json!("production")),
+            ("candidate", json!("other")),
+            ("edit_version", json!(4)),
+        ] {
+            let mut row = receipt.clone();
+            row[field] = changed;
+            assert!(!continue_to_plan(Some(&receipt), &row));
+            assert!(!continue_to_plan(Some(&row), &receipt));
+        }
+    }
 
     #[test]
     fn a_single_open_change_is_selected_but_a_missing_link_never_picks_another() {

@@ -189,7 +189,7 @@ pub(crate) fn ModelPicker(
     rsx! {
         div { class: "ce-picker",
         FileDropzone { id, label, accept, max_bytes: MAX_MODEL_BYTES,
-            hint: "This preview stays in your browser. Save the file to the asset library to use it in the game.",
+            hint: "Only you see this preview. Save the file to the library to use it in the game.",
             files: upload.read().entry(),
             on_remove: move |_| upload.set(Upload::Empty),
             on_choose: move |files: Vec<ChosenFile>| {
@@ -209,7 +209,7 @@ pub(crate) fn ModelPicker(
                 });
             }
         }
-            Button { label: "Load generated sample", variant: ButtonVariant::Secondary,
+            Button { id: "ce-model-sample", label: "Load generated sample", variant: ButtonVariant::Secondary,
                 on_press: move |_| upload.set(match sample::project() {
                     Some(bytes) => Upload::from_bytes(sample::NAME.into(), &bytes),
                     None => Upload::Rejected(sample::NAME.into(), model::Rejected { summary: "The sample could not be generated.".into(), findings: Vec::new() }),
@@ -221,6 +221,9 @@ pub(crate) fn ModelPicker(
 /// Import findings with their source pointers.
 #[component]
 pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Element {
+    if findings.is_empty() && summary.is_none() {
+        return rsx! {};
+    }
     rsx! {
         div { class: "ce-findings", role: "group", aria_label: "Import diagnostics",
             if let Some(summary) = summary {
@@ -230,7 +233,11 @@ pub(crate) fn Findings(findings: Vec<Finding>, summary: Option<String>) -> Eleme
                 ul { class: "ce-finding-list",
                     for (i, f) in findings.iter().enumerate() {
                         li { key: "{i}", class: "ce-finding",
-                            Tag { label: f.severity, tone: match f.severity { "error" => TagTone::Red, "warning" => TagTone::Amber, _ => TagTone::Blue } }
+                            match f.severity {
+                                "error" => rsx! { Tag { label: "Error", tone: TagTone::Red } },
+                                "warning" => rsx! { Tag { label: "Warning", tone: TagTone::Amber } },
+                                _ => rsx! { span { class: "ui-field-help", "Info" } },
+                            }
                             code { "{f.path}" }
                             span { "{f.message}" }
                         }
@@ -364,7 +371,7 @@ pub(crate) fn ContentPreview(schema: String, payload: Value) -> Element {
                     details { class:"ui-disclosure",
                         summary { "Model details" }
                         if !expected.is_empty() && loaded.0.digest == expected {
-                            StatusPill { status: Status::Healthy, label: "Matches the selected model" }
+                            p { class: "ui-field-help", "Matches the selected model" }
                         }
                         facts::ModelFacts { loaded: loaded.clone(), triangles }
                         atoll_ui::page::CopyField { label:"File hash", value:loaded.0.digest.clone(), compact:true }
