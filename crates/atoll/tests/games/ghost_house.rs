@@ -203,6 +203,11 @@ impl atoll_game_host::WorldView for Catalog {
         atoll_pumpkin::game_kit_item(name) || self.0.values().any(|id| id == name)
     }
 
+    fn release_prop(&self, id: atoll_types::ContentId) -> bool {
+        let id = id.to_string();
+        self.0.values().any(|known| *known == id)
+    }
+
     fn released_item(&self, key: &str) -> Option<String> {
         self.0.get(key).cloned()
     }
