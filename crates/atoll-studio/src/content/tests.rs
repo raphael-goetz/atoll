@@ -14,6 +14,32 @@ use super::{
     rig::{Timeline, evaluate},
 };
 
+#[test]
+fn discovery_changes_only_wake_a_content_read_when_its_permission_changes() {
+    fn probe() -> Element {
+        use dioxus::dioxus_core::ReactiveContext;
+        use futures_util::{FutureExt, StreamExt};
+        let item = serde_json::from_value(json!({
+            "name":"game.list","version":1,"summary":"","description":"",
+            "capability":"game.read","risk":"read","idempotent":true,
+            "supports_plan":false,"input_schema":{},"output_schema":{}
+        }))
+        .unwrap();
+        let mut catalog = Signal::new(vec![item]);
+        let allowed = super::use_allowed(catalog, &["game.list"]);
+        let (page, mut reads) = ReactiveContext::new();
+        page.run_in(|| assert!(allowed()));
+        catalog.write()[0].output_schema = json!({"type":"array"});
+        assert!(allowed());
+        assert_eq!(reads.next().now_or_never(), None);
+        catalog.write().clear();
+        assert!(!allowed());
+        assert_eq!(reads.next().now_or_never(), Some(Some(())));
+        rsx! {}
+    }
+    VirtualDom::new(probe).rebuild_in_place();
+}
+
 mod base64_fixture {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 
@@ -279,7 +305,8 @@ fn the_preview_renders_its_states_on_the_server() {
         super::ContentPreview { schema: "atoll.item", payload: json!({"model":{"path":"demo:models/sword.bbmodel","hash":""}}) }
     });
     assert!(item.contains("3D preview"));
-    assert!(item.contains("Choose demo:models/sword.bbmodel to preview it."));
+    assert!(item.contains("ce-tools-trigger"));
+    assert!(!item.contains("Preview model"));
     assert!(item.contains("No model loaded"));
     let furniture = dioxus::ssr::render_element(rsx! {
         super::ContentPreview { schema: super::FURNITURE, payload: json!({"shape":
@@ -314,10 +341,16 @@ fn the_rig_inspector_and_timeline_render_on_the_server() {
             super::rig::TimelineControls { loaded: model, timeline }
         }
     }
-    let model = Shared::new(loaded());
+    let mut source = project();
+    source["outliner"][0]["children"] =
+        json!([{"uuid":"arm","name":"arm","origin":[0,8,0],"children":["cube"]}]);
+    let model = Shared::new(Loaded::from_bbmodel(&serde_json::to_vec(&source).unwrap()).unwrap());
     let html = dioxus::ssr::render_element(rsx! { Fixture { model } });
     for text in [
         "Bone tree",
+        "padding-inline-start",
+        "calc(0 * var(--space-4))",
+        "calc(1 * var(--space-4))",
         "body",
         "Pivot (sixteenths, parent-relative)",
         "Timeline",

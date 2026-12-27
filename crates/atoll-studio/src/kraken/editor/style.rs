@@ -4,6 +4,11 @@ r#"
 .ce-editor > :only-child { grid-column:1/-1 }
 .ce-section > .ui-btn[aria-expanded] { justify-content:start; justify-self:stretch; inline-size:100% }
 .ce-editor .ce-canvas { max-inline-size:100% }
+.ce-removable { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:var(--space-2); align-items:start }
+.ce-removable > .ui-row { margin-block-start:var(--space-6) }
+.ce-preview { position:relative }
+.ce-picture-tools { position:absolute; inset-block-start:var(--space-2); inset-inline-end:var(--space-2); z-index:1 }
+.ce-preview-tools { justify-self:end }
 .ce-section + .ce-section, .ce-editor .ui-disclosure, .ce-designer .ui-disclosure, .ce-models > section + section {
     border-block-start:1px solid var(--border); padding-block-start:var(--space-4);
 }

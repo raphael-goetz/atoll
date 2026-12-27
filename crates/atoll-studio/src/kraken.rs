@@ -247,6 +247,7 @@ pub(super) fn Kraken(
 ) -> Element {
     let session = use_context::<Session>();
     let nav = use_navigator();
+    let can_list = crate::content::use_allowed(session.catalog, &["kraken.environment.list"]);
     let mut listing = use_resource(use_reactive(
         (&session.network,),
         move |(network,)| async move {
@@ -260,7 +261,7 @@ pub(super) fn Kraken(
                 envs: DEFAULTS,
                 nav,
             };
-            if !cms.can("environment.list") {
+            if !can_list() {
                 return Ok(DEFAULTS);
             }
             let rows = cms.pages("environment.list", json!({})).await?;

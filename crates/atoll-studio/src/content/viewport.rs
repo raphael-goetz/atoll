@@ -79,6 +79,8 @@ pub(crate) fn Viewport(
     /// Text legend for the guides, since color alone carries no meaning.
     #[props(default)]
     legend: Vec<String>,
+    /// Item previews put the readout in their picture menu.
+    view_details: Option<bool>,
 ) -> Element {
     let mut camera = use_signal(|| framing);
     let mut drag = use_signal(|| None::<(f64, f64)>);
@@ -109,6 +111,10 @@ pub(crate) fn Viewport(
         view.yaw, view.pitch, view.distance
     );
     let unsupported = drawn() == Some(false);
+    let readout = rsx! {
+        p { class:"ui-caption", "{count}" }
+        p { class:"ui-caption", role:"status", "{status}" }
+    };
     rsx! {
         div { class: "ce-stage",
             if unsupported {
@@ -151,16 +157,21 @@ pub(crate) fn Viewport(
                     if handled { e.prevent_default(); }
                 },
             }
-            div { class: "ui-row ce-stage-bar",
-                for entry in legend.iter() { span { key: "{entry}", class: "ui-caption", "{entry}" } }
-                if view != framing {
-                    Button { label: "Reset view", icon: Glyph::Retry, variant: ButtonVariant::Ghost,
-                        on_press: move |_| camera.set(framing) }
+            if view_details != Some(false) || view != framing {
+                div { class: "ui-row ce-stage-bar",
+                    if view_details != Some(false) {
+                        for entry in legend.iter() { span { key: "{entry}", class: "ui-caption", "{entry}" } }
+                    }
+                    if view != framing {
+                        Button { label: "Reset view", icon: Glyph::Retry, variant: ButtonVariant::Ghost,
+                            on_press: move |_| camera.set(framing) }
+                    }
                 }
             }
-            atoll_ui::page::Details { label:"View details",
-                p { class:"ui-caption", "{count}" }
-                p { class:"ui-caption", role:"status", "{status}" }
+            if view_details == Some(true) {
+                {readout}
+            } else if view_details.is_none() {
+                atoll_ui::page::Details { label:"View details", {readout} }
             }
         }
     }
