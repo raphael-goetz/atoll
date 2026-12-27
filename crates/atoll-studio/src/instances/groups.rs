@@ -164,13 +164,26 @@ async fn load_rows(client: &Client, network: NetworkId) -> Result<Vec<GroupRow>,
     Ok(rows)
 }
 
-fn stale<T>(previous: ReadState<T>, updated: &str, message: String) -> ReadState<T> {
+// A transient outage may leave the last reading on screen. Loss of access
+// must also remove the network's previous placement diagnostics.
+pub(super) fn refresh_failed<T>(
+    previous: ReadState<T>,
+    updated: &str,
+    error: &ApiError,
+) -> ReadState<T> {
+    if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) {
+        return ReadState::Failed {
+            message: failure(error),
+        };
+    }
     match previous {
         ReadState::Ready(data) | ReadState::Stale { data, .. } => ReadState::Stale {
             data,
             last_updated: updated.to_owned(),
         },
-        _ => ReadState::Failed { message },
+        _ => ReadState::Failed {
+            message: failure(error),
+        },
     }
 }
 
@@ -231,7 +244,7 @@ pub(crate) fn GroupsScreen() -> Element {
                 }
                 Err(error) => {
                     let previous = rows.peek().clone();
-                    rows.set(stale(previous, &updated.peek(), failure(&error)));
+                    rows.set(refresh_failed(previous, &updated.peek(), &error));
                 }
             }
             live::wait(5_000).await;
@@ -439,14 +452,9 @@ fn GroupDetail(network: NetworkId, group_id: GroupId, estimate: bool, templates:
                     updated.set(live::now());
                     detail.set(ReadState::Ready(data));
                 }
-                Err(error) if matches!(error.code, ErrorCode::Forbidden | ErrorCode::NotFound) => {
-                    detail.set(ReadState::Failed {
-                        message: failure(&error),
-                    });
-                }
                 Err(error) => {
                     let previous = detail.peek().clone();
-                    detail.set(stale(previous, &updated.peek(), failure(&error)));
+                    detail.set(refresh_failed(previous, &updated.peek(), &error));
                 }
             }
             live::wait(5_000).await;

@@ -124,6 +124,24 @@ fn GroupFixture(network: NetworkId, detail: ReadState<Detail>, allowed: bool) ->
 }
 
 #[test]
+fn losing_network_access_clears_stale_group_diagnostics() {
+    use super::groups::refresh_failed;
+    use atoll_types::{ApiError, ErrorCode};
+
+    let rows = ReadState::Ready(vec![row()]);
+    let outage = ApiError::new(ErrorCode::Unavailable, "Offline");
+    let stale = refresh_failed(rows, "now", &outage);
+    assert!(matches!(stale, ReadState::Stale { .. }));
+    for code in [ErrorCode::Forbidden, ErrorCode::NotFound] {
+        let denied = ApiError::new(code, "Unavailable");
+        assert!(matches!(
+            refresh_failed(stale.clone(), "now", &denied),
+            ReadState::Failed { .. }
+        ));
+    }
+}
+
+#[test]
 fn server_groups_show_the_hosts_release_warning_in_the_list_and_detail() {
     let network = NetworkId::generate();
     let mut row = row();
