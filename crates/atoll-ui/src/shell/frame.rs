@@ -181,11 +181,10 @@ pub fn StudioFrame(
 }
 
 pub(crate) const CSS: &str = r#"
-.ui-studio { --layout-bar:56px; --layout-sidebar:216px; --layout-main:1200px }
 .ui-studio-header { grid-column:1/-1; background:var(--canvas); border-block-end:1px solid var(--border);
   z-index:var(--layer-sticky); position:relative }
 .ui-studio-row { display:grid; grid-template-columns:minmax(0,1fr) min(32vw,28.75rem) minmax(0,1fr);
-  min-block-size:55px; align-items:center; padding-inline:var(--space-5); gap:var(--space-4) }
+  min-block-size:calc(var(--layout-bar) - 1px); align-items:center; padding-inline:var(--space-5); gap:var(--space-4) }
 .ui-studio-brand,.ui-studio-tools,.ui-find { display:flex; align-items:center }
 .ui-studio-brand { gap:var(--space-4) }
 .ui-studio-brand > a { color:var(--text); flex:none }
@@ -202,7 +201,8 @@ pub(crate) const CSS: &str = r#"
 .ui-studio-tools #studio-account-panel .ui-theme-picker { margin-inline-start:0 }
 .ui-studio-tools .ui-notification-center .ui-popover-root > button .ui-btn-text { display:none }
 .ui-studio-tools .ui-notification-center:has(> span:not(:empty)) .ui-popover-root > button:not([aria-label^="0 "])::after {
-  content:""; position:absolute; inline-size:.5rem; block-size:.5rem; inset-inline-end:3px; inset-block-start:5px; background:var(--tag-yellow) }
+  content:""; position:absolute; inline-size:.5rem; block-size:.5rem; inset-inline-end:3px; inset-block-start:5px;
+  background:var(--tag-yellow); color:var(--on-tag-yellow) }
 .ui-find { width:100%; min-block-size:max(36px,var(--ui-target)); gap:.625rem; padding-inline:.75rem;
   font:inherit; text-transform:none; color:var(--muted); background:var(--canvas-band); border:1px solid var(--border) }
 .ui-find:is(:hover,:focus-visible) { color:var(--text); border-color:var(--edge) }
@@ -272,15 +272,19 @@ mod tests {
 
     #[test]
     fn only_the_page_names_its_work_and_the_address_appears_above_settings() {
-        let html = dioxus::ssr::render_element(rsx! {
-            StudioFrame { title: "Home", home: "/overview", location: "/overview", current: "/overview",
-                network: rsx! { "Island" }, tools: rsx! { "Account" },
-                links: vec![Destination { name: "Home".into(), href: "/overview".into(), count: None, icon: Glyph::Overview }],
-                settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
-                address: "play.example.org", commands: vec![], on_command: |_| {},
-                PageHead { title: "All servers are running" }
+        let mut dom = VirtualDom::new(|| {
+            rsx! {
+                StudioFrame { title: "Home", home: "/overview", location: "/overview", current: "/overview",
+                    network: rsx! { "Island" }, tools: rsx! { "Account" },
+                    links: vec![Destination { name: "Home".into(), href: "/overview".into(), count: None, icon: Glyph::Overview }],
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    address: "play.example.org", commands: vec![], on_command: |_| {},
+                    PageHead { title: "All servers are running" }
+                }
             }
         });
+        dom.rebuild_in_place();
+        let html = dioxus::ssr::render(&dom);
         assert_eq!(html.matches("<h1").count(), 1);
         assert!(html.contains("Atoll home") && html.contains("Island"));
         assert!(!html.contains("Breadcrumbs") && !html.contains("Connected"));

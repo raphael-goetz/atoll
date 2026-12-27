@@ -375,7 +375,7 @@ pub(crate) const EDITOR_CSS: &str = r#"
 .ui-code-token[data-token=comment] { color:var(--muted) }
 .ui-code-state {
   display:inline-flex; align-items:center; gap:var(--space-1);
-  font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; color:var(--muted);
+  font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:none; color:var(--muted);
 }
 .ui-code-state[data-unsaved=true] { color:var(--warning) }
 .ui-code-block {
@@ -389,7 +389,7 @@ pub(crate) const EDITOR_CSS: &str = r#"
 }
 .ui-code-block .ui-toolbar-action { flex:none; margin-inline-start:auto; padding-block:var(--space-1h) }
 .ui-code-language,.ui-code-tab {
-  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
   overflow-wrap:anywhere;
 }
 .ui-code-language { color:var(--muted) }

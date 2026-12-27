@@ -517,14 +517,14 @@ pub(super) const CSS: &str = r#"
 .ui .ui-menu-item {
   display:flex; flex-wrap:wrap; gap:var(--space-2); align-items:center; text-align:start;
   inline-size:100%; min-block-size:max(var(--size-md),var(--ui-target)); padding:var(--space-1h) var(--space-2);
-  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+  font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
   color:var(--text); background:transparent; border-radius:var(--radius-control);
   border-inline-start:var(--stroke-strong) solid transparent; scroll-margin-block:var(--space-1)
 }
 .ui-menu-label { flex:1 1 5rem; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
 .ui .ui-menu-item kbd {
   font:var(--type-label); letter-spacing:var(--tracking-label); background:var(--canvas); border:var(--stroke-hairline) solid var(--edge);
-  color:inherit; border-radius:var(--radius-sm); text-transform:uppercase; white-space:normal; overflow-wrap:anywhere; max-inline-size:100%
+  color:inherit; border-radius:var(--radius-sm); text-transform:none; white-space:normal; overflow-wrap:anywhere; max-inline-size:100%
 }
 .ui-menu-check { display:grid; place-items:center; border:var(--stroke-hairline) solid var(--edge); inline-size:18px; block-size:18px }
 .ui .ui-menu-item[aria-checked=true] .ui-menu-check { background:var(--action); color:var(--on-action); border-color:var(--action-edge) }

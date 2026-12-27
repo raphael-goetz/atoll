@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 mod navigation;
 mod search;
 mod status;
+pub(super) use navigation::settings_pages;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
@@ -148,6 +149,7 @@ fn ScopedWorkspace(
     let mut refresh = live::use_refresh(client, catalog, live, on_expired, overview);
     let groups = use_signal(control::Groups::default);
     crate::insights::use_filters();
+    navigation::use_last_tab(&route);
     let switch_network = use_callback(move |()| switcher.set(true));
     let retry = use_callback(move |_| {
         live.write().reconnect();
@@ -207,6 +209,7 @@ fn ScopedWorkspace(
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
     let registry = crate::actions::use_registry();
+    crate::actions::provide_feedback();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
@@ -308,6 +311,7 @@ fn ScopedWorkspace(
             }
             Outlet::<Route> {}
         }
+        crate::actions::Receipts {}
         if let Some(value) = address().0.filter(|s| !s.trim().is_empty()) {
             search::CopyAddress { value }
         }

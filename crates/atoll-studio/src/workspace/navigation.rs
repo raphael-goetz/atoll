@@ -91,6 +91,88 @@ fn page(name: &str, route: Route, icon: Glyph) -> Destination {
     }
 }
 
+// Persist a tab number within its place, never a URL, query, record or name.
+fn tab(route: &Route) -> usize {
+    match route {
+        Route::Insights { .. }
+        | Route::Queues { .. }
+        | Route::PlayerStats { .. }
+        | Route::AppearanceSettings { .. } => 1,
+        Route::Machines { .. } | Route::Chat { .. } | Route::TeamSettings { .. } => 2,
+        Route::Support { .. } | Route::TernSettings { .. } => 3,
+        Route::Reports { .. } | Route::IntegrationSettings { .. } => 4,
+        Route::NetworkSettings { .. } => 5,
+        Route::Operations { .. } | Route::Operation { .. } => 6,
+        _ => 0,
+    }
+}
+
+pub(super) fn use_last_tab(route: &Route) {
+    let place = Place::of(route);
+    let choice = tab(route);
+    use_effect(use_reactive((&place, &choice), move |(place, choice)| {
+        atoll_ui::preferences::write("tab", place.label(), choice);
+    }));
+}
+
+fn preferred(pages: &[Destination], place: Place, saved: Option<usize>) -> Option<&Destination> {
+    pages
+        .iter()
+        .filter_map(|page| {
+            let route = page.href.parse::<Route>().ok()?;
+            (Place::of(&route) == place).then_some((page, tab(&route)))
+        })
+        .min_by_key(|(_, option)| Some(*option) != saved)
+        .map(|(page, _)| page)
+}
+
+pub(crate) fn settings_pages(
+    network: Option<NetworkId>,
+    catalog: &[OperationDescriptor],
+) -> Vec<Destination> {
+    let scope = || network.map(|id| id.to_string());
+    let mut pages = Vec::new();
+    pages.push(page(
+        "Appearance",
+        Route::AppearanceSettings { network: scope() },
+        Glyph::Sun,
+    ));
+    if catalog.iter().any(|op| op.name == "role.list") {
+        pages.push(page(
+            "Team and rights",
+            Route::TeamSettings { network: scope() },
+            Glyph::Shield,
+        ));
+    }
+    crate::assistant::settings::navigation(network, catalog, &mut pages);
+    crate::integrations::navigation(network, catalog, &mut pages);
+    if crate::retention::available(catalog) {
+        pages.push(page(
+            "Data retention",
+            crate::retention::route(),
+            Glyph::Clock,
+        ));
+    }
+    pages.push(page(
+        "Networks",
+        Route::NetworkSettings { network: scope() },
+        Glyph::Servers,
+    ));
+    pages.push(page(
+        "Developer console",
+        Route::operations(network, String::new()),
+        Glyph::Terminal,
+    ));
+    for page in &mut pages {
+        match page.href.parse::<Route>() {
+            Ok(Route::TernSettings { .. }) => page.name = ASSISTANT_NAME.into(),
+            Ok(Route::IntegrationSettings { .. }) => page.name = "Discord and webhooks".into(),
+            _ => {}
+        }
+    }
+    pages
+}
+
 pub(super) fn destinations(
     network: Option<NetworkId>,
     catalog: &[OperationDescriptor],
@@ -152,39 +234,10 @@ pub(super) fn destinations(
     if offers("map.list") {
         pages.push(page("Maps", Route::maps(network), Glyph::Map));
     }
-    let settings = Place::Settings.destination(Route::Settings { network: scope() }.to_string());
+    let mut settings =
+        Place::Settings.destination(Route::Settings { network: scope() }.to_string());
     pages.push(settings.clone());
-    pages.push(page(
-        "Appearance",
-        Route::AppearanceSettings { network: scope() },
-        Glyph::Sun,
-    ));
-    if offers("role.list") {
-        pages.push(page(
-            "Team and rights",
-            Route::TeamSettings { network: scope() },
-            Glyph::Shield,
-        ));
-    }
-    crate::assistant::settings::navigation(network, catalog, &mut pages);
-    crate::integrations::navigation(network, catalog, &mut pages);
-    if crate::retention::available(catalog) {
-        pages.push(page(
-            "Data retention",
-            crate::retention::route(),
-            Glyph::Clock,
-        ));
-    }
-    pages.push(page(
-        "Networks",
-        Route::NetworkSettings { network: scope() },
-        Glyph::Servers,
-    ));
-    pages.push(page(
-        "Developer console",
-        Route::operations(network, String::new()),
-        Glyph::Terminal,
-    ));
+    pages.extend(settings_pages(network, catalog));
 
     let mut links = Vec::new();
     let mut current = String::new();
@@ -198,11 +251,12 @@ pub(super) fn destinations(
         Place::Maps,
         Place::Settings,
     ] {
-        let Some(first) = pages.iter().find(|p| {
-            p.href
-                .parse::<Route>()
-                .is_ok_and(|r| Place::of(&r) == place)
-        }) else {
+        let saved = if place == active {
+            Some(tab(route))
+        } else {
+            atoll_ui::preferences::read("tab", place.label())
+        };
+        let Some(first) = preferred(&pages, place, saved) else {
             continue;
         };
         let mut link = place.destination(first.href.clone());
@@ -212,7 +266,9 @@ pub(super) fn destinations(
         if place == Place::Players && waiting > 0 {
             link.count = Some(waiting.to_string());
         }
-        if place != Place::Settings {
+        if place == Place::Settings {
+            settings = link;
+        } else {
             links.push(link);
         }
     }
@@ -262,6 +318,42 @@ pub(super) fn destinations(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn settings_and_search_expose_the_same_permitted_sections() {
+        let network = Some(NetworkId::generate());
+        let sections = settings_pages(network, &[]);
+        let names = sections
+            .iter()
+            .map(|section| section.name.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["Appearance", "Networks", "Developer console"]);
+        let nav = destinations(network, &[], &Route::overview(network), 0);
+        for section in sections {
+            assert!(
+                nav.commands
+                    .iter()
+                    .any(|command| command.label == section.name
+                        && command.intent == CommandIntent::Navigate(section.href.clone()))
+            );
+        }
+    }
+
+    #[test]
+    fn a_tab_preference_uses_the_current_network_and_respects_revoked_access() {
+        let network = Some(NetworkId::generate());
+        let pages = [
+            page("Online", Route::players(network), Glyph::Players),
+            page("Chat", Route::chat(network), Glyph::Chat),
+        ];
+        let saved = Some(tab(&Route::chat(None)));
+        assert_eq!(preferred(&pages, Place::Players, saved), Some(&pages[1]));
+        assert_eq!(
+            preferred(&pages[..1], Place::Players, saved),
+            Some(&pages[0])
+        );
+        assert!(preferred(&pages, Place::Games, saved).is_none());
+    }
 
     #[test]
     fn detail_and_legacy_addresses_select_one_parent_place() {

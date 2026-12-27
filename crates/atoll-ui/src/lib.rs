@@ -20,6 +20,7 @@ mod overlay;
 pub mod page;
 mod palette;
 mod panes;
+pub mod preferences;
 mod sections;
 mod shell;
 mod state;

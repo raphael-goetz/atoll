@@ -2,7 +2,7 @@
 //! review workflow. It never issues a mutation or puts a player in a URL.
 use super::*;
 use atoll_types::{ApiError, GroupId, Timestamp, players::PlayerRef};
-use atoll_ui::{Toast, ToastIntent, ToastKind, ToastQueue, ToastStack, page::Ago};
+use atoll_ui::page::Ago;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -77,8 +77,11 @@ async fn load(session: Session, network: NetworkId) -> Index {
         )
     {
         for (i, game) in games.output.into_iter().enumerate() {
+            let Ok(game_key) = game.key.parse() else {
+                continue;
+            };
             let route = Route::Game {
-                game_key: game.key,
+                game_key,
                 network: Some(network.to_string()),
                 tab: None,
             };
@@ -233,31 +236,12 @@ pub(super) fn CopyAddress(value: String) -> Element {
         Glyph::Copy,
         copy,
     )]);
-    let mut queue = use_signal(ToastQueue::default);
+    let receipts = use_context::<crate::actions::Feedback>();
     use_effect(move || {
         let message = feedback();
         if !message.is_empty() {
-            let copied = message == "Copied";
-            let mut queue = queue.write();
-            queue.dismiss(1);
-            queue.push(Toast {
-                id: 1,
-                kind: if copied {
-                    ToastKind::Copy
-                } else {
-                    ToastKind::Error
-                },
-                summary: if copied {
-                    "Join address copied.".into()
-                } else {
-                    "Couldn’t copy the join address.".into()
-                },
-                detail: (!copied).then(|| message.into()),
-                action: None,
-            });
+            receipts.copied(message);
         }
     });
-    rsx! { ToastStack { queue: queue(), on_intent: move |intent| {
-        if let ToastIntent::Dismiss(id) = intent { queue.write().dismiss(id); }
-    } } }
+    rsx! {}
 }

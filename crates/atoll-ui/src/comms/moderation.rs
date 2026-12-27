@@ -500,7 +500,7 @@ pub(super) const CSS: &str = r#"
 .ui-report-excerpt p { color:var(--muted) }
 .ui-report-excerpt mark { display:grid; gap:var(--space-1); color:var(--danger); background:var(--danger-soft);
     padding:var(--space-3); border-inline-start:var(--stroke-strong) solid currentColor }
-.ui-report-excerpt mark span { font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase }
+.ui-report-excerpt mark span { font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none }
 .ui-moderation .ui-radio-group { display:flex; flex-wrap:wrap; column-gap:var(--space-4) }
 .ui-moderation-fields { display:grid; gap:var(--space-3); grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); align-items:start }
 .ui-moderation-submit { justify-content:flex-end; padding-block-start:var(--space-4); border-block-start:var(--stroke-hairline) solid var(--border) }

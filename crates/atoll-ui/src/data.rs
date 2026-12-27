@@ -276,11 +276,11 @@ pub(crate) const CSS: &str = r#"
 .ui-card-head > * {max-inline-size:100%}
 .ui-data-heading {margin:0; font:var(--type-subhead); letter-spacing:var(--tracking-subhead)}
 .ui-data-caption {
-    color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:uppercase; font-variant-numeric:tabular-nums
+    color:var(--muted); font:var(--type-caption); letter-spacing:var(--tracking-caption); text-transform:none; font-variant-numeric:tabular-nums
 }
 .ui-status-pill,.ui-badge {
     display:inline-flex; align-items:center; gap:var(--space-1h); max-inline-size:100%; inline-size:fit-content;
-    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:uppercase;
+    font:var(--type-label); letter-spacing:var(--tracking-label); text-transform:none;
     background:var(--raised); color:var(--text); border:var(--stroke-hairline) solid var(--border);
     padding:var(--space-half) var(--space-1h); min-block-size:var(--space-5);
     overflow-wrap:anywhere; vertical-align:middle
@@ -363,7 +363,8 @@ mod tests {
     fn tables_keep_native_semantics_and_only_show_the_current_page() {
         let html = dioxus::ssr::render_element(rsx! { TableFixture {} });
         assert!(html.contains("<caption"));
-        assert!(html.contains("Last updated 16:00 UTC"));
+        assert!(html.contains("Showing the last rows we could load."));
+        assert!(html.contains("title=\"16:00 UTC\""));
         assert!(html.contains("aria-sort=\"descending\""));
         assert!(html.contains("Select all Groups on this page"));
         assert!(html.contains("href=\"#group-26\""));
