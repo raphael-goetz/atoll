@@ -175,7 +175,7 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
             } else if editable && allowed(session, "map.candidate.submit") {
                 p { "Submit this version for review before a playtest. This replaces any earlier review of this branch." }
                 Button { label:"Submit for review", disabled:!session.connected(), on_press:move |_| {
-                    let mut scope = session.scope();
+                    let mut scope = map_scope(session, &record.name);
                     scope.target = format!("{} · {}", record.name, target.branch);
                     review.set(Some(Proposal { title:"Submit for review".into(), operation:"map.candidate.submit",
                         input:target.input(), scope, destructive:false }));

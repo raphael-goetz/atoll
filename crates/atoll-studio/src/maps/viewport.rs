@@ -140,6 +140,14 @@ pub(super) fn Viewer(
     let mut labels = use_signal(|| true);
     let changes = use_signal(|| Rc::new(Vec::<comparison::Mark>::new()));
     let mut tool = use_signal(|| None::<Tool>);
+    let can_inspect = page.metadata.is_some();
+    use_effect(move || {
+        // A terrain pick opens the inspector without stealing the user
+        // away from a comment, a comparison or an open editing tool.
+        if (view.block)().is_some() && can_inspect && tool.peek().is_none() {
+            tool.set(Some(Tool::Markers));
+        }
+    });
     let mut opened_comments = use_signal(|| false);
     // Sharing the immutable document keeps camera updates independent of its size.
     let mut preview = use_signal(|| None::<Rc<Value>>);

@@ -356,7 +356,7 @@ fn Revision(selection: Selection, link: Option<String>) -> Element {
                     if page_data.record.archived { " · Archived" }
                 },
                 actions:rsx! {
-                    Button { label:"Versions and playtest", expanded:versions(), controls:"map-versions",
+                    Button { id:"map-open-versions", label:"Versions and playtest", expanded:versions(), controls:"map-versions",
                         on_press:move |_| versions.toggle() }
                 }
             }
