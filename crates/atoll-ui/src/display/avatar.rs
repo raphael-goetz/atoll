@@ -98,7 +98,7 @@ pub(super) const CSS: &str = r#"
     display:inline-grid; place-items:center; position:relative; flex:none; vertical-align:middle;
     outline:var(--stroke-hairline) solid var(--card-edge); outline-offset:calc(-1 * var(--stroke-hairline));
     inline-size:var(--avatar-size); aspect-ratio:1; color:var(--text); background:var(--raised);
-    font:400 calc(var(--avatar-size) * .46)/1 var(--font-display)
+    font:600 calc(var(--avatar-size) * .4)/1 var(--font-body)
 }
 .ui-avatar-sm {--avatar-size:2rem}
 .ui-avatar-lg {--avatar-size:5rem}
