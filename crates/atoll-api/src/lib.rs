@@ -272,6 +272,7 @@ struct Discovery {
 async fn list(
     State(api): State<Arc<Api>>,
     Extension(ctx): Extension<Context>,
+    headers: HeaderMap,
     query: Result<Query<Discovery>, QueryRejection>,
 ) -> Result<Response, Failure> {
     let trace = ctx.request_id;
@@ -287,7 +288,20 @@ async fn list(
             &api.limits,
         )?;
         let (next_cursor, _) = pages.slice(&mut items, discovery_envelope()?)?;
-        Ok(Json(Page { items, next_cursor }).into_response())
+        let mut response = Json(Page { items, next_cursor }).into_response();
+        // Only Studio's first discovery asks for the signed-in name. Keep it
+        // out of descriptors, cursor contents and ordinary catalog refreshes.
+        if query.cursor.is_none()
+            && headers
+                .get("x-atoll-include-handle")
+                .is_some_and(|v| v == "1")
+            && let Some(handle) = api.auth.session_handle(&ctx.principal)?
+        {
+            let mut value = HeaderValue::from_str(&handle).map_err(|_| internal())?;
+            value.set_sensitive(true);
+            response.headers_mut().insert("x-atoll-handle", value);
+        }
+        Ok(response)
     })
     .await
     .unwrap_or_else(|_| Err(internal()))

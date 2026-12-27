@@ -12,8 +12,7 @@ use serde_json::{Value, json};
 
 use crate::{Palette, workspace::Workspace};
 
-/// Display only the handle used to sign in during this tab's lifetime.
-/// Restoring a cookie does not disclose an account name.
+/// The current session's handle is held only in memory.
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct SignedIn(pub Option<String>);
 
@@ -100,8 +99,11 @@ pub(super) fn Gate(
     let mut restore = use_future(move || async move {
         let mut delay = 1_000;
         loop {
-            match client().discover().await {
-                Ok(items) => {
+            match client().discover_session().await {
+                Ok((items, handle)) => {
+                    if handle.is_some() {
+                        account.set(SignedIn(handle));
+                    }
                     catalog.set(items);
                     access.set(ReadState::Ready(()));
                 }

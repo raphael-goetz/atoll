@@ -188,6 +188,13 @@ async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
     .await
     .unwrap();
     assert!(!dioxus::ssr::render(&dom).contains("studio-assistant-open"));
+    interact(&mut dom, "studio-account-trigger", None);
+    let menu = settle(&mut dom, "the viewer’s account", |html| {
+        html.contains("Sign out")
+    })
+    .await;
+    assert!(menu.contains("Signed in as <strong>viewer</strong>"));
+    assert!(!menu.contains("Signed in as <strong>owner</strong>"));
     server.abort();
 }
 
@@ -272,6 +279,7 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
     })
     .await;
     for item in [
+        "Signed in as <strong>owner</strong>",
         "Dark",
         "Light",
         "System",
