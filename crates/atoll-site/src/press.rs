@@ -39,7 +39,7 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
     rsx! {
         a { class: "ui-skip", href: "#main", "Skip to content" }
         header { class: "mast wide",
-            Brand {}
+            Brand { home: "index.html" }
             a { href: "index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
         }
         main { class: "wrap press", id: "main", tabindex: "-1",
@@ -129,7 +129,7 @@ pub(crate) fn press(publish: Option<&Publish>) -> Element {
 }
 
 pub(crate) const CSS: &str = r#"
-.site .mast > a:not(.stage) { margin-inline-start:auto; gap:8px }
+.site .mast > a:not(.stage,.brand) { margin-inline-start:auto; gap:8px }
 .site .press .one-line { max-width:32ch; margin-block:1.75rem 4rem; font-size:clamp(1.375rem,2.4vw,2rem); line-height:1.4 }
 .site .press section { display:grid; grid-template-columns:1fr 2fr; gap:2rem; border-top:1px solid var(--border); padding-block:clamp(2rem,4vw,4rem) }
 .site .press h2 { margin:0; font-size:clamp(2.5rem,4vw,4rem); text-wrap:initial }

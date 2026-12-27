@@ -468,8 +468,12 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     descriptions.dedup();
     assert_eq!(descriptions.len(), 3);
     let error = read("404.html")?;
-    assert_eq!(error.matches("<a ").count(), 1);
-    assert!(error.contains("href=\"/atoll/index.html\""));
+    assert_eq!(error.matches("<a ").count(), 2);
+    assert_eq!(error.matches("href=\"/atoll/index.html\"").count(), 2);
+    for file in ["press.html", "numbers.html", "privacy.html", "imprint.html"] {
+        let html = read(file)?;
+        assert!(html.contains("class=\"brand\" href=\"index.html\""), "{file}");
+    }
     assert!(error.contains("href=\"/atoll/site.css\""));
     let privacy = read("privacy.html")?;
     assert!(privacy.contains("Harbour &#38; Bay") || privacy.contains("Harbour &amp; Bay"));

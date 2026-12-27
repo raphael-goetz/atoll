@@ -93,7 +93,7 @@ pub(crate) fn render(
         (Page::Press, _) => press::press(publish),
         (Page::Home, _) => home::home(publish, single),
         (Page::Missing, _) => rsx! {
-            header { class: "mast wide", Brand {} }
+            header { class: "mast wide", Brand { home: "{prefix}index.html" } }
             main { class: "wrap notice", id: "main",
                 h1 { "Page not found" }
                 p { "We couldn’t find this page." }
@@ -117,7 +117,7 @@ pub(crate) fn render(
             rsx! {
                 a { class: "ui-skip", href: "#main", "Skip to content" }
                 header { class: "mast wide",
-                    Brand {}
+                    Brand { home: "index.html" }
                     a { href: "index.html", Icon { glyph: Glyph::ArrowLeft } "Back to Atoll" }
                 }
                 {main}
@@ -231,13 +231,22 @@ fn footer(publish: Option<&Publish>, compact: bool) -> Element {
     }
 }
 
+/// The mark and the name. Pages other than the front page pass its address.
 #[component]
-pub(crate) fn Brand() -> Element {
-    rsx! {
-        span { class: "brand",
-            IslandMark { size: 32 }
-            AtollWordmark { size: 24 }
-        }
+pub(crate) fn Brand(home: Option<String>) -> Element {
+    match home {
+        Some(href) => rsx! {
+            a { class: "brand", href, aria_label: "Atoll home",
+                IslandMark { size: 32 }
+                AtollWordmark { size: 24, decorative: true }
+            }
+        },
+        None => rsx! {
+            span { class: "brand",
+                IslandMark { size: 32 }
+                AtollWordmark { size: 24 }
+            }
+        },
     }
 }
 
