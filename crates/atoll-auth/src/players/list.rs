@@ -1,10 +1,10 @@
-//! Retained visits in the staff directory. Build pages from existing indexes
-//! and histories, so privacy erasure needs no additional projection to clear.
+//! Retained visits in the staff directory. A page follows the order kept by
+//! [super::visits] and reads the profile and history of the people on it.
 
-use std::{cmp::Reverse, collections::BTreeMap, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc, time::Duration};
 
 use atoll_ops::{Context, Operation, ReadCheck, ReadOperation, Risk, WriteServices};
-use atoll_store::{ReadTransaction, Storage};
+use atoll_store::ReadTransaction;
 use atoll_types::{
     ApiError, Cursor, ErrorCode, NetworkId, Page, Timestamp,
     players::{PlayerRef, Session},
@@ -14,9 +14,12 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    NAMES, PROFILES, PlayerRecord, Subject, operations::network, privacy, resolve, sessions,
+    NAMES, PROFILES, PlayerRecord, RECENT, Subject, VISITS,
+    operations::{Open, PlayerSummary, network, scan},
+    privacy, resolve, sessions,
+    visits::Slot,
 };
-use crate::{Service, forbidden, invalid, privacy::history_cutoff};
+use crate::{forbidden, invalid, privacy::history_cutoff};
 
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -39,11 +42,16 @@ pub(super) struct KnownPlayer {
     /// Last departure or most recent live confirmation, if retained.
     last_seen: Option<Timestamp>,
     /// Start of the earliest retained visit.
+    #[serde(skip_serializing_if = "Option::is_none")]
     first_seen: Option<Timestamp>,
-    /// Continuous visits, including the current one. Transfers do not add visits.
-    visits: u64,
+    /// Continuous visits, including the current one. Transfers do not add
+    /// visits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    visits: Option<u64>,
     /// Time connected across retained sessions, including the current one.
-    seconds: u64,
+    ///
+    #[serde(skip_serializing_if = "Option::is_none")]
+    seconds: Option<u64>,
     // Check expiry again before releasing the page, without loading every
     // session while holding the audit writer.
     #[serde(skip)]
@@ -57,7 +65,7 @@ impl Operation for List {
     type Output = Page<KnownPlayer>;
     const NAME: &'static str = "player.list";
     const SUMMARY: &'static str = "List known players by newest visit";
-    const DESCRIPTION: &'static str = "Find players by current name prefix in this network. Returns retained visit counts and connected seconds. A known profile with no retained visits has no dates. Continue with the same prefix and the returned cursor.";
+    const DESCRIPTION: &'static str = "Find players by current name prefix in this network. Lists people who are online or have a visit within the retention period. Continue with the same prefix and the returned cursor.";
     const CAPABILITY: &'static str = "players.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -71,14 +79,11 @@ impl ReadOperation for List {
     ) -> Result<Self::Output, ApiError> {
         let network = network(ctx)?;
         ctx.service::<WriteServices>()?;
-        let store = ctx.service::<Service>()?.0.store.clone();
-        tokio::task::spawn_blocking(move || {
-            store
-                .read(|tx| Ok(page(tx, network, input, Timestamp::now())?))
-                .map_err(ApiError::from)
+        let figures = true;
+        scan(ctx, move |tx, open| {
+            page(tx, network, input, Timestamp::now(), figures, open)
         })
         .await
-        .map_err(|_| ApiError::new(ErrorCode::Internal, "Player worker stopped"))?
     }
 
     fn read_check(output: &Self::Output) -> Option<ReadCheck> {
@@ -107,67 +112,111 @@ impl ReadOperation for List {
     }
 }
 
-/// Read one network and one player's history at a time. A retained sanction,
-/// an orphaned session or an anonymised game result is not an identity.
-pub(super) fn visit(
+/// Read one person, if they are not concealed and are online or have a visit
+/// within the retention period. A retained sanction, an orphaned session or an
+/// anonymised game result is not an identity.
+fn known(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    cutoff: Timestamp,
+) -> Result<Option<(PlayerRecord, Vec<Session>)>, ApiError> {
+    let Some(profile) = tx.get(PROFILES, &subject)? else {
+        return Ok(None);
+    };
+    let profile = profile.value;
+    if !profile.visible(tx, subject.network)? {
+        return Ok(None);
+    }
+    let history = retained(tx, subject, cutoff)?;
+    Ok((!history.is_empty()).then_some((profile, history)))
+}
+
+/// Sessions that have not expired, also before the next sweep.
+fn retained(
+    tx: &impl ReadTransaction,
+    subject: Subject,
+    cutoff: Timestamp,
+) -> Result<Vec<Session>, ApiError> {
+    let mut history = sessions::history(tx, subject)?;
+    privacy::prune_sessions(&mut history, cutoff);
+    Ok(history)
+}
+
+/// Count known, online and recently active people as of `now`. The figures
+/// describe exactly the people staff can list. Only people who were here within
+/// the last day need their sessions read.
+pub(super) fn summary(
     tx: &impl ReadTransaction,
     network: NetworkId,
-    prefix: &str,
     now: Timestamp,
-    mut include: impl FnMut(PlayerRecord, Vec<Session>) -> Result<(), ApiError>,
-) -> Result<(), ApiError> {
+    open: &Open,
+) -> Result<PlayerSummary, ApiError> {
     let cutoff = history_cutoff(tx, now)?;
-    tx.visit_group(NAMES, &network, |name, row| {
-        if !name.starts_with(prefix) {
+    let day = Duration::from_secs(86_400);
+    let mut out = PlayerSummary {
+        known: 0,
+        online: 0,
+        sessions_24h: 0,
+        active_24h: 0,
+        hourly_starts: vec![0; 24],
+    };
+    tx.visit_group(RECENT, &network, |(_, reference), row| {
+        open.check()?;
+        let recent = row.value;
+        if !recent.retained(cutoff) || atoll_social::concealed(tx, network, reference)? {
+            return Ok(());
+        }
+        out.known += 1;
+        out.online += u64::from(recent.ended.is_none());
+        if recent
+            .ended
+            .and_then(|end| now.duration_since(end))
+            .is_some_and(|age| age >= day)
+        {
             return Ok(());
         }
         let subject = Subject {
             network,
-            player: row.value,
+            player: recent.player,
         };
-        let Some(profile) = tx.get(PROFILES, &subject)? else {
-            return Ok(());
-        };
-        let profile = profile.value;
-        if !profile.profile.name.eq_ignore_ascii_case(&name)
-            || !profile.visible(tx, network)?
-        {
-            return Ok(());
+        let mut active = false;
+        for session in retained(tx, subject, cutoff)? {
+            if let Some(age) = now.duration_since(session.started_at)
+                && age < day
+            {
+                active = true;
+                out.sessions_24h += 1;
+                out.hourly_starts[23 - (age.as_secs() / 3600) as usize] += 1;
+            }
         }
-        let mut history = sessions::history(tx, subject)?;
-        privacy::prune_sessions(&mut history, cutoff);
-        include(profile, history)?;
+        out.active_24h += u64::from(active);
         Ok(())
     })?;
-    Ok(())
+    Ok(out)
 }
 
-// The last visit's start stays stable over transfers, heartbeats and a
-// disconnect. An opaque reference breaks ties, including profiles with no
-// retained sessions. No offsets into hidden or subsequently deleted rows.
-type Position = (Reverse<Option<Timestamp>>, PlayerRef);
-
-fn visits(profile: PlayerRecord, history: Vec<Session>, now: Timestamp) -> (Position, KnownPlayer) {
+fn row(profile: PlayerRecord, history: Vec<Session>, now: Timestamp, figures: bool) -> KnownPlayer {
     let mut row = KnownPlayer {
         reference: profile.reference,
         name: profile.profile.name,
         online: false,
         last_seen: None,
         first_seen: None,
-        visits: 0,
-        seconds: 0,
+        visits: None,
+        seconds: None,
         oldest_end: None,
     };
-    let mut last_visit = None;
+    let mut visits = 0;
     let mut connected = Duration::ZERO;
     // The session writer appends a closed epoch and starts its replacement
     // at the exact same instant. An actual disconnect leaves a gap.
     for session in history {
         if row.last_seen != Some(session.started_at) {
-            row.visits += 1;
-            last_visit = Some(session.started_at);
+            visits += 1;
         }
-        row.first_seen.get_or_insert(session.started_at);
+        if figures {
+            row.first_seen.get_or_insert(session.started_at);
+        }
         row.online = session.ended_at.is_none();
         if let Some(end) = session.ended_at {
             row.oldest_end.get_or_insert(end);
@@ -183,8 +232,11 @@ fn visits(profile: PlayerRecord, history: Vec<Session>, now: Timestamp) -> (Posi
             connected = connected.saturating_add(elapsed);
         }
     }
-    row.seconds = connected.as_secs();
-    ((Reverse(last_visit), row.reference), row)
+    if figures {
+        row.visits = Some(visits);
+        row.seconds = Some(connected.as_secs());
+    }
+    row
 }
 
 fn page(
@@ -192,11 +244,14 @@ fn page(
     network: NetworkId,
     input: PlayerListQuery,
     now: Timestamp,
+    figures: bool,
+    open: &Open,
 ) -> Result<Page<KnownPlayer>, ApiError> {
     let limit = usize::from(input.limit.unwrap_or(50));
     if !(1..=100).contains(&limit) {
         return Err(invalid("Choose a page size from 1 to 100."));
     }
+    let cutoff = history_cutoff(tx, now)?;
     let prefix = input.prefix.unwrap_or_default().to_ascii_lowercase();
     if prefix.len() > 16
         || !prefix
@@ -216,40 +271,71 @@ fn page(
             let bytes = URL_SAFE_NO_PAD
                 .decode(token.as_str())
                 .map_err(|_| invalid_cursor())?;
-            let (position, binding): (Position, String) =
+            let (slot, binding): (Slot, String) =
                 serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
             if binding != filter.as_str() {
                 return Err(invalid_cursor());
             }
-            Ok(position)
+            Ok(slot)
         })
         .transpose()?;
 
-    let mut rows = BTreeMap::new();
+    let mut items = Vec::new();
+    let mut last = None;
     let mut more = false;
-    visit(tx, network, &prefix, now, |profile, history| {
-        let (position, row) = visits(profile, history, now);
-        if after.is_none_or(|last| position > last) {
-            rows.insert(position, row);
-            if rows.len() > limit {
-                rows.pop_last();
-                more = true;
+    let mut take = |slot: Slot, player| -> Result<ControlFlow<()>, ApiError> {
+        open.check()?;
+        let Some((profile, history)) = known(tx, Subject { network, player }, cutoff)? else {
+            return Ok(ControlFlow::Continue(()));
+        };
+        if items.len() == limit {
+            more = true;
+            return Ok(ControlFlow::Break(()));
+        }
+        items.push(row(profile, history, now, figures));
+        last = Some(slot);
+        Ok(ControlFlow::Continue(()))
+    };
+    if prefix.is_empty() {
+        // Rows are in the order of the list, so stop behind the page.
+        tx.visit_group_from(RECENT, &network, after.as_ref(), |slot, row| {
+            if Some(&slot) == after.as_ref() || !row.value.retained(cutoff) {
+                return Ok(ControlFlow::Continue(()));
+            }
+            Ok(take(slot, row.value.player)?)
+        })?;
+    } else {
+        // Names are sorted, so only those with this beginning are read. Look
+        // at the people behind them in the order of the list.
+        let mut found = BTreeMap::new();
+        tx.visit_group_from(NAMES, &network, Some(&prefix), |name, row| {
+            open.check()?;
+            if !name.starts_with(&prefix) {
+                return Ok(ControlFlow::Break(()));
+            }
+            let player = row.value;
+            if let Some(slot) = tx.get(VISITS, &Subject { network, player })?
+                && after.as_ref().is_none_or(|after| slot.value > *after)
+            {
+                found.insert(slot.value, player);
+            }
+            Ok(ControlFlow::Continue(()))
+        })?;
+        for (slot, player) in found {
+            if take(slot, player)?.is_break() {
+                break;
             }
         }
-        Ok(())
-    })?;
-    let next_cursor = if let Some((position, _)) = rows.last_key_value().filter(|_| more) {
-        let bytes = serde_json::to_vec(&(position, filter.as_str())).map_err(|_| {
+    }
+    let next_cursor = if more {
+        let bytes = serde_json::to_vec(&(last, filter.as_str())).map_err(|_| {
             ApiError::new(ErrorCode::Internal, "Could not continue the player list.")
         })?;
         Some(Cursor::new(URL_SAFE_NO_PAD.encode(bytes)))
     } else {
         None
     };
-    Ok(Page {
-        items: rows.into_values().collect(),
-        next_cursor,
-    })
+    Ok(Page { items, next_cursor })
 }
 
 #[cfg(test)]

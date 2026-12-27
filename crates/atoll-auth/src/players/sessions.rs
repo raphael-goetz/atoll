@@ -188,6 +188,9 @@ fn start(
         ended_at: None,
     };
     super::insights::transition(tx, subject, previous.as_ref(), Some(&session), now)?;
+    if previous.is_none() {
+        super::visits::opened(tx, subject, now)?;
+    }
     if let Some(previous) = previous {
         archive(tx, subject, previous, now)?;
     }
@@ -362,6 +365,7 @@ impl Authenticator {
                 super::insights::transition(tx, subject, Some(&active), None, now)?;
                 archive(tx, subject, active, now)?;
                 tx.delete(LIVE, &subject, None)?;
+                super::visits::closed(tx, subject, now)?;
                 social(tx, subject, SessionEvent::Disconnected { epoch }, now)?;
                 super::console::disconnected(tx, subject)?;
                 record(tx, subject, "player.disconnect")?;

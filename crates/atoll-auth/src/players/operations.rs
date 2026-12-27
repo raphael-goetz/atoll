@@ -254,7 +254,7 @@ struct Empty {}
 /// Player totals of a network. Numbers only, no names or references.
 #[derive(Serialize, JsonSchema)]
 pub(super) struct PlayerSummary {
-    /// Players with a profile in this network.
+    /// Players who are online or have a visit within the retention period.
     pub known: u64,
     /// Players with a live session now.
     pub online: u64,
@@ -266,48 +266,28 @@ pub(super) struct PlayerSummary {
     pub hourly_starts: Vec<u64>,
 }
 
-/// Count profiles, live and recent sessions of `network` as of `now`.
-pub(super) fn summary(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    now: atoll_types::Timestamp,
-) -> Result<PlayerSummary, ApiError> {
-    let mut out = PlayerSummary {
-        known: 0,
-        online: 0,
-        sessions_24h: 0,
-        active_24h: 0,
-        hourly_starts: vec![0; 24],
-    };
-    // The figures must describe exactly the population staff can list.
-    list::visit(tx, network, "", now, |_, history| {
-        out.known += 1;
-        let mut active = false;
-        for session in history {
-            out.online += u64::from(session.ended_at.is_none());
-            if let Some(age) = now.duration_since(session.started_at)
-                && age.as_secs() < 86_400
-            {
-                active = true;
-                out.sessions_24h += 1;
-                out.hourly_starts[23 - (age.as_secs() / 3600) as usize] += 1;
-            }
-        }
-        out.active_24h += u64::from(active);
-        Ok(())
-    })?;
-    Ok(out)
+struct Summary;
+
+impl Operation for Summary {
+    type Input = Empty;
+    type Output = PlayerSummary;
+    const NAME: &'static str = "player.summary";
+    const SUMMARY: &'static str = "Count known, online and recently active players of the network";
+    const DESCRIPTION: &'static str = Self::SUMMARY;
+    const CAPABILITY: &'static str = "players.read";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
 }
 
-query!(
-    Summary,
-    "player.summary",
-    "players.read",
-    "Count known, online and recently active players of the network",
-    |tx, network, _input: Empty| -> PlayerSummary {
-        summary(tx, network, atoll_types::Timestamp::now())
+impl ReadOperation for Summary {
+    async fn execute(&self, ctx: &Context, _: Empty) -> Result<PlayerSummary, ApiError> {
+        let network = network(ctx)?;
+        scan(ctx, move |tx, open| {
+            list::summary(tx, network, Timestamp::now(), open)
+        })
+        .await
     }
-);
+}
 
 pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_read(list::List)?;

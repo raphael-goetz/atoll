@@ -24,7 +24,7 @@ use atoll_ops::{
     audit::{AuditExport, AuditMetadata, AuditQuery, AuditRow, Outcome},
     auth::{self, Contract, Login, Query},
 };
-use atoll_store::{Storage, Store, WriteTransaction, WriteTx};
+use atoll_store::{Storage, Store, StoreMigration, WriteTransaction, WriteTx};
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page, Timestamp};
 use serde_json::Value;
 
@@ -32,6 +32,22 @@ pub use atoll_ops::auth::{
     Account, AccountState, Assignment, Issued, Role, Scope, TokenInfo, TokenKind,
 };
 pub use credentials::looks_like_agent_token;
+
+const OPERATIONS: usize = atoll_ops::STORE_MIGRATIONS.len();
+const PLAN: [StoreMigration; OPERATIONS + 1] = {
+    let mut plan = [players::visits::FILL; OPERATIONS + 1];
+    let mut index = 0;
+    while index < OPERATIONS {
+        plan[index] = atoll_ops::STORE_MIGRATIONS[index];
+        index += 1;
+    }
+    plan
+};
+
+/// Every store-wide migration of this release, in order: those of the
+/// operations, then those of the identity tables. Hosts run them when they
+/// open the store.
+pub const STORE_MIGRATIONS: &[StoreMigration] = &PLAN;
 
 /// The installation catalog with control-plane and identity operations.
 pub fn registry() -> Result<Registry, RegistrationError> {

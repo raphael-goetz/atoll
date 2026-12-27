@@ -50,6 +50,7 @@ pub mod menus;
 mod operations;
 pub mod privacy;
 mod sessions;
+pub(crate) mod visits;
 
 use atoll_ops::{
     Context, Mode, Principal, PrincipalKind, Risk,
@@ -132,6 +133,9 @@ player_tables! {
     REFERENCES: (NetworkId, PlayerRef) => PlayerId = "references";
     LIVE: Subject => LiveSession = "live";
     SESSIONS: Subject => Vec<Session> = "sessions";
+    // Everybody with a retained visit, newest first, and where each one is.
+    RECENT: (NetworkId, visits::Slot) => visits::Recent = "recent";
+    VISITS: Subject => visits::Slot = "visits";
     LINKS: Subject => Vec<AccountLink> = "links";
     EXTERNAL: (NetworkId, ExternalAccount) => PlayerId = "external";
     STAFF_LINKS: AccountId => (Subject, LinkId) = "accounts";
