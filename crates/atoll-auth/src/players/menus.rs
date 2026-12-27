@@ -97,7 +97,6 @@ struct Visit {
     scope: Boundary,
     node: atoll_types::NodeId,
     map: Option<atoll_store::BlobId>,
-    epoch: Option<SessionEpoch>,
 }
 
 impl Visit {
@@ -124,23 +123,36 @@ impl Visit {
                     network,
                     player: click.player,
                 },
-                self.epoch,
                 click,
             )
         })?)
     }
 }
 
+// A reservation names the epoch just before entry. The proxy rotated it
+// when it admitted the player to this exact visit. Use the same proof at
+// intake and when recording the scene, even after a return to this server.
+fn on_visit(live: &super::LiveSession, click: &MenuClick) -> bool {
+    click.arrival.is_some()
+        && live.transferred_from == click.arrival
+        && live.session.destination.backend == click.instance_id
+}
+
+enum Presence {
+    Here(PlayerRef, atoll_types::players::Session),
+    Arriving,
+    Gone,
+}
+
 fn first_visit(
     tx: &mut WriteTx,
     subject: Subject,
-    epoch: Option<SessionEpoch>,
     click: &MenuClick,
 ) -> atoll_store::Result<ClickOutcome> {
-    if !tx.get(LIVE, &subject)?.is_some_and(|row| {
-        let current = row.value.session;
-        Some(current.epoch) == epoch && current.destination.backend == click.instance_id
-    }) {
+    if !tx
+        .get(LIVE, &subject)?
+        .is_some_and(|row| on_visit(&row.value, click))
+    {
         return Ok(ClickOutcome::Expired);
     }
     let Some(mut profile) = tx.get(PROFILES, &subject)? else {
@@ -546,41 +558,37 @@ impl Authenticator {
                         .reload
                         .as_ref()
                         .is_some_and(|r| r.strategy == atoll_control::Strategy::Live));
-            let mut task = if stale {
+            let task = if stale {
                 None
             } else {
                 let visit = Visit {
                     scope,
                     node: input.node_id,
                     map: server.map,
-                    epoch: None,
                 };
                 action(&cms, release, click, visit).unwrap_or_else(|error| {
                     tracing::warn!(code = ?error.code, menu = %click.menu, "menu action not read");
                     None
                 })
             };
-            let state = if stale || !timely || self.present(network, click)?.is_none() {
+            let state = if stale || !timely {
                 State::Ended(ClickOutcome::Expired)
-            } else if task.is_none() {
-                State::Ended(ClickOutcome::Failed)
             } else {
-                State::Waiting
+                match self.presence(network, click)? {
+                    Presence::Here(..) if task.is_some() => State::Waiting,
+                    Presence::Here(..) => State::Ended(ClickOutcome::Failed),
+                    // Loading can beat the proxy's confirmation. Only the
+                    // reservation that is still current may wait for it.
+                    Presence::Arriving if matches!(task, Some(Task::FirstVisit(_))) => {
+                        deferred
+                            .entry((server.id, server.generation))
+                            .or_default()
+                            .push(click.sequence);
+                        continue;
+                    }
+                    Presence::Arriving | Presence::Gone => State::Ended(ClickOutcome::Expired),
+                }
             };
-            if state == State::Waiting
-                && let Some(Task::FirstVisit(visit)) = &mut task
-            {
-                // The client can finish loading a moment before the proxy
-                // confirms the destination. Retry only within the click TTL.
-                let Some((_, session)) = self.present(network, click)? else {
-                    deferred
-                        .entry((server.id, server.generation))
-                        .or_default()
-                        .push(click.sequence);
-                    continue;
-                };
-                visit.epoch = Some(session.epoch);
-            }
             let row = Row {
                 network,
                 release,
@@ -684,7 +692,7 @@ impl Authenticator {
             if owner != network {
                 continue;
             }
-            let Some((reference, session)) = self.present(network, &click)? else {
+            let Presence::Here(reference, session) = self.presence(network, &click)? else {
                 self.clicks.end(key, ClickOutcome::Expired);
                 continue;
             };
@@ -721,33 +729,25 @@ impl Authenticator {
         Ok(moves)
     }
 
-    /// The player's reference and session if they still are on the server
-    /// where they clicked.
-    fn present(
-        &self,
-        network: NetworkId,
-        click: &MenuClick,
-    ) -> Result<Option<(PlayerRef, atoll_types::players::Session)>, ApiError> {
+    fn presence(&self, network: NetworkId, click: &MenuClick) -> Result<Presence, ApiError> {
         let subject = Subject {
             network,
             player: click.player,
         };
         Ok(self.store.read(|tx| {
             let Some(live) = tx.get(LIVE, &subject)?.map(|row| row.value) else {
-                return Ok(None);
+                return Ok(Presence::Gone);
             };
-            // The reservation named the epoch just before entry. The proxy
-            // rotated it when it admitted the player to this exact visit.
-            // Never stamp an old click with the epoch seen at delivery.
-            if click.arrival.is_none()
-                || live.transferred_from != click.arrival
-                || live.session.destination.backend != click.instance_id
-            {
-                return Ok(None);
+            if Some(live.session.epoch) == click.arrival {
+                return Ok(Presence::Arriving);
             }
-            Ok(tx
-                .get(PROFILES, &subject)?
-                .map(|row| (row.value.reference, live.session)))
+            if !on_visit(&live, click) {
+                return Ok(Presence::Gone);
+            }
+            Ok(match tx.get(PROFILES, &subject)? {
+                Some(row) => Presence::Here(row.value.reference, live.session),
+                None => Presence::Gone,
+            })
         })?)
     }
 
@@ -890,7 +890,7 @@ impl Job {
         let (network, click) = (self.network, self.click.clone());
         let (worker, name) = (auth.clone(), self.operation.clone());
         let (present, approved) = tokio::task::spawn_blocking(move || {
-            let present = worker.present(network, &click)?;
+            let present = matches!(worker.presence(network, &click)?, Presence::Here(..));
             let approved = worker
                 .store
                 .read(|tx| Ok(tx.get(APPROVED, &(network, name))?.map(|row| row.value)))?;
@@ -898,7 +898,7 @@ impl Job {
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Menu worker stopped"))??;
-        if present.is_none() {
+        if !present {
             return Ok(ClickOutcome::Expired);
         }
         let Some(approved) = approved else {
@@ -1650,6 +1650,7 @@ mod tests {
         let (player, old) = host.login(1, here);
         let (_, new) = host.login(1, here);
         let mut click = MenuClick {
+            arrival: old.transferred_from(),
             instance_id: here,
             release: Some(ReleaseId::generate()),
             generation: 1,
@@ -1662,18 +1663,19 @@ mod tests {
         };
         let claim = |session: &PlayerSession, click: &MenuClick| {
             host.store
-                .write(|tx| {
-                    first_visit(tx, session.subject(), Some(session.session().epoch), click)
-                })
+                .write(|tx| first_visit(tx, session.subject(), click))
                 .unwrap()
         };
         assert_eq!(claim(&old, &click), Expired);
+        click.arrival = new.transferred_from();
         assert_eq!(claim(&new, &click), Done);
         assert_eq!(claim(&new, &click), AlreadyThere);
         let replica = InstanceId::generate();
         let (_, next) = host.login(1, replica);
         assert_eq!(claim(&next, &click), Expired);
         click.instance_id = replica;
+        assert_eq!(claim(&next, &click), Expired);
+        click.arrival = next.transferred_from();
         assert_eq!(claim(&next, &click), AlreadyThere);
         click.menu = ContentId::generate();
         // A transfer receipt remembers the previous epoch for retries. It
@@ -1683,6 +1685,7 @@ mod tests {
         let moved = host.auth.player_transfer(&next, destination).unwrap();
         click.instance_id = here;
         assert_eq!(claim(&next, &click), Expired);
+        click.arrival = moved.transferred_from();
         assert_eq!(claim(&moved, &click), Done);
     }
 
@@ -2693,26 +2696,50 @@ mod tests {
         // A server can request a first visit only on the release and map
         // selected by the controller. Even two requests in one batch grant it once.
         let request = |sequence, scene| MenuClick {
+            arrival: host.arrival(second),
             player: second,
             menu: scene,
             ..click(server, generation, sequence, DIRECT_CLICK)
         };
+        // A delayed request belongs to a dead socket. The same player has
+        // since returned to the same process, without seeing this scene.
+        let delayed = request(11, welcome.id);
+        let mut missing = request(12, welcome.id);
+        missing.arrival = None;
+        let (_, current) = host.login(2, server);
+        let mut pending = request(13, welcome.id);
+        pending.arrival = Some(current.session().epoch);
+        let values = exchange(&node, vec![delayed, missing, pending.clone()])
+            .await
+            .unwrap();
+        for sequence in [11, 12] {
+            assert!(values[0].answers.contains(&ClickAnswer {
+                sequence,
+                outcome: Expired
+            }));
+        }
+        assert_eq!(values[0].deferred, [13]);
+        // Confirmation rotates the epoch. Retrying the same file now grants
+        // the scene once, even alongside a second claim in the same batch.
+        host.auth
+            .player_transfer(&current, current.session().destination.clone())
+            .unwrap();
         let values = exchange(
             &node,
             vec![
-                request(8, welcome.id),
-                request(9, welcome.id),
-                request(10, elsewhere.id),
+                pending.clone(),
+                request(14, welcome.id),
+                request(15, elsewhere.id),
             ],
         )
         .await
         .unwrap();
-        assert!(values[0].answers.contains(&failed(10)));
-        assert_eq!(host.run((server, generation, 9)).await, AlreadyThere);
-        assert_eq!(host.state((server, generation, 8)), State::Ended(Done));
-        let retried = exchange(&node, vec![request(8, welcome.id)]).await.unwrap();
+        assert!(values[0].answers.contains(&failed(15)));
+        assert_eq!(host.run((server, generation, 14)).await, AlreadyThere);
+        assert_eq!(host.state((server, generation, 13)), State::Ended(Done));
+        let retried = exchange(&node, vec![pending]).await.unwrap();
         assert!(retried[0].answers.contains(&ClickAnswer {
-            sequence: 8,
+            sequence: 13,
             outcome: Done
         }));
     }

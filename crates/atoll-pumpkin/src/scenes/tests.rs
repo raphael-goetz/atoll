@@ -422,7 +422,7 @@ async fn seen_managed_arrivals_yield_to_the_next_scene_but_failures_do_not() -> 
         (None, None),
     ] {
         let mut scheduler = starts::Scheduler::default();
-        let mut visits = scheduler.visit_requests();
+        let mut visits = scheduler.visit_requests(Default::default());
         let mut sample =
             || scheduler.sample(&f.player, &starts, &Default::default(), true, Some(release));
         assert_eq!(sample(), None);
@@ -450,7 +450,7 @@ async fn seen_managed_arrivals_yield_to_the_next_scene_but_failures_do_not() -> 
 async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Result {
     let f = Fixture::new().await?;
     let mut scheduler = starts::Scheduler::default();
-    let mut visits = scheduler.visit_requests();
+    let mut visits = scheduler.visit_requests(Default::default());
     let world = "aa".repeat(32);
     let starts = [(
         f.scene,

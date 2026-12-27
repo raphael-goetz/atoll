@@ -135,7 +135,7 @@ impl Network {
     pub(crate) fn visit(&mut self, visit: SceneVisit) -> Result<()> {
         let sequence = self.enqueue(
             visit.player,
-            None,
+            visit.arrival,
             Some(visit.release),
             (visit.scene, 0, atoll_control::DIRECT_CLICK),
         )?;

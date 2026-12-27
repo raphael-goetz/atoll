@@ -2226,6 +2226,68 @@ mod tests {
     }
 
     #[test]
+    fn first_visit_files_keep_the_originating_arrival_before_the_first_report() -> Result<()> {
+        let data = tempfile::tempdir()?;
+        let link = (atoll_types::InstanceId::generate(), 1);
+        let mut network = Network::open(data.path(), link)?;
+        let player = PlayerId(Default::default());
+        let release = ReleaseId::generate();
+        let scene = ContentId::generate();
+        let mut send = |arrival| {
+            let (answer, response) = tokio::sync::oneshot::channel();
+            network.visit(atoll_pumpkin::SceneVisit {
+                player,
+                arrival: Some(arrival),
+                scene,
+                release,
+                answer,
+            })?;
+            Ok::<_, anyhow::Error>(response)
+        };
+        let old = SessionEpoch::generate();
+        let new = SessionEpoch::generate();
+        let mut abandoned = send(old)?;
+        let mut current = send(new)?;
+        let mut files = click_files(data.path())?;
+        files.sort_by_key(|click| click.sequence);
+        assert_eq!(files.len(), 2);
+        assert_eq!(files[0].arrival, Some(old));
+        assert_eq!(files[1].arrival, Some(new));
+        assert!(
+            files
+                .iter()
+                .all(|click| click.menu == scene && click.release == Some(release))
+        );
+        answer(
+            data.path(),
+            Timestamp::now(),
+            link,
+            1,
+            &[
+                atoll_control::ClickAnswer {
+                    sequence: files[1].sequence,
+                    outcome: atoll_control::ClickOutcome::Done,
+                },
+                atoll_control::ClickAnswer {
+                    sequence: files[0].sequence,
+                    outcome: atoll_control::ClickOutcome::Expired,
+                },
+            ],
+        )?;
+        network.read();
+        assert!(network.answers().is_empty());
+        assert_eq!(
+            current.try_recv()?,
+            atoll_pumpkin::SceneVisitDecision::First
+        );
+        assert!(matches!(
+            abandoned.try_recv(),
+            Err(tokio::sync::oneshot::error::TryRecvError::Closed)
+        ));
+        Ok(())
+    }
+
+    #[test]
     fn queued_click_files_and_replies_keep_their_own_visit() -> Result<()> {
         let data = tempfile::tempdir()?;
         let link = (atoll_types::InstanceId::generate(), 1);

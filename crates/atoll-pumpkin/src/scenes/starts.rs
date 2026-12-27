@@ -8,7 +8,7 @@ use std::{
 };
 
 use atoll_content::{AssetHash, MAX_AUTOMATIC_SCENES, SceneArrival, SceneInterval, SceneStarts};
-use atoll_types::{ContentId, PlayerId, ReleaseId};
+use atoll_types::{ContentId, PlayerId, ReleaseId, players::SessionEpoch};
 use pumpkin_core::{entity::player::Player, server::Server};
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
@@ -20,6 +20,8 @@ use super::{RunningEngine, Runtime, State, connected};
 pub struct SceneVisit {
     /// Viewer who has loaded the world and the release.
     pub player: PlayerId,
+    /// Epoch on this socket's reservation, captured before the request is queued.
+    pub arrival: Option<SessionEpoch>,
     /// Permanent scene ID.
     pub scene: ContentId,
     /// Pinned release to check on the control plane.
@@ -62,7 +64,10 @@ impl RunningEngine {
     /// Take first-visit requests for managed scenes. Replacing or dropping
     /// this receiver suppresses unanswered requests.
     pub fn scene_visits(&self) -> mpsc::Receiver<SceneVisit> {
-        self.scene_runtime(None).state().starts.visit_requests()
+        self.scene_runtime(None)
+            .state()
+            .starts
+            .visit_requests(Arc::clone(&self.visits))
     }
 }
 
@@ -135,13 +140,18 @@ pub(super) struct Scheduler {
     site: Option<Site>,
     // At most one region per automatic scene, in winning scene ID order.
     regions: Option<Vec<(ContentId, String)>>,
-    visits: Option<mpsc::Sender<SceneVisit>>,
+    visits: Option<VisitQueue>,
     connections: BTreeMap<Uuid, Connection>,
     // Directly embedded, unpublished scenes have no network authority.
     seen: BTreeSet<(Uuid, ContentId)>,
     timers: BTreeMap<ContentId, u64>,
     // All automatic scenes share this rest, even across a content reload.
     resting: BTreeMap<Uuid, u64>,
+}
+
+struct VisitQueue {
+    origins: Arc<crate::transport::Visits>,
+    send: mpsc::Sender<SceneVisit>,
 }
 
 fn draw(now: u64, interval: SceneInterval) -> u64 {
@@ -167,9 +177,12 @@ impl Scheduler {
         });
     }
 
-    pub(super) fn visit_requests(&mut self) -> mpsc::Receiver<SceneVisit> {
+    pub(super) fn visit_requests(
+        &mut self,
+        origins: Arc<crate::transport::Visits>,
+    ) -> mpsc::Receiver<SceneVisit> {
         let (send, receive) = mpsc::channel(512);
-        self.visits = Some(send);
+        self.visits = Some(VisitQueue { origins, send });
         receive
     }
 
@@ -290,8 +303,10 @@ impl Scheduler {
                         let (answer, response) = oneshot::channel();
                         if let Some(visits) = &self.visits
                             && visits
+                                .send
                                 .try_send(SceneVisit {
                                     player: PlayerId(id),
+                                    arrival: visits.origins.arrival(player),
                                     scene,
                                     release,
                                     answer,
