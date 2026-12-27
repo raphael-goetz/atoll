@@ -147,6 +147,31 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
     dom.render_immediate(&mut NoOpMutations);
 }
 
+/// Press a key on a mounted element.
+pub(crate) fn press_key(dom: &mut VirtualDom, id: &str, key: dioxus::prelude::Key) {
+    use dioxus_html::{
+        PlatformEventData, SerializedHtmlEventConverter, SerializedKeyboardData,
+        set_event_converter,
+    };
+    set_event_converter(Box::new(SerializedHtmlEventConverter));
+    let target = control(dom, dom.base_scope().root_node(), id)
+        .unwrap_or_else(|| panic!("missing control {id}"));
+    let data = SerializedKeyboardData::new(
+        key,
+        Default::default(),
+        Default::default(),
+        false,
+        Default::default(),
+        false,
+    );
+    let event = Event::new(
+        Rc::new(PlatformEventData::new(Box::new(data))) as Rc<dyn Any>,
+        true,
+    );
+    dom.runtime().handle_event("keydown", event, target);
+    dom.render_immediate(&mut NoOpMutations);
+}
+
 /// Activate a named control from the initial mount without a browser.
 pub(crate) fn click(dom: &mut VirtualDom, mount: &dioxus::dioxus_core::Mutations, name: &str) {
     use dioxus::dioxus_core::Mutation;
