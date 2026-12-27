@@ -490,6 +490,7 @@ fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_li
     let network = NetworkId::generate();
     let mut facts = network_with_lobby(GroupId::generate());
     facts.activity = Some(quiet_activity("2026-03-01T05:59:59Z"));
+    facts.activity.as_mut().unwrap().players[1].peak = 2;
     let readings = |facts: &Facts| {
         dioxus::ssr::render_element(figures(facts, &home(facts, network), Some(network)))
     };
@@ -503,6 +504,9 @@ fn the_three_readings_link_to_their_pages_and_only_six_hours_earn_a_captioned_li
     }
     assert!(!young.contains("last 24 hours") && !young.contains("Trend, oldest first"));
     facts.activity = Some(quiet_activity("2026-03-01T06:00:00Z"));
+    let flat = readings(&facts);
+    assert!(!flat.contains("last 24 hours") && !flat.contains("Trend, oldest first"));
+    facts.activity.as_mut().unwrap().players[1].peak = 2;
     let mature = readings(&facts);
     let (others, today) = mature.split_once("players today").unwrap();
     assert!(!others.contains("Trend, oldest first"));
