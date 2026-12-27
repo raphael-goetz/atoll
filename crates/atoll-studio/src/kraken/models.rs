@@ -707,14 +707,14 @@ fn PreviewInGame(
                         }
                     }
                 }
-                Details { label:"Enter IDs manually", remember:"content.preview-server",
-                    div { class: "ce-target",
-                        {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
-                        {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
-                        {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
-                        {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
-                        {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
-                    }
+            }
+            Details { label:"Enter IDs manually", remember:"content.preview-server",
+                div { class: "ce-target",
+                    {field("ce-group", "Group ID", t.group.clone(), |t, v| t.group = v)}
+                    {field("ce-instance", "Instance ID", t.instance.clone(), |t, v| t.instance = v)}
+                    {field("ce-generation", "Generation", t.generation.clone(), |t, v| t.generation = v)}
+                    {field("ce-release", "Release ID", t.release.clone(), |t, v| t.release = v)}
+                    {field("ce-rig-id", "Rig content ID", t.rig.clone(), |t, v| t.rig = v)}
                 }
             }
         }
