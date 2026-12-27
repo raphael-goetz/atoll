@@ -210,9 +210,13 @@ fn footer(publish: Option<&Publish>, compact: bool) -> Element {
                             }
                             a { href: "mailto:{config.email}", "Contact" }
                             if config.imprint.is_some() {
-                                a { href: "imprint.html", "Imprint" }
+                                a { href: "imprint.html",
+                                    span { "Imprint · " span { lang: "de", "Impressum" } }
+                                }
                             }
-                            a { href: "privacy.html", "Privacy" }
+                            a { href: "privacy.html",
+                                span { "Privacy · " span { lang: "de", "Datenschutz" } }
+                            }
                         }
                     }
                 }

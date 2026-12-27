@@ -495,6 +495,9 @@ fn publication_installs_a_self_contained_directory_and_matching_zip() -> Result<
     assert!(home.contains("href=\"https://join.isles.test/invite\""));
     assert!(home.contains("See what works today") && home.contains("Test distribution"));
     assert!(!home.contains("Jetty Square"));
+    for label in ["Impressum", "Datenschutz"] {
+        assert!(home.contains(&format!("<span lang=\"de\">{label}</span>")));
+    }
     let headers = read("_headers")?;
     for needle in [
         "default-src 'none'",
