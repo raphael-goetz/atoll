@@ -214,6 +214,13 @@ impl Prepared {
 
     pub(crate) fn publish<R>(mut self, chunk: &ChunkData, publish: impl FnOnce() -> R) -> R {
         let center = ChunkPos::new(chunk.x, chunk.z);
+        // The propagation lock alone lets a block change during the retry.
+        // Take both before any chunk lookup, never across I/O or listeners.
+        let _edits = self
+            .level
+            .match_light_edits
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
         self.level.light_engine.with_publication(|| {
             let mut stale = false;
             for dx in -1..=1 {
@@ -241,8 +248,8 @@ impl Prepared {
                     self.rim.insert(pos, current);
                 }
             }
-            // One bounded retry from the latest blocks. Later edits can
-            // enqueue, but cannot finish a flood until the centre is public.
+            // One bounded retry from the latest blocks. Further match edits
+            // and propagation both resume after the centre is public.
             if stale {
                 initialize(&self.level, chunk, &self.rim, true);
             }

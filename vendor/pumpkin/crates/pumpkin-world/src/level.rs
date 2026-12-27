@@ -236,6 +236,10 @@ pub struct Level {
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
     pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    // Take before looking up a chunk. A final repair can read several
+    // neighbours and publish the result without a write slipping between.
+    #[cfg(feature = "dynamic-light")]
+    pub(crate) match_light_edits: std::sync::RwLock<()>,
     pub(crate) io_lock: crate::chunk_system::IOLock,
     pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
     pub(crate) finishing_veins: Mutex<FxHashSet<Vector2<i32>>>,
@@ -780,6 +784,8 @@ impl Level {
             entity_saver,
             schedule_tick_counts: AtomicU64::new(0),
             loaded_chunks: Arc::default(),
+            #[cfg(feature = "dynamic-light")]
+            match_light_edits: std::sync::RwLock::new(()),
             io_lock: Arc::default(),
             loaded_chunk_changes: Arc::new(SegQueue::new()),
             finishing_veins: Mutex::default(),
@@ -1591,7 +1597,7 @@ impl Level {
             return self.get_block_state(position);
         }
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
-        self.read_chunk_sync(&chunk_coordinate, |chunk| {
+        self.edit_chunk_sync(&chunk_coordinate, |chunk| {
             let replaced_block_state_id = chunk.set_block_absolute_y(
                 relative.x as usize,
                 relative.y,
@@ -1746,6 +1752,22 @@ impl Level {
         f: F,
     ) -> Option<R> {
         self.loaded_chunks.get(coordinates).map(|x| f(x.value()))
+    }
+
+    /// Only the block write belongs here. Release before callbacks and
+    /// neighbour updates, which can make further edits of their own.
+    pub fn edit_chunk_sync<R>(
+        &self,
+        coordinates: &Vector2<i32>,
+        edit: impl Fn(&SyncChunk) -> R,
+    ) -> Option<R> {
+        #[cfg(feature = "dynamic-light")]
+        let _edits = self.keeps_match_light().then(|| {
+            self.match_light_edits
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+        });
+        self.read_chunk_sync(coordinates, edit)
     }
 
     pub fn read_entity_chunk_sync<R, F: Fn(&SyncEntityChunk) -> R>(

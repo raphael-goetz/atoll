@@ -7663,7 +7663,7 @@ impl World {
         }
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         self.level
-            .read_chunk_sync(&chunk_coordinate, |chunk| {
+            .edit_chunk_sync(&chunk_coordinate, |chunk| {
                 let mut outgoing_entity = None;
                 let replaced_block_state_id = chunk.set_block_absolute_y_if(
                     relative.x as usize,

@@ -586,6 +586,62 @@ mod tests {
 
     #[cfg(feature = "dynamic-light")]
     #[tokio::test]
+    async fn a_new_neighbour_cannot_edit_during_the_final_light_check() {
+        use crate::level::{LevelOptions, SubsystemCapabilities};
+        use pumpkin_data::Block;
+        use std::sync::TryLockError;
+
+        let dir = tempfile::TempDir::new().expect("temp dir");
+        let level = Level::from_root_folder_with_options(
+            &pumpkin_config::world::LevelConfig::default(),
+            dir.path().to_path_buf(),
+            42,
+            pumpkin_data::dimension::Dimension::OVERWORLD,
+            &LevelOptions {
+                capabilities: SubsystemCapabilities {
+                    chunk_saving: false,
+                    dynamic_light: true,
+                    ..Default::default()
+                },
+                missing_chunks: MissingChunkPolicy::Empty,
+                keep_changes: true,
+                ..Default::default()
+            },
+        )
+        .expect("open match");
+        let center = ChunkData::empty_sync(0, 0);
+        {
+            let mut light = center.light_engine.lock().unwrap();
+            light.block_light = vec![LightContainer::Empty(0); 24].into_boxed_slice();
+            light.sky_light = vec![LightContainer::Empty(15); 24].into_boxed_slice();
+        }
+        center.light_populated.store(true, Relaxed);
+        let prepared = stored_light::Prepared::new(level.clone(), &center, Default::default(), true);
+
+        // The west chunk was absent when the worker accepted the saved bake.
+        // Its first edit must reach the centre even before the runtime flood.
+        let west = ChunkPos::new(-1, 0);
+        level.loaded_chunks.insert(west, ChunkData::empty_sync(-1, 0));
+        let old = level.edit_chunk_sync(&west, |chunk| {
+            assert!(matches!(
+                level.match_light_edits.try_write(),
+                Err(TryLockError::WouldBlock)
+            ));
+            chunk.set_block_absolute_y(15, 64, 8, Block::GLOWSTONE.default_state.id)
+        });
+        assert_eq!(old, Some(BlockStateId::AIR));
+        prepared.publish(&center, || {
+            assert!(matches!(
+                level.match_light_edits.try_read(),
+                Err(TryLockError::WouldBlock)
+            ));
+            let light = center.light_engine.lock().unwrap();
+            assert_eq!(light.block_light[8].get(0, 0, 8), 14);
+        });
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test]
     async fn private_light_reads_wait_for_the_kept_override() {
         let (level, _dir) = overworld_level();
         let pos = ChunkPos::new(-1, -1);
