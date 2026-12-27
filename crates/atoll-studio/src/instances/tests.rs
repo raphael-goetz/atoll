@@ -609,3 +609,21 @@ fn forecast_keeps_placement_requirements_and_reports_unknown_cost() {
         assert!(html.contains(cue));
     }
 }
+
+#[test]
+fn restart_is_offered_only_when_a_copy_is_serving_outside_an_update() {
+    let mut row = row();
+    assert!(super::groups::restartable(&row));
+    row.group.rollout = Some(
+        serde_json::from_value(json!({
+            "strategy":"surge","from":3,"to":4,"status":"running"
+        }))
+        .unwrap(),
+    );
+    assert!(!super::groups::restartable(&row));
+    row.group.rollout = None;
+    for copy in &mut row.replicas {
+        copy.base.phase = crate::control::Phase::Assigned;
+    }
+    assert!(!super::groups::restartable(&row));
+}

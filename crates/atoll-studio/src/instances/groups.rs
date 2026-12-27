@@ -1,6 +1,6 @@
 //! Server directory. Only the list and the room estimate poll on this page.
 use atoll_client::Client;
-use atoll_types::{ApiError, ErrorCode, NetworkId, Timestamp};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, NumberField,
     ReadState, Scope, Select, ShellNavigation, format_number,
@@ -173,6 +173,7 @@ fn Directory(network: NetworkId) -> Element {
         }
     });
     let mut adding = use_signal(|| false);
+    let mut restart = use_signal(|| None::<GroupId>);
     let notices = super::use_notices();
     let create = allowed(&session, "group.create")
         && allowed(&session, "template.list")
@@ -187,30 +188,31 @@ fn Directory(network: NetworkId) -> Element {
         _ => None,
     };
     let open = use_callback(move |()| adding.set(true));
-    let mut actions = Vec::new();
-    if let Some(data) = data
-        && !adding()
-    {
-        if create {
-            actions.push(Action::callback(
-                "Add servers",
-                "New server",
-                Glyph::Plus,
-                open,
-            ));
-        }
-        if allowed(&session, "group.get") {
-            actions.extend(data.iter().map(|row| {
-                Action::link(
-                    format!("Open {}", row.group.name),
-                    kind(&row.group),
-                    Glyph::Servers,
-                    Route::group(Some(network), row.group.id),
-                )
-            }));
-        }
-    }
-    use_actions(actions);
+    let can_restart = [
+        "group.get",
+        "template.list",
+        "template.publish",
+        "group.rollout.begin",
+    ]
+    .iter()
+    .all(|op| allowed(&session, op));
+    let restarting = match &state {
+        ReadState::Ready(rows) | ReadState::Stale { data: rows, .. } if can_restart => rows
+            .iter()
+            .find(|row| Some(row.group.id) == restart() && restartable(row)),
+        _ => None,
+    };
+    let idle = data.is_some() && !adding() && restart().is_none();
+    use_actions(if create && idle {
+        vec![Action::callback(
+            "Add servers",
+            "New server",
+            Glyph::Plus,
+            open,
+        )]
+    } else {
+        Vec::new()
+    });
     rsx! {
         PageHead { title: "Servers",
             actions: rsx! {
@@ -222,6 +224,12 @@ fn Directory(network: NetworkId) -> Element {
         }
         ServerTabs { current: "/groups", network: Some(network) }
         {notices}
+        if can_restart && idle && let Some(data) = data {
+            for row in data.iter().filter(|row| restartable(row)) {
+                RestartAction { key: "{row.group.id}", id:row.group.id, name:row.group.name.clone(),
+                    on_open:move |id| restart.set(Some(id)) }
+            }
+        }
         GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
         if estimate && let Some(data) = data && !data.is_empty() {
             machines::Room { network,
@@ -232,7 +240,40 @@ fn Directory(network: NetworkId) -> Element {
             AddServers { network, fresh:data.is_some(), names: data.unwrap_or_default().iter().map(|row| row.group.name.clone()).collect::<Vec<_>>(),
                 on_cancel: move |_| adding.set(false), on_created: move |_| { adding.set(false); refresh.restart(); } }
         }
+        if restart().is_some() {
+            if let Some(row) = restarting {
+                super::versions::VersionDialog { network,group:row.group.clone(),restart:true,
+                    connected:data.is_some() && session.connected(),on_cancel:move |_|restart.set(None),
+                    on_applied:move |_| {restart.set(None);refresh.restart();} }
+            } else {
+                Modal { id:"restart-unavailable",title:"Restart unavailable", on_dismiss:move |_|restart.set(None),
+                    p { "The server or your access changed. Check the list again." } }
+            }
+        }
     }
+}
+
+pub(super) fn restartable(row: &GroupRow) -> bool {
+    row.replicas.iter().any(Replica::running)
+        && !row
+            .group
+            .rollout
+            .as_ref()
+            .is_some_and(|update| update.pending())
+}
+
+// The frame owns "Open" search results. Keep only the workflow here so
+// choosing Restart opens the same two reviews as the server page.
+#[component]
+fn RestartAction(id: GroupId, name: String, on_open: EventHandler<GroupId>) -> Element {
+    let restart = use_callback(move |()| on_open.call(id));
+    use_actions(vec![Action::callback(
+        format!("Restart {name}"),
+        "Server",
+        Glyph::Retry,
+        restart,
+    )]);
+    rsx! {}
 }
 
 pub(super) fn release_warning(group: &GroupInfo) -> Element {

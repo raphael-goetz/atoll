@@ -188,7 +188,7 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
             .is_some_and(|update| update.pending())
     {
         let name = &row.group.name;
-        if permissions.restart && row.replicas.iter().any(Replica::active) {
+        if permissions.restart && super::groups::restartable(row) {
             actions.push(crate::actions::Action::callback(
                 format!("Restart {name}"),
                 "Server",
@@ -437,7 +437,7 @@ fn ServerHead(
             waiting: 0,
         })
         .collect::<Vec<_>>();
-    let active = row.replicas.iter().any(Replica::active);
+    let active = super::groups::restartable(&row);
     let updating = group.rollout.as_ref().is_some_and(|r| r.pending());
     rsx! {
         PageHead { title: title.clone(), back,
@@ -452,7 +452,7 @@ fn ServerHead(
                 }
             },
             actions: rsx! {
-                if selection.copy.is_none() && permissions.restart && active && !updating {
+                if selection.copy.is_none() && permissions.restart && active {
                     Button { label: "Restart", disabled: !enabled, on_press: move |_| on_action.call(Action::Restart) }
                 }
                 if selection.copy.is_none() && permissions.scale && !updating {
