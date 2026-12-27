@@ -627,3 +627,22 @@ fn restart_is_offered_only_when_a_copy_is_serving_outside_an_update() {
     }
     assert!(!super::groups::restartable(&row));
 }
+
+#[test]
+fn success_links_follow_the_confirmed_network_and_receipt() {
+    let network = NetworkId::generate();
+    let group = GroupId::generate();
+    let mut request = proposal();
+    request.operation = "group.create";
+    request.input = json!({"network_id":network});
+    assert_eq!(
+        super::outcome(&request, &json!({"id":group})).unwrap().1,
+        Route::group(Some(network), group)
+    );
+    assert!(super::outcome(&request, &Value::Null).is_none());
+    request.operation = "queue.settings.set";
+    assert_eq!(
+        super::outcome(&request, &Value::Null).unwrap().1,
+        Route::queues(Some(network))
+    );
+}

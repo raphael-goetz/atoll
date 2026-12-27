@@ -174,7 +174,6 @@ fn Directory(network: NetworkId) -> Element {
     });
     let mut adding = use_signal(|| false);
     let mut restart = use_signal(|| None::<GroupId>);
-    let notices = super::use_notices();
     let create = allowed(&session, "group.create")
         && allowed(&session, "template.list")
         && allowed(&session, "environment.list");
@@ -223,7 +222,6 @@ fn Directory(network: NetworkId) -> Element {
             }
         }
         ServerTabs { current: "/groups", network: Some(network) }
-        {notices}
         if can_restart && idle && let Some(data) = data {
             for row in data.iter().filter(|row| restartable(row)) {
                 RestartAction { key: "{row.group.id}", id:row.group.id, name:row.group.name.clone(),
@@ -292,27 +290,17 @@ pub(super) fn release_warning(group: &GroupInfo) -> Element {
 }
 
 fn preferred_sort() -> (usize, bool) {
-    #[cfg(target_arch = "wasm32")]
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-        && let Ok(Some(value)) = storage.get_item("atoll.servers.sort")
-        && let Ok((index, reverse)) = serde_json::from_str::<(usize, bool)>(&value)
-        && index < 5
-    {
-        return (index, reverse);
-    }
-    (0, false)
+    let saved = atoll_ui::preferences::read("sort", "servers")
+        .filter(|n| *n < 10)
+        .unwrap_or_default();
+    (saved / 2, saved % 2 == 1)
 }
 
 fn sort_by(mut sorting: Signal<(usize, bool)>, index: usize) {
     let (column, reverse) = sorting();
     let choice = (index, column == index && !reverse);
     sorting.set(choice);
-    #[cfg(target_arch = "wasm32")]
-    if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten())
-        && let Ok(value) = serde_json::to_string(&choice)
-    {
-        let _ = storage.set_item("atoll.servers.sort", &value);
-    }
+    atoll_ui::preferences::write("sort", "servers", index * 2 + usize::from(choice.1));
 }
 
 #[component]

@@ -365,7 +365,6 @@ fn Monitor(
         client, expired, ..
     } = use_context::<Session>();
     let mut feed = use_signal(Feed::default);
-    let notices = crate::instances::use_notices();
     let mut open = use_signal(|| false);
     let mut polling = use_future(move || async move {
         loop {
@@ -408,7 +407,6 @@ fn Monitor(
     rsx! {
         PageHead { title: "Servers", actions }
         ServerTabs { current: "/queues", network: Some(network) }
-        {notices}
         div { class: "ui-stack",
             if let Some(message) = view.failure {
                 Trouble { title: "Couldn’t refresh waiting players", body: message, on_retry: move |_| polling.restart() }

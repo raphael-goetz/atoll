@@ -347,25 +347,12 @@ pub(crate) fn ReviewPanel(
     }
 }
 
-#[derive(Clone, Copy)]
-struct Notices(Signal<atoll_ui::ToastQueue>);
-
-pub(crate) fn use_notices() -> Element {
-    let Notices(mut queue) =
-        use_context_provider(|| Notices(Signal::new(atoll_ui::ToastQueue::default())));
-    rsx! {
-        atoll_ui::ToastStack { queue:queue(), on_intent:move |event| {
-            let (atoll_ui::ToastIntent::Dismiss(id) | atoll_ui::ToastIntent::Act(id)) = event;
-            queue.write().dismiss(id);
-        } }
-    }
-}
-
-fn announce(operation: &str, target: &str, notices: Option<Notices>) {
-    let Some(Notices(mut queue)) = notices else {
-        return;
-    };
-    let summary = match operation {
+/// Link back to the acknowledged resource, even if a different tab or
+/// server is already open by the time the receipt arrives.
+fn outcome(request: &Proposal, output: &Value) -> Option<(&'static str, Route)> {
+    let network = Some(request.input["network_id"].as_str()?.parse().ok()?);
+    let summary = match request.operation {
+        "group.create" => "Server added.",
         "group.scale" => "Atoll accepted the new count.",
         "group.scaling.set" => "Server rules saved.",
         "instance.stop" => "Stop requested.",
@@ -375,16 +362,27 @@ fn announce(operation: &str, target: &str, notices: Option<Notices>) {
         "node.cordon" => "Machine availability updated.",
         "node.ports.set" => "Ports saved.",
         "node.resources.set" | "network.resources.set" => "Resource limits saved.",
-        _ => return,
+        _ => return None,
     };
-    let id = Timestamp::now().into_jiff().as_millisecond() as u64;
-    queue.write().push(atoll_ui::Toast {
-        id,
-        kind: atoll_ui::ToastKind::Success,
-        summary: summary.to_owned(),
-        detail: Some(target.to_owned()),
-        action: None,
-    });
+    let group = || request.input["group_id"].as_str()?.parse::<GroupId>().ok();
+    let route = match request.operation {
+        "queue.settings.set" => Route::queues(network),
+        "group.create" => Route::group(network, output["id"].as_str()?.parse().ok()?),
+        "group.rollout.begin" => Route::group(network, group()?),
+        "group.scale" | "group.scaling.set" => {
+            Route::group_tab(network, group()?, Some("settings"))
+        }
+        "instance.stop" | "instance.drain" => Route::instance(
+            network,
+            group()?,
+            request.input["instance_id"].as_str()?.parse().ok()?,
+            Some("history"),
+            None,
+            None,
+        ),
+        _ => Route::machines(network),
+    };
+    Some((summary, route))
 }
 
 /// Plan on mount, then apply the reviewed plan only after confirmation.
@@ -450,7 +448,7 @@ fn BoundChange(
         }
     });
     let applying = proposal.clone();
-    let notices = try_consume_context::<Notices>();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     let confirm = move |plan: Plan| {
         if !connected
             || plan.expires_at <= Timestamp::now()
@@ -468,7 +466,11 @@ fn BoundChange(
                 .await;
             match result {
                 Ok(receipt) => {
-                    announce(proposal.operation, &proposal.scope.target, notices);
+                    if let Some(feedback) = feedback
+                        && let Some((summary, route)) = outcome(&proposal, &receipt.output)
+                    {
+                        feedback.saved(format!("{} · {summary}", proposal.scope.target), route);
+                    }
                     on_result.call(receipt.output);
                 }
                 Err(error) => review.set(Review::Failed {

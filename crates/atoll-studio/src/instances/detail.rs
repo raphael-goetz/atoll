@@ -169,7 +169,6 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
             live::wait(5_000).await;
         }
     });
-    let notices = super::use_notices();
     let mut change = use_signal(|| None::<Proposal>);
     let mut modal = use_signal(|| None::<Action>);
     let snapshot = state.read();
@@ -251,7 +250,6 @@ fn Server(network: NetworkId, group: GroupId, selection: Selection, estimate: bo
             Trouble { title: "Couldn’t refresh this server", body: "These are the last known figures. Atoll will try again.", on_retry: move |_| refresh.restart() }
         }
         {release_warning(&row.group)}
-        {notices}
         match current {
             "history" => rsx! { History { row: row.clone(), copy: selection.copy } },
             "settings" => rsx! { Settings { network, row: row.clone(), copy: selection.copy, enabled: fresh,

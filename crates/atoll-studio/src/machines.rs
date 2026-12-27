@@ -274,7 +274,6 @@ enum Panel {
 pub(crate) fn MachinesScreen() -> Element {
     let session = use_context::<Session>();
     let mut panel = use_signal(|| None::<Panel>);
-    let notices = crate::instances::use_notices();
     let access = allowed(session, "node.list") && allowed(session, "network.list");
     let can_add = access && session.network.is_some() && allowed(session, "node.register");
     let open = use_callback(move |()| {
@@ -296,7 +295,6 @@ pub(crate) fn MachinesScreen() -> Element {
             })
         }
         ServerTabs { current: "/machines", network: session.network }
-        {notices}
         if let Some(network) = session.network {
             if access {
                 div { class: "machines",
