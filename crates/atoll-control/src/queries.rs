@@ -568,12 +568,35 @@ impl FetchArtifact {
 
     /// Read an already authorized pin. The store verifies its digest on read.
     pub fn read_blob(&self, store: &Store) -> Result<Vec<u8>, ApiError> {
-        store.blobs().get(self.digest).map_err(|error| match error {
-            BlobError::Corrupt => crate::missing("Assigned artifact failed verification"),
-            BlobError::Io(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                crate::missing("Assigned artifact is unavailable")
+        match store.blobs().get(self.digest) {
+            Ok(bytes) => Ok(bytes),
+            Err(BlobError::Corrupt) => Err(crate::missing("Assigned artifact failed verification")),
+            Err(BlobError::Io(e)) if e.kind() == std::io::ErrorKind::NotFound => {
+                // A node fetches the map root as a direct pin before asking
+                // for its world tree. A private lighting copy lives only in
+                // that tree. Verify the generation and graph off the reader.
+                let derived = store.read(|tx| {
+                    Ok(
+                        atoll_world::MapStore::instance_pin(tx, self.instance_id, self.generation)?
+                            .is_some_and(|pin| {
+                                pin.revision == self.digest && pin.source() != self.digest
+                            }),
+                    )
+                })?;
+                if derived {
+                    let maps = atoll_world::MapStore::new(store.clone());
+                    let objects =
+                        maps.arena_objects(self.instance_id, self.generation, self.digest)?;
+                    if let Some(root) = objects
+                        .into_iter()
+                        .find(|bytes| BlobId::digest(bytes) == self.digest)
+                    {
+                        return Ok(root);
+                    }
+                }
+                Err(crate::missing("Assigned artifact is unavailable"))
             }
-            other => atoll_store::Error::from(other).into(),
-        })
+            Err(other) => Err(atoll_store::Error::from(other).into()),
+        }
     }
 }

@@ -237,6 +237,10 @@ impl Scenario {
     }
 
     fn group(&self, name: &str, revision: u64, replicas: u32) -> GroupId {
+        self.group_for(GroupKind::Arena, name, revision, replicas)
+    }
+
+    fn group_for(&self, kind: GroupKind, name: &str, revision: u64, replicas: u32) -> GroupId {
         apply(
             &self.store,
             LOCAL,
@@ -244,7 +248,7 @@ impl Scenario {
                 network_id: self.network_id,
                 name: name.into(),
                 environment: "production".into(),
-                kind: GroupKind::Arena,
+                kind,
                 template_id: self.template_id,
                 revision,
                 policy: Some(Policy::Fixed { replicas }),
@@ -257,6 +261,102 @@ impl Scenario {
         .unwrap()
         .id
     }
+}
+
+#[test]
+fn a_lobby_node_can_fetch_the_planned_lighting_copy_but_not_its_source() {
+    let s = Scenario::new();
+    let base = s
+        .maps
+        .stage_lobby(&atoll_world::Platform {
+            spawn: [2, 64, 2],
+            metadata: s.maps.metadata(s.first).unwrap(),
+            blocks: vec![
+                atoll_world::Cuboid {
+                    min: [0, 63, 0],
+                    max: [15, 63, 15],
+                    block: "minecraft:stone",
+                },
+                atoll_world::Cuboid {
+                    min: [-1, 64, 2],
+                    max: [-1, 64, 2],
+                    block: "minecraft:torch",
+                },
+            ],
+        })
+        .unwrap();
+    // The west chunk has gone away but its torch still lights the floor.
+    let mut snapshot = s.maps.manifest(base.id()).unwrap();
+    snapshot
+        .regions
+        .retain(|name, _| name.ends_with("r.0.0.pump"));
+    snapshot.dependencies = s.profile.target.dependencies.clone();
+    let reviewed = s
+        .store
+        .blobs()
+        .put(&serde_json::to_vec(&snapshot).unwrap())
+        .unwrap();
+    let world = s.maps.verify(reviewed).unwrap();
+    let map = s
+        .store
+        .write(|tx| {
+            let map = s.maps.create(tx, "local", "Lobby", None, &world)?.id;
+            s.maps
+                .configure(tx, "local", "builder", map, None, &s.profile)?
+                .commit(tx)?;
+            Ok(map)
+        })
+        .unwrap();
+    let mut template = s.template(MapSelector::Release(publish(&s.store, map, reviewed)));
+    template.sources[0].map = map;
+    template.template.manifest.distro = "lobby".into();
+    let impact = s.plan(&template).unwrap();
+    let light = &impact.changes["lighting"];
+    assert_eq!(light["reviewed"], json!(reviewed));
+    assert!(light["action"].as_str().unwrap().contains("Bake"));
+    let digest: BlobId = serde_json::from_value(light["delivery"].clone()).unwrap();
+    assert_ne!(digest, reviewed);
+    assert!(s.store.blobs().get(digest).is_err());
+    let revision = apply(&s.store, LOCAL, template).unwrap().template.revision;
+    s.group_for(GroupKind::Lobby, "entrance", revision, 1);
+    let node = Boundary::Node(s.network_id, s.token);
+    let work = s
+        .store
+        .read(|tx| {
+            Ok(Poll {
+                network_id: s.network_id,
+                node_id: s.node_id,
+                after: 0,
+                world_recovery: true,
+            }
+            .query(tx, node)?
+            .assignments)
+        })
+        .unwrap()
+        .pop()
+        .unwrap();
+    assert_eq!(work.manifest.map, Some(digest));
+    let mut request = FetchArtifact {
+        network_id: s.network_id,
+        node_id: s.node_id,
+        instance_id: work.assignment.id,
+        generation: work.assignment.generation,
+        digest,
+    };
+    let root = request.fetch(&s.store, node).unwrap();
+    assert_eq!(BlobId::digest(&root), digest);
+    let objects = request.arena_objects(&s.store, node).unwrap();
+    assert!(objects.contains(&root));
+    assert!(s.store.blobs().get(digest).is_err());
+    request.digest = reviewed;
+    assert_eq!(
+        request.fetch(&s.store, node).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
+    assert_eq!(
+        request.arena_objects(&s.store, node).unwrap_err().code,
+        ErrorCode::Forbidden
+    );
 }
 
 #[test]
@@ -280,12 +380,10 @@ fn map_template_plans_explain_which_distro_accepts_a_map() {
     let mut template = s.template(MapSelector::Release(s.original));
     template.template.manifest.distro = "lobby".into();
     let impact = s.plan(&template).unwrap();
-    assert!(
-        impact.changes["lighting"]
-            .as_str()
-            .unwrap()
-            .contains("baked")
-    );
+    let light = &impact.changes["lighting"];
+    assert_eq!(light["reviewed"], json!(s.first));
+    assert_eq!(light["delivery"], json!(s.first));
+    assert!(light["action"].as_str().unwrap().contains("Reuse"));
     assert_eq!(
         apply(&s.store, LOCAL, template).unwrap().template.revision,
         1

@@ -8,7 +8,9 @@ use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, Write
 use atoll_types::{
     ApiError, ContentId, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
 };
-use atoll_world::{ChannelChange, MapId, MapSelector, MapSource, MapStore, ResolvedMap, Roster};
+use atoll_world::{
+    ChannelChange, MapId, MapSelector, MapSource, MapStore, ReleaseRuntime, ResolvedMap, Roster,
+};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -179,9 +181,23 @@ pub fn check_lit_match(store: &Store, revision: BlobId) -> Result<(), ApiError> 
 
 // Map releases are verified by MapStore, not the raw artifact store. Check
 // the same profile the node will see, including the resolved requirements.
-fn check_selection(store: &Store, manifest: &Manifest, map: &ResolvedMap) -> Result<(), ApiError> {
+fn select(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    manifest: &Manifest,
+    scope: &str,
+    sources: &[MapSource],
+    roster: &Roster,
+    runtime: ReleaseRuntime,
+) -> Result<ResolvedMap, ApiError> {
+    let maps = MapStore::new(store.clone());
+    let map = if manifest.check_profile()? == GroupKind::Lobby {
+        maps.resolve_lobby(tx, scope, sources, roster, runtime)?
+    } else {
+        maps.resolve_arena(tx, scope, sources, roster, runtime)?
+    };
     let mut resolved = manifest.clone();
-    resolved.map = Some(map.revision);
+    resolved.map = Some(map.delivery_revision());
     resolved
         .required_capabilities
         .extend(map.capabilities.clone());
@@ -195,7 +211,16 @@ fn check_selection(store: &Store, manifest: &Manifest, map: &ResolvedMap) -> Res
     {
         check_lit_match(store, map.revision)?;
     }
-    Ok(())
+    Ok(map)
+}
+
+fn lighting(map: &ResolvedMap) -> serde_json::Value {
+    let action = if map.revision == map.delivery_revision() {
+        "Reuse the complete sky and block light saved in this map."
+    } else {
+        "Bake sky and block light off the servers for a private copy. Keep the approved map unchanged."
+    };
+    json!({"action":action,"reviewed":map.revision,"delivery":map.delivery_revision()})
 }
 
 fn map_distro(distro: GroupKind) -> Result<(), ApiError> {
@@ -319,14 +344,15 @@ impl Change for PublishMapTemplate {
         distro.check_capabilities(&self.roster.capabilities, "roster.capabilities")?;
         let (mut state, template, runtime) = self.template.publication(tx, store, scope)?;
         let registry = runtime.registry;
-        let selected = MapStore::new(store.clone()).resolve_arena(
+        let selected = select(
+            store,
             tx,
+            manifest,
             &project,
             &self.sources,
             &self.roster,
             runtime,
         )?;
-        check_selection(store, manifest, &selected)?;
         let key = (network, template.template_id, template.revision);
         state.maps.binding = Some((
             key,
@@ -348,9 +374,7 @@ impl Change for PublishMapTemplate {
             ..Impact::default()
         };
         if distro == GroupKind::Lobby {
-            impact.changes["lighting"] = json!(
-                "The lobby reads baked light. Every complete chunk must pass the startup check."
-            );
+            impact.changes["lighting"] = lighting(&selected);
         }
         Ok(state.prepare(output, impact))
     }
@@ -398,15 +422,15 @@ impl MapTemplateRef {
         scope: Boundary,
     ) -> Result<ResolvedMap, ApiError> {
         let (binding, manifest) = self.load(tx, scope)?;
-        let selected = MapStore::new(store.clone()).resolve_arena(
+        select(
+            store,
             tx,
+            &manifest,
             &binding.scope,
             &binding.sources,
             &binding.roster,
             manifest.release_runtime(binding.registry),
-        )?;
-        check_selection(store, &manifest, &selected)?;
-        Ok(selected)
+        )
     }
 }
 
@@ -440,7 +464,6 @@ pub fn affected_groups(
     let Some(networks) = tx.get(NETWORKS, &())? else {
         return Ok(groups);
     };
-    let maps = MapStore::new(store.clone());
     for network in networks.value.into_keys() {
         if scope != "local" && scope != format!("network:{network}") {
             continue;
@@ -459,14 +482,15 @@ pub fn affected_groups(
                 continue;
             }
             let manifest = state.desired.manifest(key.1, key.2)?;
-            let selected = maps.resolve_arena(
+            select(
+                store,
                 tx,
+                manifest,
                 scope,
                 &binding.sources,
                 &binding.roster,
                 manifest.release_runtime(binding.registry),
             )?;
-            check_selection(store, manifest, &selected)?;
             for group in consumers {
                 let environment = state
                     .desired
@@ -508,14 +532,15 @@ impl MapChanges {
         let runtime = manifest.validate_runtime(store, key.0)?;
         if let Some(binding) = tx.get(BINDINGS, &key)? {
             let binding = binding.value;
-            let resolved = MapStore::new(store.clone()).resolve_arena(
+            let resolved = select(
+                store,
                 tx,
+                manifest,
                 &binding.scope,
                 &binding.sources,
                 &binding.roster,
                 runtime,
             )?;
-            check_selection(store, manifest, &resolved)?;
             let lifetimes = std::iter::once(first)
                 .chain(starts)
                 .map(|a| (a.id, a.generation))
@@ -588,6 +613,9 @@ impl MapChanges {
     pub(crate) fn describe(&self, impact: &mut Impact) {
         if let Some((selected, _)) = &self.start {
             impact.changes["map"] = json!(selected);
+            if selected.revision != selected.delivery_revision() {
+                impact.changes["lighting"] = lighting(selected);
+            }
             impact.resources.push(selected.map.to_string());
         }
     }
