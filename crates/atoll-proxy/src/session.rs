@@ -1124,22 +1124,18 @@ impl Play<'_> {
     async fn enqueue(&mut self, member: Member, host: &str) -> Result<(), ProxyError> {
         let (proxy, id) = (self.proxy, self.id);
         let patience = Instant::now() + AUTHORITY_PATIENCE;
-        let (mut lobby, mut told) = (false, false);
+        let mut fallback = None;
+        let mut told = false;
         loop {
-            match self.relay(enqueue(proxy, id, member, host, lobby)).await? {
+            match self
+                .relay(enqueue(proxy, id, member, host, fallback.is_some()))
+                .await?
+            {
                 Ok(place) => {
                     if let Some(waiting) = &mut self.waiting {
                         waiting.attach(place);
                     }
-                    return Ok(());
-                }
-                // The mode of this address does not take the player, for example
-                // because its queue is full or because the authority still has
-                // them in a match whose server has just ended. A lobby may.
-                Err(error @ (SeatError::Ineligible | SeatError::Full)) if !lobby => {
-                    tracing::warn!("A queue refused a player, who now waits for a lobby");
-                    lobby = true;
-                    if error == SeatError::Full {
+                    if fallback == Some(SeatError::Full) {
                         let line = if self.german() {
                             "Dieser Modus ist voll oder startet gerade. Du wartest auf eine Lobby."
                         } else {
@@ -1147,8 +1143,15 @@ impl Play<'_> {
                         };
                         self.client.link.send(limbo::status(line)?).await?;
                     }
+                    return Ok(());
                 }
-                Err(SeatError::Full) => {
+                // A mode can be full or still have the player in a match
+                // whose server just ended. Try the lobby once.
+                Err(error @ (SeatError::Ineligible | SeatError::Full)) if fallback.is_none() => {
+                    tracing::warn!("A queue refused a player, trying the lobby");
+                    fallback = Some(error);
+                }
+                Err(SeatError::Full | SeatError::GlobalFull) => {
                     let reason = if self.german() {
                         "Die Warteschlange ist voll oder geschlossen."
                     } else {
@@ -1336,9 +1339,7 @@ impl Play<'_> {
                 // After PlayerLoaded, hold subsequent actions until the runtime
                 // verifies the role and the seat commits.
                 packet = async {
-                    if mode != Relay::AwaitingProof
-                        && let Some(packet) = self.held.next()
-                    {
+                    if mode != Relay::AwaitingProof && let Some(packet) = self.held.next() {
                         return Ok(packet);
                     }
                     self.client.link.receive().await
@@ -1569,6 +1570,84 @@ impl Play<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Poll the real relay until it blocks on input or proof. A cooperative
+    // scheduling yield must not be mistaken for a full queue.
+    async fn relay_ready(play: &mut Play<'_>) -> Result<(), ProxyError> {
+        tokio::select! {
+            biased;
+            result = tokio::task::unconstrained(
+                play.relay_until(pending::<()>(), Relay::AwaitingProof)
+            ) => result,
+            () = std::future::ready(()) => Ok(()),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_flood_fills_the_queue_and_no_more() -> anyhow::Result<()> {
+        use crate::{
+            MojangVerifier, ProxyConfig, StaticDirectory,
+            transport::{Link, Phase, Side},
+        };
+        use atoll_wire::FrameWriter;
+        use std::{net::Ipv4Addr, sync::Arc};
+        use tokio::net::{TcpListener, TcpStream};
+
+        let proxy = Proxy::new(
+            ProxyConfig::default(),
+            format!("{:032x}", rand::random::<u128>()),
+            Arc::new(StaticDirectory::new(Vec::new())?),
+            Arc::new(MojangVerifier::new()?),
+        )
+        .await?;
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
+        let mut writer = FrameWriter::new(TcpStream::connect(listener.local_addr()?).await?);
+        let (socket, addr) = listener.accept().await?;
+        let mut link = Link::new(socket, Side::Client, &proxy.metrics.client)?;
+        link.transition(Phase::Login)?;
+        writer.write(serverbound::login_acknowledged()?).await?;
+        let mut peer = link.acknowledge(None, None).await?;
+        peer.transition(Phase::Play)?;
+        let profile = Profile::offline("Flood");
+        let registration = proxy.switches.register(&profile)?;
+        let target = proxy.waiting_room(&profile, None, Check::Login).await?;
+        let mut session = Session::start(
+            &proxy,
+            peer,
+            profile,
+            addr.ip(),
+            registration,
+            target,
+            String::new(),
+        )
+        .await?;
+        let play = &mut session.play;
+        timeout(Duration::from_secs(10), async {
+            for id in 0..400 {
+                writer.write(serverbound::attack(id)?).await?;
+            }
+            while play.held.has_room() {
+                play.client.link.fill_pending().await?;
+                relay_ready(play).await?;
+            }
+            // Even a control reply stays unread at capacity. Make it ready
+            // before polling the guard so a slow reader cannot mask a leak.
+            let reply = serverbound::keep_alive(7)?;
+            writer.write(reply.clone()).await?;
+            writer.write(serverbound::attack(400)?).await?;
+            play.client.link.fill_pending().await?;
+            relay_ready(play).await?;
+            assert_eq!(play.client.link.receive().await?, reply);
+            assert_eq!(play.client.link.receive().await?, serverbound::attack(400)?);
+            for id in 0..400 {
+                assert_eq!(play.held.next(), Some(serverbound::attack(id)?));
+            }
+            assert!(play.held.next().is_none());
+            Ok::<_, ProxyError>(())
+        })
+        .await??;
+        Ok(())
+    }
 
     #[test]
     fn only_the_proxys_own_reason_is_translated() {
