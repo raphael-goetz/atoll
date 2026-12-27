@@ -260,9 +260,14 @@ fn a_writer_cannot_bake_a_cold_lobby_or_skip_it_for_a_warm_fallback() {
         world
             .store
             .write(|tx| {
-                Ok(world
-                    .maps
-                    .resolve_lobby(tx, "test", variants, &players, world.runtime(), config))
+                Ok(world.maps.resolve_lobby(
+                    tx,
+                    "test",
+                    variants,
+                    &players,
+                    world.runtime(),
+                    config,
+                ))
             })
             .unwrap()
     };
@@ -280,8 +285,9 @@ fn a_writer_cannot_bake_a_cold_lobby_or_skip_it_for_a_warm_fallback() {
     assert_eq!(write(&sources).unwrap(), selected);
 }
 
-#[test]
-fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
+const OPAQUE: &[u8] = b"\x08\0\x06opaque\0\x02\xc0\x80";
+
+fn imported_lobby() -> (TestWorld, MapRelease, Vec<u8>) {
     let mut world = TestWorld::managed();
     let maps = &world.maps;
     let blobs = world.store.blobs();
@@ -302,8 +308,7 @@ fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
     nbt.extend(atoll_world::DATA_VERSION.to_be_bytes());
     nbt.extend(b"\x03\0\x04xPos\0\0\0\0\x03\0\x04zPos\0\0\0\0");
     nbt.extend(b"\x01\0\x09isLightOn\x01");
-    let opaque = b"\x08\0\x06opaque\0\x02\xc0\x80";
-    nbt.extend(opaque);
+    nbt.extend(OPAQUE);
     nbt.push(0);
     let mut frame = (nbt.len() as u32).to_be_bytes().to_vec();
     frame.extend(xxhash_rust::xxh64::xxh64(&nbt, 0).to_be_bytes());
@@ -314,6 +319,15 @@ fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
         .verify(blobs.put(&serde_json::to_vec(&manifest).unwrap()).unwrap())
         .unwrap();
     let release = world.deploy(&metadata, None);
+    (world, release, nbt)
+}
+
+#[test]
+fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
+    let (world, release, nbt) = imported_lobby();
+    let maps = &world.maps;
+    let blobs = world.store.blobs();
+    let metadata = maps.metadata(world.base.id()).unwrap();
     let original = release.candidate.revision;
     let sources = [channel(&release)];
     let players = roster(1);
@@ -321,7 +335,9 @@ fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
     let resolve = || {
         world
             .store
-            .read(|tx| Ok(maps.resolve_lobby(tx, "test", &sources, &players, world.runtime(), config)?))
+            .read(|tx| {
+                Ok(maps.resolve_lobby(tx, "test", &sources, &players, world.runtime(), config)?)
+            })
             .unwrap()
     };
     let selected = resolve();
@@ -372,13 +388,84 @@ fn a_lobby_pins_only_the_lit_copy_and_keeps_the_reviewed_world_intact() {
     };
     assert_eq!(terrain(original).nbt, nbt);
     let lit = terrain(delivery);
-    assert!(lit.nbt.windows(opaque.len()).any(|w| w == opaque));
+    assert!(lit.nbt.windows(OPAQUE.len()).any(|w| w == OPAQUE));
     assert!(lit.sections.contains_key(&19));
     assert!(lit.sections.values().any(|s| s.sky_light.is_some()));
     assert_eq!(
         lit.sections[&3].blocks,
         terrain(original).sections[&3].blocks
     );
+}
+
+#[test]
+fn a_sweep_during_local_restore_keeps_the_lit_copy_until_the_last_spawn() {
+    struct Sweeper<'a> {
+        maps: &'a MapStore,
+        delivery: BlobId,
+        fail: bool,
+    }
+
+    impl MapRuntime for Sweeper<'_> {
+        fn restore(&mut self, world: PrivateWorld<'_>) -> Result<()> {
+            assert_eq!(world.revision, self.delivery);
+            world.maps.collect(Duration::ZERO, |_, _| Ok(()))?;
+            world.maps.verify(self.delivery)?;
+            Ok(())
+        }
+
+        fn load_spawn(&mut self, id: &str, _: &Spawn) -> Result<()> {
+            if id == "s4" {
+                self.maps.collect(Duration::ZERO, |_, _| Ok(()))?;
+                self.maps.verify(self.delivery)?;
+                if self.fail {
+                    return Err(WorldError::Conflict);
+                }
+            }
+            Ok(())
+        }
+    }
+
+    let (world, release, _) = imported_lobby();
+    let maps = &world.maps;
+    let config = world.store.blobs().put(b"[server]").unwrap();
+    let selected = world
+        .store
+        .read(|tx| {
+            Ok(maps.resolve_lobby(
+                tx,
+                "test",
+                &[channel(&release)],
+                &roster(1),
+                world.runtime(),
+                config,
+            )?)
+        })
+        .unwrap();
+    let delivery = selected.delivery_revision();
+    assert_ne!(delivery, selected.revision);
+    let instance = world.pin(&selected);
+    let mut runtime = Sweeper {
+        maps,
+        delivery,
+        fail: true,
+    };
+    assert!(matches!(
+        maps.prepare_instance(instance, 1, &mut runtime),
+        Err(WorldError::Conflict)
+    ));
+    assert!(!world.pinned(instance, 1).unwrap().ready);
+    maps.collect(Duration::ZERO, |_, _| Ok(())).unwrap();
+    assert!(!world.store.blobs().contains(delivery));
+
+    runtime.fail = false;
+    assert!(
+        maps.prepare_instance(instance, 1, &mut runtime)
+            .unwrap()
+            .ready
+    );
+    maps.collect(Duration::ZERO, |_, _| Ok(())).unwrap();
+    assert!(!world.store.blobs().contains(delivery));
+    maps.verify(selected.revision).unwrap();
 }
 
 #[test]

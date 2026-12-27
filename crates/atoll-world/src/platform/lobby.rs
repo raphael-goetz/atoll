@@ -324,15 +324,26 @@ impl MapStore {
         self.arena_graph(revision, false, Some(&bake.changes.objects))
     }
 
-    pub(crate) fn stage_lobby_copy(&self, source: BlobId, revision: BlobId) -> Result<()> {
+    pub(crate) fn with_lobby_copy(
+        &self,
+        source: BlobId,
+        revision: BlobId,
+        restore: impl FnOnce() -> Result<()>,
+    ) -> Result<()> {
         let bake = self.bake_lobby(source)?;
         if bake.revision != revision {
             return Err(WorldError::Conflict);
         }
-        for bytes in bake.changes.objects.values() {
-            self.store.blobs().put(bytes)?;
-        }
-        Ok(())
+        let blobs = self.store.blobs();
+        let changes = &bake.changes.objects;
+        // The lifetime already pins the source. Protect every replacement
+        // from the first put through the adapter's last spawn load.
+        blobs.with_held(changes.keys().copied(), || {
+            for bytes in changes.values() {
+                blobs.put(bytes)?;
+            }
+            restore()
+        })?
     }
 }
 

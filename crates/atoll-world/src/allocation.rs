@@ -333,14 +333,24 @@ impl MapStore {
         struct Lobby {
             border_diameter: Option<u32>,
         }
-        let bytes = self.store.blobs().clone().with_max_bytes(1 << 20).get(configuration)?;
-        let malformed = || invalid(
-            "manifest.configuration",
-            "choose a server configuration with a valid lobby border",
-        );
+        let bytes = self
+            .store
+            .blobs()
+            .clone()
+            .with_max_bytes(1 << 20)
+            .get(configuration)?;
+        let malformed = || {
+            invalid(
+                "manifest.configuration",
+                "choose a server configuration with a valid lobby border",
+            )
+        };
         let text = std::str::from_utf8(&bytes).map_err(|_| malformed())?;
         let config: Config = toml::from_str(text).map_err(|_| malformed())?;
-        Ok(config.server.lobby.border_diameter
+        Ok(config
+            .server
+            .lobby
+            .border_diameter
             .unwrap_or(atoll_types::play::LobbyBorder::DEFAULT_DIAMETER))
     }
 
@@ -650,13 +660,15 @@ impl MapStore {
         if row.value.ready || row.value.source() != release.candidate.revision {
             return Err(WorldError::Conflict);
         }
-        if row.value.reviewed.is_some() {
+        let mut restore = || self.restore(row.value.revision, &release.profile.profile, runtime);
+        if let Some(source) = row.value.reviewed {
             // A local runtime exports by digest from the store itself. Stage
             // its derived objects after checking the publication off the writer.
-            self.validate_published(row.value.source(), &release.profile.profile)?;
-            self.stage_lobby_copy(row.value.source(), row.value.revision)?;
+            self.validate_published(source, &release.profile.profile)?;
+            self.with_lobby_copy(source, row.value.revision, restore)?;
+        } else {
+            restore()?;
         }
-        self.restore(row.value.revision, &release.profile.profile, runtime)?;
         row.value.ready = true;
         self.store.write(|tx| {
             tx.put(INSTANCES, &key, &row.value, Some(row.version))?;
