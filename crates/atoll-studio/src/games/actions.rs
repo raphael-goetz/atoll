@@ -81,7 +81,7 @@ impl Change {
                 "Sent for review. A reviewer needs to approve this version in Content."
             }
             Self::Publish => "Version published.",
-            Self::Launch { .. } => "Opening the game to players.",
+            Self::Launch { .. } => "The waiting room is open.",
             Self::Close { .. } => "Closed for players. No one was disconnected.",
             Self::Deploy => "Starting the private copy.",
             Self::Rollback(_) => "Switching the private copy to the chosen build.",
@@ -160,6 +160,17 @@ impl Review {
             }
             Change::Rollback(n) => vec![format!("Use build {n} for the private copy. This won’t change the version open to players.")],
         }
+    }
+}
+
+fn opened(name: &str, output: &Value) -> String {
+    if output["blocked"]
+        .as_array()
+        .is_some_and(|reasons| !reasons.is_empty())
+    {
+        format!("The waiting room for {name} is open. Check the server before players can start.")
+    } else {
+        format!("{name} is open to players.")
     }
 }
 
@@ -484,10 +495,12 @@ pub(super) fn TestProgress(game_key: String) -> Element {
     let session = use_context::<Session>();
     let mut actions = use_context::<Actions>();
     let feedback = use_context::<crate::actions::Feedback>();
+    let route = use_route::<Route>();
     let mut text = use_signal(|| "Waiting for the bots".to_owned());
     let mut paused = use_signal(|| false);
     let mut poll = use_future(move || {
         let destination = Route::games(session.network, Some(game_key.clone()));
+        let here = route == destination;
         async move {
             while let Some(receipt) = (actions.job)() {
                 live::wait_until_visible().await;
@@ -509,10 +522,14 @@ pub(super) fn TestProgress(game_key: String) -> Element {
                         actions.job.set(None);
                         actions.changed += 1;
                         if job.state == "committed" {
-                            feedback.saved(
-                                "The bots finished. Their report is in Overview.",
-                                destination,
-                            );
+                            if here {
+                                feedback.here("The bots finished. Their report is on this page.");
+                            } else {
+                                feedback.saved(
+                                    "The bots finished. Their report is in Overview.",
+                                    destination,
+                                );
+                            }
                         } else {
                             let error = job.diagnostic.unwrap_or_else(|| {
                                 conflict("The test stopped before it could finish. Start it again.")
@@ -624,7 +641,7 @@ pub(super) fn Confirmation() -> Element {
                             arrival,
                         }));
                         let destination = Route::games(session.network, Some(key.into()));
-                        feedback.saved("Game made.", &destination);
+                        feedback.here("Game made.");
                         nav.push(destination);
                     }
                     Change::Test | Change::TestBeforeOpening => {
@@ -645,9 +662,10 @@ pub(super) fn Confirmation() -> Element {
                             {
                                 nav.replace(route.clone());
                             }
-                            feedback.saved("Closed for players.", route);
+                        } else if matches!(change, Change::Launch { .. }) {
+                            feedback.here(opened(&review.name, &output));
                         } else {
-                            feedback.saved(change.message(&output), route);
+                            feedback.here(change.message(&output));
                         }
                         actions.changed += 1;
                     }
@@ -756,6 +774,16 @@ mod tests {
         let denied = render(true, false, false);
         assert!(denied.contains("no longer have permission") && denied.contains("disabled"));
         assert!(denied.contains("Technical details") && denied.contains("previous_release"));
+    }
+
+    #[test]
+    fn opening_names_the_game_and_distinguishes_a_blocked_start() {
+        assert_eq!(
+            opened("Sky Steps", &json!({})),
+            "Sky Steps is open to players."
+        );
+        let message = opened("Sky Steps", &json!({"blocked":["placement"]}));
+        assert!(message.contains("Check the server") && !message.contains("is open to players"));
     }
 
     #[test]
