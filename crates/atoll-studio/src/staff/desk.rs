@@ -76,8 +76,14 @@ struct ServerGroup {
 
 #[derive(Deserialize)]
 struct Game {
-    key: String,
     name: String,
+    development: Option<Deployment>,
+    live: Option<Deployment>,
+}
+
+#[derive(Deserialize)]
+struct Deployment {
+    group_id: GroupId,
 }
 
 #[derive(Clone, PartialEq)]
@@ -216,48 +222,67 @@ async fn servers(
     let input = json!({"network_id":network});
     let groups: Vec<ServerGroup> = control::list(&client, "group.list", input.clone()).await?;
     let instances = control::list(&client, "instance.list", input).await?;
-    let games = if offers(&workspace.catalog.read(), "game.list") {
-        control::list(&client, "game.list", json!({}))
-            .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    Ok(server_names(groups, instances, &games))
+    let mut names = BTreeMap::new();
+    if offers(&workspace.catalog.read(), "game.get") {
+        use futures_util::{StreamExt, stream};
+        // A group with the same prefix can also have been created by hand.
+        // Match deployment IDs before replacing its chosen display name.
+        let keys = groups
+            .iter()
+            .filter_map(|group| {
+                group
+                    .name
+                    .strip_prefix("play-")
+                    .or_else(|| group.name.strip_prefix("game-"))
+            })
+            .collect::<std::collections::BTreeSet<_>>();
+        let client = &client;
+        let mut games = stream::iter(keys)
+            .map(|key| async move { client.read::<Game>("game.get", &json!({"key": key})).await })
+            .buffer_unordered(2);
+        while let Some(game) = games.next().await {
+            match game {
+                Ok(response) => {
+                    let game = response.output;
+                    for deployment in [game.development, game.live].into_iter().flatten() {
+                        names.insert(deployment.group_id, game.name.clone());
+                    }
+                }
+                Err(error) if error.code == atoll_types::ErrorCode::Unauthorized => {
+                    return Err(error);
+                }
+                Err(_) => {}
+            }
+        }
+    }
+    Ok(server_names(groups, instances, &names))
 }
 
 fn server_names(
     groups: Vec<ServerGroup>,
-    instances: Vec<control::Instance>,
-    games: &[Game],
+    instances: Vec<crate::instances::Replica>,
+    names: &BTreeMap<GroupId, String>,
 ) -> Vec<Server> {
     let mut running = BTreeMap::<GroupId, Vec<_>>::new();
-    for instance in instances.into_iter().filter(control::Instance::running) {
-        running
-            .entry(instance.group_id)
-            .or_default()
-            .push(instance.id);
+    for instance in instances {
+        if instance.running() && !instance.canary && !instance.retiring {
+            running
+                .entry(instance.base.group_id)
+                .or_default()
+                .push(instance.base.id);
+        }
     }
     let mut servers = Vec::new();
     for group in groups {
         let Some(mut instances) = running.remove(&group.id) else {
             continue;
         };
-        let name = group
-            .name
-            .strip_prefix("play-")
-            .or_else(|| group.name.strip_prefix("game-"))
-            .map_or(group.name.as_str(), |key| {
-                games
-                    .iter()
-                    .find(|game| game.key == key)
-                    .map_or("Game", |game| game.name.as_str())
-            });
+        let name = names.get(&group.id).unwrap_or(&group.name);
         instances.sort();
         let single = instances.len() == 1;
         for (index, id) in instances.into_iter().enumerate() {
             let name = if single {
-                name.to_owned()
+                name.clone()
             } else {
                 crate::words::copy(name, index + 1)
             };
@@ -554,21 +579,23 @@ fn Search() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::control::{Instance, Intent, Phase};
+    use crate::instances::Replica;
     use atoll_types::InstanceId;
 
     #[test]
     fn only_running_copies_are_numbered_and_games_use_their_names() {
         let game = GroupId::generate();
         let lobby = GroupId::generate();
-        let instance = |group_id, intent, phase| Instance {
-            group_id,
-            intent,
-            phase,
-            id: InstanceId::generate(),
-            runtime: None,
-            runtime_at: None,
+        let instance = |group_id: GroupId, intent: &str, phase: &str| -> Replica {
+            serde_json::from_value(json!({
+                "id": InstanceId::generate(), "group_id":group_id, "intent":intent, "phase":phase,
+                "generation":1, "port":25565, "revision":1, "node_id":atoll_types::NodeId::generate()
+            })).unwrap()
         };
+        let mut canary = instance(game, "run", "ready");
+        canary.canary = true;
+        let mut retiring = instance(lobby, "run", "allocated");
+        retiring.retiring = true;
         let names = server_names(
             vec![
                 ServerGroup {
@@ -581,16 +608,15 @@ mod tests {
                 },
             ],
             vec![
-                instance(game, Intent::Run, Phase::Ready),
-                instance(game, Intent::Stop, Phase::Stopped),
-                instance(lobby, Intent::Run, Phase::Allocated),
-                instance(lobby, Intent::Drain, Phase::Ready),
-                instance(lobby, Intent::Run, Phase::Ready),
+                canary,
+                retiring,
+                instance(game, "run", "ready"),
+                instance(game, "stop", "stopped"),
+                instance(lobby, "run", "allocated"),
+                instance(lobby, "drain", "ready"),
+                instance(lobby, "run", "ready"),
             ],
-            &[Game {
-                key: "manor".into(),
-                name: "Ghost House".into(),
-            }],
+            &BTreeMap::from([(game, "Ghost House".into())]),
         );
         assert_eq!(
             names
