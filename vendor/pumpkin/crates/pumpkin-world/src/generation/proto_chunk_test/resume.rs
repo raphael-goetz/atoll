@@ -202,6 +202,53 @@ fn pump_resume_preserves_worker_progress_and_queued_entities() {
     }
 }
 
+/// A finished chunk can be saved while it waits for its new light. After that it must still
+/// be known as finished, or its neighbors would grow trees into it.
+#[test]
+fn a_finished_chunk_stays_finished_when_it_is_saved_before_its_light() {
+    use crate::chunk::ChunkData;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_util::math::vector2::Vector2;
+
+    let generator = get_world_gen(
+        Seed(0),
+        Dimension::OVERWORLD,
+        false,
+        Vec::new(),
+        String::new(),
+    );
+    let save = |proto: ProtoChunk| {
+        let mut chunk = Chunk::Proto(Box::new(proto));
+        chunk.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+        let Chunk::Level(data) = chunk else {
+            unreachable!()
+        };
+        let bytes = data.internal_to_pump_bytes().unwrap();
+        ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(2, -1)).unwrap()
+    };
+
+    let new = ProtoChunk::new(2, -1, &generator);
+    assert!(!new.finished);
+    let mut proto = ProtoChunk::from_chunk_data(&ChunkData::empty(2, -1), &generator);
+    // Without any light, as when it was loaded to be lit again.
+    proto.light = new.light;
+    proto.stage = StagedChunkEnum::Features;
+    let mut proto = ProtoChunk::from_chunk_data(&save(proto), &generator);
+    assert_eq!(proto.stage, StagedChunkEnum::Features);
+    assert!(proto.finished);
+
+    proto.stage = StagedChunkEnum::Full;
+    let full = save(proto);
+    assert!(
+        !full
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .child_tags
+            .contains_key("PumpkinFinished")
+    );
+}
+
 #[test]
 fn block_entities_survive_chunk_data_resume() {
     use crate::chunk_system::chunk_state::Chunk;

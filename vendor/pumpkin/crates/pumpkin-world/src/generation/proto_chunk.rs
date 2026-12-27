@@ -179,6 +179,9 @@ pub struct ProtoChunk {
     generation_bottom_y: i8,
     sea_level: i32,
     pub stage: StagedChunkEnum,
+    /// Loaded as a full chunk and only back here to be lit again. Its blocks, block entities
+    /// and mobs belong to the players, so generation may read it but not write to it.
+    pub(crate) finished: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
@@ -514,6 +517,7 @@ impl ProtoChunk {
             generation_bottom_y,
             sea_level,
             stage: StagedChunkEnum::Empty,
+            finished: false,
             light: ChunkLight {
                 sky_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
@@ -545,6 +549,10 @@ impl ProtoChunk {
         if let Some(stage) = stage {
             self.preserved_tags
                 .put_string("PumpkinTerrainStage", stage.into());
+        }
+        // A save can come before the new light is ready.
+        if self.finished && self.stage != StagedChunkEnum::Full {
+            self.preserved_tags.put_bool("PumpkinFinished", true);
         }
         let entities = self.take_pending_structure_entities();
         if !entities.is_empty() {
@@ -598,6 +606,12 @@ impl ProtoChunk {
         proto_chunk.copy_sections_from(&chunk_data.section);
 
         let mut saved_stage = StagedChunkEnum::from(chunk_data.status);
+        proto_chunk.finished = saved_stage == StagedChunkEnum::Full
+            || proto_chunk.preserved_tags.get_bool("PumpkinFinished") == Some(true);
+        proto_chunk
+            .preserved_tags
+            .child_tags
+            .remove("PumpkinFinished");
         if saved_stage == StagedChunkEnum::Noise {
             saved_stage = match proto_chunk.preserved_tags.get_string("PumpkinTerrainStage") {
                 Some("surface") => StagedChunkEnum::Surface,
@@ -1605,6 +1619,11 @@ impl ProtoChunk {
             return;
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
+        if chunk.finished {
+            // It got its animals when it was generated.
+            cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+            return;
+        }
 
         let biome = cache.get_biome_for_terrain_gen(
             section_to_block(chunk.x),
