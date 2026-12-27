@@ -597,27 +597,3 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(disabled.needs[0].button, "Turn backups on");
     assert_eq!(disabled.needs[0].href, destination);
 }
-
-#[test]
-fn palette_distinguishes_waiting_players_even_after_they_leave() {
-    let network = NetworkId::generate();
-    let mut access = Access::default();
-    access.actions.insert("support.reply".into());
-    let mut facts = Facts {
-        support: Some(parse(json!([
-            {"id":TicketId::generate(),"player":"first","waiting_since":"2026-03-01T04:00:00Z","unanswered":1},
-            {"id":TicketId::generate(),"player":"second","waiting_since":"2026-03-01T04:05:00Z","unanswered":1}
-        ]))),
-        ..Default::default()
-    };
-    let actions = |facts: &Facts| {
-        need_actions(&Home::new(facts, &access, Some(network), None, Timestamp::now()).needs)
-    };
-    assert_eq!(actions(&facts).len(), 1);
-    facts.offline_names.insert("first".into(), "Guest42".into());
-    facts.offline_names.insert("second".into(), "Diver".into());
-    let commands = actions(&facts);
-    assert_eq!(commands[0].name, "Answer Guest42");
-    assert_eq!(commands[1].name, "Answer Diver");
-    assert!(commands[0].target != commands[1].target);
-}

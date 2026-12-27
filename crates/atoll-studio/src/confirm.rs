@@ -2,7 +2,7 @@
 //! Only the exact plan that was opened may reach the confirmation callback.
 use atoll_types::{NetworkId, Plan, Timestamp};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Modal, ModalKind, Scope,
+    Button, ButtonVariant, Glyph, Icon, Modal, ModalKind, Scope,
     page::{Ago, CopyField, Details},
 };
 use dioxus::prelude::*;
@@ -115,6 +115,33 @@ fn unavailable(plan: &Plan, connected: bool, changed: bool, expired: bool) -> Op
     }
 }
 
+fn network_line(
+    network: Option<NetworkId>,
+    directory: &atoll_ui::ReadState<Vec<crate::networks::Network>>,
+) -> Option<String> {
+    (network.is_some() && crate::networks::multiple(directory))
+        .then(|| format!("On {}", crate::networks::label(network, directory)))
+}
+
+/// How the calling page describes the people included in the signed count.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub enum Players {
+    #[default]
+    Unspecified,
+    NamedPlayer,
+    Server,
+}
+
+fn player_warning(count: Option<u64>, context: Players) -> Option<String> {
+    match (count?, context) {
+        (0, _) | (1, Players::NamedPlayer) => None,
+        (1, Players::Server) => Some("1 player is on this server.".into()),
+        (n, Players::Server) => Some(format!("{n} players are on this server.")),
+        (1, _) => Some("This affects 1 player.".into()),
+        (n, _) => Some(format!("This affects {n} players.")),
+    }
+}
+
 /// Pass one sentence per entry, based on the returned impact. The operation
 /// owner must also disable writes for unmet domain-specific prerequisites.
 #[component]
@@ -122,7 +149,7 @@ pub fn Confirm(
     #[props(into)] plan: ReviewedPlan,
     action: String,
     scope: Scope,
-    #[props(default)] implicit_scope: bool,
+    #[props(default)] players: Players,
     #[props(default)] sentences: Vec<String>,
     #[props(default = true)] connected: bool,
     #[props(default)] disabled: bool,
@@ -149,6 +176,7 @@ pub fn Confirm(
     let (review, scope, action, lines) = original;
     // Keep the immutable identifier for comparison and copying. A friendly
     // name is only a display value and must never select a different target.
+    let destination = session.and_then(|s| network_line(network, &s.networks.read()));
     let name = match (network, session) {
         (Some(_), Some(session)) => crate::networks::label(network, &session.networks.read()),
         (Some(_), None) => "Selected network".to_owned(),
@@ -178,9 +206,9 @@ pub fn Confirm(
     let ready = !disabled && !busy && unavailable.is_none() && error.is_none();
     let failure = unavailable.is_some() || error.is_some();
     let approved = plan.clone();
-    let impact = plan.impact;
-    let raw = serde_json::to_string_pretty(&impact)
+    let raw = serde_json::to_string_pretty(&plan)
         .unwrap_or_else(|_| "The details couldn’t be displayed.".into());
+    let impact = plan.impact;
     let id = format!("plan-review-{}", dioxus::core::current_scope_id().0);
     let variant = if destructive {
         ButtonVariant::Destructive
@@ -201,16 +229,17 @@ pub fn Confirm(
                     } }
             },
             div { class: "ui-stack",
-                if !implicit_scope { p { "{name} · {scope.environment}" } }
+                if let Some(destination) = destination { p { "{destination}" } }
                 if !scope.target.is_empty() { strong { "{scope.target}" } }
                 if let Some(message) = unavailable { p { role: "alert", "{message}" } }
                 if let Some(message) = error { p { role: "alert", "{message}" } }
                 if !changed {
                     for line in lines { p { "{line}" } }
                 }
-                if let Some(count) = impact.affected_players.filter(|count| *count > 0) {
-                    Alert { tone: AlertTone::Warning, title: "Players are affected",
-                        body: if count == 1 { "This affects 1 player.".to_owned() } else { format!("This affects {count} players.") } }
+                if let Some(warning) = player_warning(impact.affected_players, players) {
+                    p { class: "ui-notice", "data-tone": "warning", role: "status",
+                        Icon { glyph: Glyph::Warning } "{warning}"
+                    }
                 }
                 for warning in &impact.warnings { p { role: "alert", "{warning}" } }
                 if impact.approvals.iter().any(|a| a == "ops.production") {
@@ -219,7 +248,7 @@ pub fn Confirm(
                 if let Some(cost) = &impact.cost { p { "{cost}" } }
                 if let Some(migration) = &impact.migration { p { "{migration}" } }
                 Details { label: "Technical details", error: failure,
-                    if implicit_scope { p { "{name} · {scope.environment}" } }
+                    p { "{name} · {scope.environment}" }
                     if network.is_some() { CopyField { label: "Network ID", value: scope.network } }
                     p { "Review expires " Ago { at: clock.display_until.to_string() } }
                     pre { "{raw}" }
@@ -265,11 +294,30 @@ mod tests {
     }
 
     #[test]
-    fn keeps_scope_and_warning_visible_and_raw_changes_closed() {
+    fn a_named_player_needs_no_count_but_other_players_still_do() {
+        assert!(player_warning(None, Players::Server).is_none());
+        assert!(player_warning(Some(0), Players::Server).is_none());
+        assert!(player_warning(Some(1), Players::NamedPlayer).is_none());
+        assert_eq!(
+            player_warning(Some(2), Players::NamedPlayer).as_deref(),
+            Some("This affects 2 players.")
+        );
+        assert_eq!(
+            player_warning(Some(1), Players::Server).as_deref(),
+            Some("1 player is on this server.")
+        );
+        assert_eq!(
+            player_warning(Some(7), Players::Server).as_deref(),
+            Some("7 players are on this server.")
+        );
+    }
+
+    #[test]
+    fn keeps_target_and_warning_visible_and_full_plan_in_details() {
         let mut dom = VirtualDom::new(|| {
             use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
             rsx! {
-                Confirm { plan: plan(), action: "Restart Harbor",
+                Confirm { plan: plan(), action: "Restart Harbor", players: Players::Server,
                     scope: Scope { network: "Island".into(), environment: "Live".into(), target: "Harbor".into() },
                     sentences: (1..=6).map(|i| format!("Consequence {i}.")).collect::<Vec<_>>(),
                     on_confirm: |_| {}, on_cancel: |_| {} }
@@ -278,18 +326,35 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         let (visible, technical) = html.split_once("<details").unwrap();
-        for word in [
-            "What will happen",
-            "Island",
-            "Live",
-            "Harbor",
-            "3 players",
-            "Consequence 5",
-        ] {
+        for word in ["What will happen", "Harbor", "3 players", "Consequence 5"] {
             assert!(visible.contains(word), "{word}");
         }
+        assert!(visible.contains("3 players are on this server."));
+        assert!(!visible.contains("Players are affected"));
         assert!(!visible.contains("copies") && !visible.contains("Consequence 6"));
-        assert!(technical.contains("copies") && html.contains("Restart Harbor"));
+        assert!(!visible.contains("Island") && !visible.contains("Live"));
+        assert!(technical.contains("Island · Live") && technical.contains("copies"));
+        assert!(technical.contains("plan_id") && technical.contains("expires_at"));
+        assert!(html.contains("Restart Harbor"));
+    }
+
+    #[test]
+    fn only_a_choice_of_networks_needs_a_destination_line() {
+        use crate::networks::Network;
+        use atoll_ui::ReadState;
+        let selected = Network {
+            id: NetworkId::generate(),
+            name: "Harbor".into(),
+        };
+        let other = Network {
+            id: NetworkId::generate(),
+            name: "Island".into(),
+        };
+        let id = Some(selected.id);
+        assert!(network_line(id, &ReadState::Ready(vec![selected.clone()])).is_none());
+        let directory = ReadState::Ready(vec![other, selected]);
+        assert_eq!(network_line(id, &directory).as_deref(), Some("On Harbor"));
+        assert!(network_line(None, &directory).is_none());
     }
 
     #[test]
@@ -309,7 +374,8 @@ mod tests {
         dom.rebuild_in_place();
         let html = dioxus::ssr::render(&dom);
         let (visible, technical) = html.split_once("<details").unwrap();
-        assert!(visible.contains("Live") && visible.contains("Harbor"));
+        assert!(!visible.contains("Live") && visible.contains("Harbor"));
+        assert!(technical.contains("Live"));
         assert!(!visible.contains("Technical details"));
         assert!(!visible.contains(" · Harbor"));
         assert!(!visible.contains(&network.to_string()));

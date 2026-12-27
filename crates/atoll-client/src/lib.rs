@@ -165,19 +165,48 @@ impl Client {
 
     /// Collect all visible operations, following server-issued page handles.
     pub async fn discover(&self) -> Result<Vec<OperationDescriptor>, ApiError> {
-        let mut items = Vec::new();
-        let mut cursor = None;
-        loop {
-            let page = self.discover_page(cursor.as_ref()).await?;
+        self.finish_discovery(self.discover_page(None).await?).await
+    }
+
+    /// Restore the staff name alongside the catalog, without a second request.
+    /// Older hosts and non-session credentials return no handle.
+    pub async fn discover_session(
+        &self,
+    ) -> Result<(Vec<OperationDescriptor>, Option<String>), ApiError> {
+        if !self.uses_cookie() {
+            return Ok((self.discover().await?, None));
+        }
+        self.wait_for_reads().await;
+        let request = self
+            .http
+            .get(self.endpoint("/v1/operations"))
+            .header("x-atoll-include-handle", "1");
+        let response = self.send_response(request).await?;
+        let handle = response
+            .headers()
+            .get("x-atoll-handle")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let bytes = response.bytes().await.map_err(|_| unavailable())?;
+        let page = serde_json::from_slice(&bytes).map_err(|_| protocol())?;
+        Ok((self.finish_discovery(page).await?, handle))
+    }
+
+    async fn finish_discovery(
+        &self,
+        first: Page<OperationDescriptor>,
+    ) -> Result<Vec<OperationDescriptor>, ApiError> {
+        let mut items = first.items;
+        let mut cursor = first.next_cursor;
+        while let Some(next) = &cursor {
+            let page = self.discover_page(Some(next)).await?;
             items.extend(page.items);
-            if page.next_cursor.is_none() {
-                return Ok(items);
-            }
             if cursor == page.next_cursor {
                 return Err(protocol());
             }
             cursor = page.next_cursor;
         }
+        Ok(items)
     }
 
     /// Dispatch any operation and decode its output, retaining trace and paging
@@ -392,6 +421,12 @@ impl Client {
     }
 
     async fn send_raw(&self, request: RequestBuilder) -> Result<Vec<u8>, ApiError> {
+        let response = self.send_response(request).await?;
+        let bytes = response.bytes().await.map_err(|_| unavailable())?;
+        Ok(bytes.to_vec())
+    }
+
+    async fn send_response(&self, request: RequestBuilder) -> Result<reqwest::Response, ApiError> {
         let mut request = match &self.auth {
             Auth::Bearer(token) => request.bearer_auth(token),
             #[cfg(not(target_arch = "wasm32"))]
@@ -430,8 +465,8 @@ impl Client {
                 }
             })?;
         let status = response.status();
-        let bytes = response.bytes().await.map_err(|_| unavailable())?;
         if !status.is_success() {
+            let bytes = response.bytes().await.map_err(|_| unavailable())?;
             return Err(serde_json::from_slice(&bytes).unwrap_or_else(|_| {
                 if status.is_server_error() {
                     unavailable()
@@ -440,7 +475,7 @@ impl Client {
                 }
             }));
         }
-        Ok(bytes.to_vec())
+        Ok(response)
     }
 }
 

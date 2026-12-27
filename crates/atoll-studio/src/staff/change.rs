@@ -114,6 +114,15 @@ pub(crate) fn Change(
     };
     // Confirm compares the exact network with the current session and displays its name.
     let scope = proposal.scope;
+    let players = if !scope.target.trim().is_empty()
+        && matches!(
+            proposal.operation,
+            "sanction.issue" | "privacy.export" | "privacy.erase"
+        ) {
+        crate::confirm::Players::NamedPlayer
+    } else {
+        crate::confirm::Players::Unspecified
+    };
     match &*review.read() {
         None => rsx! { p { role: "status", "Checking this action…" } },
         Some(Err(failure)) => rsx! {
@@ -124,7 +133,7 @@ pub(crate) fn Change(
             }
         },
         Some(Ok(plan)) => rsx! {
-            Confirm { plan: plan.clone(), scope, action: proposal.title, destructive: proposal.destructive,
+            Confirm { plan: plan.clone(), scope, players, action: proposal.title, destructive: proposal.destructive,
                 connected: workspace.connected(), sentences: vec![explanation],
                 pending: busy().then(|| "Saving".into()), error: error(),
                 on_confirm: confirm, on_cancel: on_close }
