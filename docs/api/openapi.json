@@ -53868,6 +53868,99 @@
         "title": "GetSchema",
         "type": "object"
       },
+      "lobby.scaffold.Input": {
+        "$defs": {
+          "LobbyTemplate": {
+            "enum": [
+              "ghost-house"
+            ],
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Key of the game opened with game.launch.",
+            "maxLength": 32,
+            "minLength": 1,
+            "type": "string"
+          },
+          "template": {
+            "$ref": "#/components/schemas/lobby.scaffold.Input/$defs/LobbyTemplate",
+            "description": "Lobby to make."
+          }
+        },
+        "required": [
+          "template",
+          "key"
+        ],
+        "title": "LobbyInput",
+        "type": "object"
+      },
+      "lobby.scaffold.Output": {
+        "$defs": {
+          "DraftId": {
+            "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MapId": {
+            "pattern": "^map_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "MapReleaseId": {
+            "pattern": "^mrel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "destination": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/GroupId",
+            "description": "Waiting room behind the gate."
+          },
+          "draft_id": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/DraftId",
+            "description": "Submit this draft for review."
+          },
+          "edit_version": {
+            "description": "Expected version for kraken.review.request.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "lobby": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/GroupId",
+            "description": "Lobby group following the proposal's environment."
+          },
+          "map": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/MapId",
+            "description": "Approved map and immutable release."
+          },
+          "map_release": {
+            "$ref": "#/components/schemas/lobby.scaffold.Output/$defs/MapReleaseId"
+          },
+          "previous_revision": {
+            "description": "Revision to select to restore the previous lobby.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "draft_id",
+          "edit_version",
+          "lobby",
+          "previous_revision",
+          "destination",
+          "map",
+          "map_release"
+        ],
+        "title": "LobbyDraft",
+        "type": "object"
+      },
       "map.access.get.Input": {
         "$defs": {
           "MapId": {
@@ -115707,6 +115800,139 @@
         ],
         "summary": "Register an immutable custom schema version as staff after checking all live entries",
         "x-capability": "cms.review",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/lobby.scaffold": {
+      "post": {
+        "description": "Bake and approve the map and prepare a dev draft with the route, caretaker, signs, sounds and scenes. The lobby follows the release after review and publication.",
+        "operationId": "lobby.scaffold",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/lobby.scaffold.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/lobby.scaffold.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Make a lobby for an open game",
+        "x-capability": "cms.write",
         "x-idempotent": false,
         "x-risk": "write",
         "x-supports-plan": true,
