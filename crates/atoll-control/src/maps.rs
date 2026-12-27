@@ -88,15 +88,10 @@ pub(crate) fn published_lobby(
     let Some(release) = template.manifest.content_release else {
         return Ok(None);
     };
-    let Some(settings) = tx.get(SETTINGS, &(network, id))? else {
+    let cms = Kraken::new(store.clone(), network);
+    let Some(source) = followed_lobby(tx, &cms, network, id, release)? else {
         return Ok(None);
     };
-    let release = Kraken::new(store.clone(), network).release(release)?;
-    let Some(row) = release.content.get(&settings.value) else {
-        return Ok(None);
-    };
-    let source = lobby_map(tx, network, id, row)?
-        .ok_or_else(|| conflict("Review the map for these lobby settings before deployment"))?;
     Ok(Some(PublishMapTemplate {
         template: PublishTemplate {
             network_id: network,
@@ -104,12 +99,62 @@ pub(crate) fn published_lobby(
             manifest: template.manifest.clone(),
         },
         sources: vec![source],
-        roster: Roster {
-            players: 1,
-            teams: BTreeMap::new(),
-            capabilities: Default::default(),
-        },
+        roster: lobby_roster(),
     }))
+}
+
+fn lobby_roster() -> Roster {
+    Roster {
+        players: 1,
+        teams: BTreeMap::new(),
+        capabilities: Default::default(),
+    }
+}
+
+pub(crate) fn followed_lobby(
+    tx: &impl ReadTransaction,
+    cms: &Kraken,
+    network: NetworkId,
+    template: TemplateId,
+    release: atoll_types::ReleaseId,
+) -> Result<Option<MapSource>, ApiError> {
+    let Some(settings) = tx.get(SETTINGS, &(network, template))? else {
+        return Ok(None);
+    };
+    let release = cms.release(release)?;
+    let Some(row) = release.content.get(&settings.value) else {
+        return Ok(None);
+    };
+    let source = lobby_map(tx, network, template, row)?
+        .ok_or_else(|| conflict("Review the map for these lobby settings before deployment"))?;
+    Ok(Some(source))
+}
+
+// Each candidate has the same process manifest, which also pins the content
+// registry. Only reuse a revision that template.publish would bind identically.
+pub(crate) fn followed_revision(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    template: TemplateId,
+    candidates: impl Iterator<Item = u64>,
+    expected: Option<&MapSource>,
+) -> Result<Option<u64>, ApiError> {
+    for revision in candidates {
+        let binding = tx.get(BINDINGS, &(network, template, revision))?;
+        let matches = match (binding, expected) {
+            (None, None) => true,
+            (Some(row), Some(source)) => {
+                row.value.scope == format!("network:{network}")
+                    && row.value.sources == std::slice::from_ref(source)
+                    && row.value.roster == lobby_roster()
+            }
+            _ => false,
+        };
+        if matches {
+            return Ok(Some(revision));
+        }
+    }
+    Ok(None)
 }
 
 /// Check the sparse revision index before allocating a lit match. No chunk
@@ -612,6 +657,59 @@ pub(crate) fn assigned_manifest(
         manifest.required_capabilities.extend(pin.capabilities);
     }
     Ok(manifest)
+}
+
+#[test]
+fn following_a_release_reuses_only_a_revision_with_the_reviewed_map() {
+    use atoll_store::Storage as _;
+    use atoll_world::MapReleaseId;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let template = TemplateId::generate();
+    let map = MapId::generate();
+    let reviewed = MapSource {
+        map,
+        selector: MapSelector::Release(MapReleaseId::generate()),
+    };
+    let other = MapSource {
+        map,
+        selector: MapSelector::Release(MapReleaseId::generate()),
+    };
+    store
+        .write(|tx| {
+            // Revision one has no map. The others have the same manifest,
+            // but only the last selects the right release, scope and roster.
+            for revision in 2..=5 {
+                let mut binding = Binding {
+                    scope: format!("network:{network}"),
+                    sources: vec![reviewed.clone()],
+                    roster: lobby_roster(),
+                    registry: None,
+                };
+                match revision {
+                    2 => binding.sources = vec![other.clone()],
+                    3 => binding.scope = "local".into(),
+                    4 => binding.roster.players += 1,
+                    _ => {}
+                }
+                tx.put(BINDINGS, &(network, template, revision), &binding, Some(0))?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    store
+        .read(|tx| {
+            let select = |range, source| followed_revision(tx, network, template, range, source);
+            assert_eq!(select(1..=4, Some(&reviewed))?, None);
+            assert_eq!(select(1..=5, Some(&reviewed))?, Some(5));
+            assert_eq!(select(1..=5, Some(&other))?, Some(2));
+            assert_eq!(select(2..=5, None)?, None);
+            assert_eq!(select(1..=5, None)?, Some(1));
+            Ok(())
+        })
+        .unwrap();
 }
 
 #[test]

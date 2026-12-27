@@ -271,7 +271,7 @@ pub struct FollowStep {
     pub template_id: atoll_types::TemplateId,
     /// Revision the group serves now.
     pub expected_revision: u64,
-    /// An existing revision with exactly this manifest, if any.
+    /// An existing revision with exactly this manifest and map selection, if any.
     pub revision: Option<u64>,
     /// The serving manifest with the followed release pinned.
     pub manifest: Manifest,
@@ -453,7 +453,7 @@ pub fn pending_follows(
             let key = (network_id, group.id);
             let retry = tx.get(RETRIES, &key)?.and_then(|row| row.value.at);
             let paused = retry.is_some_and(|at| at > now);
-            match next(&s, &cms, group, policy, (paused, now)) {
+            match next(tx, &s, &cms, group, policy, (paused, now)) {
                 Next::Step(step) => follows.steps.push(*step),
                 Next::Settled => follows.settled.push(key),
                 Next::Blocked(blocked) => follows.blocked.push((key, blocked)),
@@ -465,6 +465,7 @@ pub fn pending_follows(
 }
 
 fn next(
+    tx: &impl ReadTransaction,
     s: &Snapshot,
     cms: &Kraken,
     group: &Group,
@@ -542,12 +543,33 @@ fn next(
         Ok(manifest) => manifest,
         Err(error) => return blocked(Some(release), error),
     };
-    let revision = s.desired.templates.get(&group.template_id).and_then(|t| {
-        t.revisions
-            .iter()
-            .find(|(_, m)| **m == manifest)
-            .map(|(revision, _)| *revision)
-    });
+    let network = s.desired.network.id;
+    let template = group.template_id;
+    let expected = if manifest.distro == "lobby" {
+        match crate::maps::followed_lobby(tx, cms, network, template, release) {
+            Ok(source) => source,
+            Err(error) => return blocked(Some(release), error),
+        }
+    } else {
+        None
+    };
+    let candidates = s
+        .desired
+        .templates
+        .get(&template)
+        .into_iter()
+        .flat_map(|t| &t.revisions)
+        .filter_map(|(&revision, m)| (m == &manifest).then_some(revision));
+    let revision = match crate::maps::followed_revision(
+        tx,
+        network,
+        template,
+        candidates,
+        expected.as_ref(),
+    ) {
+        Ok(revision) => revision,
+        Err(error) => return blocked(Some(release), error),
+    };
     // A rollout to this pin that rolled back stays the last word until the
     // environment moves again or an operator sets the policy again. One that
     // only a shutdown interrupted starts again.
