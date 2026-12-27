@@ -129,26 +129,28 @@ fn reason(delivery: &Delivery) -> String {
     let answer = match last {
         Some(Attempt {
             status: Some(429), ..
-        }) => "Rate limited (429)".into(),
+        }) => "The destination received too many requests.".into(),
         Some(Attempt {
             status: Some(status),
             ..
-        }) => format!("Answered {status}"),
-        // Atoll refused the address, could not find it or could not sign.
+        }) => format!("The destination returned HTTP {status}."),
         Some(Attempt {
             error: Some(error), ..
-        }) if ["egress_denied", "dns", "signing_key"].contains(&error.as_str()) => {
-            format!("Not sent ({error})")
+        }) => match error.as_str() {
+            "egress_denied" => "Network policy blocked this address.",
+            "dns" => "Atoll couldn’t find the host. Check the address.",
+            "signing_key" => "Atoll couldn’t sign the notification. Check the signing key.",
+            "timeout" => "The destination didn’t respond in time.",
+            "redirect" => "The destination redirected the request. Enter its final address.",
+            _ => "Atoll couldn’t reach the destination.",
         }
-        Some(Attempt {
-            error: Some(error), ..
-        }) => format!("No answer ({error})"),
-        _ => "Not attempted".to_owned(),
+        .into(),
+        _ => "Atoll hasn’t tried to send this notification.".to_owned(),
     };
     match delivery.failure.as_deref() {
-        Some("attempt_limit") => format!("{answer}, all attempts used"),
-        Some(failure) => format!("{answer}, {}", failure.replace('_', " ")),
-        None => answer,
+        Some("attempt_limit") => format!("{answer} No attempts remain."),
+        Some("age_limit") => format!("{answer} The delivery window closed."),
+        _ => answer,
     }
 }
 
@@ -360,6 +362,17 @@ fn Notifications() -> Element {
     let mut request = use_signal(|| None::<Change>);
     let mut secret = use_signal(|| None::<String>);
     let mut message = use_signal(String::new);
+    // The signing secret arrives once. A failed refresh of the directory
+    // must not prevent the operator from saving it.
+    if let Some(value) = secret.read().as_ref() {
+        return rsx! {
+            section { class:"ui-stack", h3 {"Destination saved"}
+                p {"Save the signing secret securely now if your receiver checks signatures. You can’t retrieve it later."}
+                code {class:"settings-credential","{value}"}
+                Button {label:"Done",on_press:move |_|secret.set(None)}
+            }
+        };
+    }
     let view = data.read();
     let found = match view.as_ref() {
         None => return rsx! { Waiting {what:"Notification destinations"} },
@@ -372,15 +385,11 @@ fn Notifications() -> Element {
         Some(Ok(found)) => found,
     };
     let allowed = |name| offers(&session.catalog.read(), name);
-    let available = !adding() && editing.read().is_none() && secret.read().is_none();
+    let available = !adding() && editing.read().is_none();
     rsx! {
         section {class:"ui-stack",h3 {"Notification destinations"}
             if !message.read().is_empty(){p {role:"status","{message}"}}
-            if let Some(value)=secret.read().as_ref(){
-                p {"Save the signing secret securely now if your receiver checks signatures. It can’t be retrieved later."}
-                code {class:"settings-credential","{value}"}
-                Button {label:"Done",on_press:move |_|secret.set(None)}
-            } else if adding() || editing.read().is_some() {
+            if adding() || editing.read().is_some() {
                 DestinationForm {current:editing(),request,on_close:move |_|{adding.set(false);editing.set(None);}}
             } else {
                 if found.webhooks.is_empty(){p {"Add a webhook to send notifications to Discord or another service."}}
@@ -443,6 +452,16 @@ fn Notifications() -> Element {
                                 strong {"{name} · {event}"}
                                 p {{reason(delivery)}}
                                 p {class:"ui-caption",{atoll_ui::format_quantity(delivery.attempts.len(),"attempt","attempts")} " · " Ago {at:delivery.updated_at.to_string()}}
+                                Details {label:"Technical details",
+                                    if !delivery.event.id.is_empty() {
+                                        CopyField {label:"Event reference",value:delivery.event.id.clone(),compact:true}
+                                    }
+                                    if let Some(last) = delivery.attempts.last() {
+                                        if let Some(code)=last.status { p {"HTTP {code}"} }
+                                        if let Some(kind)=&last.error { p {code {"{kind}"}} }
+                                    }
+                                    if let Some(limit)=&delivery.failure { p {code {"{limit}"}} }
+                                }
                                 if available && allowed("webhook.replay") && !delivery.event.id.is_empty(){
                                     Button { label:"Send again",disabled:!session.connected(),on_press:move |_|request.set(Some(Change{
                                         op:"webhook.replay",action:"Send again".into(),summary:summary.clone(),input:input.clone(),destructive:false
@@ -660,17 +679,23 @@ mod tests {
         ));
         assert_eq!(
             reason(&found.failures[0].1),
-            "Rate limited (429), all attempts used"
+            "The destination received too many requests. No attempts remain."
         );
         assert_eq!(event_name(&found.failures[0].1.event.kind), "New report");
         let mut delivery = found.failures[0].1.clone();
         for (error, text) in [
             (
                 "egress_denied",
-                "Not sent (egress_denied), all attempts used",
+                "Network policy blocked this address. No attempts remain.",
             ),
-            ("signing_key", "Not sent (signing_key), all attempts used"),
-            ("timeout", "No answer (timeout), all attempts used"),
+            (
+                "signing_key",
+                "Atoll couldn’t sign the notification. Check the signing key. No attempts remain.",
+            ),
+            (
+                "timeout",
+                "The destination didn’t respond in time. No attempts remain.",
+            ),
         ] {
             let attempt = json!({"status":null, "error":error});
             delivery.attempts = vec![serde_json::from_value(attempt).unwrap()];
