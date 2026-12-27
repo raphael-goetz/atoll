@@ -206,7 +206,7 @@ pub(super) fn Programs(client: Signal<Client>) -> Element {
         .as_ref()
         .is_some_and(|c| c.op != "token.revoke");
     rsx! {
-        section {class:"settings-block ui-stack", h3 {"Tokens for programs"}
+        section {class:"ui-stack",
             p {"These are the tokens you issued. A program can use only the rights you give it until its token expires."}
             if let Some(token)=issued.read().as_ref() {
                 p {role:"status","Save this token securely now. You can’t retrieve it after leaving this page."}

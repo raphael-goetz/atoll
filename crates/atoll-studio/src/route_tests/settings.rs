@@ -28,6 +28,44 @@ async fn console_index_does_not_run_or_select_an_operation() {
 }
 
 #[tokio::test]
+async fn network_settings_show_the_four_destinations_and_load_installation_controls_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    open(
+        &owner,
+        &format!("/settings?network={id}"),
+        &[
+            "Just you",
+            "Connections",
+            "Tern is off",
+            "Discord is not connected",
+            "This installation",
+            "Developer console",
+        ],
+    )
+    .await;
+    open(
+        &owner,
+        &format!("/settings/retention?network={id}"),
+        &[
+            "retention-messages",
+            "retention-review",
+            "These limits apply to all networks",
+        ],
+    )
+    .await;
+    open(
+        &owner,
+        &format!("/settings/networks?network={id}"),
+        &["New network", "Atoll version", "Backups"],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_scoped_builder_changes_display_choices_without_installation_access() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
@@ -209,15 +247,7 @@ async fn the_off_state_links_admins_to_the_provider_form_and_tells_builders_to_a
     open(
         &admin,
         &format!("/settings/tern?network={id}"),
-        &[
-            "Tern settings",
-            "tern-settings-kind",
-            "tern-settings-endpoint",
-            "tern-settings-model",
-            "tern-settings-tokens",
-            "tern-settings-save",
-            "Save first, then test the connection",
-        ],
+        &["Tern answers questions about your network", "Turn Tern on"],
     )
     .await;
 
@@ -446,10 +476,16 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
         .with_root_context(history)
         .with_root_context(admin.clone());
     dom.rebuild_in_place();
-    settle(&mut dom, "the empty form", |html| {
-        html.contains("Save first, then test the connection")
+    let start = settle(&mut dom, "Tern setup", |html| {
+        html.contains("tern-settings-start")
     })
     .await;
+    assert!(!start.contains("tern-settings-model") && !start.contains("Provider and budget"));
+    interact(&mut dom, "tern-settings-start", None);
+    let form = dioxus::ssr::render(&dom);
+    for field in ["kind", "endpoint", "model", "tokens", "save"] {
+        assert!(form.contains(&format!("tern-settings-{field}")));
+    }
     // An admin of the network cannot point the host at its own loopback.
     interact(&mut dom, "tern-settings-endpoint", Some(fake.endpoint()));
     interact(&mut dom, "tern-settings-model", Some("fake-local"));
@@ -465,10 +501,11 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
         .with_root_context(history)
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
-    settle(&mut dom, "the empty form", |html| {
-        html.contains("Save first, then test the connection")
+    settle(&mut dom, "Tern setup", |html| {
+        html.contains("tern-settings-start")
     })
     .await;
+    interact(&mut dom, "tern-settings-start", None);
 
     interact(&mut dom, "tern-settings-kind", Some("remote"));
     interact(&mut dom, "tern-settings-endpoint", Some(fake.endpoint()));
@@ -541,7 +578,7 @@ async fn the_owner_turns_tern_on_tests_it_and_turns_it_off_in_the_form() {
     .await;
     press(&mut dom, "Turn off Tern");
     let html = settle(&mut dom, "the off state", |html| {
-        html.contains("Turned off.") && html.contains("Save first, then test the connection")
+        html.contains("Turned off.") && html.contains("Turn Tern on")
     })
     .await;
     assert!(!html.contains("tern-settings-off") && !html.contains("fake-remote"));
@@ -1284,7 +1321,9 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     .await;
     press(&mut dom, "Release hold");
     settle(&mut dom, "no remaining holds", |html| {
-        html.contains("No records are on hold.")
+        html.contains("retention-review")
+            && !html.contains("What will happen")
+            && !html.contains(&format!("retention-{id}-release"))
     })
     .await;
     assert_eq!(policy().await["protected"], json!([]));
@@ -1292,7 +1331,7 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     open(
         &owner,
         &format!("{path}?network={network}"),
-        &["Open installation settings"],
+        &["retention-review", "retention-export_hours"],
     )
     .await;
     server.abort();

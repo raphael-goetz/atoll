@@ -316,7 +316,7 @@ fn RevisionConflict(
             div { role: if kept() { "status" } else { "alert" },
                 strong { "Branch {selection.branch} changed" }
                 p { "Someone saved a newer version while you were editing." }
-                atoll_ui::page::Details { label: "Technical details",
+                atoll_ui::page::Details { label: "Technical details", error:true,
                     atoll_ui::page::CopyField { label: "Your starting version", value: selection.revision.clone(), compact: true }
                     atoll_ui::page::CopyField { label: "Newer version", value: current, compact: true }
                 }

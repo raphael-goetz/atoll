@@ -1,12 +1,11 @@
-//! Installation-wide retention and hold review. A scoped request never
-//! silently switches to the more powerful installation session.
+//! Installation-wide retention and hold review, including network bookmarks.
 
 use std::{collections::BTreeMap, time::Duration};
 
 use atoll_types::{OperationDescriptor, Timestamp};
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Choice, EmptyKind, EmptyState, KeyValue, NumberField,
-    Select, Spinner, TextField,
+    Alert, AlertTone, Button, ButtonVariant, Choice, KeyValue, NumberField, Select, Spinner,
+    TextField,
     page::{Ago, CopyField, Details},
 };
 use dioxus::prelude::*;
@@ -17,7 +16,6 @@ use crate::{
     Route,
     instances::{failure, read},
     integrations::settings::change::{Change, Save},
-    workspace::Session,
 };
 
 const PREVIEW: &str = "privacy.retention.preview";
@@ -188,38 +186,16 @@ pub(crate) fn summary(changes: &Value) -> Element {
 #[component]
 pub(crate) fn RetentionSettings(network: Option<String>) -> Element {
     use crate::integrations::settings::{Layout, Section};
-    rsx! { Layout { section:Section::Retention, Access {} } }
+    rsx! { Layout { section:Section::Retention } }
 }
 
 #[component]
-fn Access() -> Element {
-    let session = use_context::<Session>();
-    if session.network.is_some() {
-        return rsx! {
-            EmptyState { title: "Installation settings", kind: EmptyKind::FirstUse,
-                guidance: "Open the installation to review data retention across all networks.",
-                action: rsx! { Button { label: "Open installation settings", href: route().to_string(), shell_link: true } } }
-        };
-    }
-    if !available(&session.catalog.read()) {
-        return rsx! {
-            EmptyState { title: "Data retention", kind: EmptyKind::MissingAccess,
-                guidance: "Ask an installation administrator for permission to review retention." }
-        };
-    }
-    rsx! { Settings {} }
-}
-
-#[component]
-fn Settings() -> Element {
-    let session = use_context::<Session>();
-    let client = session.client;
+pub(crate) fn Settings(client: Signal<atoll_client::Client>, can_change: bool) -> Element {
     let mut data =
         use_resource(move || async move { read::<Report>(&client(), PREVIEW, &json!({})).await });
     let mut change = use_signal(|| None::<Change>);
     let mut saved = use_signal(|| false);
-    let busy =
-        change.read().is_some() || !session.catalog.read().iter().any(|op| op.name == CHANGE);
+    let busy = change.read().is_some() || !can_change;
     let propose = use_callback(
         move |(title, target, input, destructive): (String, String, Value, bool)| {
             saved.set(false);
@@ -260,17 +236,21 @@ fn Settings() -> Element {
                                 disabled: change.read().is_some(), on_press: move |_| data.restart() }
                         }
                     }
-                    section { class:"ui-stack settings-block", h3 { "Retention holds" }
+                    if !report.protected.is_empty() {
+                      section { class:"ui-stack settings-block", h3 { "Retention holds" }
                         p { class:"ui-caption", "A hold protects records that would otherwise be deleted." }
                         div { class: "ui-stack",
-                            if report.protected.is_empty() {
-                                p { "No records are on hold." }
-                            }
                             for hold in &report.protected {
                                 HoldReview { key: "{hold.id}-{hold.revision}", hold: hold.clone(), busy,
                                     on_review: move |change| propose.call(change) }
                             }
                         }
+                      }
+                      Details { label:"Technical details",
+                          for hold in &report.protected {
+                              CopyField { label:format!("{} hold", grounds(&hold.reason)), value:hold.id.clone(), compact:true }
+                          }
+                      }
                     }
                 },
             }
@@ -301,8 +281,11 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
     rsx! {
         section { aria_label: "Retention periods",
             div { class: "ui-stack",
-                p { "These limits apply to all networks. Enter 1 to 3,650 days or 1 to 168 hours for exports." }
-                p { class: "ui-caption", "Live chat buffers keep at most 24 hours. Set private messages to 0 to turn off capture on every network. Raising the limit leaves capture off until staff enable it for a channel." }
+                p { "These limits apply to all networks." }
+                Details { label:"Limits and private messages",
+                    p { "Enter 1 to 3,650 days or 1 to 168 hours for exports. Live chat buffers keep at most 24 hours." }
+                    p { "Set private messages to 0 to turn off capture on every network. Raising the limit leaves capture off until staff enable it for a channel." }
+                }
                 table { class:"retention-table",
                     thead { tr { th { scope:"col", "Records" } th { scope:"col", "Keep for" } } }
                     tbody {
@@ -328,7 +311,7 @@ fn Periods(policy: BTreeMap<String, u32>, busy: bool, on_review: EventHandler<Va
                 }
                 if !unchanged { p {role:"status","You have unsaved retention changes."} }
                 div { class: "ui-row",
-                    Button { id: "retention-review", label: "Save periods", variant:ButtonVariant::Game, disabled: busy || unchanged || input.is_none(),
+                    Button { id: "retention-review", label: "Save periods", variant:if unchanged {ButtonVariant::Secondary} else {ButtonVariant::Game}, disabled: busy || unchanged || input.is_none(),
                         on_press: move |_| if let Some(value) = input.clone() { on_review.call(value) } }
                     Button { label: "Reset", variant: ButtonVariant::Secondary, disabled: busy || unchanged,
                         on_press: move |_| draft.set(initial.clone()) }
@@ -365,7 +348,6 @@ fn HoldReview(
                 if let Some(at)=hold.until { " · Expires " Ago { at:at.to_string() } }
                 else { " · Protected until released" }
             }
-            Details { label:"Technical details", CopyField { label:"Hold reference", value:id.clone(), compact:true } }
             if native_ban {
                 p { class: "ui-caption", "End the ban on the server to release this hold. Review it before the ban expires." }
             }
