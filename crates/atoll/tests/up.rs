@@ -3076,7 +3076,9 @@ async fn survival_with_stool(
         json!({"network_id": ready.network_id, "template_id": template["id"], "manifest": manifest}),
     )
     .await?;
-    let group = replanned(
+    // The restore drill publishes an entry before this. The new lobby for it
+    // and this server do not fit on the host at the same time.
+    let group = placed(
         staff,
         "group.create",
         json!({
