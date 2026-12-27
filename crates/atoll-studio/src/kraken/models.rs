@@ -716,7 +716,7 @@ fn PreviewInGame(
                 crate::confirm::Confirm {
                     key:"{order.plan.plan_id}", plan:order.plan.clone(), action:verb(order.name),
                     scope:atoll_ui::Scope {
-                        network:crate::networks::label(Some(cms.network),&cms.session.networks.peek()),
+                        network:cms.network(),
                         environment:"In game".into(), target:order.server.clone()
                     },
                     sentences:{
