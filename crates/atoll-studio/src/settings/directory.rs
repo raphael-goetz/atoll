@@ -3,7 +3,7 @@ use super::change::{Change, Save};
 use crate::{Route, workspace::Session};
 use atoll_client::Client;
 use atoll_ui::{
-    Button, ButtonVariant, ReadState, TextField, TextKind,
+    Button, ReadState, TextField, TextKind,
     page::{Row, Waiting},
 };
 use dioxus::prelude::*;
@@ -48,7 +48,7 @@ pub(super) fn Networks(client: Signal<Client>, create: bool) -> Element {
         }
         if !saved.read().is_empty() { p { role: "status", "{saved}" } }
         if create {
-            section { class: "settings-block ui-stack", h3 { "New network" }
+            atoll_ui::page::Details { label: "New network",
                 p { "These limits apply to all servers in the new network together." }
                 TextField { id: "network-name", label: "Name", required: true, value: name(), on_edit: move |v| name.set(v) }
                 TextField { id: "network-cpu", label: "CPU limit", required: true, kind: TextKind::Number, value: cpu(),
@@ -58,7 +58,7 @@ pub(super) fn Networks(client: Signal<Client>, create: bool) -> Element {
                 if !name.read().is_empty() || cpu() != "1000" || memory() != "2048" {
                     p { role: "status", "This network hasn’t been created yet." }
                 }
-                Button { id: "network-create", label: "Create network", variant: ButtonVariant::Game,
+                Button { id: "network-create", label: "Create network",
                     disabled: values.is_none() || change.read().is_some() || !session.connected(), on_press: move |_| {
                         if let Some(input) = values.clone() {
                             change.set(Some(Change { op:"network.create", action:"Create network".into(), input,

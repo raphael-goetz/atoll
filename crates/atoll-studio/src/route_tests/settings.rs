@@ -28,6 +28,44 @@ async fn console_index_does_not_run_or_select_an_operation() {
 }
 
 #[tokio::test]
+async fn network_settings_show_the_four_destinations_and_load_installation_controls_in_place() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let id = sample_network(&owner, &store).await;
+    open(
+        &owner,
+        &format!("/settings?network={id}"),
+        &[
+            "Just you",
+            "Connections",
+            "Tern is off",
+            "Discord is not connected",
+            "This installation",
+            "Developer console",
+        ],
+    )
+    .await;
+    open(
+        &owner,
+        &format!("/settings/retention?network={id}"),
+        &[
+            "retention-messages",
+            "retention-review",
+            "These limits apply to all networks",
+        ],
+    )
+    .await;
+    open(
+        &owner,
+        &format!("/settings/networks?network={id}"),
+        &["New network", "Atoll version", "Backups"],
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn a_scoped_builder_changes_display_choices_without_installation_access() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
