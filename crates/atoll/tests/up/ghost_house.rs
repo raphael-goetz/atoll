@@ -76,6 +76,11 @@ async fn run_manor(published: bool) -> Result<()> {
         if visit == 1 || published {
             retired(&staff, &ready).await?;
         }
+        if visit == 1 && published {
+            // The visitor left from the lobby, which keeps their seat for a
+            // reconnect. Only after that is the address a new visit.
+            sleep(Duration::from_secs(31)).await;
+        }
     }
     network.shutdown().await
 }
@@ -259,11 +264,18 @@ async fn finish_visit(solo: &mut Bot, ready: &Ready, staff: &Client) -> Result<(
     // Stay connected through the result countdown and the transfer home.
     timeout(WAIT * 3, async {
         loop {
+            // The publication replaced the lobby that `ready` names.
             let row = located(staff, "Walker").await?;
-            if ready.lobby.iter().any(|home| home["id"] == row["server"]) {
+            let running = staff
+                .read::<Vec<Value>>("instance.list", &json!({"network_id": ready.network_id}))
+                .await?
+                .output;
+            if running.iter().any(|server| {
+                server["id"] == row["server"] && server["group_id"] == json!(ready.group_id)
+            }) {
                 return anyhow::Ok(());
             }
-            sleep(Duration::from_millis(250)).await;
+            sleep(Duration::from_secs(1)).await;
         }
     })
     .await

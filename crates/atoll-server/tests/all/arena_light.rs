@@ -260,7 +260,9 @@ async fn the_first_chunk_then_candle_lamps_and_reset_are_private_to_a_match() ->
     let mut first = join(addr, "First").await?;
     let mut second = join(addr, "Second").await?;
     let mut other = join(addr, "Other").await?;
-    ensure!(server.subsystem_work().stored_relights > 0);
+    // The map was stored with complete light, so nothing computed it again.
+    // `join` has checked the values in the first packets.
+    ensure!(server.subsystem_work().stored_relights == 0);
     for (lit, expected) in [(true, 2), (false, 0)] {
         let state = game_block_state(&format!("minecraft:candle[lit={lit}]")).context("candle")?;
         let (_, previous) = server

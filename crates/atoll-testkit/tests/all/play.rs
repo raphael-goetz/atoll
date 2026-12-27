@@ -67,6 +67,27 @@ async fn boundary(
     Ok(())
 }
 
+/// A kit waits for a client that is still loading, like the start position.
+/// Read it at a boundary, where it is either absent or complete.
+async fn equipped(server: &RunningEngine, id: MatchId, player: Uuid) -> Result {
+    timeout(WAIT, async {
+        loop {
+            let (_, kit) = server
+                .commands()
+                .try_enqueue(move |ctx| {
+                    ctx.game_actions(id)?.tick(Some((1, 1)));
+                    ctx.match_inventory(id, player)
+                })?
+                .wait()
+                .await?;
+            if !kit.ok_or("no inventory")?.is_empty() {
+                return Ok(());
+            }
+        }
+    })
+    .await?
+}
+
 #[derive(Debug, Default, PartialEq)]
 struct Seen {
     hud: Vec<HudPacket>,
@@ -308,6 +329,7 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
             })
     })
     .await?;
+    equipped(&server, id, player).await?;
     let inventory = server.inventory(player)?;
     assert_eq!(inventory.get(&0), Some(&held));
     assert_eq!(inventory.get(&39), Some(&worn));
@@ -396,6 +418,7 @@ async fn a_kit_keeps_its_released_stacks_through_use_a_move_and_a_return() -> Re
         )
     })
     .await?;
+    equipped(&server, id, player).await?;
     let restored = server.inventory(back.uuid())?;
     assert_eq!(restored.get(&usize::from(slot)), Some(&held));
     assert_eq!(restored.get(&39), Some(&worn));

@@ -359,7 +359,7 @@ impl Round {
             settings.ghosts.min(n / 2)
         };
         let haunted = n - ghosts;
-        let turns = super::route::turns(settings.turns, haunted);
+        let turns = super::route::turns(settings.turns, haunted, house);
         let target = (haunted * turns * settings.quota).div_ceil(100);
         let mut rng = ctx.rng();
         let mut keys = manor.keys.clone();

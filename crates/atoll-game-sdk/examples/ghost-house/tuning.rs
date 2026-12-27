@@ -35,6 +35,14 @@ macro_rules! tuning {
     };
 }
 
+impl Tuning {
+    /// Seconds without the house after a touch. The full time belongs to one
+    /// person. In a group the others would otherwise work undisturbed.
+    pub(super) fn absence(&self, living: usize) -> u32 {
+        (self.gone_seconds / living.max(1) as u32).max(3)
+    }
+}
+
 tuning! {
     house_motion {
         drift_speed: "Search speed (tenths of a block/s)", 15, 35, 24;

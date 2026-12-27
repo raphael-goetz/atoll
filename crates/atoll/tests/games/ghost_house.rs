@@ -55,6 +55,8 @@ fn crowded_round(cooperative: bool) {
     }
     if cooperative {
         guest.settings.insert("house".into(), "2".into());
+        // The subject is the budget of sixteen simultaneous turns.
+        guest.settings.insert("turns".into(), "1".into());
         // Every possible spawn is safe, visible and within drawing range.
         guest.settings.insert(
             "ghost".into(),
@@ -201,6 +203,11 @@ struct Catalog(std::collections::BTreeMap<String, String>);
 impl atoll_game_host::WorldView for Catalog {
     fn kit_item(&self, name: &str) -> bool {
         atoll_pumpkin::game_kit_item(name) || self.0.values().any(|id| id == name)
+    }
+
+    fn release_prop(&self, id: atoll_types::ContentId) -> bool {
+        let id = id.to_string();
+        self.0.values().any(|known| *known == id)
     }
 
     fn released_item(&self, key: &str) -> Option<String> {
