@@ -218,11 +218,6 @@ impl Replica {
     }
 }
 
-/// The last six characters identify a replica within its group.
-pub(crate) fn short(id: &str) -> String {
-    id[id.len().saturating_sub(6)..].to_owned()
-}
-
 /// Read one page of a typed query, or fail with the server's message.
 pub(crate) async fn read<T: serde::de::DeserializeOwned>(
     client: &Client,
