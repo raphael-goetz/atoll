@@ -411,16 +411,16 @@ fn server_join(join: Option<&live::JoinAddress>, group: GroupId) -> Option<(Stri
     let address = host
         .address
         .as_ref()
-        .filter(|value| !value.is_empty() && Some(*value) != join.address.as_ref())?;
+        .filter(|value| !value.trim().is_empty() && Some(*value) != join.address.as_ref())?;
     Some((address.clone(), host.local_only))
 }
 
 #[component]
 fn Join(address: String, local_only: bool) -> Element {
-    rsx! { div {
-        CopyField { label:"Players join at",value:address,compact:false }
-        if local_only { p { class:"servers-note", "Only from this computer." } }
-    } }
+    rsx! {
+        CopyField { label:"Players join at",value:address,
+            hint:local_only.then(|| "Only from this computer.".to_string()) }
+    }
 }
 
 #[cfg(test)]
