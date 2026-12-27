@@ -169,13 +169,18 @@ async fn load(
         cms.read("schema.get", query).await?
     };
     let mut targets = BTreeMap::new();
-    for family in schema["references"]
+    let mut families = schema["references"]
         .as_object()
         .into_iter()
         .flat_map(|map| map.values())
         .filter_map(Value::as_str)
-        .collect::<BTreeSet<_>>()
-    {
+        .collect::<BTreeSet<_>>();
+    // Kit entries are checked by the built-in validator, not a static
+    // reference path. Resolve item names for all slots with one paged list.
+    if !history && schema["id"] == "atoll.kit" {
+        families.insert("atoll.item");
+    }
+    for family in families {
         let rows = cms.pages("entry.search", json!({"schema":family})).await?;
         let mut options = rows
             .iter()
@@ -189,7 +194,7 @@ async fn load(
         }
         let mut values = options
             .into_iter()
-            .map(|(id, label)| Choice::new(id, label))
+            .map(|(id, key)| Choice::new(id, super::names::words(&key)))
             .collect::<Vec<_>>();
         values.sort_by(|a, b| a.label.cmp(&b.label));
         targets.insert(family.to_owned(), values);
@@ -827,6 +832,34 @@ async fn pause() {
     crate::live::wait(700).await;
 }
 
+fn kit_contents(cms: Cms, form: &Form, draft: &str) -> Element {
+    let body = form.body.read();
+    let options = form.def.targets.get("atoll.item");
+    rsx! {
+        table { class:"k-plain", aria_label:"Items in this kit",
+            tbody {
+                for (index,stack) in body.payload["entries"].as_array().into_iter().flatten().enumerate() {
+                    if let Some(item) = options.and_then(|rows|rows.iter().find(|row|stack["item"]==row.id)) {
+                        tr { key:"{index}",
+                            th { scope:"row",
+                                Link { to:View::Entry { schema:String::new(), version:0, id:item.id.clone(), draft:draft.to_owned() }
+                                    .route(Some(cms.network),cms.env),
+                                    "{item.label}"
+                                    if let Some(quantity) = stack["quantity"].as_u64().filter(|n|*n>1) { " × {quantity}" }
+                                }
+                            }
+                            td {
+                                if let Some(slot) = stack["slot"].as_u64() { "Slot {slot.saturating_add(1)}" }
+                                else if let Some(slot) = stack["slot"].as_str() { {super::names::words(slot)} }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[component]
 fn Editor(doc: Document, history: bool) -> Element {
     let cms = use_context::<Cms>();
@@ -1039,6 +1072,9 @@ fn Editor(doc: Document, history: bool) -> Element {
             History { id:id.clone(), head:saved.head.unwrap_or_default(), enabled:can_restore, on_restore:move |revision| save.call(Some(revision)) }
         } else {
             div { class:"ce-editor",
+                if family == "atoll.kit" && !new {
+                    {kit_contents(cms,&form,&saved.draft)}
+                }
                 PreviewPane { family:family.clone(), version: version.as_u64().unwrap_or_default(),
                     saved:saved.clone(), payload:body.read().payload.clone(), dirty }
                 fieldset { id:"kr-entry-form", class:"k-stack k-form-root", disabled:!writable, aria_label:"Entry fields",
@@ -1051,7 +1087,14 @@ fn Editor(doc: Document, history: bool) -> Element {
                                 failure.set(None);
                             } }
                     }
-                    Node { form, node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
+                    if family == "atoll.kit" && !new {
+                        details { class:"ui-disclosure", open:issues>0,
+                            summary { "Edit kit" }
+                            Node { form:form.clone(), node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
+                        }
+                    } else {
+                        Node { form:form.clone(), node:definition.schema["json_schema"].clone(), path:"",label:"Fields",required:true }
+                    }
                 }
             }
             Details { label:"Technical details",

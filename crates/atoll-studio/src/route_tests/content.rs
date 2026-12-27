@@ -410,3 +410,68 @@ async fn copy_and_publish(environment: &str, destination: &str) {
     assert!(!live.contains("Publish 1 change") && !live.contains("Changed, not published"));
     server.abort();
 }
+
+#[tokio::test]
+async fn searching_for_a_generated_stack_opens_the_kit_and_its_item_links() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (client, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&client, &store).await;
+    let staff = client.clone().with_scope(Scope::Network(network));
+    change(&staff, "kraken.schema.install_builtins", json!({})).await;
+    let draft = change(
+        &staff,
+        "kraken.draft.create",
+        json!({"environment":"dev","name":"Equipment"}),
+    )
+    .await;
+    let item = change(&staff,"kraken.draft.add",json!({"draft_id":draft["draft_id"],"expected":0,
+        "key":"games:manor/item/amethyst_shard","schema":"atoll.item","version":1,
+        "payload":{"display_name":[{"text":"Amethyst shard"}],"material":"minecraft:amethyst_shard"}
+    })).await;
+    let kit = change(
+        &staff,
+        "kraken.draft.add",
+        json!({"draft_id":draft["draft_id"],"expected":1,
+            "key":"games:manor/kit/ghost","schema":"atoll.kit","version":1,
+            "payload":{"inventory_slots":9,"entries":[{"id":"kitentry_01J00000000000000000000001",
+                "item":item["entry_id"],"slot":0,"quantity":3}]}
+        }),
+    )
+    .await;
+    let path = Route::kraken(Some(network)).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(client.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the kit instead of an item card", |html| {
+        html.contains("Ghost kit") && html.contains("1 thing")
+    })
+    .await;
+    assert!(!html.contains("k-initial"));
+    interact(&mut dom, "kr-find", Some("amethyst shard"));
+    let html = settle(&mut dom, "the kit as a search result", |html| {
+        html.contains("Ghost kit") && html.contains("amethyst shard")
+    })
+    .await;
+    let kit_id = kit["entry_id"].as_str().unwrap();
+    let item_id = item["entry_id"].as_str().unwrap();
+    assert!(html.contains(&format!("entry={kit_id}")));
+    let draft = draft["draft_id"].as_str().unwrap();
+    let path =
+        format!("/operations/kraken?network={network}&screen=entry&entry={kit_id}&draft={draft}");
+    open(
+        &client,
+        &path,
+        &[
+            "Items in this kit",
+            "Amethyst shard",
+            "× 3",
+            "Slot 1",
+            &format!("entry={item_id}"),
+        ],
+    )
+    .await;
+    server.abort();
+}

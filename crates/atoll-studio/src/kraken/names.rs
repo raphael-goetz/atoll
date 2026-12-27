@@ -74,6 +74,12 @@ pub(super) fn game_path(key: &str) -> Option<(&str, &str)> {
 
 pub(super) fn words(key: &str) -> String {
     if let Some((_, path)) = game_path(key)
+        && let Some(item) = path.strip_prefix("item/")
+        && let Some(material) = item.split('/').next().filter(|s| !s.is_empty())
+    {
+        return words(material);
+    }
+    if let Some((_, path)) = game_path(key)
         && let Some(team) = path.strip_prefix("kit/")
         && !team.is_empty()
         && !team.contains('/')

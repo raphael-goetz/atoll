@@ -232,6 +232,12 @@ fn rich(schema: &Value, path: &str) -> bool {
 }
 
 fn reference<'a>(definition: &'a Definition, path: &str) -> Option<&'a str> {
+    if definition.schema["id"] == "atoll.kit"
+        && path.starts_with("/entries/")
+        && path.ends_with("/item")
+    {
+        return Some("atoll.item");
+    }
     let refs = &definition.schema["references"];
     refs[path].as_str().or_else(|| {
         let (parent, index) = path.rsplit_once('/')?;

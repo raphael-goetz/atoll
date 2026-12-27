@@ -21,6 +21,38 @@ pub(super) struct Pin {
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(super) struct Edge {
     pub id: String,
+    #[serde(default)]
+    pub schema: String,
+}
+
+// Game scaffolds give ordinary stacks a permanent item ID. Match the exact
+// vanilla payload (including worn equipment) before folding one into its
+// kit. Changing the name, behavior or model makes it an item in its own right.
+fn scaffold_stack(pin: &Pin) -> bool {
+    if pin.schema != "atoll.item" || pin.tombstone {
+        return false;
+    }
+    let Some(path) = names::game_path(&pin.key).and_then(|(_, path)| path.strip_prefix("item/"))
+    else {
+        return false;
+    };
+    let mut parts = path.split('/');
+    let Some(material) = parts.next().filter(|name| !name.is_empty()) else {
+        return false;
+    };
+    let mut expected = json!({
+        "display_name":[{"text":words(material)}],
+        "material":format!("minecraft:{material}")
+    });
+    if let Some(slot) = parts.next() {
+        let slot = match slot {
+            "offhand" => "off_hand",
+            "head" | "chest" | "legs" | "feet" => slot,
+            _ => return false,
+        };
+        expected["components"] = json!({"equippable":{"slot":slot},"max_stack_size":1});
+    }
+    parts.next().is_none() && crate::kraken::api::evidence_key(&mut expected) == pin.digest
 }
 
 #[derive(Deserialize)]
@@ -51,6 +83,22 @@ impl Entry {
         faces
             .get(&self.selection())
             .map_or_else(|| words(&self.pin.key), |f| f.name.clone())
+    }
+
+    pub(super) fn kit_size(&self) -> Option<String> {
+        (self.pin.schema == "atoll.kit" && !self.pin.tombstone).then(|| {
+            let count = self
+                .pin
+                .dependencies
+                .iter()
+                .filter(|edge| edge.schema == "atoll.item")
+                .count();
+            if count == 1 {
+                "1 thing".into()
+            } else {
+                format!("{count} things")
+            }
+        })
     }
 
     pub(super) fn selection(&self) -> String {
@@ -102,10 +150,10 @@ impl Entry {
                     .is_some_and(|place| place.to_lowercase().contains(term))
                 || self.pin.dependencies.iter().any(|edge| {
                     edge.id.to_lowercase().contains(term)
-                        || data
-                            .keys
-                            .get(&edge.id)
-                            .is_some_and(|key| key.to_lowercase().contains(term))
+                        || data.keys.get(&edge.id).is_some_and(|key| {
+                            key.to_lowercase().contains(term)
+                                || words(key).to_lowercase().contains(term)
+                        })
                 }))
     }
 
@@ -152,6 +200,8 @@ pub(super) struct Catalog {
     pub generation: u64,
     pub pending: usize,
     pub(super) used_by: BTreeMap<String, String>,
+    /// Still addressable in the editor, technical record and copy picker.
+    pub(super) nested: BTreeSet<String>,
 }
 
 fn decode<T: DeserializeOwned>(v: Value) -> Result<T, ApiError> {
@@ -338,12 +388,16 @@ impl Catalog {
         // Keep proposals separate. Prefer an actual kit edge over a game
         // reference, regardless of iteration order in the manifest.
         let mut parents = BTreeMap::new();
+        let mut other_uses = BTreeSet::new();
         for owner in self.entries.iter().filter(|e| !e.pin.tombstone) {
             for edge in &owner.pin.dependencies {
                 let key = (owner.draft.as_str(), edge.id.as_str());
                 if owner.pin.schema == "atoll.kit" {
                     parents.insert(key, &owner.pin);
                 } else {
+                    if owner.pin.schema != "atoll.game" {
+                        other_uses.insert(edge.id.as_str());
+                    }
                     parents.entry(key).or_insert(&owner.pin);
                 }
             }
@@ -353,6 +407,12 @@ impl Catalog {
             let parent = parents
                 .get(&(row.draft.as_str(), id))
                 .or_else(|| parents.get(&("", id)));
+            if parent.is_some_and(|p| p.schema == "atoll.kit")
+                && !other_uses.contains(id)
+                && scaffold_stack(&row.pin)
+            {
+                self.nested.insert(row.selection());
+            }
             let game = parent
                 .and_then(|pin| names::game_path(&pin.key))
                 .or_else(|| names::game_path(&row.pin.key))
@@ -375,7 +435,11 @@ impl Catalog {
 
     pub(super) fn kinds(&self) -> Vec<Kind> {
         let mut counts = BTreeMap::<&str, BTreeSet<&str>>::new();
-        for row in &self.entries {
+        for row in self
+            .entries
+            .iter()
+            .filter(|row| !self.nested.contains(&row.selection()))
+        {
             counts
                 .entry(&row.pin.schema)
                 .or_default()
@@ -458,7 +522,10 @@ impl Catalog {
         // grouping, so Published can still open the deployed version.
         for row in self.entries.iter().filter(|r| r.pin.schema == schema) {
             let label = row.label(faces);
-            if row.matches(filters, &label, &term, self) && seen.insert(&row.pin.id) {
+            if !self.nested.contains(&row.selection())
+                && row.matches(filters, &label, &term, self)
+                && seen.insert(&row.pin.id)
+            {
                 rows.push((row, label));
             }
         }

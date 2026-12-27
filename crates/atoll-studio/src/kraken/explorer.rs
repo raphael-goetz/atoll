@@ -511,7 +511,8 @@ fn Results(
             let mut missed = false;
             let mut batch = Faces::new();
             for row in &data.entries {
-                if !needs_body(row)
+                if data.nested.contains(&row.selection())
+                    || !needs_body(row)
                     || !(filter.includes(&row.pin.schema)
                         || starter.as_ref() == Some(&row.pin.schema))
                     || faces.peek().contains_key(&row.selection())
@@ -626,7 +627,9 @@ fn Results(
                         tbody {
                             for (row,name) in rows {
                                 tr {key:"{row.pin.id}",
-                                    th {scope:"row", Link { to:edit(row), "{name}" }}
+                                    th {scope:"row", Link { to:edit(row), "{name}"
+                                        if let Some(size) = row.kit_size() { span { class:"kr-subtle", " · {size}" } }
+                                    }}
                                     if *places {
                                         td { if let Some(place)=detail(row) {"{place}"} }
                                     }

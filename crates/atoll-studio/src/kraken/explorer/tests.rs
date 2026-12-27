@@ -28,7 +28,10 @@ fn entry(id: &str, key: &str, draft: &str) -> Entry {
 
 fn catalog() -> Catalog {
     let mut pending = entry("a", "hub:torch", "draft");
-    pending.pin.dependencies.push(Edge { id: "icon".into() });
+    pending.pin.dependencies.push(Edge {
+        id: "icon".into(),
+        schema: "atoll.font".into(),
+    });
     Catalog {
         versions: [
             "atoll.item",
@@ -193,10 +196,16 @@ fn identical_items_name_the_game_and_the_kit_that_uses_each_one() {
         let item = entry(id, &format!("games:{id}/item/arrow"), "");
         let mut kit = entry(&format!("kit-{id}"), &format!("games:{id}/kit/{team}"), "");
         kit.pin.schema = "atoll.kit".into();
-        kit.pin.dependencies.push(Edge { id: id.into() });
+        kit.pin.dependencies.push(Edge {
+            id: id.into(),
+            schema: "atoll.item".into(),
+        });
         let mut game = entry(&format!("game-{id}"), &format!("games:{id}/game"), "");
         game.pin.schema = "atoll.game".into();
-        game.pin.dependencies.push(Edge { id: id.into() });
+        game.pin.dependencies.push(Edge {
+            id: id.into(),
+            schema: "atoll.item".into(),
+        });
         data.entries.extend([item, kit, game]);
     }
     data.locate(&[
@@ -226,4 +235,50 @@ fn retirements_and_delegated_work_open_for_review_only() {
     row.delegated = false;
     row.pin.tombstone = true;
     assert!(matches!(row.edit(), View::Review { .. }));
+}
+
+#[test]
+fn only_unmodified_scaffold_stacks_disappear_into_their_kit() {
+    let mut data = catalog();
+    data.entries.clear();
+    data.versions
+        .insert("atoll.kit".into(), BTreeSet::from([1]));
+    let mut kit = entry("kit", "games:manor/kit/ghost", "");
+    kit.pin.schema = "atoll.kit".into();
+    for (id, key) in [
+        ("vanilla", "games:manor/item/amethyst_shard"),
+        ("edited", "games:manor/item/arrow"),
+        ("authored", "workshop:amethyst_shard"),
+    ] {
+        let mut item = entry(id, key, "");
+        item.pin.digest = crate::kraken::api::evidence_key(&mut json!({
+            "display_name":[{"text":"Amethyst shard"}],"material":"minecraft:amethyst_shard"
+        }));
+        data.keys.insert(id.into(), key.into());
+        data.entries.push(item);
+        kit.pin.dependencies.push(Edge {
+            id: id.into(),
+            schema: "atoll.item".into(),
+        });
+    }
+    kit.pin.dependencies.push(Edge {
+        id: "wall".into(),
+        schema: "atoll.block".into(),
+    });
+    assert_eq!(kit.kit_size().as_deref(), Some("3 things"));
+    data.entries.push(kit);
+    data.locate(&[]);
+    assert_eq!(counts(&data.kinds())[1], 3);
+    let faces = Faces::new();
+    let items = data.visible("atoll.item", &Filters::default(), &faces);
+    assert_eq!(items.len(), 2);
+    assert!(items.iter().all(|(item, _)| item.pin.id != "vanilla"));
+    let find = Filters {
+        search: "amethyst shard".into(),
+        ..Filters::default()
+    };
+    let found = data.visible("atoll.kit", &find, &faces);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].1, "Ghost kit");
+    assert!(matches!(found[0].0.edit(), View::Entry{ref id,..} if id=="kit"));
 }
