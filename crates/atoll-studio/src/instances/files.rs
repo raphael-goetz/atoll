@@ -3,12 +3,12 @@
 
 use atoll_client::Client;
 use atoll_types::{
-    ApiError, GroupId, InstanceId, NetworkId,
+    ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Timestamp,
     instances::{FileContent, FileKind, FileListing, InstanceFile, MAX_FILE_BYTES, workspace_path},
 };
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, CodeBlock, DataTable, EmptyKind, EmptyState,
-    ReadState, TableCell, TableColumn, TableRow, format_number,
+    Alert, AlertTone, Button, ButtonVariant, CodeBlock, DataTable, ReadState, TableCell,
+    TableColumn, TableIntent, TableRow, format_number, format_quantity, page::Ago,
 };
 use dioxus::prelude::*;
 
@@ -51,6 +51,27 @@ fn state<T>(result: Option<Result<T, ApiError>>) -> ReadState<T> {
     }
 }
 
+// Keep dates sortable as instants even when multiple rows say “a minute ago”.
+fn modified(at: Timestamp, now: Timestamp) -> TableCell {
+    let seconds = now.duration_since(at).unwrap_or_default().as_secs();
+    let label = match seconds {
+        0..60 => "Just now".into(),
+        60..3600 => format!(
+            "{} ago",
+            format_quantity((seconds / 60) as usize, "minute", "minutes")
+        ),
+        3600..86400 => format!(
+            "{} ago",
+            format_quantity((seconds / 3600) as usize, "hour", "hours")
+        ),
+        _ => format!(
+            "{} ago",
+            format_quantity((seconds / 86400) as usize, "day", "days")
+        ),
+    };
+    TableCell::Number(at.into_jiff().as_second() as f64, label)
+}
+
 /// Loads the directory and the selected file named by the route.
 #[component]
 pub(crate) fn FileBrowser(
@@ -60,37 +81,77 @@ pub(crate) fn FileBrowser(
     instance_id: InstanceId,
     path: String,
     file: Option<String>,
+    can_read: bool,
 ) -> Element {
-    let valid =
-        workspace_path(&path).is_ok() && file.as_deref().is_none_or(|f| workspace_path(f).is_ok());
+    if workspace_path(&path).is_err()
+        || file
+            .as_deref()
+            .is_some_and(|f| f.is_empty() || workspace_path(f).is_err())
+    {
+        return rsx! {
+            Alert { tone: AlertTone::Danger, title: "Path outside the workspace",
+                body: "Choose a file or folder in this server’s workspace." }
+            Button { label: "Open workspace", shell_link: true,
+                href: Route::instance(Some(network), group_id, instance_id, Some("files"), None, None).to_string() }
+        };
+    }
+    let path = path.trim_end_matches('/').to_owned();
+    let key = format!("{network}/{group_id}/{instance_id}/{can_read}/{path}");
+    let requests = rsx! {
+        FileRequests { key: "{key}",
+            client, network, group_id, instance_id, path, file, can_read }
+    };
+    // Reconcile inside a fragment so a folder change cancels its old reads.
+    rsx! { {requests} }
+}
+
+#[component]
+fn FileRequests(
+    client: Signal<Client>,
+    network: NetworkId,
+    group_id: GroupId,
+    instance_id: InstanceId,
+    path: String,
+    file: Option<String>,
+    can_read: bool,
+) -> Element {
     let target = move |path: String| InstanceFile {
         network_id: network,
         group_id,
         instance_id,
         path,
     };
-    let listing = use_resource(use_reactive((&path,), move |(path,)| async move {
-        if workspace_path(&path).is_err() {
-            return None;
-        }
-        Some(call::<FileListing>(&client(), "instance.files.list", &target(path)).await)
+    let directory = target(path.clone());
+    let mut listing = use_resource(move || {
+        let directory = directory.clone();
+        async move { call::<FileListing>(&client(), "instance.files.list", &directory).await }
+    });
+    let mut content = use_resource(use_reactive((&file,), move |(file,)| async move {
+        let path = file.filter(|_| can_read)?;
+        let result =
+            call::<FileContent>(&client(), "instance.files.read", &target(path.clone())).await;
+        Some((path, result))
     }));
-    let content = use_resource(use_reactive((&file,), move |(file,)| async move {
-        let file = file.filter(|f| workspace_path(f).is_ok())?;
-        Some(call::<FileContent>(&client(), "instance.files.read", &target(file)).await)
-    }));
-    if !valid {
-        return rsx! {
-            Alert { tone: AlertTone::Danger, title: "Path outside the workspace",
-                body: "Use a relative path inside the instance workspace." }
-        };
-    }
-    let listing = state(listing.read().clone().flatten());
-    let content = file
+    let entries = listing.read().clone();
+    let lost_access = matches!(&entries, Some(Err(e)) if matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized));
+    // A previous response may still be cached while a different file loads.
+    // Never display that text under the next file’s name, or after a denial.
+    let preview = file
         .as_ref()
-        .map(|_| state(content.read().clone().flatten()));
+        .filter(|_| can_read && !lost_access)
+        .map(|name| {
+            state(
+                content
+                    .read()
+                    .clone()
+                    .flatten()
+                    .and_then(|(path, result)| (path == *name).then_some(result)),
+            )
+        });
     rsx! {
-        FilePanel { network, group_id, instance_id, path, listing, file, content }
+        FilePanel { network, group_id, instance_id, path, listing: state(entries), file,
+            content: preview, can_read,
+            on_retry: move |_| listing.restart(), on_read_again: move |_| content.restart() }
     }
 }
 
@@ -104,6 +165,9 @@ pub(crate) fn FilePanel(
     listing: ReadState<FileListing>,
     file: Option<String>,
     content: Option<ReadState<FileContent>>,
+    #[props(default = true)] can_read: bool,
+    on_retry: Option<EventHandler<()>>,
+    on_read_again: Option<EventHandler<()>>,
 ) -> Element {
     let href = |path: &str, file: Option<String>| {
         Route::instance(
@@ -124,6 +188,8 @@ pub(crate) fn FilePanel(
     }
     let last = crumbs.len() - 1;
     let truncated = matches!(&listing, ReadState::Ready(l) if l.truncated);
+    let now = Timestamp::now();
+    let mut changed = None;
     let rows = match listing {
         ReadState::Ready(listing) if listing.entries.is_empty() => ReadState::Empty,
         ReadState::Ready(listing) => ReadState::Ready(
@@ -137,14 +203,18 @@ pub(crate) fn FilePanel(
                         FileKind::Directory => {
                             (format!("{}/", entry.name), href(&full, None), "Folder")
                         }
-                        FileKind::File => {
+                        FileKind::File if can_read => {
                             (entry.name.clone(), href(&path, Some(full.clone())), "File")
                         }
+                        FileKind::File => (entry.name.clone(), href(&path, None), "File"),
                         FileKind::Link => {
                             (entry.name.clone(), href(&path, None), "Link, not followed")
                         }
                         FileKind::Other => (entry.name.clone(), href(&path, None), "Special file"),
                     };
+                    if file.as_deref() == Some(full.as_str()) {
+                        changed = entry.modified;
+                    }
                     TableRow {
                         id: format!("entry-{index}"),
                         label,
@@ -156,11 +226,9 @@ pub(crate) fn FilePanel(
                             } else {
                                 TableCell::Unavailable
                             },
-                            entry.modified.map_or(TableCell::Unavailable, |at| {
-                                TableCell::Text(
-                                    at.into_jiff().strftime("%Y-%m-%d %H:%M UTC").to_string(),
-                                )
-                            }),
+                            entry
+                                .modified
+                                .map_or(TableCell::Unavailable, |at| modified(at, now)),
                         ],
                         selected: file.as_deref() == Some(full.as_str()),
                         actions: vec![],
@@ -191,17 +259,19 @@ pub(crate) fn FilePanel(
                     }
                 }
             }
-            p { class: "ui-caption", "Read only. Files outside the instance workspace and linked files cannot be opened." }
+            p { class: "ui-caption",
+                if can_read { "Read only. You can open files in this workspace, but links stay closed." }
+                else { "You can browse folders. Ask an administrator for access to read files." }
+            }
             if truncated {
                 Alert { tone: AlertTone::Warning, title: "Listing shortened", body: "Only the first 1,000 entries are shown." }
             }
             DataTable { id: "instance-files", title: "Files in {crumbs_label(&path)}", primary: "Name", shell_links: true,
                 columns: vec![column("Type", false), column("Size", true), column("Modified", false)],
-                rows, on_intent: |_| {},
-                empty: rsx! { EmptyState { title: "Empty folder", kind: EmptyKind::NoMatches, compact: true,
-                    guidance: "This folder has no files." } } }
-            if let (Some(name), Some(content)) = (file, content) {
-                FileViewer { name, content }
+                rows, on_intent: move |intent| if intent == TableIntent::Retry && let Some(retry) = on_retry { retry.call(()); },
+                empty: rsx! { p { "This folder is empty." } } }
+            if can_read && let (Some(name), Some(content)) = (file, content) {
+                FileViewer { name, content, changed, on_read_again }
             }
         }
     }
@@ -216,18 +286,30 @@ fn crumbs_label(path: &str) -> String {
 }
 
 #[component]
-fn FileViewer(name: String, content: ReadState<FileContent>) -> Element {
+fn FileViewer(
+    name: String,
+    content: ReadState<FileContent>,
+    changed: Option<Timestamp>,
+    on_read_again: Option<EventHandler<()>>,
+) -> Element {
     rsx! {
-        Card { title: "{name}",
+        section { class: "ui-stack", aria_label: "File preview",
+            h3 { class: "ui-data-heading", "{name}" }
             match content {
                 ReadState::Loading | ReadState::Stale { .. } => rsx! { p { role: "status", aria_busy: "true", "Reading the file" } },
                 ReadState::Empty => rsx! { p { "Empty file" } },
                 ReadState::Failed { message } => rsx! {
                     Alert { tone: AlertTone::Danger, title: "File unavailable", body: message }
+                    if let Some(retry) = on_read_again {
+                        Button { label: "Try again", on_press: retry }
+                    }
                 },
                 ReadState::Ready(content) => rsx! {
                     div { class: "ui-stack",
-                        p { class: "ui-caption", "{size(content.size)} · read access is audited" }
+                        p { class: "ui-caption", "{size(content.size)}"
+                            if let Some(at) = changed { " · Modified " Ago { at: at.to_string() } }
+                            " · Atoll records who opens this file."
+                        }
                         if content.redacted {
                             Alert { tone: AlertTone::Info, title: "Values masked",
                                 body: "Credentials and personal data in this file are shown as [redacted]." }
@@ -246,5 +328,55 @@ fn FileViewer(name: String, content: ReadState<FileContent>) -> Element {
                 },
             }
         }
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+    use atoll_types::instances::FileEntry;
+
+    #[test]
+    fn browsing_without_read_access_never_offers_or_displays_a_file() {
+        let listing = FileListing {
+            entries: vec![FileEntry {
+                name: "settings.toml".into(),
+                kind: FileKind::File,
+                size: 12,
+                modified: None,
+            }],
+            ..FileListing::default()
+        };
+        let content = FileContent {
+            path: "settings.toml".into(),
+            text: Some("example = 42".into()),
+            ..FileContent::default()
+        };
+        let html = dioxus::ssr::render_element(rsx! {
+            FilePanel {
+                network: NetworkId::generate(), group_id: GroupId::generate(), instance_id: InstanceId::generate(),
+                path: "", listing: ReadState::Ready(listing), file: "settings.toml",
+                content: ReadState::Ready(content), can_read: false,
+            }
+        });
+        assert!(html.contains("settings.toml") && html.contains("access to read files"));
+        assert!(!html.contains("file=settings.toml") && !html.contains("example = 42"));
+    }
+
+    #[test]
+    fn modification_age_keeps_a_numeric_sort_key_across_units() {
+        let now: Timestamp = "2026-12-20T12:00:00Z".parse().unwrap();
+        let earlier = now
+            .checked_sub(std::time::Duration::from_secs(7200))
+            .unwrap();
+        let recent = now.checked_sub(std::time::Duration::from_secs(60)).unwrap();
+        let (TableCell::Number(a, hours), TableCell::Number(b, minute)) =
+            (modified(earlier, now), modified(recent, now))
+        else {
+            panic!("Modified must sort by time");
+        };
+        assert!(a < b);
+        assert_eq!(hours, "2 hours ago");
+        assert_eq!(minute, "1 minute ago");
     }
 }
