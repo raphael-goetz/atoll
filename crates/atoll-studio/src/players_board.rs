@@ -82,7 +82,7 @@ fn capped(live: &Listing) -> bool {
     live.total as usize > live.players.len()
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Retained {
     // When the live roster was capped, narrow at the source as well.
     narrowed: Option<Listing>,
@@ -228,37 +228,40 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let CachedVisits(mut cache) = use_context();
     let mut cursors = use_signal(Vec::<Cursor>::new);
     let search = (prefix.clone(), server.clone());
-    let mut page = use_resource(move || {
-        let (prefix, server) = search.clone();
-        async move {
-            let cursor = cursors.read().last().cloned();
-            let Some(Ok(live)) = (roster.entries)() else {
-                cache.write().clear();
-                return Ok(Retained::default());
-            };
-            #[cfg(target_arch = "wasm32")]
-            if cursor.is_none() && !prefix.is_empty() {
-                crate::live::wait(225).await;
-            }
-            let can_list = offers(&session.catalog.read(), "player.list");
-            let result = retained(
-                &(session.client)(),
-                &live,
-                &prefix,
-                &server,
-                cursor,
-                can_list,
-            )
-            .await;
-            cache.set(
+    let (mut page, delay) = crate::staff::refresh::use_kept_by(
+        move || cursors.read().last().cloned(),
+        move || {
+            let (prefix, server) = search.clone();
+            async move {
+                let cursor = cursors.read().last().cloned();
+                let Some(Ok(live)) = (roster.entries)() else {
+                    cache.write().clear();
+                    return Ok(Retained::default());
+                };
+                #[cfg(target_arch = "wasm32")]
+                if cursor.is_none() && !prefix.is_empty() {
+                    crate::live::wait(225).await;
+                }
+                let can_list = offers(&session.catalog.read(), "player.list");
+                let result = retained(
+                    &(session.client)(),
+                    &live,
+                    &prefix,
+                    &server,
+                    cursor,
+                    can_list,
+                )
+                .await;
+                cache.set(
+                    result
+                        .as_ref()
+                        .map(|data| data.rows.clone())
+                        .unwrap_or_default(),
+                );
                 result
-                    .as_ref()
-                    .map(|data| data.rows.clone())
-                    .unwrap_or_default(),
-            );
-            result
-        }
-    });
+            }
+        },
+    );
     let selected = roster.selected();
     let today = day(Timestamp::now());
     let pages = cursors.read().len();
@@ -289,6 +292,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let busy = page.pending();
     rsx! {
         section { class: "players-directory", aria_label: "Players", aria_busy: "{busy}",
+            {crate::staff::refresh::warning(delay, "past players")}
             if !rows.is_empty() {
                 table { id: "player-directory", class: "players-table", aria_label: "Players",
                     thead { tr {

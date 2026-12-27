@@ -21,6 +21,7 @@ use crate::{
         Move, Privacy, Roster, Tab,
         history::History,
         offers,
+        refresh::{use_kept, warning},
         sanctions::{self, SanctionForm},
     },
     support::{
@@ -171,46 +172,32 @@ fn Head(name: String) -> Element {
     }
 }
 
-#[derive(Clone, Default)]
-struct Sessions {
-    data: Vec<Session>,
-    failed: bool,
-}
-
-fn use_sessions(reference: PlayerRef) -> Resource<Sessions> {
+fn use_sessions(
+    reference: PlayerRef,
+) -> (
+    Resource<Result<Vec<Session>, ApiError>>,
+    crate::staff::refresh::Delay,
+) {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
-    let mut last = use_signal(Vec::<Session>::new);
-    use_resource(move || async move {
+    use_kept(move || async move {
         changes();
         if !offers(&workspace.catalog.read(), "player.sessions") {
-            return Sessions::default();
+            return Ok(Vec::new());
         }
-        let input = json!({"reference":reference});
-        match control::list(&(workspace.client)(), "player.sessions", input).await {
-            Ok(data) => {
-                last.set(data.clone());
-                Sessions {
-                    data,
-                    failed: false,
-                }
-            }
-            Err(error) => {
-                if error.code == ErrorCode::Unauthorized {
-                    workspace.expired.call(());
-                }
-                if matches!(
-                    error.code,
-                    ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Unauthorized
-                ) {
-                    last.write().clear();
-                }
-                Sessions {
-                    data: last.peek().clone(),
-                    failed: true,
-                }
-            }
+        let result = control::list(
+            &(workspace.client)(),
+            "player.sessions",
+            json!({"reference":reference}),
+        )
+        .await;
+        if result
+            .as_ref()
+            .is_err_and(|e| e.code == ErrorCode::Unauthorized)
+        {
+            workspace.expired.call(());
         }
+        result
     })
 }
 
@@ -223,15 +210,15 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let client = workspace.client;
     let mut active = use_signal(|| "");
     let privacy_job = use_signal(|| None::<serde_json::Value>);
-    let mut identity = use_resource(move || async move {
+    let (mut identity, identity_delay) = use_kept(move || async move {
         (workload.changes)();
         if !offers(&workspace.catalog.read(), "player.resolve") {
             return Ok(None);
         }
         resolve(&client(), reference).await.map(Some)
     });
-    let mut sessions = use_sessions(reference);
-    let mut reports = use_resource(move || async move {
+    let (mut sessions, sessions_delay) = use_sessions(reference);
+    let (mut reports, reports_delay) = use_kept(move || async move {
         (workload.changes)();
         if !offers(&workspace.catalog.read(), timeline::LIST) {
             return Ok(vec![]);
@@ -240,7 +227,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         list.retain(|row| row.case.subject == reference);
         Ok::<_, ApiError>(list)
     });
-    let mut sanctions = sanctions::use_record(reference);
+    let (mut sanctions, sanction_delay) = sanctions::use_record(reference);
     let accounts = accounts::use_accounts();
     let identity_view = identity.read();
     let person = identity_view
@@ -253,7 +240,8 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let name = known.clone().unwrap_or_else(|| "Player".into());
     let entry = roster.entry(reference);
     let data = sessions.read();
-    let last = data.as_ref().and_then(|s| s.data.last());
+    let history = data.as_ref().and_then(|r| r.as_ref().ok());
+    let last = history.and_then(|rows| rows.last());
     let latest = entry.as_ref().and_then(|e| e.session.as_ref()).or(last);
     let tickets = workload.tickets.read();
     let ticket = tickets
@@ -312,6 +300,10 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     });
     rsx! {
         div { class: "players-profile",
+            {warning(sessions_delay, "sessions")}
+            {warning(identity_delay, "the profile")}
+            {warning(reports_delay, "reports")}
+            {warning(sanction_delay, "earlier sanctions")}
             header { class: "ui-row",
                 Head { name: name.clone() }
                 div {
@@ -324,7 +316,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         span { class: "players-muted", "Last confirmed on {roster.where_now(live.destination.backend)} " Ago { at: live.backend_confirmed_at.to_string() } }
                     } else if data.is_none() {
                         Waiting { what: "sessions" }
-                    } else if can("player.sessions") && !data.as_ref().is_some_and(|s| s.failed) {
+                    } else if can("player.sessions") && history.is_some() {
                         p { class: "ui-caption", "No retained sessions for this player." }
                     }
                 }
@@ -332,8 +324,8 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             if matches!(&*identity_view, Some(Err(_))) {
                 Button { label: "Try loading the profile again", variant: ButtonVariant::Ghost, on_press: move |_| identity.restart() }
             }
-            if data.as_ref().is_some_and(|s| s.failed) {
-                p { role: "alert", "Couldn’t update sessions. Any earlier sessions may be out of date." }
+            if matches!(&*data, Some(Err(_))) {
+                p { role: "alert", "Couldn’t load sessions." }
                 Button { label: "Try again", on_press: move |_| sessions.restart() }
             }
             div { class: "ui-row players-actions",
@@ -391,7 +383,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                 }
             }
             if let Some(name) = known.clone() { crate::players_board::VisitInfo { reference, name } }
-            History { sessions: data.as_ref().map(|s| s.data.clone()).unwrap_or_default(),
+            History { sessions: history.cloned().unwrap_or_default(),
                 player: person.map(|p| p.player), activity: events }
             if let Some(id) = open {
                 Link { class: "players-link", to: timeline::link(roster.network,id), "Open report" }

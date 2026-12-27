@@ -24,6 +24,7 @@ use crate::{
     player::PlayerName,
     staff::{
         Change, Roster, offers, problem,
+        refresh::{use_kept, warning},
         sanctions::{self, Record, SanctionForm},
     },
     workspace::Session,
@@ -36,14 +37,14 @@ const CLAIM: &str = "moderation.case.claim";
 const RESOLVE: &str = "moderation.case.resolve";
 const DECIDE: &str = "moderation.appeal.decide";
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct View {
     pub case: Case,
     intact: Vec<bool>,
     withheld: bool,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct Case {
     pub id: CaseId,
     pub subject: PlayerRef,
@@ -56,7 +57,7 @@ pub(crate) struct Case {
     evidence: Vec<CaseSnapshot>,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Event {
     revision: u64,
     at: Timestamp,
@@ -75,7 +76,7 @@ impl Event {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Reported {
@@ -114,7 +115,7 @@ enum Kind {
     },
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "snake_case")]
 enum Reporter {
     Player(PlayerRef),
@@ -292,7 +293,7 @@ pub(super) fn Report(id: CaseId) -> Element {
     let changes = use_context::<Workload>().changes;
     let accounts = accounts::use_accounts();
     let client = workspace.client;
-    let mut view = use_resource(move || async move {
+    let (mut view, delay) = use_kept(move || async move {
         changes();
         read::<View>(&client(), GET, &json!({"id":id})).await
     });
@@ -309,6 +310,7 @@ pub(super) fn Report(id: CaseId) -> Element {
     let case = &view.case;
     rsx! {
         section { class: "players-report ui-stack", aria_label: "Report",
+            {warning(delay, "this report")}
             h2 { "About " PlayerName { reference: case.subject } }
             if let Some(owner) = &case.assignee {
                 p { class: "ui-caption", "Assigned to {accounts::name(&accounts, owner)}" }
@@ -344,12 +346,12 @@ pub(super) fn Report(id: CaseId) -> Element {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Appeal {
     statement: String,
     verdict: Option<Verdict>,
 }
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Verdict {
     outcome: Value,
     response: String,
@@ -359,7 +361,7 @@ struct Verdict {
 fn AppealText(id: AppealId) -> Element {
     let session = use_context::<Session>();
     let changes = use_context::<Workload>().changes;
-    let mut appeal = use_resource(move || async move {
+    let (mut appeal, delay) = use_kept(move || async move {
         changes();
         read::<Appeal>(
             &(session.client)(),
@@ -369,6 +371,7 @@ fn AppealText(id: AppealId) -> Element {
         .await
     });
     rsx! {
+        {warning(delay, "this appeal")}
         strong { "Appeal" }
         match &*appeal.read() {
             None => rsx! { Waiting { what: "the appeal" } },
@@ -467,7 +470,7 @@ fn Decisions(
     let workspace = use_context::<Session>();
     let can = |op| offers(&workspace.catalog.read(), op);
     let roster = use_context::<Roster>();
-    let mut record = sanctions::use_record(subject);
+    let (mut record, delay) = sanctions::use_record(subject);
     let mut choosing = use_signal(|| false);
     let name = roster.name(subject).unwrap_or_else(|| "this player".into());
     let current = record.read();
@@ -490,6 +493,7 @@ fn Decisions(
         "Check that you own this report"
     };
     rsx! {
+        {warning(delay, "earlier sanctions")}
         if status != "resolved" {
             div { class: "ui-row",
                 if can_issue {

@@ -118,10 +118,15 @@ async fn load(client: &atoll_client::Client, subject: PlayerRef) -> Result<Recor
     }
 }
 
-pub(crate) fn use_record(subject: PlayerRef) -> Resource<Result<Option<Record>, ApiError>> {
+pub(crate) fn use_record(
+    subject: PlayerRef,
+) -> (
+    Resource<Result<Option<Record>, ApiError>>,
+    super::refresh::Delay,
+) {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
-    use_resource(move || async move {
+    super::refresh::use_kept(move || async move {
         changes();
         if !offers(&workspace.catalog.read(), "sanction.list") {
             return Ok(None);

@@ -49,7 +49,7 @@ pub(super) fn Sort(mut order: Signal<usize>) -> Element {
 pub(super) fn Activity() -> Element {
     let session = use_context::<Session>();
     let client = session.client;
-    let mut summary = use_resource(move || async move {
+    let (mut summary, delay) = crate::staff::refresh::use_kept(move || async move {
         if !offers(&session.catalog.read(), SUMMARY) {
             return Ok(Summary::default());
         }
@@ -60,7 +60,9 @@ pub(super) fn Activity() -> Element {
             rsx! { Button { label: "Try loading figures again", variant: ButtonVariant::Ghost,
             on_press: move |_| summary.restart() } }
         }
-        Some(Ok(data)) if data.known > 0 => board(data),
+        Some(Ok(data)) if data.known > 0 => {
+            rsx! { {crate::staff::refresh::warning(delay, "player totals")} {board(data)} }
+        }
         _ => rsx! {},
     }
 }

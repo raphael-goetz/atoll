@@ -33,7 +33,10 @@ use crate::{
     instances::{Proposal, read},
     live,
     player::PlayerName,
-    staff::{Roster, Tab, offers, problem as failure},
+    staff::{
+        Roster, Tab, offers, problem as failure,
+        refresh::{use_kept, use_kept_by, warning},
+    },
     workspace::Session,
 };
 
@@ -291,22 +294,29 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let mut page = use_signal(|| 0usize);
     let mut dirty = use_signal(|| false);
     let mut revoked = use_signal(|| false);
-    let mut filtered = use_resource(move || async move {
-        changes();
-        let filter = show();
-        if filter == "open" || revoked() || !offers(&catalog.read(), LIST) {
-            return Ok(vec![]);
-        }
-        crate::control::list::<Ticket>(&client(), LIST, json!({"show":filter,"limit":200})).await
-    });
-    let mut reports = use_resource(move || async move {
-        changes();
-        let filter = show();
-        if !offers(&catalog.read(), timeline::LIST) {
-            return Ok(vec![]);
-        }
-        queue::reports(&client(), &filter).await
-    });
+    let (mut filtered, filter_delay) = use_kept_by(
+        move || show(),
+        move || async move {
+            changes();
+            let filter = show();
+            if filter == "open" || revoked() || !offers(&catalog.read(), LIST) {
+                return Ok(vec![]);
+            }
+            crate::control::list::<Ticket>(&client(), LIST, json!({"show":filter,"limit":200}))
+                .await
+        },
+    );
+    let (mut reports, reports_delay) = use_kept_by(
+        move || show(),
+        move || async move {
+            changes();
+            let filter = show();
+            if !offers(&catalog.read(), timeline::LIST) {
+                return Ok(vec![]);
+            }
+            queue::reports(&client(), &filter).await
+        },
+    );
     use_future(move || async move {
         if !offers(&catalog.read(), LIST) {
             return;
@@ -427,6 +437,8 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                         show.set(value);
                         nav.replace(Tab::Inbox.href(roster.network));
                     } }
+                if show() != "open" { {warning(filter_delay, "conversations")} }
+                {warning(reports_delay, "reports")}
                 if revoked() {
                     Alert { title: "Support access revoked", tone: AlertTone::Danger,
                         body: "Your permission to read support conversations was removed." }
@@ -569,7 +581,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     // Kept until the server answered, so that a retry is the same message.
     let mut key = use_signal(|| None::<(OperationId, String)>);
     let target = id.clone();
-    let mut thread = use_resource(move || {
+    let (mut thread, delay) = use_kept(move || {
         let id = target.clone();
         async move {
             changes();
@@ -714,6 +726,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
         .unwrap_or_else(|| "Player".into());
     rsx! {
         section { class: "ui-stack studio-support-thread", aria_labelledby: TITLE,
+            {warning(delay, "this conversation")}
             Header { ticket: ticket.clone(), accounts: accounts.clone(), actions: current.actions.clone(), busy: busy() || sending() || review.read().is_some(),
                 on_action: press }
             if let Some(message) = problem() {
@@ -844,7 +857,7 @@ pub(crate) fn Notes(
     let mut problem = use_signal(|| None::<String>);
     let mut key = use_signal(|| None::<(OperationId, String)>);
     let target = id.clone();
-    let mut notes = use_resource(move || {
+    let (mut notes, delay) = use_kept(move || {
         let id = target.clone();
         async move {
             changes();
@@ -889,6 +902,7 @@ pub(crate) fn Notes(
         None => vec![],
     };
     rsx! {
+        {warning(delay, "staff notes")}
         NotesPanel { notes: found, accounts, profile, draft: draft(), busy: busy(), problem: problem(),
             on_edit: move |text| draft.set(text), on_add: add }
     }

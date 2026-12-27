@@ -7,6 +7,7 @@ mod desk;
 pub(crate) mod history;
 mod observation;
 mod privacy;
+pub(crate) mod refresh;
 pub(crate) mod sanctions;
 pub(crate) use privacy::Privacy;
 #[cfg(test)]

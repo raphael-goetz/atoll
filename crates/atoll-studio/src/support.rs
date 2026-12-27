@@ -18,7 +18,10 @@ use serde_json::json;
 use crate::{
     Route,
     instances::read,
-    staff::{Desk, Tab, offers},
+    staff::{
+        Desk, Tab, offers,
+        refresh::{Delay, use_kept},
+    },
     workspace::Session,
 };
 
@@ -73,6 +76,8 @@ impl Summary {
 #[derive(Clone, Copy)]
 pub(crate) struct Workload {
     pub changes: Signal<u64>,
+    pub tickets_delay: Delay,
+    pub summary_delay: Delay,
     pub tickets: Resource<Result<Vec<inbox::Ticket>, ApiError>>,
     summary: Resource<Result<Summary, ApiError>>,
 }
@@ -99,6 +104,7 @@ impl Workload {
 
 #[derive(Clone, Copy)]
 struct SharedSummary {
+    summary_delay: Delay,
     changes: Signal<u64>,
     summary: Resource<Result<Summary, ApiError>>,
 }
@@ -109,7 +115,7 @@ pub(crate) fn use_waiting(session: Session) -> u64 {
     let mut changes = use_signal(|| 0u64);
     let allowed =
         use_memo(move || session.network.is_some() && offers(&session.catalog.read(), SUMMARY));
-    let summary = use_resource(move || async move {
+    let (summary, summary_delay) = use_kept(move || async move {
         changes();
         if !allowed() {
             return Ok(Summary::default());
@@ -123,7 +129,11 @@ pub(crate) fn use_waiting(session: Session) -> u64 {
             changes += 1;
         }
     });
-    use_context_provider(|| SharedSummary { changes, summary });
+    use_context_provider(|| SharedSummary {
+        changes,
+        summary,
+        summary_delay,
+    });
     if allowed() {
         summary
             .read()
@@ -138,9 +148,13 @@ pub(crate) fn use_waiting(session: Session) -> u64 {
 pub(crate) fn use_workload() -> Workload {
     let session = use_context::<Session>();
     let client = session.client;
-    let SharedSummary { changes, summary } = use_context();
+    let SharedSummary {
+        changes,
+        summary,
+        summary_delay,
+    } = use_context();
     let allowed = use_memo(move || offers(&session.catalog.read(), inbox::LIST));
-    let tickets = use_resource(move || async move {
+    let (tickets, tickets_delay) = use_kept(move || async move {
         changes();
         if !allowed() {
             return Ok(vec![]);
@@ -151,7 +165,9 @@ pub(crate) fn use_workload() -> Workload {
     use_context_provider(|| Workload {
         changes,
         tickets,
+        tickets_delay,
         summary,
+        summary_delay,
     })
 }
 

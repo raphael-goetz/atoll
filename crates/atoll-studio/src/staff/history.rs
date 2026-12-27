@@ -119,7 +119,7 @@ pub(crate) fn History(
     let workspace = use_context::<Workspace>();
     let client = workspace.client;
     let mut all = use_signal(|| false);
-    let mut results = use_resource(use_reactive!(|player| async move {
+    let (mut results, delay) = super::refresh::use_kept(use_reactive!(|player| async move {
         if player.is_none() || !offers(&workspace.catalog.read(), "game.results.list") {
             return Ok(vec![]);
         }
@@ -163,6 +163,7 @@ pub(crate) fn History(
         }
     }
     rsx! {
+        {super::refresh::warning(delay, "rounds")}
         if !days.is_empty() {
             section { class: "players-history",
                 h3 { "History" }

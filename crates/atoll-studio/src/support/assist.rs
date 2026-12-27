@@ -246,11 +246,10 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     drop(catalog);
     let client = session.client;
     let id = case.clone();
-    let mut status =
-        use_resource(
-            move || async move { read::<AssistStatus>(&client(), STATUS, &json!({})).await },
-        );
-    let mut data = use_resource(move || {
+    let (mut status, status_delay) = crate::staff::refresh::use_kept(move || async move {
+        read::<AssistStatus>(&client(), STATUS, &json!({})).await
+    });
+    let (mut data, data_delay) = crate::staff::refresh::use_kept(move || {
         let id = id.clone();
         async move { read::<CaseData>(&client(), GET, &json!({ "id": id })).await }
     });
@@ -260,6 +259,7 @@ pub(crate) fn CaseAssist(case: String) -> Element {
         loop {
             crate::live::wait_until_visible().await;
             let next = match &*data.peek() {
+                _ if data_delay.peek().is_some() => Next::Nothing,
                 Some(Ok(case)) => next(&mut seen, case),
                 _ => Next::Nothing,
             };
@@ -324,6 +324,8 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     };
     let (setting, view) = (status.read(), data.read());
     rsx! {
+        {crate::staff::refresh::warning(status_delay, "advice settings")}
+        {crate::staff::refresh::warning(data_delay, "advice")}
         if let Some(message) = error() {
             Alert { title: "Couldn’t update advice", tone: AlertTone::Warning, body: message }
         }
