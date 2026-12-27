@@ -309,6 +309,76 @@ pub(crate) mod fixture {
 
     #[cfg(feature = "dynamic-light")]
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_candle_goes_dark_across_a_border_and_a_four_chunk_corner()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_util::math::position::BlockPos;
+
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("map");
+        let floor = ChunkData::empty(4, 4);
+        for z in [8, 15] {
+            floor.set_block_absolute_y(15, 63, z, Block::STONE.default_state.id);
+        }
+        // The two chunks connecting the diagonals are holes in the map,
+        // outside the spawn tickets. No player or lookup should have to load them.
+        write_row(&source, &[&floor, &ChunkData::empty(5, 5)])?;
+        let mut settings = crate::Distro::Arena.settings();
+        settings.data_dir = directory.path().join("arena");
+        settings.online_mode = false;
+        settings.port = 0;
+        settings.capabilities.dynamic_light = true;
+        let server = crate::Engine::start(settings).await?;
+        let id = server
+            .create_match(crate::MatchTemplate {
+                map: "corners".into(),
+                map_id: None,
+                revision: 1,
+                snapshot: Some(source),
+            })
+            .await?
+            .id;
+        server.start_match(id)?;
+        let world = server.arena.as_ref().ok_or("no arena")?.world(id)?;
+        let sample = |x, z| world.get_block_light_level(&BlockPos::new(x, 64, z));
+        let on = crate::game_block_state("minecraft:candle[lit=true]").ok_or("on")?;
+        let off = crate::game_block_state("minecraft:candle[lit=false]").ok_or("off")?;
+        for (z, far_z, spill) in [(72, 72, 2), (79, 80, 1)] {
+            let at = [79, 64, z];
+            assert_eq!(sample(80, far_z), Some(0));
+            for (state, source, far) in [(on, 3, spill), (off, 0, 0)] {
+                let (_, old) = server
+                    .commands()
+                    .try_enqueue(move |ctx| ctx.set_block_in_match(id, at, state))?
+                    .wait()
+                    .await?;
+                assert!(old.is_some());
+                server.commands().try_enqueue(|_| ())?.wait().await?;
+                assert_eq!(
+                    (sample(79, z), sample(80, far_z)),
+                    (Some(source), Some(far))
+                );
+            }
+            let (_, old) = server
+                .commands()
+                .try_enqueue(move |ctx| {
+                    [
+                        ctx.set_block_in_match(id, at, on),
+                        ctx.set_block_in_match(id, at, off),
+                    ]
+                })?
+                .wait()
+                .await?;
+            assert_eq!(old, [Some(off), Some(on)]);
+            server.commands().try_enqueue(|_| ())?.wait().await?;
+            assert_eq!((sample(79, z), sample(80, far_z)), (Some(0), Some(0)));
+        }
+        server.close_match(id).await?;
+        server.shutdown().await?;
+        Ok(())
+    }
+
+    #[cfg(feature = "dynamic-light")]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn lit_match_pins_the_terrain_and_its_gaps_before_ready()
     -> Result<(), Box<dyn std::error::Error>> {
         let directory = tempfile::tempdir()?;
