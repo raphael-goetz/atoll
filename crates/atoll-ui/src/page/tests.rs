@@ -1,17 +1,25 @@
 use super::*;
 
+fn render(view: fn() -> Element) -> String {
+    let mut dom = VirtualDom::new(view);
+    dom.rebuild_in_place();
+    dioxus::ssr::render(&dom)
+}
+
 #[test]
 fn lists_and_details_keep_real_links_and_only_announce_outstanding_work() {
-    let html = dioxus::ssr::render_element(rsx! {
-        PageHead { title: "Harbor", back: BackLink { label: "Servers".into(), href: "/groups".into() },
-            summary: rsx! { StateText { mood: Mood::Good, text: "Running" } } }
-        PageTabs { label: "Players", current: "/players", tabs: vec![
-            PageTab { label: "Everyone".into(), href: "/players".into(), waiting: 0 },
-            PageTab { label: "Support".into(), href: "/support".into(), waiting: 3 },
-        ] }
-        Row { title: "Harbor 1", href: "/groups/one", detail: "Ready" }
-        ThingCard { title: "Island", href: "/games/island", actions: rsx! { Button { label: "Open" } } }
-        Figure { value: "0", label: "players online" }
+    let html = render(|| {
+        rsx! {
+            PageHead { title: "Harbor", back: BackLink { label: "Servers".into(), href: "/groups".into() },
+                summary: rsx! { StateText { mood: Mood::Good, text: "Running" } } }
+            PageTabs { label: "Players", current: "/players", tabs: vec![
+                PageTab { label: "Everyone".into(), href: "/players".into(), waiting: 0 },
+                PageTab { label: "Support".into(), href: "/support".into(), waiting: 3 },
+            ] }
+            Row { title: "Harbor 1", href: "/groups/one", detail: "Ready" }
+            ThingCard { title: "Island", href: "/games/island", actions: rsx! { Button { label: "Open" } } }
+            Figure { value: "0", label: "players online" }
+        }
     });
     for path in [
         "/groups",
@@ -30,10 +38,12 @@ fn lists_and_details_keep_real_links_and_only_announce_outstanding_work() {
 
 #[test]
 fn first_step_guards_pending_actions_and_marks_the_selected_choice() {
-    let html = dioxus::ssr::render_element(rsx! {
-        Steps { title: "New game", step: 1, of: 2, next: "Create", pending: "Creating",
-            on_next: |_| {}, on_cancel: |_| {}, on_back: |_| {},
-            Choice { title: "Island", detail: "A quiet start", selected: true, on_select: |_| {} }
+    let html = render(|| {
+        rsx! {
+            Steps { title: "New game", step: 1, of: 2, next: "Create", pending: "Creating",
+                on_next: |_| {}, on_cancel: |_| {}, on_back: |_| {},
+                Choice { title: "Island", detail: "A quiet start", selected: true, on_select: |_| {} }
+            }
         }
     });
     assert!(html.contains("Step 1 of 2") && !html.contains("Back"));
@@ -43,9 +53,11 @@ fn first_step_guards_pending_actions_and_marks_the_selected_choice() {
 
 #[test]
 fn failures_offer_retry_and_keep_the_code_in_a_closed_disclosure() {
-    let html = dioxus::ssr::render_element(rsx! {
-        Waiting { what: "players" }
-        Trouble { title: "Couldn’t load players", body: "Check your connection.", code: "Unavailable", on_retry: |_| {} }
+    let html = render(|| {
+        rsx! {
+            Waiting { what: "players" }
+            Trouble { title: "Couldn’t load players", body: "Check your connection.", code: "Unavailable", on_retry: |_| {} }
+        }
     });
     assert!(html.contains("Loading players") && html.contains("Try again"));
     let (_, details) = html.split_once("<details").unwrap();
