@@ -304,6 +304,25 @@ async fn only_a_published_candidate_that_still_passes_can_open() {
 }
 
 #[tokio::test]
+async fn replacing_a_games_scaling_policy_requires_network_scale() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    let key = json!({"key":"hill"});
+    f.change("game.publish", key.clone()).await;
+    f.change(LAUNCH, json!({"key":"hill","replicas":0})).await;
+    let author = f.agent();
+    author.call(LAUNCH, Mode::DryRun, &key).await.unwrap();
+    for replicas in [0, 1] {
+        let input = json!({"key":"hill","replicas":replicas});
+        let error = author.call(LAUNCH, Mode::Plan, &input).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden);
+    }
+}
+
+#[tokio::test]
 async fn every_live_revision_requires_an_explicit_secret_grant() {
     let f = Fixture::new().await;
     f.servers(false).await;

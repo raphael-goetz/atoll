@@ -318,7 +318,11 @@ impl Mutation for Launch {
         input: &LaunchInput,
         _: &impl ReadTransaction,
     ) -> Result<Vec<String>, ApiError> {
-        Ok(deploy::deployment_grants(&input.secrets))
+        let mut grants = deploy::deployment_grants(&input.secrets);
+        if input.replicas.is_some() {
+            grants.push("network.scale".into());
+        }
+        Ok(grants)
     }
 
     fn prepare(&self, ctx: &Context, _: &LaunchInput) -> Result<Context, ApiError> {
