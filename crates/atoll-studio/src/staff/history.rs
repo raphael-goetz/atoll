@@ -211,7 +211,7 @@ pub(crate) fn History(
     let client = workspace.client;
     let mut all = use_signal(|| false);
     let allowed = super::use_allowed("game.results.list");
-    let (mut results, delay) = super::refresh::use_kept(use_reactive!(|player| async move {
+    let (mut results, delay) = crate::live::reads::use_kept(use_reactive!(|player| async move {
         if player.is_none() || !allowed() {
             return Ok(vec![]);
         }
@@ -248,7 +248,7 @@ pub(crate) fn History(
         }
     }
     rsx! {
-        {super::refresh::warning(delay, "rounds")}
+        {crate::live::reads::warning(delay, "rounds")}
         if !days.is_empty() {
             section { class: "players-history",
                 h3 { "History" }
