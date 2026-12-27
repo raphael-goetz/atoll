@@ -22,6 +22,9 @@ use crate::{
     workspace::Session,
 };
 
+// Both Settings sections must work with just a session and no route props.
+const _: [fn() -> Element; 2] = [StaffDirectory, AssistSettings];
+
 pub(crate) const SUMMARY: &str = "moderation.support.summary";
 
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
@@ -277,8 +280,13 @@ fn figures(s: &Summary, reports: bool) -> Element {
     if rows.is_empty() {
         return rsx! {};
     }
+    let preference = if reports {
+        "reports-figures"
+    } else {
+        "support-figures"
+    };
     rsx! {
-        Details { label: "Figures", remember: if reports { "reports-figures" } else { "support-figures" }, open: false,
+        Details { label: "Figures", remember: preference, open: false,
             dl { class: "players-figures",
                 for (title, value) in rows { div { dt { "{title}" } dd { "{value}" } } }
             }

@@ -146,7 +146,7 @@ fn Head(name: String) -> Element {
         "var(--series-4)",
     ][shade];
     rsx! {
-        svg { view_box: "0 0 8 8", width: "56", height: "56", aria_hidden: "true",
+        svg { view_box: "0 0 8 8", width: "56", height: "56", "aria-hidden": "true",
             shape_rendering: "crispEdges", class: "players-head",
             rect { width: "8", height: "8", fill: color }
             path { d: "M0 0h8v3H7V2H5v1H3V2H1v2H0zM0 7h8v1H0z", fill: "var(--canvas)", opacity: ".4" }
