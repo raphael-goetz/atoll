@@ -404,6 +404,24 @@ fn Library(
 
 const PAGE: usize = 24;
 
+// Choose the layout once per kind. Resolving a title or a texture should
+// never move an item from a table to another part of the page.
+fn uses_cards(schema: &str) -> bool {
+    crate::content::supported(schema)
+        || matches!(
+            schema,
+            "atoll.rig" | "atoll.mob" | "atoll.font" | "atoll.server_list"
+        )
+}
+
+fn thumbnail(name: &str, face: Option<&Rc<Face>>) -> Element {
+    if let Some((schema, payload)) = face.and_then(|f| f.picture.as_ref()) {
+        return rsx! { Picture { schema:schema.clone(), payload:payload.clone() } };
+    }
+    let initial = name.chars().next().unwrap_or('?').to_uppercase();
+    rsx! { span { class:"k-initial", aria_hidden:"true", "{initial}" } }
+}
+
 #[component]
 fn Results(data: Rc<Catalog>, kind: Kind, mut faces: Signal<Faces>) -> Element {
     let cms = use_context::<Cms>();
@@ -448,26 +466,6 @@ fn Results(data: Rc<Catalog>, kind: Kind, mut faces: Signal<Faces>) -> Element {
     let f = filters();
     let faces = faces.read();
     let rows = data.visible(&kind.schema, &f, &faces);
-    let mut illustrated = Vec::new();
-    let mut plain = Vec::new();
-    for (row, name) in rows.iter().take(shown()) {
-        let href = row.edit().route(Some(cms.network), cms.env).to_string();
-        let detail = row.detail(&data);
-        let key = row.selection();
-        if let Some((schema, payload)) = faces.get(&key).and_then(|face| face.picture.as_ref()) {
-            illustrated.push(rsx! {
-                ThingCard { key: "{key}", href, title:name.clone(), detail,
-                    picture:rsx! { Picture { schema:schema.clone(), payload:payload.clone() } } }
-            });
-        } else {
-            plain.push(rsx! {
-                tr { key: "{key}",
-                    th { scope: "row", Link { to: row.edit().route(Some(cms.network),cms.env), "{name}" } }
-                    td { "{detail}" }
-                }
-            });
-        }
-    }
     let count = rows.len();
     rsx! {
         if loading() == Some(true) {
@@ -476,16 +474,28 @@ fn Results(data: Rc<Catalog>, kind: Kind, mut faces: Signal<Faces>) -> Element {
                 Button { label: "Try again", on_press: move |_| loading.restart() }
             }
         }
-        if !illustrated.is_empty() {
-            div { class: "k-cards", {illustrated.into_iter()} }
-        }
-        if !plain.is_empty() {
+        if count > 0 && uses_cards(&kind.schema) {
+            div { class: "k-cards",
+                for (row, name) in rows.iter().take(shown()) {
+                    ThingCard { key: "{row.pin.id}",
+                        href:row.edit().route(Some(cms.network),cms.env).to_string(),
+                        title:name.clone(), detail:row.detail(&data),
+                        picture:thumbnail(name, faces.get(&row.selection())) }
+                }
+            }
+        } else if count > 0 {
             table { class: "k-plain", aria_label:plural(&kind.schema),
                 thead { tr { th { scope:"col", "Name" } th { scope:"col", "Used in or status" } } }
-                tbody { {plain.into_iter()} }
+                tbody {
+                    for (row, name) in rows.iter().take(shown()) {
+                        tr { key:"{row.pin.id}",
+                            th { scope:"row", Link { to:row.edit().route(Some(cms.network),cms.env), "{name}" } }
+                            td { {row.detail(&data)} }
+                        }
+                    }
+                }
             }
-        }
-        if count == 0 {
+        } else {
             if loading().is_none() {
                 p { role: "status", "Looking for names…" }
             } else {

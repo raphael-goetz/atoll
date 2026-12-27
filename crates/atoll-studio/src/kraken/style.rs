@@ -53,6 +53,7 @@ concat!(
 .k-cards .ui-thing { --pad:.875rem; gap:.125rem; padding-block-end:1rem }
 .k-cards .ui-thing-picture { aspect-ratio:auto; block-size:6.875rem; margin-block-end:0 }
 .k-cards .ui-thing h3 { font:700 .9375rem/1.5 var(--font-body); letter-spacing:normal }
+.k-initial { font:400 3rem/1 var(--font-display); color:var(--muted) }
 .k-picture { display:grid; place-items:center; max-inline-size:100%; text-align:center }
 .k-picture canvas { inline-size:min(100%,6rem); block-size:auto; image-rendering:pixelated }
 .k-plain { border-collapse:collapse; text-align:start; inline-size:100%; table-layout:fixed }

@@ -50,6 +50,16 @@ fn catalog() -> Catalog {
 }
 
 #[test]
+fn items_keep_their_place_even_when_they_have_no_artwork() {
+    assert!(uses_cards("atoll.item"));
+    assert!(uses_cards("atoll.mob"));
+    assert!(uses_cards("atoll.font"));
+    assert!(!uses_cards("atoll.sound"));
+    assert!(!uses_cards("game.quest"));
+    assert!(dioxus::ssr::render_element(thumbnail("éclair", None)).contains('É'));
+}
+
+#[test]
 fn counts_are_things_not_revisions_and_closed_kinds_remain_reachable() {
     let data = catalog();
     let kinds = data.kinds();
