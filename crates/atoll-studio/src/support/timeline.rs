@@ -165,7 +165,11 @@ pub(super) fn Reports(selected: Option<String>) -> Element {
     let changes = use_context::<Workload>().changes;
     let client = workspace.client;
     let nav = use_navigator();
-    let mut filter = use_signal(|| "waiting".to_owned());
+    const FILTERS: [&str; 3] = ["waiting", "appeals", "resolved"];
+    let mut filter = use_signal(|| {
+        let saved = atoll_ui::preferences::read("filter", "reports-filter").unwrap_or_default();
+        FILTERS.get(saved).copied().unwrap_or("waiting").to_owned()
+    });
     let mut rows = use_resource(move || async move {
         changes();
         if !offers(&workspace.catalog.read(), LIST) {
@@ -207,6 +211,9 @@ pub(super) fn Reports(selected: Option<String>) -> Element {
                     Choice::new("waiting","Waiting for staff"), Choice::new("appeals","Pending appeals"),
                     Choice::new("resolved","Resolved")],
                     on_select: move |v| {
+                        if let Some(i) = FILTERS.iter().position(|option| *option == v) {
+                            atoll_ui::preferences::write("filter","reports-filter",i);
+                        }
                         pinned.set(None);
                         rows.clear();
                         filter.set(v);

@@ -69,7 +69,7 @@ pub(crate) fn board(s: &Summary) -> Element {
         values: s.hourly_starts.iter().map(|&n| Some(n as f64)).collect(),
     }];
     rsx! {
-        Details { label: "Figures", open: false,
+        Details { label: "Figures", remember: "players-figures", open: false,
             dl { class: "players-figures",
                 for (title, count) in [("Known players", s.known), ("Online now", s.online),
                     ("Active in 24 hours", s.active_24h), ("Sessions in 24 hours", s.sessions_24h)] {

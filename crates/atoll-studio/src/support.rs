@@ -278,7 +278,7 @@ fn figures(s: &Summary, reports: bool) -> Element {
         return rsx! {};
     }
     rsx! {
-        Details { label: "Figures", open: false,
+        Details { label: "Figures", remember: if reports { "reports-figures" } else { "support-figures" }, open: false,
             dl { class: "players-figures",
                 for (title, value) in rows { div { dt { "{title}" } dd { "{value}" } } }
             }

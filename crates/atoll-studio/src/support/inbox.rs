@@ -274,7 +274,11 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let roster = use_context::<Roster>();
     let mut workload = use_context::<Workload>();
     let mut changes = workload.changes;
-    let mut show = use_signal(|| "open".to_owned());
+    const FILTERS: [&str; 5] = ["open", "mine", "unassigned", "waiting_for_staff", "ended"];
+    let mut show = use_signal(|| {
+        let saved = atoll_ui::preferences::read("filter", "support-show").unwrap_or_default();
+        FILTERS.get(saved).copied().unwrap_or("open").to_owned()
+    });
     let mut page = use_signal(|| 0usize);
     let mut dirty = use_signal(|| false);
     let mut revoked = use_signal(|| false);
@@ -390,6 +394,9 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             section { class: "ui-stack", aria_label: "Conversations",
                 Select { id: "support-show", label: "Show", value: show(), options: filters,
                     on_select: move |value| {
+                        if let Some(i) = FILTERS.iter().position(|v| *v == value) {
+                            atoll_ui::preferences::write("filter","support-show",i);
+                        }
                         page.set(0);
                         pinned.set(None);
                         filtered.clear();

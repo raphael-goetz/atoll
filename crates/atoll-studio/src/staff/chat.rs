@@ -177,7 +177,8 @@ fn Chat() -> Element {
     let roster = use_context::<Roster>();
     let mut draft = use_signal(Filter::default);
     let mut filter = use_signal(Filter::default);
-    let mut hide_system = use_signal(|| false);
+    let mut hide_system =
+        use_signal(|| atoll_ui::preferences::read("filter", "chat-system") == Some(1));
     let mut choices = vec![Choice::new("", "All players")];
     if let Some(Ok(listing)) = &*roster.entries.read() {
         choices.extend(
@@ -196,7 +197,10 @@ fn Chat() -> Element {
                         on_select: move |value| { filter.write().server = value; } }
                 }
                 Checkbox { id: "chat-system", label: "Hide system lines", checked: hide_system(),
-                    on_toggle: move |value| hide_system.set(value) }
+                    on_toggle: move |value| {
+                        atoll_ui::preferences::write("filter","chat-system",usize::from(value));
+                        hide_system.set(value);
+                    } }
                 details {
                     summary { "More filters" }
                     form { class: "ui-row", aria_label: "Chat filters",

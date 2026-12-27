@@ -86,7 +86,12 @@ pub(super) fn PlayersScreen() -> Element {
 pub(crate) fn Directory() -> Element {
     let mut roster = use_context::<Roster>();
     let mut server = use_signal(String::new);
-    let mut sort = use_signal(|| (0usize, false));
+    let mut sort = use_signal(|| {
+        let saved = atoll_ui::preferences::read("sort", "player-directory")
+            .filter(|v| *v < 6)
+            .unwrap_or_default();
+        (saved / 2, saved % 2 == 1)
+    });
     let query = (roster.query)().trim().to_lowercase();
     let everyone = roster.tab == Tab::Everyone;
     let selected = roster.selected();
@@ -144,7 +149,11 @@ pub(crate) fn Directory() -> Element {
                         for (i, label) in ["Name", "Where", "Since"].into_iter().enumerate() {
                             th { scope: "col",
                                 aria_sort: if i != column { "none" } else if reverse { "descending" } else { "ascending" },
-                                button { r#type: "button", onclick: move |_| sort.set((i, column == i && !reverse)), "{label}" }
+                                button { r#type: "button", onclick: move |_| {
+                                    let descending = column == i && !reverse;
+                                    atoll_ui::preferences::write("sort","player-directory",i*2+usize::from(descending));
+                                    sort.set((i, descending));
+                                }, "{label}" }
                             }
                         }
                     } }
