@@ -85,6 +85,13 @@ impl Lease {
 }
 
 impl Book {
+    pub(super) fn preparing_tickets(&self) -> impl Iterator<Item = ReservationId> + '_ {
+        self.leases
+            .values()
+            .filter(|lease| lease.view.phase == MatchPhase::Preparing)
+            .flat_map(|lease| lease.roster.iter().map(|p| p.ticket))
+    }
+
     pub(crate) fn returning(&self, player: atoll_types::PlayerId, group: GroupId) -> bool {
         self.leases.values().any(|lease| {
             lease.view.phase == MatchPhase::Running

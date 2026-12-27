@@ -265,7 +265,7 @@ pub struct Position {
     pub group: Option<GroupId>,
     /// True for a mode waiting room.
     pub room: bool,
-    /// Seconds until a roster closes, when running.
+    /// Seconds left in the countdown. Zero means this ticket's game is being prepared.
     pub remaining: Option<u64>,
     /// Whether this connection may attempt one named seat reservation.
     pub may_try: bool,

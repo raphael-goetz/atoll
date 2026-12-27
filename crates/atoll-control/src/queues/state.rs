@@ -566,14 +566,20 @@ impl Book {
             }
         }
         self.advance(policy, now);
-        let locked = self
+        // A managed room freezes candidates before a server is available.
+        // Only the selected tickets own a match. Unmanaged rooms hand off
+        // their entire frozen roster directly.
+        let preparing = policy
             .rooms
-            .values()
+            .iter()
+            .filter(|rule| rule.matchmaking.is_none())
+            .filter_map(|rule| self.rooms.get(&rule.group))
             .flat_map(|room| room.locked.iter().copied())
+            .chain(self.preparing_tickets())
             .collect();
         waiters
             .iter()
-            .map(|(key, _)| self.position(policy, now, *key, &locked))
+            .map(|(key, _)| self.position(policy, now, *key, &preparing))
             .collect()
     }
 
@@ -582,7 +588,7 @@ impl Book {
         policy: &QueuePolicy,
         now: Timestamp,
         key: Attachment,
-        locked: &BTreeSet<ReservationId>,
+        preparing: &BTreeSet<ReservationId>,
     ) -> Result<Position, SeatError> {
         let ticket = self.entries.get(&key.player).ok_or(SeatError::Expired)?;
         if ticket.owner != key.owner {
@@ -595,16 +601,26 @@ impl Book {
             .room
             .and_then(|group| policy.rooms.iter().find(|r| r.group == group));
         let room = ticket.room.and_then(|group| self.rooms.get(&group));
-        // The roster can reach or lose its minimum between allocation passes.
-        // Keep any more specific decision, such as a missing party member.
-        let deferred = match (ticket.reason, rule) {
-            (None | Some(Deferred::Capacity), Some(rule))
-                if rule.matchmaking.is_some() && ticket.waiting(now) =>
-            {
-                (rule.minimum == 1 || room.is_some_and(|r| r.deadline.is_some()))
-                    .then_some(Deferred::Capacity)
-            }
-            (reason, _) => reason,
+        // Once candidates freeze, the deadline bounds their lease. It is
+        // no longer the countdown players should see.
+        let remaining = if preparing.contains(&ticket.id) {
+            Some(0)
+        } else {
+            room.filter(|r| r.locked.is_empty())
+                .and_then(|r| r.deadline)
+                .filter(|&end| end > now)
+                .and_then(|end| end.duration_since(now))
+                .map(|left| left.as_secs() + u64::from(left.subsec_nanos() != 0))
+        };
+        let deferred = match ticket.reason {
+            None | Some(Deferred::Capacity) => (ticket.waiting(now)
+                && remaining.is_none()
+                && room.is_some_and(|r| {
+                    r.deadline.is_some_and(|end| end <= now)
+                        || (!r.locked.is_empty() && rule.is_some_and(|r| r.matchmaking.is_some()))
+                }))
+            .then_some(Deferred::Capacity),
+            reason => reason,
         };
         Ok(Position {
             game_refused: ticket.game_refused,
@@ -617,14 +633,7 @@ impl Book {
             rank: ticket.rank(now),
             group: ticket.room.or(policy.lobby),
             room: ticket.room.is_some(),
-            remaining: room.and_then(|r| {
-                if r.locked.is_empty() {
-                    r.deadline
-                        .map(|end| end.duration_since(now).unwrap_or_default().as_secs().max(1))
-                } else {
-                    locked.contains(&ticket.id).then_some(0)
-                }
-            }),
+            remaining,
             may_try: ticket.offer.is_some() || self.eligible(policy, now, ticket),
         })
     }

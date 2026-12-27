@@ -2,11 +2,11 @@
 use std::time::Duration;
 
 use atoll_control::{
-    Assignments, Boundary, Change, CreateEnvironment, CreateGroup, CreateNetwork, CreateTemplate,
-    Group, GroupRef, Heartbeat, Intent, JAVA_PROTOCOL, Policy, Poll, PublishTemplate, Query,
-    RegisterNode, Report, RuntimePhase, RuntimeReport, ScaleGroup,
+    ARENA_CAPABILITY, ArenaReport, Assignments, Boundary, Change, CreateEnvironment, CreateGroup,
+    CreateNetwork, CreateTemplate, Group, GroupRef, Heartbeat, Intent, JAVA_PROTOCOL, Policy, Poll,
+    PublishTemplate, Query, RegisterNode, Report, RuntimePhase, RuntimeReport, ScaleGroup,
     admission::Authority,
-    queues::{Attachment, GetQueueSettings, SetQueueSettings},
+    queues::{Attachment, GetQueueSettings, MatchPhase, SetQueueSettings},
     scaling,
 };
 use atoll_routing::{matchmaking::Deferred, seats::Member};
@@ -160,6 +160,11 @@ impl Dev {
         let a = &work.assignments[0].assignment;
         let mut runtime = RuntimeReport {
             phase: RuntimePhase::Ready,
+            capabilities: ["java".into(), "velocity".into(), ARENA_CAPABILITY.into()].into(),
+            arena: Some(ArenaReport {
+                capacity: 1,
+                ..Default::default()
+            }),
             connection_limit: 4,
             participant_limit: 4,
             connections: Some(0),
@@ -192,6 +197,26 @@ impl Dev {
     fn stop(&self) {
         self.report(Intent::Drain, &["draining", "stopped"]);
         assert!(self.poll().assignments.is_empty());
+    }
+
+    fn room(&self, minimum: u32, seconds: u32) {
+        let network_id = self.group.network_id;
+        let mut settings = self
+            .store
+            .read(|tx| Ok(GetQueueSettings { network_id }.query(tx, Boundary::Installation)?))
+            .unwrap();
+        let room = &mut settings.policy.rooms[0];
+        room.minimum = minimum;
+        room.countdown_seconds = seconds;
+        room.short_seconds = seconds;
+        change::<SetQueueSettings>(
+            &self.store,
+            Boundary::Installation,
+            self.now,
+            json!({
+                "network_id":network_id, "expected_revision":settings.revision, "policy":settings.policy
+            }),
+        );
     }
 
     fn queue(&self) -> (Authority, Attachment) {
@@ -296,47 +321,87 @@ fn a_staff_zero_keeps_a_managed_dev_room_closed() {
     dev.tick(3);
     dev.stop();
     let (seats, key) = dev.queue();
-    assert_eq!(
-        seats.queue_position(key, true).unwrap().deferred,
-        Some(Deferred::Capacity)
-    );
+    let assert_waiting = || {
+        let status = seats.queue_position(key, true).unwrap();
+        assert_eq!(status.deferred, Some(Deferred::Capacity));
+        assert_eq!(status.remaining, None);
+    };
+    assert_waiting();
     dev.tick(4);
     seats.refresh().unwrap();
-    assert_eq!(
-        seats.queue_position(key, true).unwrap().deferred,
-        Some(Deferred::Capacity)
-    );
+    assert_waiting();
     assert_eq!(dev.current().policy, Policy::Fixed { replicas: 0 });
     assert!(dev.poll().assignments.is_empty());
 }
 
 #[test]
-fn a_managed_room_waits_for_a_game_once_enough_players_arrive() {
+fn a_managed_room_waits_for_players_below_its_minimum() {
     let dir = TempDir::new().unwrap();
     let dev = Dev::new(&dir, true);
-    let network_id = dev.group.network_id;
-    let mut settings = dev
-        .store
-        .read(|tx| Ok(GetQueueSettings { network_id }.query(tx, Boundary::Installation)?))
-        .unwrap();
-    settings.policy.rooms[0].minimum = 2;
-    change::<SetQueueSettings>(
-        &dev.store,
-        Boundary::Installation,
-        dev.now,
-        json!({
-            "network_id":network_id, "expected_revision":settings.revision, "policy":settings.policy
-        }),
-    );
+    dev.room(2, 0);
     let (seats, key) = dev.queue();
-    assert_eq!(seats.queue_position(key, true).unwrap().deferred, None);
+    let waiting = || {
+        let status = seats.queue_position(key, true).unwrap();
+        assert_eq!((status.deferred, status.remaining), (None, None));
+    };
+    waiting();
     let (_, second) = dev.queue();
-    let status = seats.queue_position(key, true).unwrap();
-    assert_eq!(status.remaining, Some(0));
-    assert_eq!(status.deferred, Some(Deferred::Capacity));
     seats.refresh().unwrap();
+    for ticket in [key, second] {
+        let status = seats.queue_position(ticket, true).unwrap();
+        assert_eq!(
+            (status.deferred, status.remaining),
+            (Some(Deferred::Capacity), None)
+        );
+    }
     seats.leave_queue(second, false).unwrap();
-    assert_eq!(seats.queue_position(key, true).unwrap().deferred, None);
+    waiting();
+}
+
+#[test]
+fn a_managed_countdown_shows_everyone_the_same_time() {
+    let dir = TempDir::new().unwrap();
+    let dev = Dev::new(&dir, true);
+    dev.room(1, 60);
+    dev.ready();
+    let (seats, first) = dev.queue();
+    let solo = seats.queue_position(first, true).unwrap();
+    assert_eq!(solo.deferred, None);
+    assert!(matches!(solo.remaining, Some(1..=60)));
+    let (_, second) = dev.queue();
+    let pulse = seats
+        .queue_positions(&[(first, true), (second, true)])
+        .unwrap();
+    let a = pulse.positions[0].as_ref().unwrap();
+    let b = pulse.positions[1].as_ref().unwrap();
+    assert_eq!((a.deferred, b.deferred), (None, None));
+    assert!(matches!(a.remaining, Some(1..=60)));
+    assert_eq!(a.remaining, b.remaining);
+}
+
+#[test]
+fn only_the_selected_roster_sees_match_preparation() {
+    let dir = TempDir::new().unwrap();
+    let dev = Dev::new(&dir, true);
+    dev.room(2, 0);
+    dev.ready();
+    let (seats, first) = dev.queue();
+    let (_, second) = dev.queue();
+    let (_, next) = dev.queue();
+    seats.refresh().unwrap();
+    assert_eq!(
+        seats.inspect_queues().unwrap().matches[0].phase,
+        MatchPhase::Preparing
+    );
+    for ticket in [first, second] {
+        let status = seats.queue_position(ticket, true).unwrap();
+        assert_eq!((status.deferred, status.remaining), (None, Some(0)));
+    }
+    let waiting = seats.queue_position(next, true).unwrap();
+    assert_eq!(
+        (waiting.deferred, waiting.remaining),
+        (Some(Deferred::Capacity), None)
+    );
 }
 
 #[test]

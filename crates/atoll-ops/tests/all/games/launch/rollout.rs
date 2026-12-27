@@ -274,10 +274,12 @@ async fn a_sleeping_development_game_serves_the_redeployed_build_on_demand() {
     assert_eq!(position().deferred, Some(Deferred::Capacity));
     node.serve(&f, &group).await;
     seats.refresh().unwrap();
-    assert_eq!(position().deferred, Some(Deferred::Capacity));
+    let preparing = position();
+    assert_eq!((preparing.deferred, preparing.remaining), (None, Some(0)));
     node.acknowledge_match(&f, json!({"create":{"revision":2}}), "ready")
         .await;
     seats.refresh().unwrap();
+    assert_eq!(position().remaining, Some(0));
     assert!(position().offer.is_none());
     node.acknowledge_match(&f, json!({"default_game":{"match_id":7}}), "ready")
         .await;
