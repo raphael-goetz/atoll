@@ -254,15 +254,24 @@ fn Library(
     on_refresh: EventHandler<()>,
 ) -> Element {
     let cms = use_context::<Cms>();
-    let mut filters = use_context::<Signal<Filters>>();
+    let mut remembered = use_context::<Signal<Filters>>();
     let schema = kind.schema.clone();
-    let current = schema.clone();
-    use_effect(move || {
-        if filters.peek().schema != current {
-            let mut f = filters.write();
+    // Initialize before the search field accepts input, even if the first
+    // payload is still loading. Library is keyed by kind.
+    let mut filters = use_signal(|| {
+        let mut f = remembered.peek().clone();
+        if f.schema != schema {
             f.clear();
-            f.schema.clone_from(&current);
+            f.schema.clone_from(&schema);
             f.remember();
+        }
+        f
+    });
+    use_context_provider(|| filters);
+    use_effect(move || {
+        let current = filters();
+        if *remembered.peek() != current {
+            remembered.set(current);
         }
     });
     // Only the world importer can attest a map's terrain. A generic content
