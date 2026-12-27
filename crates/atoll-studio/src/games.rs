@@ -342,7 +342,7 @@ fn GameCard(
     };
     let state = rsx! { StateText { mood,text } };
     rsx! {
-        ThingCard { title,href,picture,state }
+        ThingCard { title,href,picture,state,top_level:true }
     }
 }
 
