@@ -44,8 +44,11 @@ impl Fixture {
         let mut schema = Schema::new("card", 1, json!({"type":"object"}));
         schema.references.insert("/target".into(), "card".into());
         cms.register_schema(schema).unwrap();
+        // Menus name operations of the control plane, as on a real host.
+        let mut ops = Registry::standard().unwrap();
+        atoll_ops::control::register(&mut ops).unwrap();
         Self {
-            ops: Registry::standard().unwrap(),
+            ops,
             store,
             network,
             cms,
