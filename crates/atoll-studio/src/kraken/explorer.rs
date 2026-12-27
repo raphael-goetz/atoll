@@ -15,7 +15,8 @@ use std::{
 use atoll_ui::{
     AlertTone, Banner, Button, ButtonVariant, Choice, EmptyKind, EmptyState, Glyph, SearchField,
     Select, Skeleton,
-    page::{PageHead, ThingCard},
+    page::{Details, PageHead, ThingCard},
+    preferences,
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -39,39 +40,27 @@ pub(super) struct Filters {
 
 impl Filters {
     pub fn remembered() -> Self {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let schema = storage
-                .get_item("content.kind")
-                .ok()
-                .flatten()
-                .filter(|s| names::built_in(s))
-                .unwrap_or_default();
-            let changed =
-                storage.get_item("content.sort").ok().flatten().as_deref() == Some("changed");
-            return Self {
-                schema,
-                changed,
-                ..Self::default()
-            };
+        Self {
+            schema: preferences::read("content", "kind")
+                .and_then(names::at)
+                .unwrap_or_default()
+                .into(),
+            changed: preferences::read("content", "sort") == Some(1),
+            ..Self::default()
         }
-        Self::default()
     }
 
     fn remember(&self) {
-        #[cfg(target_arch = "wasm32")]
-        if let Some(storage) = web_sys::window().and_then(|w| w.local_storage().ok().flatten()) {
-            let _ = storage.set_item(
-                "content.sort",
-                if self.changed { "changed" } else { "name" },
-            );
-            if names::built_in(&self.schema) {
-                let _ = storage.set_item("content.kind", &self.schema);
-            }
+        preferences::write("content", "sort", usize::from(self.changed));
+        if names::built_in(&self.schema) {
+            preferences::write("content", "kind", names::rank(&self.schema));
         }
     }
 
     fn clear(&mut self) {
+        if !self.status.is_empty() {
+            preferences::write("filter", "kr-status", 0);
+        }
         self.search.clear();
         self.status.clear();
         self.author.clear();
@@ -238,8 +227,7 @@ fn KindNav(kinds: Vec<Kind>, current: String) -> Element {
         nav { class: "k-kinds", aria_label: "Content kinds",
             {links(false)}
             if sections.iter().any(|(k,_,active)| k.count == 0 && !active) {
-                details { class: "k-more",
-                    summary { "More kinds" }
+                Details { label: "More kinds", remember: "content.kinds",
                     {links(true)}
                 }
             }

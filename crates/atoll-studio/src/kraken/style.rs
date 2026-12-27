@@ -27,13 +27,14 @@ concat!(
 .k-shelf { grid-template-columns:12.5rem minmax(0,1fr); column-gap:2.25rem }
 .k-kinds,.k-kinds-tools { display:grid; align-content:start; min-inline-size:0 }
 .k-kinds-tools { border-block-start:1px solid var(--border); margin-block-start:.625rem; padding-block-start:.625rem }
-.k-kinds .k-kind,.k-more > summary { min-block-size:2.25rem; padding:.375rem .75rem; color:var(--text); text-decoration:none;
+.k-kinds .k-kind,.k-kinds > details > summary { min-block-size:2.25rem; padding:.375rem .75rem; color:var(--text); text-decoration:none;
   font:400 .9375rem/1.5 var(--font-body); letter-spacing:normal; cursor:pointer }
 .k-kinds .k-kind { display:flex; align-items:center; justify-content:space-between; gap:var(--space-2) }
 .k-kind-count { color:var(--muted); font-variant-numeric:tabular-nums }
-.k-kinds .k-kind:hover,.k-more > summary:hover { background:var(--canvas-band); text-decoration:underline }
+.k-kinds .k-kind:hover,.k-kinds > details > summary:hover { background:var(--canvas-band); text-decoration:underline }
 .k-kinds .k-kind[aria-current] { background:var(--raised); font-weight:600 }
-.k-more > summary { color:var(--muted); list-style-position:inside }
+.k-kinds > details { border:none; padding:0 }
+.k-kinds > details > summary { color:var(--muted); list-style-position:inside }
 .k-shelf-body { row-gap:1.125rem }
 .k-shelf-body nav [aria-current] { color:var(--text); font-weight:600 }
 .k-library-tools,.k-type-line { display:flex; align-items:center; flex-wrap:wrap; gap:.625rem }
@@ -73,8 +74,8 @@ concat!(
   .k-kinds > * { flex:1 1 auto }
   .k-kinds-tools { flex-basis:100%; margin-block:0; padding-block:.25rem; border-block-end:1px solid var(--border) }
   .k-kinds .k-kind { justify-content:start; padding-inline:.5rem }
-  .k-more[open] { flex-basis:100% }
-  .k-more[open] .k-kind { display:inline-flex }
+  .k-kinds > details[open] { flex-basis:100% }
+  .k-kinds > details[open] .k-kind { display:inline-flex }
   .k-form-root .ui-fieldset { padding-inline:var(--space-2) }
   .k-form-root .ui-fieldset .ui-fieldset { padding-inline:var(--space-1) }
   .k-library-tools > .ui-field { flex-grow:1 }
@@ -84,7 +85,7 @@ concat!(
   .k-grid,.k-split,.k-advanced { gap:var(--space-3) }
 }
 @media (pointer:coarse) {
-  .k-kinds .k-kind, .k-more > summary,.k-advanced summary,.k-plain a { min-block-size:2.75rem }
+  .k-kinds .k-kind, .k-kinds > details > summary,.k-advanced summary,.k-plain a { min-block-size:2.75rem }
 }
 @media (forced-colors:active) {
   .k-kinds .k-kind[aria-current] { outline:2px solid Highlight; outline-offset:-2px }

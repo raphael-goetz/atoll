@@ -142,10 +142,13 @@ pub(super) fn Options(
     target: Signal<String>,
     on_refresh: EventHandler<()>,
 ) -> Element {
-    let mut expanded = use_signal(|| false);
+    let mut expanded = use_signal(|| preferences::read("details", "content.options") == Some(1));
     rsx! {
         Button { label:"More options", variant:ButtonVariant::Quiet, expanded:expanded(),
-            on_press:move |_| expanded.toggle() }
+            on_press:move |_| {
+                expanded.toggle();
+                preferences::write("details","content.options",usize::from(expanded()));
+            } }
         if expanded() {
             div {class:"k-advanced",
                 Preferences { data, kind, selected_version, target, on_refresh }
@@ -208,10 +211,10 @@ fn Preferences(
                     on_select:move |name| cms.go_in(name,View::Explorer) }
             }
             if !choices.is_empty() {
-                Select { id:"kr-status",label:"Status",value:f.status,
+                Select { id:"kr-status",label:"Status",value:if f.status == states[0] { "Draft".to_owned() } else { f.status },
                     options: std::iter::once(Choice::new("","All states"))
-                        .chain(states.into_iter().map(|s|Choice::new(s,s))).collect(),
-                    on_select:move |v|filters.write().status=v }
+                        .chain(states.into_iter().map(|s|Choice::new(if s == states[0] { "Draft" } else { s },s))).collect(),
+                    on_select:move |v:String|filters.write().status=if v == "Draft" { states[0].into() } else { v } }
             }
             if versions.len() > 1 {
                 Select { id:"kr-version", label:"Type version for new content", value:selected_version().to_string(),
