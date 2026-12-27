@@ -2147,6 +2147,7 @@ mod tests {
                 group: "lobby".into(),
                 online: 7,
                 group_online,
+                destination_online: BTreeMap::new(),
                 queue: BTreeMap::new(),
                 answers: answers.to_vec(),
                 deferred: Vec::new(),

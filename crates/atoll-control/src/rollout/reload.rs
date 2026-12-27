@@ -6,8 +6,8 @@ use super::*;
 use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
-        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HOLOGRAM, HUD, ITEM, MENU, MESSAGE, MOB, NPC,
-        RIG, SOUND, SOUND_EMITTER,
+        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HOLOGRAM, HOLOGRAM_VERSION, HUD, ITEM, MENU,
+        MESSAGE, MOB, NPC, RIG, SOUND, SOUND_EMITTER,
     },
     library_file,
 };
@@ -222,7 +222,16 @@ fn mutable_fields(schema: &str, version: u32, mut old: Value, mut next: Value) -
         // A clickable hologram sizes its click area from the text. Replacing
         // either the box or its geometry needs a new figure.
         HOLOGRAM => match (old["on_click"].is_null(), next["on_click"].is_null()) {
-            (true, true) => &["lines", "locales", "on_click"],
+            (true, true) => {
+                if version == HOLOGRAM_VERSION {
+                    for payload in [&mut old, &mut next] {
+                        if let Some(empty) = payload.pointer_mut("/destination/empty") {
+                            *empty = Value::Null;
+                        }
+                    }
+                }
+                &["lines", "locales", "on_click"]
+            }
             (false, false) => &["on_click"],
             _ => return false,
         },
@@ -755,6 +764,26 @@ mod tests {
         assert!(!allowed(&click, &text));
         changed["lines"] = json!(["Welcome", "Home"]);
         assert!(!allowed(&click, &changed));
+    }
+
+    #[test]
+    fn destination_sign_can_change_its_empty_line_without_moving_a_click_area() {
+        let sign = |route, text, click| {
+            json!({
+                "destination":{"route":route,"empty":{"packaged":text}}, "on_click":click
+            })
+        };
+        let allowed = |click: Value, route| {
+            mutable_fields(
+                HOLOGRAM,
+                HOLOGRAM_VERSION,
+                sign("game", "Nobody here", click.clone()),
+                sign(route, "Empty", click),
+            )
+        };
+        assert!(allowed(Value::Null, "game"));
+        assert!(!allowed(Value::Null, "other"));
+        assert!(!allowed(json!({"menu":"islands"}), "game"));
     }
 
     #[test]

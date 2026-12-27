@@ -6,7 +6,10 @@
 //! with `node.live` and writes the answer, which also carries the current
 //! network values, to [`LIVE_FILE`]. Both are bound to one process generation.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use atoll_kraken::operations::{ServerDelivery, ServerDeployment};
 use atoll_store::ReadTransaction;
@@ -131,6 +134,9 @@ pub struct LiveValues {
     pub online: u32,
     /// Players on all servers of the group.
     pub group_online: u32,
+    /// Players in each same-environment destination named by a sign in the release.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub destination_online: BTreeMap<GroupId, u32>,
     /// Places of this server's players who wait in a queue.
     pub queue: BTreeMap<PlayerId, u32>,
     /// Clicks that ended within the last minute.
@@ -271,6 +277,9 @@ pub struct LiveFile {
 /// One running server of a node.
 #[derive(Clone, Debug)]
 pub struct LiveInstance {
+    /// Groups in this environment that can receive players from a menu.
+    /// Includes groups at zero replicas so an empty sign can still be shown.
+    pub destinations: Arc<BTreeSet<GroupId>>,
     /// Immutable world selected for this generation, if any.
     pub map: Option<atoll_store::BlobId>,
     /// Server.
@@ -303,6 +312,7 @@ pub fn live_instances(
     let all = &state.desired.assignments;
     let groups = all.iter().map(|(id, a)| (*id, a.group_id)).collect();
     let mut running = Vec::new();
+    let mut destinations = BTreeMap::new();
     for (id, a) in all {
         if a.node_id != node || a.intent != Intent::Run {
             continue;
@@ -324,7 +334,21 @@ pub fn live_instances(
         } else {
             None
         };
+        let visible = destinations.entry(&group.environment).or_insert_with(|| {
+            Arc::new(
+                state
+                    .desired
+                    .groups
+                    .iter()
+                    .filter(|(_, other)| {
+                        other.environment == group.environment && takes_menu_transfers(other.kind)
+                    })
+                    .map(|(id, _)| *id)
+                    .collect(),
+            )
+        });
         running.push(LiveInstance {
+            destinations: Arc::clone(visible),
             map: atoll_world::MapStore::instance_pin(tx, a.id, a.generation)?
                 .map(|pin| pin.revision),
             pending_release,

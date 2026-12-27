@@ -298,6 +298,7 @@ mod tests {
                 group: "dev".into(),
                 online: 0,
                 group_online: 0,
+                destination_online: Default::default(),
                 reload: None,
                 queue: Default::default(),
                 answers: Vec::new(),

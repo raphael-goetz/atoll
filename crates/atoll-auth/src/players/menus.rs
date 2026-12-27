@@ -14,6 +14,8 @@
 //! memory only: they are worthless after ten seconds, and a click from before
 //! this process started is refused, so a restart cannot run one twice.
 
+mod signs;
+
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     sync::{Arc, Mutex, MutexGuard, PoisonError},
@@ -193,6 +195,7 @@ struct Players {
 
 /// The clicks in progress of every network of this process.
 pub struct Clicks {
+    signs: signs::Destinations,
     players: Mutex<BTreeMap<NetworkId, Arc<Players>>>,
     started: Timestamp,
     runs: Mutex<BTreeMap<(NetworkId, String), Runs>>,
@@ -203,6 +206,7 @@ pub struct Clicks {
 impl Default for Clicks {
     fn default() -> Self {
         Self {
+            signs: signs::Destinations::default(),
             players: Mutex::default(),
             started: Timestamp::now(),
             runs: Mutex::default(),
@@ -379,6 +383,18 @@ fn bound(schema: &str, payload: Value, click: &MenuClick) -> Option<Action> {
     }
 }
 
+fn released_entry(
+    cms: &Kraken,
+    manifest: &atoll_kraken::ReleaseManifest,
+    id: atoll_types::ContentId,
+    schema: &str,
+) -> Result<Option<Value>, ApiError> {
+    let Some(row) = manifest.content.get(&id).filter(|row| row.schema == schema) else {
+        return Ok(None);
+    };
+    Ok(cms.get(id, Some(row.revision))?.map(|row| row.payload))
+}
+
 /// The action of the clicked place, from the release and nothing else.
 fn action(
     cms: &Kraken,
@@ -387,12 +403,7 @@ fn action(
     visit: Visit,
 ) -> Result<Option<Task>, ApiError> {
     let manifest = cms.release(release)?;
-    let entry = |id, schema: &str| -> Result<Option<Value>, ApiError> {
-        let Some(row) = manifest.content.get(&id).filter(|row| row.schema == schema) else {
-            return Ok(None);
-        };
-        Ok(cms.get(id, Some(row.revision))?.map(|row| row.payload))
-    };
+    let entry = |id, schema: &str| released_entry(cms, &manifest, id, schema);
     let Some(row) = manifest.content.get(&click.menu) else {
         return Ok(None);
     };
@@ -598,16 +609,19 @@ impl Authenticator {
             self.clicks.changed.send_replace(());
         }
         self.clicks.sweep();
-        let count = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
+        let mut online = BTreeMap::<GroupId, u32>::new();
+        for (_, at) in live {
+            if let Some(group) = groups.get(at) {
+                let count = online.entry(*group).or_default();
+                *count = count.saturating_add(1);
+            }
+        }
         Ok(running
             .into_iter()
             .map(|server| LiveValues {
-                online: count(live.len()),
-                group_online: count(
-                    live.iter()
-                        .filter(|(_, at)| groups.get(at) == Some(&server.group_id))
-                        .count(),
-                ),
+                online: u32::try_from(live.len()).unwrap_or(u32::MAX),
+                group_online: online.get(&server.group_id).copied().unwrap_or_default(),
+                destination_online: self.clicks.signs.counts(&cms, network, &server, &online),
                 queue: live
                     .iter()
                     .filter(|(_, at)| *at == server.id)
@@ -2321,6 +2335,101 @@ mod tests {
         fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
             Ok(())
         }
+    }
+
+    #[tokio::test]
+    async fn destination_signs_count_only_pinned_public_groups_in_the_same_environment() {
+        use atoll_kraken::{
+            DraftEdit,
+            builtin::{BindingCatalog, HOLOGRAM_VERSION},
+        };
+
+        let mut host = Host::new().await;
+        let private = host.group("elsewhere").await;
+        let build = host.group_of("workshop", "hub", "build").await;
+        let cms =
+            Kraken::new(host.store.clone(), host.network).with_binding_permissions(["cms.write"]);
+        cms.register_builtins(&BindingCatalog::default()).unwrap();
+        let settings = cms
+            .create(
+                "hub:network".parse().unwrap(),
+                NETWORK_SETTINGS,
+                1,
+                json!({"routes":{"home":host.home,"private":private,"build":build}}),
+            )
+            .unwrap();
+        let mut pins = vec![DraftEdit::Pin(settings.reference())];
+        for route in ["home", "private", "build"] {
+            let sign = json!({
+                "locales":{"network_default":"en","required":[]},
+                "lines":[{"translations":{},"packaged":"<destination_online:int>"}],
+                "placements":[{"place":{"kind":"map","map":"duel"},"position":[0,64,0]}],
+                "destination":{"network":settings.id,"route":route,
+                    "empty":{"translations":{},"packaged":"The house is empty"}}
+            });
+            let key = format!("hub:sign_{route}").parse().unwrap();
+            let row = cms.create(key, HOLOGRAM, HOLOGRAM_VERSION, sign).unwrap();
+            pins.push(DraftEdit::Pin(row.reference()));
+        }
+        let author = atoll_types::AccountId::generate();
+        let draft = cms.create_draft("dev", "Signs", author).unwrap();
+        let draft = cms.save_draft(draft.id, draft.edit_version, &pins).unwrap();
+        let candidate = cms.submit_draft(draft.id, draft.edit_version).unwrap();
+        let release = cms.publish(draft.id, candidate.digest, author).unwrap();
+        host.release = Some(release.release);
+        let lobby = host.group_of("live", "hub", "lobby").await;
+        // A later save must not silently retarget the running sign.
+        cms.update(
+            settings.id,
+            settings.revision,
+            1,
+            json!({"routes":{"home":lobby,"private":private,"build":build}}),
+        )
+        .unwrap();
+        let input = json!({"network_id":host.network,"group_id":lobby,"replicas":1});
+        host.change("group.scale", input).await.unwrap();
+        let principal = host
+            .auth
+            .authenticate(
+                &host.token,
+                PrincipalKind::Node,
+                Some(Scope::Network(host.network)),
+            )
+            .unwrap();
+        let scope = Boundary::Node(host.network, principal.credential().unwrap());
+        let request = LiveExchange {
+            network_id: host.network,
+            node_id: host.node,
+            sent_at: Timestamp::now(),
+            clicks: Vec::new(),
+        };
+        // The destination is allowed but has not started a replica yet.
+        let values = host.auth.live(scope, &request).unwrap();
+        assert_eq!(
+            values[0].destination_online,
+            BTreeMap::from([(host.home, 0)])
+        );
+
+        // Keep the release and change the session totals. The unlisted
+        // lobby, the build group and the other environment stay private.
+        let (running, _) = host
+            .store
+            .read(|tx| {
+                Ok(atoll_control::live_instances(
+                    tx,
+                    scope,
+                    host.network,
+                    host.node,
+                )?)
+            })
+            .unwrap();
+        let online = BTreeMap::from([(host.home, 4), (private, 5), (build, 7), (lobby, 1)]);
+        let counts = host
+            .auth
+            .clicks
+            .signs
+            .counts(&cms, host.network, &running[0], &online);
+        assert_eq!(counts, BTreeMap::from([(host.home, 4)]));
     }
 
     #[tokio::test]
