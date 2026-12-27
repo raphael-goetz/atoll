@@ -525,7 +525,7 @@ async fn every_template_makes_a_definition_without_problems() {
     assert!(settings["kit.escape"].contains("minecraft:arrow*2@3"));
     assert!(settings.len() <= 64 && settings.values().all(|v| v.len() <= 1024));
     for (name, minimum) in [
-        ("ghost", 6),
+        ("ghost", 10),
         ("haunted", 16),
         ("lock", 16),
         ("key", 24),
@@ -595,13 +595,16 @@ async fn ghost_house_settings_drive_the_map_kits_and_bot_route() {
             .unwrap()
             .contains("minecraft:arrow")
     );
+    let steps = manifest["scenario"]["steps"].as_array().unwrap();
+    let pickups = steps.iter().filter(|s| s["act"]["do"] == "use_block");
+    assert_eq!(pickups.count(), 3);
+    let plates = settings["lock"].as_str().unwrap();
     assert!(
-        manifest["scenario"]["steps"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|s| s["act"]["slot"] == 0)
+        plates
+            .split(';')
+            .all(|plate| matches!(plate.split_whitespace().nth(3), Some("N" | "E" | "S" | "W")))
     );
+    assert!(plates.split(';').any(|plate| plate == "-4 65 16 N"));
     let map = f.read("game.get", json!({"key":"manor"})).await;
     assert_eq!(map["problems"], json!([]));
 }
