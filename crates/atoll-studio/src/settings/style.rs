@@ -17,6 +17,7 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .settings-block { margin-block-start:var(--space-4) }
 .settings-person { padding-block-start:var(--space-3); gap:var(--space-2) }
 .settings-heading { justify-content:space-between }
+.settings-counts { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:var(--space-3) }
 .settings-fields { border:0; padding:0; margin:0 }
 .settings-fields legend { padding:0; padding-block-end:var(--space-4) }
 .settings-body :where(.ui-stack,.ui-page-details) > .ui-btn { align-self:start; justify-self:start; max-inline-size:100% }
