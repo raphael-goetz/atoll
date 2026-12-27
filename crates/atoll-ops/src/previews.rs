@@ -19,6 +19,9 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod automatic;
+pub(crate) use automatic::{SYSTEM, is_automatic};
+
 use crate::{
     Context, Impact, Operation, Preview, ReadOperation, RegistrationError, Registry, Risk,
     WriteServices, encode,
@@ -137,14 +140,18 @@ impl JobOperation for Render {
     ) -> Result<Preview, ApiError> {
         // Check the branch and all affected regions again at publication.
         let store = &ctx.service::<WriteServices>()?.store;
-        let revision = MapStore::new(store.clone()).authorize_branch(
-            tx,
-            &ctx.principal.scope,
-            input.map,
-            &input.branch,
-            &ctx.principal.id,
-            MapAction::Edit,
-        )?;
+        let revision = if automatic::requested(ctx) && input.branch == "main" {
+            MapStore::main_head(tx, &ctx.principal.scope, input.map)?
+        } else {
+            MapStore::new(store.clone()).authorize_branch(
+                tx,
+                &ctx.principal.scope,
+                input.map,
+                &input.branch,
+                &ctx.principal.id,
+                MapAction::Edit,
+            )?
+        };
         if revision != input.revision {
             return Err(conflict());
         }
@@ -178,13 +185,26 @@ impl JobOperation for Render {
         })
     }
 
+    fn admitted(
+        &self,
+        ctx: &Context,
+        input: &RenderInput,
+        job: jobs::JobId,
+        tx: &mut WriteTx,
+    ) -> Result<(), ApiError> {
+        automatic::admit(ctx, input, job, tx)
+    }
+
     fn step(&self, ctx: &Context, input: &RenderInput, value: Value) -> Result<Step, ApiError> {
         let service = RenderService::from_context(ctx);
         let defer = || Step::Yield {
             checkpoint: value.clone(),
             retry_after: Duration::from_secs(1),
         };
-        if service.pressure.load(Ordering::Acquire) {
+        let store = &ctx.service::<WriteServices>()?.store;
+        if service.pressure.load(Ordering::Acquire)
+            || (automatic::requested(ctx) && store.read(|tx| Ok(automatic::busy(tx)?))?)
+        {
             return Ok(defer());
         }
         let _permit = match PERMIT.try_lock() {
@@ -198,7 +218,6 @@ impl JobOperation for Render {
         if previous.as_ref().is_some_and(|p| p.config != config) {
             return Err(conflict());
         }
-        let store = &ctx.service::<WriteServices>()?.store;
         let (state, percent) = render_step(
             store,
             input.revision,
@@ -331,7 +350,14 @@ async fn read<T: Send + 'static>(
     tokio::task::spawn_blocking(move || {
         let key = (scope, selection.map, selection.revision);
         let builds = store.read(|tx| {
-            let builds = tx.get(BUILDS, &key)?.ok_or_else(missing)?;
+            let builds = tx.get(BUILDS, &key)?;
+            if builds.is_none()
+                && (selection.report.is_some()
+                    || MapStore::main_head(tx, &key.0, selection.map).ok()
+                        != Some(selection.revision))
+            {
+                return Err(missing().into());
+            }
             // A historical preview is still subject to the live access policy.
             MapStore::new(store.clone()).authorize_map(
                 tx,
@@ -341,7 +367,10 @@ async fn read<T: Send + 'static>(
                 MapAction::Read,
                 selection.revision,
             )?;
-            Ok(builds.value)
+            match builds {
+                Some(builds) => Ok(builds.value),
+                None => Err(automatic::pending(tx, &key, &MapStore::new(store.clone()))?.into()),
+            }
         })?;
         let report = match selection.report {
             Some(id) if builds.contains(&id) => id,

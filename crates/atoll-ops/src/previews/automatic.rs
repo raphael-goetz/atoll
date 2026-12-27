@@ -1,0 +1,266 @@
+//! An installation worker, independent of browser visits and credentials.
+//! Only the candidate scan is speculative. Admission, the job lease and the
+//! revision marker live in the same store as the normal render operation.
+
+use atoll_control::{Boundary, ListInstances, ListNetworks, Query};
+use atoll_types::Timestamp;
+use atoll_world::chunk::ChunkKind;
+
+use super::*;
+use crate::{Call, Mode, Plan, Principal, PrincipalKind};
+
+#[cfg(test)]
+mod tests;
+
+pub(crate) const SYSTEM: &str = "system:map-preview";
+const MAX_CHUNKS: usize = 1_024;
+type Target = (String, MapId, BlobId);
+// Keep the last attempt even after job history is pruned. These identifiers
+// do not pin any blobs. A deliberate manual retry may replace a terminal job.
+const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
+
+struct Automatic;
+
+pub(super) fn requested(ctx: &Context) -> bool {
+    ctx.service::<Automatic>().is_ok()
+}
+
+pub(crate) fn is_automatic(operation: &str, owner: &jobs::JobOwner) -> bool {
+    operation == Render::NAME
+        && owner.subject == SYSTEM
+        && owner.kind == PrincipalKind::Local
+        && owner.credential.is_none()
+        && owner.generation.is_none()
+}
+
+fn active(tx: &impl ReadTransaction, id: jobs::JobId) -> Result<bool, ApiError> {
+    Ok(matches!(
+        jobs::outcome(tx, id)?,
+        Some((jobs::State::Queued | jobs::State::Running, _))
+    ))
+}
+
+pub(super) fn admit(
+    ctx: &Context,
+    input: &RenderInput,
+    id: jobs::JobId,
+    tx: &mut WriteTx,
+) -> Result<(), ApiError> {
+    let key = (ctx.principal.scope.clone(), input.map, input.revision);
+    let automatic = requested(ctx);
+    if jobs::has_staged_input(tx, Render::NAME, &key.0, |value| {
+        serde_json::from_value::<RenderInput>(value.clone())
+            .is_ok_and(|prior| prior.map == input.map && prior.revision == input.revision)
+    })? {
+        return Err(conflict());
+    }
+    if let Some(previous) = tx.get(ATTEMPTS, &key)?
+        && (automatic || active(tx, previous.value)?)
+    {
+        return Err(conflict());
+    }
+    if automatic
+        && (RenderService::from_context(ctx)
+            .pressure
+            .load(Ordering::Acquire)
+            || tx.get(BUILDS, &key)?.is_some()
+            || jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? > 0
+            || busy(tx)?)
+    {
+        return Err(conflict());
+    }
+    tx.put(ATTEMPTS, &key, &id, None)?;
+    Ok(())
+}
+
+// The caller has already checked the live main head and the reader's access.
+pub(super) fn pending(
+    tx: &impl ReadTransaction,
+    key: &Target,
+    maps: &MapStore,
+) -> Result<ApiError, ApiError> {
+    let state = match tx.get(ATTEMPTS, key)? {
+        Some(job) if !active(tx, job.value)? => "failed",
+        Some(_) => "working",
+        None if !small(maps, key.2)? => "large",
+        None => "working",
+    };
+    let mut error = missing();
+    error.details = serde_json::json!({"preview": state});
+    Ok(error)
+}
+
+fn small(maps: &MapStore, revision: BlobId) -> Result<bool, ApiError> {
+    let mut chunks = 0;
+    for id in maps.manifest(revision)?.regions.values() {
+        let index = maps.index(*id)?;
+        if index.kind == ChunkKind::Terrain {
+            chunks += index.slots.len();
+            if chunks > MAX_CHUNKS {
+                return Ok(false);
+            }
+        }
+    }
+    Ok(true)
+}
+
+// In addition to the explicit host pressure signal, yield to an occupied
+// server missing its 50 ms tick budget. Ignore stale samples from old leases.
+pub(super) fn busy(tx: &impl ReadTransaction) -> Result<bool, ApiError> {
+    for network in (ListNetworks {}).query(tx, Boundary::Installation)? {
+        let instances = ListInstances {
+            network_id: network.id,
+            group_id: None,
+        }
+        .query(tx, Boundary::Installation)?;
+        for instance in instances {
+            if instance.runtime_at.is_some()
+                && let Some(runtime) = instance.runtime
+            {
+                let metrics = runtime.metrics;
+                if (metrics.players > 0 || runtime.connections.unwrap_or(0) > 0)
+                    && (metrics.tps_milli < 19_000
+                        || metrics.tick_ns.saturating_add(metrics.scheduling_delay_ns)
+                            >= 50_000_000)
+                {
+                    return Ok(true);
+                }
+            }
+        }
+    }
+    Ok(false)
+}
+
+fn candidate(store: &Store, large: &mut HashSet<BlobId>) -> Result<Option<Target>, ApiError> {
+    let targets = store.read(|tx| {
+        let mut targets = Vec::new();
+        if jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? == 0 {
+            MapStore::visit_main_heads(tx, |scope, map, revision| {
+                let key = (scope, map, revision);
+                if !large.contains(&revision)
+                    && tx.get(BUILDS, &key)?.is_none()
+                    && tx.get(ATTEMPTS, &key)?.is_none()
+                {
+                    targets.push(key);
+                }
+                Ok(())
+            })?;
+        }
+        if !targets.is_empty() && busy(tx)? {
+            targets.clear();
+        }
+        Ok(targets)
+    })?;
+    // Decode immutable indices outside the transaction. A damaged world
+    // must not prevent the next world from getting its preview.
+    let maps = MapStore::new(store.clone());
+    for key in targets {
+        match small(&maps, key.2) {
+            Ok(true) => return Ok(Some(key)),
+            Ok(false) => {
+                if large.len() >= 4096 {
+                    large.clear();
+                }
+                large.insert(key.2);
+            }
+            Err(error) => tracing::warn!(code = %error.code, "Cannot count map chunks"),
+        }
+    }
+    Ok(None)
+}
+
+impl Registry {
+    /// Pressure signal for the host's automatic preview worker.
+    pub fn render_service(&self) -> &RenderService {
+        &self.render_service
+    }
+
+    pub(crate) fn preview_context(
+        &self,
+        store: &Store,
+        scope: String,
+    ) -> Result<Context, ApiError> {
+        let mut principal = Principal::new(SYSTEM, [Render::CAPABILITY]);
+        principal.scope = scope;
+        Ok(Context::new(principal)
+            .with_service(Automatic)
+            .with_service(self.render_service.clone())
+            .with_service(WriteServices {
+                store: store.clone(),
+                audit: self.worker_audit.clone().ok_or_else(unavailable)?,
+                plan_ttl: Duration::from_secs(300),
+            }))
+    }
+
+    async fn queue_preview(
+        &self,
+        store: &Store,
+        large: &mut HashSet<BlobId>,
+    ) -> Result<Option<JobRef>, ApiError> {
+        if self.render_service.pressure.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        let source = store.clone();
+        let mut cache = std::mem::take(large);
+        let (target, cache) =
+            tokio::task::spawn_blocking(move || (candidate(&source, &mut cache), cache))
+                .await
+                .map_err(|_| unavailable())?;
+        *large = cache;
+        let Some((scope, map, revision)) = target? else {
+            return Ok(None);
+        };
+        let ctx = self.preview_context(store, scope)?;
+        let input = encode(RenderInput {
+            map,
+            revision,
+            branch: "main".into(),
+        })?;
+        let plan = self
+            .dispatch(
+                &ctx,
+                Render::NAME,
+                Call {
+                    input: input.clone(),
+                    mode: Mode::Plan,
+                    plan_id: None,
+                },
+            )
+            .await?;
+        let plan: Plan = serde_json::from_value(plan).map_err(|_| unavailable())?;
+        let receipt = self
+            .dispatch(
+                &ctx.fresh(),
+                Render::NAME,
+                Call {
+                    input,
+                    mode: Mode::Apply,
+                    plan_id: Some(plan.plan_id),
+                },
+            )
+            .await?;
+        serde_json::from_value(receipt)
+            .map(Some)
+            .map_err(|_| unavailable())
+    }
+
+    pub(crate) async fn preview_loop(self: Arc<Self>, store: Store) -> Result<(), ApiError> {
+        if !self.workers.contains_key(Render::NAME) {
+            return Ok(());
+        }
+        let mut large = HashSet::new();
+        loop {
+            let delay = match self.queue_preview(&store, &mut large).await {
+                Ok(Some(_)) => 2,
+                Ok(None) => 10,
+                Err(error) => {
+                    if error.code != ErrorCode::Conflict {
+                        tracing::warn!(code = %error.code, "Could not queue a map preview");
+                    }
+                    10
+                }
+            };
+            tokio::time::sleep(Duration::from_secs(delay)).await;
+        }
+    }
+}
