@@ -137,6 +137,18 @@ impl MatchData {
         }
     }
 
+    // A watch request can pass host checks and still be refused by the
+    // arena. Preserve newer commands and exits waiting for their receipt.
+    pub(crate) fn rollback_watch(&mut self, player: Uuid) {
+        if self.play.watching.contains(&player)
+            && !self.play.returns.contains_key(&player)
+            && !self.has_role_change(player)
+        {
+            self.play.watching.remove(&player);
+            self.play.eliminated_watchers.remove(&player);
+        }
+    }
+
     fn has_role_change(&self, id: Uuid) -> bool {
         self.effects.iter().any(|e| {
             matches!(
@@ -1595,6 +1607,23 @@ mod tests {
         assert_eq!(game.data.effects.len(), 2);
         assert!(game.data.play.down_deadlines.is_empty());
         assert!(game.data.log.is_empty());
+    }
+
+    #[test]
+    fn a_refused_watch_restores_scoring_but_preserves_newer_requests() {
+        let mut game = interactive();
+        game.data.play.confirm_returns = true;
+        let player = game.member(1).unwrap();
+        watching::Host::watch(&mut game, 1, true).unwrap();
+        // A sample taken before this signal cannot decide its outcome.
+        game.data.rollback_watch(player);
+        assert!(matches!(
+            scores::Host::set_score(&mut game, "wins".into(), 1, 1),
+            Err(Denied)
+        ));
+        game.data.effects.clear();
+        game.data.rollback_watch(player);
+        assert!(scores::Host::set_score(&mut game, "wins".into(), 1, 1).is_ok());
     }
 
     #[test]

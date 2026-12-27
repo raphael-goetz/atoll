@@ -365,6 +365,11 @@ impl GameMatch {
         self.data_mut().confirm_returns(delivered);
     }
 
+    /// Roll back an unconfirmed entry for a member still active in the arena.
+    pub fn rollback_watch(&mut self, player: Uuid) {
+        self.data_mut().rollback_watch(player);
+    }
+
     /// Correct the slot projection after a release change or refused delivery.
     /// Signals since the last boundary can already have made newer changes.
     pub fn set_props(&mut self, mut slots: BTreeMap<u8, Option<Uuid>>) {
