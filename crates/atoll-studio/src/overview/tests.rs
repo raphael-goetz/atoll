@@ -1,5 +1,5 @@
 use super::*;
-use atoll_types::{AccountId, GroupId, NetworkId};
+use atoll_types::{AccountId, GroupId, NetworkId, TicketId};
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 
@@ -47,8 +47,9 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     assert_eq!(home(&facts, network).title(), "Night road is slow");
     facts.backup = Some(parse(json!({"suspended":true,"unsatisfied":[]})));
     assert_eq!(home(&facts, network).title(), "2 things need you");
+    let ticket = TicketId::generate();
     facts.support = Some(parse(
-        json!([{"player":"unknown","waiting_since":Timestamp::now(),"unanswered":2}]),
+        json!([{"id":ticket,"player":"unknown","waiting_since":Timestamp::now(),"unanswered":2}]),
     ));
     facts.reviews = Some(parse(
         json!([{"draft_id":"draft","name":"Rules","environment":"live"}]),
@@ -64,6 +65,7 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     let html = dioxus::ssr::render_element(rsx! { Needs { items: page.needs } });
     assert!(html.contains("A player is waiting") && html.contains("2 unanswered messages"));
     assert!(html.contains("/support?network=") && html.contains("/settings?network="));
+    assert!(html.contains(&format!("case={ticket}")));
     assert!(!html.contains("unknown"));
     assert_eq!(html.matches("href=").count(), 4);
 }
@@ -181,7 +183,7 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
             .all(|step| step.done)
     );
     facts.support = Some(parse(
-        json!([{"player":"guest","waiting_since":Timestamp::now(),"unanswered":1}]),
+        json!([{"id":TicketId::generate(),"player":"guest","waiting_since":Timestamp::now(),"unanswered":1}]),
     ));
     assert!(steps::checklist(&facts, &home(&facts, network), network).is_none());
 }

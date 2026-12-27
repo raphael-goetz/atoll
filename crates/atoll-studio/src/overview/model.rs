@@ -143,7 +143,7 @@ impl Home {
                 },
                 Route::Support {
                     network: Some(network.to_string()),
-                    case: None,
+                    case: Some(ticket.id.to_string()),
                 },
             );
             item.since = Some(since);

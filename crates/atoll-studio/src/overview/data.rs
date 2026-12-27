@@ -7,7 +7,8 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use atoll_client::Client;
 use atoll_types::{
-    AccountId, ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Scope, Timestamp,
+    AccountId, ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor, Scope, TicketId,
+    Timestamp,
     insights::{Activity, CaseRow},
 };
 use dioxus::prelude::*;
@@ -145,6 +146,7 @@ pub(super) struct Player {
 
 #[derive(Deserialize)]
 pub(super) struct Ticket {
+    pub id: TicketId,
     pub player: String,
     pub waiting_since: Option<Timestamp>,
     pub unanswered: u32,
