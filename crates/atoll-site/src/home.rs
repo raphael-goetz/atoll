@@ -169,7 +169,7 @@ fn Machine(single: bool) -> Element {
     rsx! {
         section { id: "numbers", class: "wrap machine",
             h2 { "Small enough for one machine" }
-            p { "Every Java server reserves memory. You pay for spares even when nobody plays." }
+            p { "Every spare Java server needs its own memory, even when nobody plays." }
             div { class: "split results",
                 figure { class: "chart",
                     figcaption { "The same {COMPARISON_BOTS} bots, less than half the processor time" }
