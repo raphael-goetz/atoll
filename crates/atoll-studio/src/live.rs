@@ -240,6 +240,24 @@ pub(super) async fn wait(_millis: u32) {
     std::future::pending::<()>().await;
 }
 
+/// The connection needs a heartbeat every 15 seconds, but the join address
+/// is shared across pages and only needs one read a minute. A manual retry
+/// starts a fresh schedule and gaining access forces an immediate read.
+#[derive(Default)]
+struct JoinRefresh(u8);
+
+impl JoinRefresh {
+    fn due(&mut self, allowed: bool) -> bool {
+        if !allowed {
+            self.0 = 0;
+            return false;
+        }
+        let due = self.0 == 0;
+        self.0 = (self.0 + 1) % 4;
+        due
+    }
+}
+
 /// Refresh the catalog and join address once for the entire workspace. A
 /// retry drops the old task, including its outstanding reads.
 pub(super) fn use_refresh(
@@ -263,6 +281,7 @@ pub(super) fn use_refresh(
     });
     let mut initial = use_signal(|| true);
     use_future(move || async move {
+        let mut join = JoinRefresh::default();
         loop {
             wait_until_visible().await;
             let client = client();
@@ -272,7 +291,7 @@ pub(super) fn use_refresh(
                 }
                 let allowed =
                     network.is_some() && crate::insights::offers(&catalog.peek(), "network.join");
-                if allowed {
+                if join.due(allowed) {
                     let address = client
                         .read::<JoinAddress>("network.join", &serde_json::json!({}))
                         .await;
@@ -295,7 +314,7 @@ pub(super) fn use_refresh(
                             }
                         }
                     }
-                } else if live.peek().join.is_some() {
+                } else if !allowed && live.peek().join.is_some() {
                     live.write().join = None;
                 }
                 Ok(())
@@ -431,6 +450,20 @@ mod tests {
             rsx! {}
         }
         VirtualDom::new(probe).rebuild_in_place();
+    }
+
+    #[test]
+    fn address_refreshes_once_a_minute_and_immediately_after_regaining_access() {
+        let mut schedule = JoinRefresh::default();
+        for _ in 0..2 {
+            assert!(schedule.due(true));
+            for _ in 0..3 {
+                assert!(!schedule.due(true));
+            }
+        }
+        assert!(schedule.due(true));
+        assert!(!schedule.due(false));
+        assert!(schedule.due(true));
     }
 
     #[test]
