@@ -88,11 +88,17 @@ fn promotion_binds_scope_exact_snapshot_head_and_settings() {
 }
 
 fn dialog(request: &Request, plan: &Plan) -> String {
-    dioxus::ssr::render_element(rsx! {
-        PlanDialog { plan: plan.clone(), action: request.action.label(&request.target.name),
-            scope: request.scope("Coral".into(), plan), sentences: request.effects(plan),
-            on_confirm: |_| {}, on_cancel: |_| {} }
+    let mut dom = VirtualDom::new(|| {
+        let (request, plan) = use_context::<(Request, Plan)>();
+        rsx! {
+            PlanDialog { plan: plan.clone(), action: request.action.label(&request.target.name),
+                scope: request.scope("Coral".into(), &plan), sentences: request.effects(&plan),
+                on_confirm: |_| {}, on_cancel: |_| {} }
+        }
     })
+    .with_root_context((request.clone(), plan.clone()));
+    dom.rebuild_in_place();
+    dioxus::ssr::render(&dom)
 }
 
 #[test]
