@@ -15725,6 +15725,53 @@
             "pattern": "^cnt_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
           },
+          "Deployment": {
+            "description": "The group's current revision, including when it has no running processes.",
+            "properties": {
+              "environment": {
+                "type": "string"
+              },
+              "group_id": {
+                "$ref": "#/components/schemas/game.get.Output/$defs/GroupId"
+              },
+              "host": {
+                "description": "Address of the group's waiting room, if configured.",
+                "type": [
+                  "string",
+                  "null"
+                ]
+              },
+              "release_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/game.get.Output/$defs/ReleaseId"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Content pinned to this revision. A development server can run without a release."
+              },
+              "revision": {
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "state": {
+                "description": "Rollout progress or the state of the group's servers.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "group_id",
+              "environment",
+              "revision",
+              "release_id",
+              "state",
+              "host"
+            ],
+            "type": "object"
+          },
           "DraftId": {
             "pattern": "^drf_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
@@ -16250,6 +16297,17 @@
             "description": "Development build.",
             "type": "string"
           },
+          "development": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Deployment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Development group and its current content pin. Requires network.read."
+          },
           "draft_id": {
             "anyOf": [
               {
@@ -16281,6 +16339,17 @@
           },
           "key": {
             "type": "string"
+          },
+          "live": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.get.Output/$defs/Deployment"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Live arena and its current content pin. Requires network.read."
           },
           "name": {
             "type": "string"
@@ -16357,9 +16426,148 @@
           "builds",
           "group_id",
           "servers",
-          "release_id"
+          "release_id",
+          "development",
+          "live"
         ],
         "title": "GameView",
+        "type": "object"
+      },
+      "game.launch.Input": {
+        "$defs": {
+          "LaunchRoom": {
+            "additionalProperties": false,
+            "properties": {
+              "capacity": {
+                "default": null,
+                "description": "Seats in a round.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "countdown_seconds": {
+                "default": null,
+                "description": "Seconds to wait after reaching the minimum. A full room starts immediately.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              },
+              "minimum": {
+                "default": null,
+                "description": "Players needed to start the countdown.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": [
+                  "integer",
+                  "null"
+                ]
+              }
+            },
+            "type": "object"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "properties": {
+          "key": {
+            "description": "Key given to `game.scaffold`.",
+            "type": "string"
+          },
+          "release": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.launch.Input/$defs/ReleaseId"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Published release to open. Omit for the latest publication of this game."
+          },
+          "replicas": {
+            "default": null,
+            "description": "Fixed replica count. Zero starts one server on demand. Omit to keep the policy or start one.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": [
+              "integer",
+              "null"
+            ]
+          },
+          "room": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/game.launch.Input/$defs/LaunchRoom"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "description": "Waiting room settings within the published player bounds."
+          },
+          "secrets": {
+            "description": "Requested secret names to grant to this revision. Omit to grant none.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": [
+          "key"
+        ],
+        "title": "LaunchInput",
+        "type": "object"
+      },
+      "game.launch.Output": {
+        "$defs": {
+          "GroupId": {
+            "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "ReleaseId": {
+            "pattern": "^rel_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "properties": {
+          "group_id": {
+            "$ref": "#/components/schemas/game.launch.Output/$defs/GroupId",
+            "description": "Use this group as the destination of a transfer route."
+          },
+          "host": {
+            "description": "Waiting room address.",
+            "type": "string"
+          },
+          "release_id": {
+            "$ref": "#/components/schemas/game.launch.Output/$defs/ReleaseId",
+            "description": "Published release requested for new matches."
+          },
+          "revision": {
+            "description": "Target template revision. Check game.get for rollout progress.",
+            "format": "uint64",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "group_id",
+          "release_id",
+          "host",
+          "revision"
+        ],
+        "title": "LaunchOutput",
         "type": "object"
       },
       "game.list.Input": {
@@ -76490,7 +76698,7 @@
               },
               {
                 "const": "queued",
-                "description": "The destination has a queue, which a click does not bypass.",
+                "description": "The player joined the destination's waiting room.",
                 "type": "string"
               },
               {
@@ -104429,7 +104637,7 @@
     },
     "/v1/operations/game.get": {
       "post": {
-        "description": "Shows which build each development server runs, and whether the newest report still belongs to the game as it is now.",
+        "description": "Shows the state and release of the development and live groups, each development server's build, and whether the newest report still matches the game.",
         "operationId": "game.get",
         "parameters": [
           {
@@ -104510,6 +104718,139 @@
         "x-idempotent": true,
         "x-risk": "read",
         "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/game.launch": {
+      "post": {
+        "description": "Open a tested release in an arena group in the lobby's environment. Return its group ID for transfer routes. Later launches roll out to the same group while current matches finish. Choose an earlier published release to go back.",
+        "operationId": "game.launch",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/game.launch.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/game.launch.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Open a published game to players",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
         "x-version": 1
       }
     },
