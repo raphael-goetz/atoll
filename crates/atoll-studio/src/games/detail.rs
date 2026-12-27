@@ -51,6 +51,9 @@ pub(super) fn Detail(game_key: String, tab: String) -> Element {
             refresh();
             let scope = if servers() { "rooms" } else { "game" };
             let result = read::<Game>(&(session.client)(), "game.get", &input).await;
+            if let Ok(game) = &result {
+                actions.name.set(game.name.clone());
+            }
             actions.stale.set(result.is_err());
             // Keep the editor's saved generation as well as the game. A
             // failed read after Save cannot replace the form with old rules.

@@ -94,6 +94,7 @@ struct Review {
     input: Value,
     plan: Plan,
     auto_test: bool,
+    name: String,
 }
 
 impl Review {
@@ -198,7 +199,12 @@ fn check_new(change: &Change, changes: &Value) -> Result<(), ApiError> {
     }
 }
 
-async fn prepare(session: Session, key: &str, change: Change) -> Result<Review, ApiError> {
+async fn prepare(
+    session: Session,
+    key: &str,
+    name: String,
+    change: Change,
+) -> Result<Review, ApiError> {
     let client = (session.client)();
     let mut input = json!({"key":key});
     match &change {
@@ -244,11 +250,13 @@ async fn prepare(session: Session, key: &str, change: Change) -> Result<Review, 
         }
     }
     let auto_test = matches!(change, Change::Make { .. }) && allowed(session, TEST);
+    let name = input["name"].as_str().map_or(name, str::to_owned);
     Ok(Review {
         change,
         input,
         plan,
         auto_test,
+        name,
     })
 }
 
@@ -316,6 +324,7 @@ static CREATED: GlobalSignal<Option<Handoff>> = Signal::global(|| None);
 #[derive(Clone, Copy)]
 pub(super) struct Actions {
     pub start: Callback<Change>,
+    pub name: Signal<String>,
     pub pending: Signal<Option<&'static str>>,
     pub problems: Signal<Vec<Problem>>,
     pub error: Signal<Option<ApiError>>,
@@ -382,6 +391,7 @@ pub(super) fn use_changes(key: String) -> Actions {
     let changed = use_signal(|| 0u64);
     let saved = use_signal(|| 0u64);
     let stale = use_signal(|| false);
+    let name = use_signal(String::new);
     let start = use_callback(move |change: Change| {
         if *stale.peek()
             || pending.peek().is_some()
@@ -401,8 +411,9 @@ pub(super) fn use_changes(key: String) -> Actions {
         }
         pending.set(Some("Checking"));
         let key = key.clone();
+        let name = name.peek().clone();
         spawn(async move {
-            let planned = prepare(session, &key, change).await;
+            let planned = prepare(session, &key, name, change).await;
             pending.set(None);
             match planned {
                 Ok(plan) => review.set(Some(plan)),
@@ -418,6 +429,7 @@ pub(super) fn use_changes(key: String) -> Actions {
     });
     use_context_provider(|| Actions {
         start,
+        name,
         pending,
         problems,
         error,
@@ -537,6 +549,11 @@ pub(super) fn Confirmation() -> Element {
     let connected = session.connected();
     let pending = (actions.pending)();
     let sentences = review.sentences();
+    // Keep the exact scope for the confirmation guard. Only tuck away the
+    // fixed development destination when there is no network choice.
+    let implicit_scope = matches!(review.change, Change::Make { .. } | Change::Publish)
+        && session.network.is_some()
+        && crate::networks::sole(&session.networks.read()) == session.network;
     let scope = Scope {
         network: session.scope().network,
         environment: crate::words::environment(
@@ -551,11 +568,7 @@ pub(super) fn Confirmation() -> Element {
                 ),
         )
         .to_string(),
-        target: review.input["name"]
-            .as_str()
-            .or_else(|| review.input["key"].as_str())
-            .unwrap_or_default()
-            .into(),
+        target: review.name.clone(),
     };
     let confirm = move |approved: Plan| {
         if *actions.stale.peek()
@@ -633,7 +646,7 @@ pub(super) fn Confirmation() -> Element {
     };
     rsx! {
         crate::confirm::Confirm {
-            plan:review.plan, action:review.change.verb(), scope,
+            plan:review.plan, action:review.change.verb(), scope,implicit_scope,
             sentences, connected, disabled:!permitted || !current, pending:pending.map(str::to_string),
             destructive:matches!(review.change,Change::Close {..}),
             error:if !permitted { Some("You no longer have permission for this change.".to_string()) }
@@ -655,6 +668,7 @@ mod tests {
     fn LaunchFixture(connected: bool, permitted: bool, technical: bool) -> Element {
         use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(technical)));
         let review = Review {
+            name: "Hill".into(),
             change: Change::Launch {
                 release: Some("published".into()),
                 minimum: None,
