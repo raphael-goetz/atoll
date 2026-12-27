@@ -195,7 +195,7 @@ async fn the_frame_keeps_account_controls_in_one_menu_and_names_the_current_plac
     let store = Store::open(tmp.path()).unwrap();
     let (client, server) = serve(&store, Limits::default()).await;
     let network = sample_network(&client, &store).await;
-    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&format!(
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(format!(
         "/groups?network={network}"
     )));
     let mut dom = VirtualDom::new(App)
