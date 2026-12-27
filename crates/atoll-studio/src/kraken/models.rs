@@ -501,19 +501,26 @@ fn PreviewInGame(
     let mut done = use_signal(|| None::<String>);
     let network = cms.network();
     let can_spawn = content::use_allowed(cms.session.catalog, &["actor.spawn"])();
+    let can_play = content::use_allowed(cms.session.catalog, &["actor.play"])();
+    let can_remove = content::use_allowed(cms.session.catalog, &["actor.remove"])();
+    let spawn_mob = content::use_allowed(cms.session.catalog, &["mob.spawn"])();
+    let clear_mob = content::use_allowed(cms.session.catalog, &["mob.clear"])();
     let can_list = content::use_allowed(
         cms.session.catalog,
         &["group.list", "instance.list", "kraken.entry.search"],
     );
     let game_names = content::use_allowed(cms.session.catalog, &["game.get"]);
-    let mut listing = use_resource(move || async move {
+    let (result, mut listing) = content::use_check(move || async move {
         if can_list() {
             targets(cms, game_names()).await
         } else {
             Ok((Vec::new(), Vec::new()))
         }
     });
-    let (servers, rigs) = listing().and_then(Result::ok).unwrap_or_default();
+    let snapshot = result.read();
+    let (servers, rigs) = snapshot.value.clone().unwrap_or_default();
+    let stale = snapshot.stale_since();
+    let rechecking = stale.is_some() || (snapshot.value.is_some() && listing.pending());
     let t = target();
     let selected = servers.iter().find(|row| {
         row.instance == t.instance
@@ -526,7 +533,7 @@ fn PreviewInGame(
     let locked = pending() || planned.read().is_some();
     let prepare = use_callback(
         move |(name, key, input): (&'static str, String, Result<Value, String>)| {
-            if *pending.peek() || planned.peek().is_some() || !cms.connected() {
+            if rechecking || *pending.peek() || planned.peek().is_some() || !cms.connected() {
                 return;
             }
             let input = match input {
@@ -604,7 +611,9 @@ fn PreviewInGame(
             if mob.is_some() {
                 p { class:"ui-field-help", "Servers may still use an earlier version." }
             }
-            if let Some(Err(error)) = listing() {
+            if let Some(at)=stale {
+                crate::live::RefreshNotice {last_success:at,on_retry:move |_|listing.restart()}
+            } else if let Some(error) = &snapshot.error {
                 p { role:"alert", class:"ui-field-error", "{error.message}" }
             }
             if can_list() {
@@ -626,9 +635,9 @@ fn PreviewInGame(
                                 }
                             }
                         }
-                    } else if listing().is_none() {
+                    } else if snapshot.value.is_none() && snapshot.error.is_none() {
                         p { role:"status", "Looking for servers…" }
-                    } else if matches!(listing(),Some(Ok(_))) {
+                    } else if snapshot.value.is_some() {
                         p { "No running server has loaded a content version." }
                     }
                     if !rigs.is_empty() {
@@ -637,8 +646,10 @@ fn PreviewInGame(
                             on_select:move |id:String|target.write().rig=id }
                     }
                 }
-                div { class:"ui-row",
-                    Button { label:"Check servers again",icon:Glyph::Retry,disabled:locked,on_press:move |_|listing.restart() }
+                if stale.is_none() {
+                    div { class:"ui-row",
+                        Button { label:"Check servers again",icon:Glyph::Retry,disabled:locked || listing.pending(),on_press:move |_|listing.restart() }
+                    }
                 }
             }
             div { class: "ce-target",
@@ -670,28 +681,28 @@ fn PreviewInGame(
             } else {
                 div { class: "ui-row",
                     Button { label: "Spawn actor", icon: Glyph::Play,
-                        disabled: pending() || !can_spawn,
+                        disabled: pending() || rechecking || !can_spawn,
                         on_press: move |_| plan("actor.spawn", "", target.read().spawn(&network)) }
-                    Button { label: "Play clip", icon: Glyph::Play, disabled: pending() || clip.is_empty() || !allowed("actor.play"),
+                    Button { label: "Play clip", icon: Glyph::Play, disabled: pending() || rechecking || clip.is_empty() || !can_play,
                         on_press: {
                             let (clip, network) = (clip.clone(), cms.network());
                             move |_| plan("actor.play", "", target.read().request(&network).map(|mut v| { v["clip"] = json!(clip); v }))
                         } }
                     Button { id: "ce-actor-remove", label: "Remove actor", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
-                        disabled: pending() || !allowed("actor.remove"),
+                        disabled: pending() || rechecking || !can_remove,
                         on_press: { let network = cms.network(); move |_| plan("actor.remove", "", target.read().request(&network)) } }
                 }
                 if let Some((id, key)) = mob {
                     div { class: "ui-row", role: "group", aria_label: "Mob {key}",
-                        if allowed("mob.spawn") {
+                        if spawn_mob {
                             Button { id: "ce-mob-spawn", label: "Spawn {key}", icon: Glyph::Play,
-                                disabled: pending(),
+                                disabled: pending() || rechecking,
                                 on_press: { let (id, key, network) = (id.clone(), key.clone(), cms.network());
                                     move |_| plan("mob.spawn", &key, target.read().spawn_mob(&network, &id)) } }
                         }
-                        if allowed("mob.clear") {
+                        if clear_mob {
                             Button { id: "ce-mob-clear", label: "Remove every {key}", icon: Glyph::Trash, variant: ButtonVariant::Ghost,
-                                disabled: pending(),
+                                disabled: pending() || rechecking,
                                 on_press: { let (id, key, network) = (id.clone(), key.clone(), cms.network());
                                     move |_| plan("mob.clear", &key, target.read().clear_mob(&network, &id)) } }
                         }
