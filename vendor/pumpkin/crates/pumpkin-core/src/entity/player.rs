@@ -1845,10 +1845,7 @@ impl Player {
     /// player. Pass None to resume streaming around the character.
     pub fn set_view_center(self: &Arc<Self>, center: Option<Vector2<i32>>) {
         {
-            let _sender = self
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sender = self.lock_chunk_sender();
             if self.view_center.swap(center) == center {
                 return;
             }
@@ -1859,12 +1856,17 @@ impl Player {
         }
     }
 
+    /// Serializes terrain commits with changes to the destination. Never
+    /// wait for the writer or call a plugin while holding this guard.
+    pub(crate) fn lock_chunk_sender(&self) -> std::sync::MutexGuard<'_, crate::net::ChunkSender> {
+        self.chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
     /// Reserve a same-world destination before waiting for terrain or plugins.
     pub(crate) fn begin_destination(&self, world: &World) -> Option<u32> {
-        let _sender = self
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _sender = self.lock_chunk_sender();
         std::ptr::eq(self.world().as_ref(), world).then(|| {
             self.chunk_send_epoch
                 .fetch_add(1, Ordering::Relaxed)
@@ -1886,10 +1888,7 @@ impl Player {
         yaw: f32,
         pitch: f32,
     ) -> bool {
-        let _sender = self
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _sender = self.lock_chunk_sender();
         if !self.owns_destination(world, epoch) {
             return false;
         }
@@ -1911,10 +1910,7 @@ impl Player {
         }
         let entity = &self.living_entity.entity;
         entity.prepare_world_change(new_world);
-        let mut sender = self
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut sender = self.lock_chunk_sender();
         let epoch = self
             .chunk_send_epoch
             .fetch_add(1, Ordering::Relaxed)
@@ -4161,11 +4157,7 @@ impl Player {
                                 && end.was_dropped().await
                                 && let Some(player) = owner.and_then(|owner| owner.upgrade())
                             {
-                                player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                    .release_unsent_batch();
+                                player.lock_chunk_sender().release_unsent_batch();
                             }
                         });
                     }
@@ -6568,10 +6560,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
     ) -> bool {
-        let _sender = self
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _sender = self.lock_chunk_sender();
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;
         }
@@ -6882,11 +6871,7 @@ impl Player {
                 return true;
             }
         }
-        let _sender = target.map(|_| {
-            self.chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-        });
+        let _sender = target.map(|_| self.lock_chunk_sender());
         if target.is_some_and(|(world, epoch)| !self.owns_destination(world, epoch)) {
             return false;
         }

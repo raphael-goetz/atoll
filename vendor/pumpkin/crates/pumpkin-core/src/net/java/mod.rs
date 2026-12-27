@@ -615,10 +615,7 @@ impl JavaClient {
         // can precede the start or follow the end, never split the batch.
         let mut queued = Vec::new();
         let batch_end = {
-            let mut sender = player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sender = player.lock_chunk_sender();
             if !player.owns_destination(&world, epoch) {
                 return outcome;
             }
@@ -659,11 +656,7 @@ impl JavaClient {
         if let Some(end) = batch_end
             && end.was_dropped().await
         {
-            player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .release_unsent_batch();
+            player.lock_chunk_sender().release_unsent_batch();
         }
         outcome
     }

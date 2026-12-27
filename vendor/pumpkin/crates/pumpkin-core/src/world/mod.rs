@@ -3229,10 +3229,7 @@ impl World {
                 {
                     return None;
                 }
-                let sender = player
-                    .chunk_sender
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let sender = player.lock_chunk_sender();
                 let epoch = player.chunk_send_epoch.load(Relaxed);
                 (std::ptr::eq(player.world().as_ref(), self) && sender.is_chunk_sent(&pos))
                     .then_some((player, client, epoch))
@@ -3254,10 +3251,7 @@ impl World {
         before_enqueue();
         let mut observers = crate::net::java::BroadcastObservers::default();
         for (player, client, epoch) in viewers {
-            let mut sender = player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sender = player.lock_chunk_sender();
             if !std::ptr::eq(player.world().as_ref(), self)
                 || !sender.is_chunk_sent(&pos)
                 || !player
@@ -6862,10 +6856,7 @@ impl World {
     /// Sends the centre chunk ahead of the teleport and records it as held.
     pub(crate) async fn send_center_chunk(&self, player: &Player, epoch: u32) -> CenterSend {
         let center_chunk = {
-            let _sender = player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _sender = player.lock_chunk_sender();
             if !player.owns_destination(self, epoch) {
                 return CenterSend::Superseded;
             }
@@ -6878,7 +6869,7 @@ impl World {
             biased;
             () = java_client.await_close_interrupt() => {
                 // Dropping the fetch releases its ticket even on an offline region.
-                let _sender = player.chunk_sender.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _sender = player.lock_chunk_sender();
                 return if player.owns_destination(self, epoch) {
                     CenterSend::Unavailable
                 } else {
@@ -6909,10 +6900,7 @@ impl World {
                 .await
                 .sent
                 .contains(&center_chunk);
-            let mut sender = player
-                .chunk_sender
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut sender = player.lock_chunk_sender();
             if !player.owns_destination(self, epoch) {
                 return CenterSend::Superseded;
             }

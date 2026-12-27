@@ -141,10 +141,7 @@ impl CommandExecutor for FillBiomeExecutor {
                 continue;
             }
             for player in world.players.load().iter() {
-                let mut sender = player
-                    .chunk_sender
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut sender = player.lock_chunk_sender();
                 if player.client.java().is_some()
                     && std::ptr::eq(player.world().as_ref(), world.as_ref())
                     && player
