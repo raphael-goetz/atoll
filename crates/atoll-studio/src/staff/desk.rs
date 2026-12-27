@@ -294,7 +294,7 @@ fn use_roster(tab: Tab, network: NetworkId, workspace: Workspace) -> Roster {
         }
     });
     let names = player::use_names();
-    let router = use_router();
+    let router = router();
     let address = use_memo(move || router.full_route_string());
     use_context_provider(|| Roster {
         network,

@@ -173,7 +173,7 @@ pub(crate) fn navigation(
 #[component]
 pub(crate) fn Support(network: Option<String>, case: Option<String>) -> Element {
     let route = use_route::<Route>();
-    let address = use_router().full_route_string();
+    let address = router().full_route_string();
     if case.as_deref().is_some_and(|id| id.starts_with("pref_")) {
         return rsx! { crate::players_board::PlayerStats { network } };
     }

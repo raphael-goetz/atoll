@@ -53,7 +53,7 @@ pub(crate) fn Change(
     let workspace = use_context::<Workspace>();
     let client = workspace.client;
     let feedback = use_context::<Feedback>();
-    let router = use_router();
+    let router = router();
     let planned = proposal.clone();
     let mut review = use_resource(move || {
         let planned = planned.clone();

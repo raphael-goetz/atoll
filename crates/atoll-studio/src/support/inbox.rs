@@ -795,7 +795,7 @@ pub(crate) fn Notes(
     let client = use_context::<Session>().client;
     let mut changes = changes;
     let feedback = use_context::<crate::actions::Feedback>();
-    let router = use_router();
+    let router = router();
     let mut draft = use_signal(String::new);
     let mut busy = use_signal(|| false);
     let mut problem = use_signal(|| None::<String>);
