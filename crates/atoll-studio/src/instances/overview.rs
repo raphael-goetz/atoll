@@ -69,6 +69,7 @@ pub(super) fn Overview(network: NetworkId, row: GroupRow, copy: Option<InstanceI
                             node:lifetime.node_id, instance:lifetime.base.id, generation:lifetime.generation }
                     }
                 }
+                {super::history::diagnostics(&row, copy)}
             }
         }
     }

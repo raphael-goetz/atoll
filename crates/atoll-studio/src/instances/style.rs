@@ -53,8 +53,16 @@ r#"
 .servers-players ul { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr)); column-gap:1.5rem }
 .servers-players li { padding-block:.375rem; overflow-wrap:anywhere }
 .servers-players time,.servers-history time { color:var(--muted) }
-.servers-history li { padding-block:1rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
-.servers-history summary { color:var(--muted); cursor:pointer; font-size:.8125rem }
+.servers-events { margin-block-start:1.75rem }
+.servers-events h3 { font:var(--type-caption); color:var(--muted); margin:1rem 0 0 }
+.servers-history { margin-block:.25rem }
+.servers-history li { padding-block:.5rem; border-bottom:1px solid var(--border); overflow-wrap:anywhere }
+.servers-history li::after { content:""; display:block; clear:both }
+.servers-history time { float:inline-end; margin-inline-start:.75rem; font-variant-numeric:tabular-nums }
+.servers-history summary { cursor:pointer }
+.servers-history summary:hover { color:var(--accent) }
+.servers-history ol { padding-inline-start:1.5rem; color:var(--muted); font-size:.875rem }
+.servers-history ol li { border:0 }
 .servers-form { display:grid; gap:1rem; max-width:40rem }
 .servers-fields { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:1rem }
 .servers-kinds { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr)); gap:1rem }

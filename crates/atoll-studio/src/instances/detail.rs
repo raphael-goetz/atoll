@@ -4,17 +4,16 @@ use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, InstanceId, NetworkId, Timestamp};
 use atoll_ui::{
     Button, Choice, DropdownMenu, MenuItem, ReadState, Scope, Select,
-    page::{
-        Ago, BackLink, CopyField, Details, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting,
-    },
+    page::{BackLink, PageHead, PageTab, PageTabs, StateText, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
 
 use super::{
-    ChangeDialog, GroupInfo, Proposal, Replica, Transition,
+    ChangeDialog, GroupInfo, Proposal, Replica,
     files::FileBrowser,
     groups::{ChooseNetwork, MissingAccess, ScaleDialog, allowed, refresh_failed, release_warning},
+    history::History,
     overview::Overview,
     read,
     settings::Settings,
@@ -22,12 +21,7 @@ use super::{
     summary::{GroupRow, occupancy, speed_label, ticks},
     versions::VersionDialog,
 };
-use crate::{
-    Route,
-    control::{self, Phase},
-    live,
-    workspace::Session,
-};
+use crate::{Route, control, live, workspace::Session};
 
 const TABS: [(&str, &str); 5] = [
     ("overview", "Overview"),
@@ -540,50 +534,6 @@ fn Workspace(network: NetworkId, row: GroupRow, selection: Selection, connected:
     }
 }
 
-fn description(step: &Transition) -> &'static str {
-    match step.phase {
-        Phase::Pending => "was requested.",
-        Phase::Assigned => "got a place on a machine.",
-        Phase::Preparing => "started loading its files.",
-        Phase::Starting => "started warming up.",
-        Phase::Ready => "became ready for players.",
-        Phase::Allocated => "started serving players.",
-        Phase::Draining => "stopped accepting new players.",
-        Phase::Saving => "started saving the world.",
-        Phase::Stopped => "stopped.",
-        Phase::Failed => "failed.",
-    }
-}
-
-#[component]
-pub(super) fn History(row: GroupRow, copy: Option<InstanceId>) -> Element {
-    let mut events = row
-        .replicas
-        .iter()
-        .filter(|r| copy.is_none_or(|id| r.base.id == id))
-        .flat_map(|r| r.transitions.iter().rev().map(move |step| (r, step)))
-        .collect::<Vec<_>>();
-    events.sort_by_key(|(_, step)| std::cmp::Reverse(step.at));
-    if events.is_empty() {
-        return rsx! { p { "Changes will appear here when the server starts." } };
-    }
-    rsx! {
-        ol { class: "servers-history", aria_label: "Server history, newest first",
-            for (replica, step) in events {
-                li {
-                    strong { "{row.name(replica)} " }
-                    "{description(step)} "
-                    Ago { at: step.at.to_string() }
-                    Details { label: "Technical details", open: false,
-                        p { "{step.reason.replace('_', \" \")} · Generation {step.generation}" }
-                        CopyField { label: "Machine", value: step.node_id.to_string(), compact: true }
-                    }
-                }
-            }
-        }
-    }
-}
-
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::super::tests::row;
@@ -625,7 +575,7 @@ mod tests {
         assert_eq!(request.operation, "instance.drain");
         assert_eq!(request.input["generation"], generation);
         assert_eq!(request.input["instance_id"], json!(id));
-        row.replicas[0].base.phase = Phase::Stopped;
+        row.replicas[0].base.phase = control::Phase::Stopped;
         assert!(menu(&row, Some(id), rights).1.is_empty());
         assert!(menu(&row, None, rights).1.contains(&Action::Upgrade));
     }

@@ -14,10 +14,10 @@ use serde_json::{Value, json};
 
 use super::{
     GroupInfo, Proposal, Replica, Review, ReviewPanel, Same,
-    detail::History,
     files::FilePanel,
     groups::GroupsPanel,
     health::{Series, readings},
+    history::{History, diagnostics},
     overview::Copies,
     streams::{ConsoleView, Follow, Position, StreamBar, absorb, attach, data_url, export_text},
     summary::GroupRow,
@@ -588,9 +588,12 @@ fn old_copies_fold_but_remain_addressable_and_history_is_newest_first() {
     ] {
         assert!(html.contains(cue), "{cue} in {html}");
     }
-    let history = render(rsx! { History {row:data,copy:Some(copy_id)} });
-    assert_eq!(history.matches("Generation 2").count(), 2);
-    assert!(history.find("runtime ready").unwrap() < history.find("placement reserved").unwrap());
+    let history = render(rsx! { History {row:data.clone(),copy:Some(copy_id)} });
+    assert!(history.contains("What happened") && !history.contains("Technical details"));
+    assert!(history.find("stopped.").unwrap() < history.find("got a place").unwrap());
+    let details = render(diagnostics(&data, Some(copy_id)));
+    assert_eq!(details.matches("Generation 2").count(), 2);
+    assert!(details.find("runtime ready").unwrap() < details.find("placement reserved").unwrap());
 }
 
 #[test]
