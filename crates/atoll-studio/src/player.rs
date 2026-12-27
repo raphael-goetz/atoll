@@ -1,298 +1,491 @@
-//! A single network-scoped presence lookup. Never place the name or reference
-//! in a route, browser storage, or a request URL.
+//! An inspector pinned to a network-local player reference. Resolve names
+//! through authorized reads only. Never fetch an external skin or persist names.
+use std::collections::{BTreeMap, VecDeque};
 
 use atoll_client::Client;
 use atoll_types::{
-    ApiError, CallRequest, ErrorCode,
-    players::{PlayerRef, Session},
+    ApiError, ErrorCode,
+    players::{Identity, PlayerRef, Session},
 };
 use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, Divider, Glyph, KeyValue, ReadState, Skeleton,
-    Status, StatusPill, Tag, TagTone, TextField,
+    Button, ButtonVariant,
+    page::{Ago, CopyField, Details, Mood, StateText, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
 
-#[derive(Clone, Default, PartialEq)]
-struct Presence {
-    reference: Option<PlayerRef>,
-    session: ReadState<Session>,
-    updated: String,
-}
+use crate::{
+    control,
+    instances::read,
+    staff::{
+        Move, Privacy, Roster, Tab,
+        history::History,
+        offers,
+        sanctions::{self, SanctionForm},
+    },
+    support::{
+        Workload, accounts,
+        inbox::{Snippet, ticket_link},
+        timeline::{self, NoteEditor},
+    },
+    workspace::Session as Workspace,
+};
 
-impl Presence {
-    fn failed(&mut self, code: ErrorCode) {
-        self.session = match (code, &self.session) {
-            (ErrorCode::NotFound, _) => ReadState::Empty,
-            (ErrorCode::Forbidden, _) => ReadState::Failed {
-                message: "You no longer have permission to view this session.".into(),
-            },
-            (_, ReadState::Ready(data) | ReadState::Stale { data, .. }) => ReadState::Stale {
-                data: data.clone(),
-                last_updated: self.updated.clone(),
-            },
-            _ => ReadState::Failed {
-                message: "Could not check the session. Retry the lookup.".into(),
-            },
-        };
+/// Dioxus canonicalizes undeclared fragments on a fresh page load. The
+/// existing typed Players selection accepts tickets, cases and references.
+/// In-place navigation uses a fragment so the mounted list keeps its draft.
+pub(crate) fn permalink(network: atoll_types::NetworkId, reference: PlayerRef) -> String {
+    crate::Route::Support {
+        network: Some(network.to_string()),
+        case: Some(reference.to_string()),
     }
+    .to_string()
 }
 
-async fn latest(client: &Client, reference: PlayerRef) -> Result<Option<Session>, ApiError> {
-    let mut call = CallRequest {
-        input: json!({ "reference": reference }),
-        ..Default::default()
-    };
-    let mut latest = None;
-    // The registry appends the active epoch after all closed epochs. Commit
-    // only a complete read so a failed page can never imply a disconnect.
-    loop {
-        let page = client
-            .invoke::<Vec<Session>>("player.sessions", &call)
-            .await?;
-        latest = page.output.into_iter().next_back().or(latest);
-        let Some(next) = page.next_cursor else {
-            return Ok(latest);
-        };
-        if call.cursor.as_ref() == Some(&next) {
-            return Err(ApiError::new(
-                ErrorCode::Conflict,
-                "Repeated session cursor",
-            ));
+fn absolute_link(path: String) -> String {
+    #[cfg(target_arch = "wasm32")]
+    if let Some(origin) = web_sys::window().and_then(|w| w.location().origin().ok()) {
+        return format!("{origin}{path}");
+    }
+    path
+}
+
+/// Coalesce repeated authors in a stream. Read at most one offline name at
+/// a time. The queue and the bounded name cache die with the network and tab.
+#[derive(Clone, Copy)]
+pub(crate) struct Names {
+    loaded: Signal<BTreeMap<PlayerRef, Option<String>>>,
+    pending: Signal<VecDeque<PlayerRef>>,
+}
+
+impl Names {
+    pub(crate) fn get(self, reference: PlayerRef) -> Option<String> {
+        self.loaded.read().get(&reference).cloned().flatten()
+    }
+
+    fn request(mut self, reference: PlayerRef) {
+        if !self.loaded.peek().contains_key(&reference) && !self.pending.peek().contains(&reference)
+        {
+            self.pending.write().push_back(reference);
         }
-        call.cursor = Some(next);
     }
 }
 
-// Unmounting this child cancels the timer and any in-flight request. The
-// parent keeps the last confirmed sample and pinned reference through pause.
+async fn resolve(client: &Client, reference: PlayerRef) -> Result<Identity, ApiError> {
+    read(client, "player.resolve", &json!({"reference":reference})).await
+}
+
+pub(crate) fn use_names() -> Names {
+    let workspace = use_context::<Workspace>();
+    let mut loaded = use_signal(BTreeMap::new);
+    let mut pending = use_signal(VecDeque::<PlayerRef>::new);
+    let mut revoked = use_signal(|| false);
+    let next = use_memo(move || pending.read().front().copied());
+    use_resource(move || async move {
+        let Some(reference) = next() else { return };
+        if *revoked.peek() || !offers(&workspace.catalog.read(), "player.resolve") {
+            pending.write().clear();
+            return;
+        }
+        let name = match resolve(&(workspace.client)(), reference).await {
+            Ok(identity) => Some(identity.profile.name),
+            Err(error) if error.code == ErrorCode::Unauthorized => {
+                workspace.expired.call(());
+                return;
+            }
+            Err(error) if error.code == ErrorCode::Forbidden => {
+                revoked.set(true);
+                loaded.write().clear();
+                pending.write().clear();
+                return;
+            }
+            Err(_) => None,
+        };
+        let mut names = loaded.write();
+        if names.len() >= 512 {
+            names.pop_first();
+        }
+        names.insert(reference, name);
+        pending.write().pop_front();
+    });
+    Names { loaded, pending }
+}
+
 #[component]
-fn Poll(
-    client: Signal<Client>,
-    name: String,
-    mut presence: Signal<Presence>,
-    on_expired: EventHandler<()>,
-) -> Element {
-    use_future(move || {
-        let name = name.clone();
-        async move {
-            loop {
-                let client = client();
-                let result = async {
-                    let pinned = presence.peek().reference;
-                    let reference = match pinned {
-                        Some(reference) => reference,
-                        None => {
-                            let found = client
-                                .read::<PlayerRef>("player.lookup", &json!({"name": name}))
-                                .await?;
-                            presence.write().reference = Some(found.output);
-                            found.output
-                        }
-                    };
-                    latest(&client, reference).await
+pub(crate) fn NameText(reference: PlayerRef) -> Element {
+    let roster = use_context::<Roster>();
+    let workspace = use_context::<Workspace>();
+    use_effect(use_reactive!(|reference| {
+        if roster.entries.read().is_some()
+            && roster.name(reference).is_none()
+            && offers(&workspace.catalog.read(), "player.resolve")
+        {
+            roster.names.request(reference);
+        }
+    }));
+    let name = roster.name(reference).unwrap_or_else(|| "Player".into());
+    rsx! { "{name}" }
+}
+
+#[component]
+pub(crate) fn PlayerName(reference: PlayerRef) -> Element {
+    let roster = use_context::<Roster>();
+    rsx! {
+        Link { class: "players-name", to: roster.profile(reference), NameText { reference } }
+    }
+}
+
+/// A local, decorative pixel portrait for profiles without a served image.
+#[component]
+fn Head(name: String) -> Element {
+    let shade = name.bytes().fold(0usize, |n, b| (n + usize::from(b)) % 4);
+    let color = [
+        "var(--series-1)",
+        "var(--series-2)",
+        "var(--series-3)",
+        "var(--series-4)",
+    ][shade];
+    rsx! {
+        svg { view_box: "0 0 8 8", width: "56", height: "56", "aria-hidden": "true",
+            shape_rendering: "crispEdges", class: "players-head",
+            rect { width: "8", height: "8", fill: color }
+            path { d: "M0 0h8v3H7V2H5v1H3V2H1v2H0zM0 7h8v1H0z", fill: "var(--canvas)", opacity: ".4" }
+            path { d: "M1 4h2v1H1zM5 4h2v1H5z", fill: "white" }
+            path { d: "M2 4h1v1H2zM5 4h1v1H5zM3 6h2v1H3z", fill: "black" }
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+struct Sessions {
+    data: Vec<Session>,
+    failed: bool,
+}
+
+fn use_sessions(reference: PlayerRef) -> Resource<Sessions> {
+    let workspace = use_context::<Workspace>();
+    let changes = use_context::<Workload>().changes;
+    let mut last = use_signal(Vec::<Session>::new);
+    use_resource(move || async move {
+        changes();
+        if !offers(&workspace.catalog.read(), "player.sessions") {
+            return Sessions::default();
+        }
+        let input = json!({"reference":reference});
+        match control::list(&(workspace.client)(), "player.sessions", input).await {
+            Ok(data) => {
+                last.set(data.clone());
+                Sessions {
+                    data,
+                    failed: false,
                 }
-                .await;
-                match result {
-                    Ok(session) => {
-                        let mut reading = presence.write();
-                        reading.session = session.map_or(ReadState::Empty, ReadState::Ready);
-                        reading.updated = crate::live::now();
-                    }
-                    Err(error) if error.code == ErrorCode::Unauthorized => {
-                        on_expired.call(());
-                        return;
-                    }
-                    Err(error) => {
-                        presence.write().failed(error.code);
-                        if error.code == ErrorCode::Forbidden {
-                            return;
-                        }
-                    }
+            }
+            Err(error) => {
+                if error.code == ErrorCode::Unauthorized {
+                    workspace.expired.call(());
                 }
-                crate::live::interval().await;
+                if matches!(
+                    error.code,
+                    ErrorCode::Forbidden | ErrorCode::NotFound | ErrorCode::Unauthorized
+                ) {
+                    last.write().clear();
+                }
+                Sessions {
+                    data: last.peek().clone(),
+                    failed: true,
+                }
             }
         }
-    });
-    rsx! {}
+    })
 }
 
+#[component]
+pub(crate) fn Profile(reference: PlayerRef) -> Element {
+    let roster = use_context::<Roster>();
+    let workspace = use_context::<Workspace>();
+    let workload = use_context::<Workload>();
+    let can = |op| offers(&workspace.catalog.read(), op);
+    let client = workspace.client;
+    let mut active = use_signal(|| "");
+    let mut identity = use_resource(move || async move {
+        (workload.changes)();
+        if !offers(&workspace.catalog.read(), "player.resolve") {
+            return Ok(None);
+        }
+        resolve(&client(), reference).await.map(Some)
+    });
+    let mut sessions = use_sessions(reference);
+    let mut reports = use_resource(move || async move {
+        (workload.changes)();
+        if !offers(&workspace.catalog.read(), timeline::LIST) {
+            return Ok(vec![]);
+        }
+        let mut list = timeline::recent(&client(), None).await?;
+        list.retain(|row| row.case.subject == reference);
+        Ok::<_, ApiError>(list)
+    });
+    let mut sanctions = sanctions::use_record(reference);
+    let accounts = accounts::use_accounts();
+    let identity_view = identity.read();
+    let person = identity_view
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(Option::as_ref);
+    let known = person
+        .map(|p| p.profile.name.clone())
+        .or_else(|| roster.name(reference));
+    let name = known.clone().unwrap_or_else(|| "Player".into());
+    let entry = roster.entry(reference);
+    let data = sessions.read();
+    let last = data.as_ref().and_then(|s| s.data.last());
+    let latest = entry.as_ref().and_then(|e| e.session.as_ref()).or(last);
+    let tickets = workload.tickets.read();
+    let ticket = tickets
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(|list| list.iter().find(|t| t.player == reference));
+    let found = reports.read();
+    let cases = found
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let open = cases
+        .iter()
+        .find(|v| v.case.status != "resolved")
+        .map(|v| v.case.id);
+    let records = sanctions.read();
+    let record = records
+        .as_ref()
+        .and_then(|r| r.as_ref().ok())
+        .and_then(Option::as_ref);
+    let mut events = cases
+        .iter()
+        .flat_map(|v| v.case.history())
+        .collect::<Vec<_>>();
+    if let Some(record) = record {
+        events.extend(
+            record
+                .past
+                .iter()
+                .map(|p| (p.at, format!("{} · {}. {}", p.action, p.status, p.reason))),
+        );
+    }
+    let nav = use_navigator();
+    let toggle = move |action| active.set(if active() == action { "" } else { action });
+    let can_move = entry
+        .as_ref()
+        .is_some_and(|p| p.session.is_some() && !p.actions.is_empty())
+        && can("observe.start");
+    let can_message = can("support.reply") && can("support.list");
+    let can_issue = known.is_some() && can("sanction.issue") && can("sanction.list");
+    let mut sanction = use_signal(|| "mute".to_owned());
+    let start_ban = use_callback(move |()| {
+        sanction.set("ban".to_owned());
+        active.set("sanction");
+    });
+    crate::actions::use_actions(if can_issue {
+        vec![crate::actions::Action::callback(
+            "Ban a player",
+            format!("Review a ban for {name}"),
+            atoll_ui::Glyph::Shield,
+            start_ban,
+        )]
+    } else {
+        Vec::new()
+    });
+    rsx! {
+        div { class: "players-profile",
+            header { class: "ui-row",
+                Head { name: name.clone() }
+                div {
+                    h2 { "{name}" }
+                    if let Some(row) = &entry {
+                        StateText { mood: Mood::Good, text: roster.location(row) }
+                    } else if let Some(end) = last.and_then(|s| s.ended_at) {
+                        span { class: "players-muted", "Last here " Ago { at: end.to_string() } }
+                    } else if let Some(live) = last {
+                        span { class: "players-muted", "Last confirmed on {roster.where_now(live.destination.backend)} " Ago { at: live.backend_confirmed_at.to_string() } }
+                    } else if data.is_none() {
+                        Waiting { what: "sessions" }
+                    } else if can("player.sessions") && !data.as_ref().is_some_and(|s| s.failed) {
+                        p { class: "ui-caption", "No retained sessions for this player." }
+                    }
+                }
+            }
+            if matches!(&*identity_view, Some(Err(_))) {
+                Button { label: "Try loading the profile again", variant: ButtonVariant::Ghost, on_press: move |_| identity.restart() }
+            }
+            if data.as_ref().is_some_and(|s| s.failed) {
+                p { role: "alert", "Couldn’t update sessions. Any earlier sessions may be out of date." }
+                Button { label: "Try again", on_press: move |_| sessions.restart() }
+            }
+            div { class: "ui-row players-actions",
+                if can_message {
+                    Button { id: "profile-message", label: "Message", on_press: {
+                        let target = ticket.map(|t| ticket_link(roster.network,t.id));
+                        let mut toggle = toggle;
+                        move |_| {
+                            if let Some(href) = &target { nav.push(href.clone()); }
+                            else { toggle("message"); }
+                        }
+                    } }
+                }
+                if can_move {
+                    Button { id: "profile-move", label: "Move", on_press: { let mut toggle = toggle; move |_| toggle("move") } }
+                }
+                if can_issue {
+                    Button { id: "profile-sanction", label: "Kick, mute or ban", on_press: { let mut toggle = toggle; move |_| {
+                            sanction.set("mute".into());
+                            toggle("sanction");
+                        } } }
+                }
+            }
+            if active() == "message" && ticket.is_none() {
+                if matches!(&*tickets, Some(Ok(_))) {
+                    EarlierConversation { reference }
+                } else if tickets.is_none() {
+                    Waiting { what: "conversations" }
+                } else {
+                    p { role: "alert", "Couldn’t load conversations. Try again in Support." }
+                    Link { to: Tab::Support.href(roster.network), "Open Support" }
+                }
+            }
+            if active() == "move" && can_move {
+                if let Some(row) = entry.clone() { Move { entry: row } }
+            }
+            if active() == "sanction" && can_issue {
+                if let Some(record) = record {
+                    SanctionForm { action: sanction, subject: reference, name: name.clone(), case: open, record: record.clone(), prefix: "profile" }
+                } else if records.is_none() {
+                    Waiting { what: "earlier sanctions" }
+                }
+            }
+            if matches!(&*records, Some(Err(_))) {
+                Button { label: "Try loading sanctions again", on_press: move |_| sanctions.restart() }
+            }
+            if let Some(ticket) = ticket {
+                if let Some(since) = ticket.waiting_since {
+                    section { class: "ui-stack",
+                        h3 { "Waiting for an answer" }
+                        Snippet { id: ticket.id }
+                        span { class: "ui-caption", "Waiting since " Ago { at: since.to_string() } }
+                        Link { class: "players-link", to: ticket_link(roster.network,ticket.id), "Open conversation" }
+                    }
+                }
+            }
+            History { sessions: data.as_ref().map(|s| s.data.clone()).unwrap_or_default(),
+                player: person.map(|p| p.player), activity: events }
+            if let Some(id) = open {
+                Link { class: "players-link", to: timeline::link(roster.network,id), "Open report" }
+            }
+            if matches!(&*found, Some(Err(_))) {
+                Button { label: "Try loading reports again", on_press: move |_| reports.restart() }
+            }
+            if let Some(latest) = cases.first() {
+                section { class: "ui-stack",
+                    h3 { "Staff notes" }
+                    for row in cases {
+                        for (at, by, text) in row.case.notes() {
+                            p { "{text}" br {} span { class: "ui-caption", "{accounts::name(&accounts, by)} · " Ago { at: at.to_string() } } }
+                        }
+                    }
+                    NoteEditor { key: "{latest.case.id}", id: latest.case.id, revision: latest.case.revision, prefix: "profile" }
+                    p { class: "ui-caption", "New notes go on the most recent report." }
+                }
+            }
+            if let Some(t) = ticket {
+                if can("support.note.list") {
+                    Details { label: "Conversation notes",
+                        crate::support::inbox::Notes { key: "{t.id}", id: t.id.to_string(), changes: workload.changes,
+                            profile: true, accounts: accounts.clone() }
+                    }
+                }
+            }
+            if let Some(person) = person {
+                if !person.links.is_empty() {
+                    section { class: "ui-stack",
+                        h3 { "Linked accounts" }
+                        for link in &person.links {
+                            p { "{link.account.provider} · " Ago { at: link.linked_at.to_string() }
+                                if link.acts { " · Staff character" } }
+                        }
+                    }
+                }
+            }
+            Details { label: "Technical details",
+                div { class: "ui-stack",
+                    CopyField { label: "Player link", value: absolute_link(permalink(roster.network,reference)) }
+                    CopyField { label: "Player reference", value: reference.to_string() }
+                    if let Some(person) = person {
+                        CopyField { label: "Player UUID", value: person.player.to_string() }
+                        for link in &person.links {
+                            CopyField { label: "{link.account.provider} account", value: link.account.subject.clone() }
+                        }
+                    }
+                    if let Some(session) = latest {
+                        CopyField { label: "Session", value: session.epoch.to_string() }
+                        CopyField { label: "Proxy", value: session.destination.proxy.to_string() }
+                        CopyField { label: "Server", value: session.destination.backend.to_string() }
+                        CopyField { label: "World", value: session.destination.world.clone() }
+                        p { "Proxy confirmed " Ago { at: session.proxy_confirmed_at.to_string() } }
+                        p { "Server confirmed " Ago { at: session.backend_confirmed_at.to_string() } }
+                        p { "World confirmed " Ago { at: session.world_confirmed_at.to_string() } }
+                    } else if let Some(row) = entry {
+                        CopyField { label: "Server", value: row.server.to_string() }
+                    }
+                }
+            }
+            if known.is_some() { Privacy { reference, name } }
+        }
+    }
+}
+
+/// Only a player can initiate a support conversation. Staff can reopen an
+/// eligible ended thread through its normal controls.
+#[component]
+fn EarlierConversation(reference: PlayerRef) -> Element {
+    let workspace = use_context::<Workspace>();
+    let roster = use_context::<Roster>();
+    let mut previous = use_resource(move || async move {
+        let rows = control::list::<crate::support::inbox::Ticket>(
+            &(workspace.client)(),
+            crate::support::inbox::LIST,
+            json!({"show":"ended","limit":200}),
+        )
+        .await?;
+        Ok::<_, ApiError>(
+            rows.into_iter()
+                .find(|t| t.player == reference)
+                .map(|t| t.id),
+        )
+    });
+    match &*previous.read() {
+        None => rsx! { Waiting { what: "earlier conversations" } },
+        Some(Ok(Some(id))) => rsx! {
+            p { "The last conversation ended. Open it to see if you can reopen it and reply." }
+            Link { class: "players-link", to: ticket_link(roster.network,*id), "Open conversation" }
+        },
+        Some(Ok(None)) => rsx! {
+            p { role: "status", "No recent conversation found. Ask the player to send a message with /support in the game." }
+        },
+        Some(Err(_)) => {
+            rsx! { Button { label: "Try loading earlier conversations again", on_press: move |_| previous.restart() } }
+        }
+    }
+}
+
+/// Kept for the overview until its hand-off to the new Home shell.
 #[component]
 pub(super) fn PlayerLookup(
     client: Signal<Client>,
     paused: bool,
     on_expired: EventHandler<()>,
 ) -> Element {
-    let mut name = use_signal(String::new);
-    let mut presence = use_signal(Presence::default);
-    let mut attempt = use_signal(|| 0u64);
-    let mut active = use_signal(|| false);
-    let searching = active();
-    let loading = searching && matches!(presence.read().session, ReadState::Loading);
+    let workspace = use_context::<Workspace>();
     rsx! {
-        Card { title: "Player session", tag: rsx! { Tag { label: "Presence", tone: TagTone::Blue } },
-            div { class: "ui-stack",
-                form { class: "ui-row studio-player-search", aria_label: "Player lookup",
-                    method: "post", autocomplete: "off",
-                    onsubmit: move |event| {
-                        event.prevent_default();
-                        if !paused && !loading && !name.peek().trim().is_empty() {
-                            attempt += 1;
-                            active.set(true);
-                        }
-                    },
-                    TextField { label: "Current player name", id: "player-name", required: true,
-                        autocomplete: "off", value: name(), disabled: paused, icon: Glyph::Players,
-                        hint: "Checks the selected player every 15 seconds while live.",
-                        on_edit: move |value| {
-                            name.set(value);
-                            active.set(false);
-                            presence.set(Presence::default());
-                        } }
-                    Button { label: if searching { "Refresh session" } else { "Look up player" },
-                        icon: if searching { Glyph::Retry } else { Glyph::Search },
-                        variant: ButtonVariant::Primary, submit: true,
-                        disabled: paused || loading || name.read().trim().is_empty(),
-                        described_by: paused.then(|| "player-paused".to_owned()) }
-                }
-                if paused { p { class: "ui-pane-meta", id: "player-paused", "Resume updates to check player sessions." } }
-                if searching {
-                    if !paused {
-                        for id in [attempt()] {
-                            Poll { key: "{id}", client, name: name().trim().to_owned(), presence, on_expired }
-                        }
-                    }
-                    Divider { decorative: true }
-                    Reading { presence: presence(), paused }
-                }
-            }
+        if let Some(network) = workspace.network {
+            Link { to: Tab::Everyone.href(network), "Find a player" }
         }
-    }
-}
-
-#[component]
-fn Reading(presence: Presence, paused: bool) -> Element {
-    let stale = paused || matches!(presence.session, ReadState::Stale { .. });
-    match presence.session {
-        ReadState::Loading => rsx! {
-            div { aria_busy: "true", Skeleton {} span { class: "ui-sr-only", "Checking player session" } }
-        },
-        ReadState::Failed { message } => rsx! {
-            Alert { title: "Session unavailable", tone: AlertTone::Danger, body: message }
-        },
-        ReadState::Empty => rsx! {
-            p { role: "status",
-                if presence.reference.is_some() { "No retained sessions for this player." }
-                else { "No player found with that name in this network." }
-            }
-        },
-        ReadState::Ready(session) | ReadState::Stale { data: session, .. } => rsx! {
-            div { class: "ui-stack",
-                div { class: "ui-row",
-                    span { role: "status",
-                        if stale { StatusPill { status: Status::Stale } }
-                        else if session.ended_at.is_some() { StatusPill { status: Status::Offline, label: "Session ended" } }
-                        else { StatusPill { status: Status::Healthy, label: "Active session" } }
-                    }
-                    span { class: "ui-pane-meta", "Last updated {presence.updated}" }
-                }
-                KeyValue { items: vec![
-                    ("Last confirmed world".into(), session.destination.world),
-                    ("Backend".into(), session.destination.backend.to_string()),
-                    ("World confirmed".into(), session.world_confirmed_at.to_string()),
-                ] }
-                if let Some(ended) = session.ended_at { p { "Session ended " time { datetime: "{ended}", "{ended}" } } }
-            }
-        },
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use atoll_types::{
-        InstanceId, Timestamp,
-        players::{Destination, SessionEpoch},
-    };
-
-    fn sample(ended: bool) -> Presence {
-        let t: Timestamp = "2026-01-02T03:04:05Z".parse().unwrap();
-        Presence {
-            reference: Some(PlayerRef::generate()),
-            session: ReadState::Ready(Session {
-                epoch: SessionEpoch::generate(),
-                destination: Destination {
-                    proxy: InstanceId::generate(),
-                    backend: InstanceId::generate(),
-                    world: "spawn".into(),
-                },
-                proxy_confirmed_at: t,
-                backend_confirmed_at: t,
-                world_confirmed_at: t,
-                started_at: t,
-                ended_at: ended.then_some(t),
-            }),
-            updated: "03:04 UTC".into(),
-        }
-    }
-
-    fn render(presence: Presence, paused: bool) -> String {
-        dioxus::ssr::render_element(rsx! { Reading { presence, paused } })
-    }
-
-    #[test]
-    fn paused_lookup_explains_why_the_named_form_is_unavailable() {
-        let mut dom = VirtualDom::new(|| {
-            let client = use_signal(|| Client::new("http://localhost").unwrap());
-            rsx! { PlayerLookup { client, paused: true, on_expired: |_| {} } }
-        });
-        dom.rebuild_in_place();
-        let html = dioxus::ssr::render(&dom);
-        for fragment in [
-            "ui-tag-blue",
-            "aria-label=\"Player lookup\"",
-            "for=\"player-name\"",
-            "autocomplete=\"off\"",
-            "Look up player",
-            "aria-describedby=\"player-paused\"",
-            "id=\"player-paused\"",
-            "Resume updates to check player sessions.",
-        ] {
-            assert!(html.contains(fragment), "missing {fragment}");
-        }
-        assert!(
-            html.split_once("<button")
-                .unwrap()
-                .1
-                .split_once('>')
-                .unwrap()
-                .0
-                .contains("disabled")
-        );
-    }
-
-    #[test]
-    fn only_a_confirmed_running_session_is_shown_as_active() {
-        assert!(render(sample(false), false).contains("Active session"));
-        assert!(render(sample(true), false).contains("Session ended"));
-        let html = render(sample(false), true);
-        assert!(html.contains("Stale") && html.contains("spawn"));
-        assert!(html.contains("ui-key-value") && html.contains("World confirmed"));
-        assert!(!html.contains("Active session"));
-    }
-
-    #[test]
-    fn retryable_failure_preserves_location_but_denial_removes_it() {
-        let mut presence = sample(false);
-        presence.failed(ErrorCode::Unavailable);
-        let html = render(presence.clone(), false);
-        assert!(html.contains("Stale") && html.contains("spawn") && html.contains("03:04 UTC"));
-        presence.failed(ErrorCode::Forbidden);
-        let denied = render(presence, false);
-        assert!(!denied.contains("spawn"));
-        assert!(denied.contains("role=\"alert\"") && denied.contains("ui-alert"));
-        let mut missing = Presence::default();
-        missing.failed(ErrorCode::NotFound);
-        assert!(render(missing, false).contains("No player found"));
     }
 }

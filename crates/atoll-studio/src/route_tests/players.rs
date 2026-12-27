@@ -38,8 +38,14 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
         "/support?network={id}&case={}",
         filed["case_id"].as_str().unwrap()
     );
-    open(&owner, &page, &["Triage is off", "No annotations yet"]).await;
+    open(
+        &owner,
+        &page,
+        &["GRIMBERT insults everybody", "Reported by", ">Claim<"],
+    )
+    .await;
 
+    let page = page.replace("/support?", "/reports?");
     let fake = FakeProvider::start([Reply::Answer(
         json!({"score":64,"labels":["harassment"],"summary":"Player A insults others.",
             "uncertainty":"medium","sources":[0]})
@@ -61,7 +67,12 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
     .await;
     let case = json!({"id":filed["case_id"]});
     change(&scoped, "moderation.assist.triage", case.clone()).await;
-    open(&owner, &page, &["Triage is on", "Assessment queued"]).await;
+    open(
+        &owner,
+        &page,
+        &["Assessment queued", "GRIMBERT insults everybody"],
+    )
+    .await;
 
     let registry = std::sync::Arc::new(atoll_auth::registry().unwrap());
     let jobs = tokio::spawn(registry.run_jobs(store.clone(), move |who| auth.job_context(who)));
@@ -84,7 +95,11 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
     open(
         &owner,
         &page,
-        &["Score 64 of 100", "Player A insults others.", ">Accept<"],
+        &[
+            "Score 64 of 100",
+            "Player A insults others.",
+            ">Accept advice<",
+        ],
     )
     .await;
     let requests = fake.requests();
@@ -128,7 +143,7 @@ async fn staff_claim_answer_note_and_close_a_support_conversation() {
     dom.rebuild_in_place();
     let entry = format!("open-{ticket}");
     settle(&mut dom, "the conversation in the list", |html| {
-        html.contains(&entry) && !html.contains("I lost my items")
+        html.contains(&entry) && html.contains("I lost my items")
     })
     .await;
     interact(&mut dom, &entry, None);
@@ -151,7 +166,10 @@ async fn staff_claim_answer_note_and_close_a_support_conversation() {
     .await;
     interact(&mut dom, "support-note", Some("Known problem"));
     interact(&mut dom, "support-note-add", None);
-    settle(&mut dom, "the note", |html| !html.contains("No notes yet.")).await;
+    settle(&mut dom, "the note", |html| {
+        html.contains("Known problem") && !html.contains("No notes yet.")
+    })
+    .await;
     interact(&mut dom, "support-close", None);
     settle(&mut dom, "the question before closing", |html| {
         html.contains("Close the conversation")
@@ -172,5 +190,111 @@ async fn staff_claim_answer_note_and_close_a_support_conversation() {
     assert_eq!(seen.state, support::PlayerState::WaitingForYou);
     let bodies: Vec<_> = seen.messages.iter().map(|m| m.body.as_str()).collect();
     assert_eq!(bodies, ["I lost my items", "Which world?"]);
+    server.abort();
+}
+
+/// Enter in the shared player search, with the browser's bubbling submit event.
+fn find_player(dom: &mut VirtualDom, name: &str) {
+    use dioxus_html::{PlatformEventData, SerializedFormData};
+    interact(dom, "player-name", Some(name));
+    let target = control(dom, dom.base_scope().root_node(), "find-player").unwrap();
+    let form = SerializedFormData::new(String::new(), vec![]);
+    let data = PlatformEventData::new(Box::new(form));
+    dom.runtime().handle_event(
+        "submit",
+        Event::new(Rc::new(data) as Rc<dyn Any>, true),
+        target,
+    );
+    dom.render_immediate(&mut NoOpMutations);
+}
+
+#[tokio::test]
+async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address() {
+    use atoll_auth::players::Subject;
+    use atoll_types::{
+        InstanceId,
+        players::{Destination, Profile},
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server, _, _) = serve_raw(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let auth = Authenticator::new(store.clone());
+    let subject = Subject {
+        network,
+        player: "00000000-0000-4000-8000-000000000033".parse().unwrap(),
+    };
+    let logged_in = auth
+        .player_login(
+            subject,
+            Profile {
+                name: "Windward".into(),
+                skin: None,
+            },
+            Destination {
+                proxy: InstanceId::generate(),
+                backend: InstanceId::generate(),
+                world: "beach".into(),
+            },
+        )
+        .unwrap();
+    auth.player_disconnect(subject, logged_in.session().epoch)
+        .unwrap();
+    let path = format!("/support?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history.clone())
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    let html = settle(&mut dom, "the Support tab and search", |html| {
+        html.contains("find-player") && html.contains("No conversations here")
+    })
+    .await;
+    for label in ["Online", "Everyone", "Chat", "Support", "Reports"] {
+        assert!(html.contains(label), "{label}");
+    }
+    assert!(!html.contains("ui-wait-count"));
+    find_player(&mut dom, "Windward");
+    let html = settle(&mut dom, "the offline player beside the inbox", |html| {
+        html.contains("Last here") && html.contains("Technical details")
+    })
+    .await;
+    assert!(html.contains("No conversations here"));
+    assert!(!html.contains(">Move<"));
+    interact(&mut dom, "profile-sanction", None);
+    let form = settle(&mut dom, "sanctions beside the offline player", |html| {
+        html.contains("Earlier sanctions") && html.contains("profile-kind")
+    })
+    .await;
+    assert!(!form.contains(">Kick<"));
+    for length in ["10 minutes", "1 hour", "1 day", "7 days", "For ever"] {
+        assert!(form.contains(length), "{length}");
+    }
+    interact(&mut dom, "profile-kind", Some("ban"));
+    interact(&mut dom, "profile-reason", Some("Spamming chat"));
+    interact(&mut dom, "profile-review", None);
+    settle(&mut dom, "review the report before a sanction", |html| {
+        html.contains("What will happen")
+            && html.contains("Record a report about Windward")
+            && html.contains("Spamming chat")
+    })
+    .await;
+    let address = history.current_route();
+    assert!(address.starts_with(&format!("{path}#player=pref_")) && !address.contains("Windward"));
+    let reference = address.split_once("#player=").unwrap().1.parse().unwrap();
+    let direct = crate::player::permalink(network, reference);
+    assert!(html.contains("Player link") && !direct.contains("Windward"));
+    open(
+        &owner,
+        &direct,
+        &[
+            "Windward",
+            "Last here",
+            "History",
+            "Spent",
+            "World confirmed",
+        ],
+    )
+    .await;
     server.abort();
 }

@@ -4,20 +4,18 @@
 //! advisory.
 
 use atoll_types::{ApiError, ErrorCode};
-use atoll_ui::{
-    Alert, AlertTone, Button, ButtonVariant, Card, EmptyKind, EmptyState, Spinner, StatTile, Tag,
-    TagTone,
-};
+use atoll_ui::{Alert, AlertTone, Button, ButtonVariant, Checkbox, Spinner, page::Ago};
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
 use crate::{
-    instances::{failure, read},
-    overview::reading,
+    instances::{Proposal, failure, read},
+    staff::Change,
     workspace::Session,
 };
 
+const CONFIGURE: &str = "moderation.assist.configure";
 const STATUS: &str = "moderation.assist.status";
 const GET: &str = "moderation.assist.get";
 const TRIAGE: &str = "moderation.assist.triage";
@@ -242,13 +240,7 @@ pub(crate) fn CaseAssist(case: String) -> Element {
         .iter()
         .all(|n| catalog.iter().any(|op| op.name == *n))
     {
-        if catalog.iter().any(|op| op.name == super::timeline::GET) {
-            return rsx! { super::timeline::Timeline { case } };
-        }
-        return rsx! {
-            EmptyState { title: "AI moderation assist unavailable", kind: EmptyKind::MissingAccess,
-                compact: true, guidance: "Ask an administrator for moderation assist access." }
-        };
+        return rsx! {};
     }
     let can_run = catalog.iter().any(|op| op.name == TRIAGE);
     drop(catalog);
@@ -332,7 +324,7 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     let (setting, view) = (status.read(), data.read());
     rsx! {
         if let Some(message) = error() {
-            Alert { title: "AI moderation assist request failed", tone: AlertTone::Warning, body: message }
+            Alert { title: "Couldn’t update advice", tone: AlertTone::Warning, body: message }
         }
         match (&*setting, &*view) {
             (None, _) | (_, None) => rsx! { Spinner { label: "Reading advisory annotations…" } },
@@ -352,7 +344,106 @@ pub(crate) fn CaseAssist(case: String) -> Element {
     }
 }
 
-/// Status, the newest assessment and the annotation history. Pure, so it renders on the server in tests.
+/// Ambient status and disclosure approval belong in Settings, never in the inbox.
+#[component]
+pub(crate) fn AssistSettings() -> Element {
+    let session = use_context::<Session>();
+    let allowed = |name: &str| session.catalog.read().iter().any(|op| op.name == name);
+    if session.network.is_none() || (!allowed(STATUS) && !allowed(CONFIGURE)) {
+        return rsx! {};
+    }
+    rsx! { Settings { read_status: allowed(STATUS), manage: allowed(CONFIGURE) } }
+}
+
+#[component]
+fn Settings(read_status: bool, manage: bool) -> Element {
+    let session = use_context::<Session>();
+    let client = session.client;
+    let mut status = use_resource(move || async move {
+        if read_status {
+            Some(read::<AssistStatus>(&client(), STATUS, &json!({})).await)
+        } else {
+            None
+        }
+    });
+    let mut consent = use_signal(|| false);
+    let mut change = use_signal(|| None::<Proposal>);
+    let view = status.read();
+    let data = match &*view {
+        None => return rsx! { Spinner { label: "Checking report advice…" } },
+        Some(Some(Err(e))) => {
+            return rsx! {
+                p { role: "alert", "Couldn’t load report advice settings. {failure(e)}" }
+                Button { label: "Try again", on_press: move |_| status.restart() }
+            };
+        }
+        Some(Some(Ok(data))) => Some(data),
+        Some(None) => None,
+    };
+    let remote = data.is_none_or(|s| s.provider.as_ref().is_some_and(|p| p.kind == "remote"));
+    let mut request = move |enabled: bool| {
+        let mut scope = session.scope();
+        scope.target = "Advice on player reports".into();
+        change.set(Some(Proposal {
+            title: if enabled { "Turn on advice" } else { "Turn off advice" }.into(),
+            operation: CONFIGURE,
+            input: json!({"enabled": enabled, "allow_remote_evidence": enabled && remote && consent()}),
+            scope,
+            destructive: false,
+        }));
+    };
+    rsx! {
+        section { class: "ui-stack", aria_label: "Advice on player reports",
+            h3 { "Advice on player reports" }
+            p { "Tern can summarize reports and flag possible abuse. Staff make every decision." }
+            if let Some(data) = data { {settings_status(data)} }
+            if manage {
+                if remote && !data.is_some_and(|s| s.active) {
+                    Checkbox { id: "assist-remote", checked: consent(),
+                        label: "Allow the remote provider to receive redacted reports and chat evidence",
+                        on_toggle: move |value| consent.set(value) }
+                }
+                div { class: "ui-row",
+                    if !data.is_some_and(|s| s.active) {
+                        Button { label: "Turn on advice", disabled: remote && !consent(),
+                            variant: ButtonVariant::Secondary, on_press: move |_| request(true) }
+                    }
+                    if data.is_none_or(|s| s.enabled) {
+                        Button { label: "Turn off advice", variant: ButtonVariant::Secondary,
+                            on_press: move |_| request(false) }
+                    }
+                }
+            }
+        }
+        if let Some(proposal) = change() {
+            Change { explanation: if proposal.input["enabled"] == true {
+                    "Let Tern assess reports and any permitted evidence. Staff keep responsibility for the outcome."
+                } else { "Stop new assessments of player reports." }, proposal,
+                on_close: move |_| change.set(None),
+                on_applied: move |_| { consent.set(false); status.restart(); } }
+        }
+    }
+}
+
+fn settings_status(status: &AssistStatus) -> Element {
+    let d = status.decisions;
+    let total = d.accepted + d.overridden;
+    rsx! {
+        if status.active {
+            p { "Report advice is on." }
+        } else {
+            p { {off_text(status.off_reason.as_deref())} }
+        }
+        if let Some(provider) = &status.provider {
+            p { class: "ui-caption", "{provider.kind} · {provider.model} · {atoll_ui::format_number(status.remaining_tokens)} tokens left" }
+        }
+        if total > 0 {
+            p { class: "ui-caption", "Staff accepted {d.accepted} of {total} suggestions in {d.days} days and dismissed {d.overridden}." }
+        }
+    }
+}
+
+/// Keep model output separate from the human decision and its controls.
 #[component]
 pub(crate) fn Panel(
     status: AssistStatus,
@@ -362,91 +453,58 @@ pub(crate) fn Panel(
     on_review: EventHandler<(u32, bool)>,
     on_run: EventHandler<()>,
 ) -> Element {
-    let provider = status
-        .provider
-        .as_ref()
-        .map_or("none".to_owned(), |p| format!("{} · {}", p.kind, p.model));
     let running = case.running();
-    let decisions = status.decisions;
-    let decided = decisions.accepted + decisions.overridden;
-    let CaseData { annotations, .. } = &case;
+    let progress = case.progress();
+    let annotations = &case.annotations;
+    if annotations.is_empty() && progress.is_none() && !(can_run && status.active) {
+        return rsx! {};
+    }
     rsx! {
-        Card { title: "AI moderation assist",
-            div { class: "ui-stack studio-assist",
-                div { class: "ui-row",
-                    Tag { label: "Advisory", tone: TagTone::Yellow }
-                    span { class: "ui-caption",
-                        "Suggestions never sanction, reply or change the case. Staff decide."
-                    }
-                }
-                if status.active {
-                    p { class: "ui-caption", role: "status", "Triage is on · provider {provider}" }
+        aside { class: "players-advice", aria_label: "Advice from Tern",
+            if let Some((title, text, at)) = progress {
+                p { role: "status", "{title} · " Ago { at: at.to_owned() } " {text}" }
+            }
+            if let Some(latest) = annotations.last() {
+                if let Some(assessment) = &latest.assessment {
+                    p { "Advice: {assessment.summary}" }
                 } else {
-                    Alert { title: "Triage is off", tone: AlertTone::Info,
-                        body: off_text(status.off_reason.as_deref()) }
+                    p { "Reading this advice needs the evidence grant." }
                 }
-                div { class: "studio-metrics",
-                    StatTile { label: "Annotations", reading: reading(annotations.len().to_string(), "For this case") }
-                    StatTile { label: "Tokens left", reading: reading(atoll_ui::format_number(status.remaining_tokens), "Shared with Tern") }
-                    StatTile { label: "Accepted by staff", reading: reading(format!("{} of {decided}", decisions.accepted), &format!("Reviews in {} days, {} overridden", decisions.days, decisions.overridden)) }
-                }
-                if let Some((title, text, at)) = case.progress() {
-                    div { role: "status",
-                        Alert { title, tone: if running { AlertTone::Info } else { AlertTone::Warning },
-                            body: "{text} ({at})" }
-                    }
-                }
-                if can_run {
-                    Button { label: "Run triage", disabled: busy || running || !status.active,
-                        variant: ButtonVariant::Secondary, on_press: move |_| on_run.call(()) }
-                }
-                if annotations.is_empty() && !running {
-                    EmptyState { title: "No annotations yet", kind: EmptyKind::FirstUse, compact: true,
-                        guidance: if status.enabled { "Run triage to get an advisory score and summary." } else { "Turn the assist on to get advisory scores." } }
-                }
-                if !annotations.is_empty() {
-                    p { class: "ui-caption", "Names are replaced before the text is sent. Player A is the reported player." }
-                }
-                ol { class: "ui-stack studio-annotations", reversed: true,
+                p { class: "ui-caption", "Tern offers advice only. Staff decide." }
+                details {
+                    summary { "Review advice ({annotations.len()})" }
+                    p { "Player A is the reported player. Reviewing advice does not change the case." }
                     for a in annotations.iter().rev() {
-                        li { key: "{a.number}", class: "studio-annotation",
-                            div { class: "ui-row",
-                                Tag { label: "Advisory", tone: TagTone::Yellow }
-                                if let Some(assessment) = &a.assessment {
-                                    strong { "Score {assessment.score} of 100" }
-                                    span { class: "ui-caption", "{assessment.labels.join(\", \")} · uncertainty {assessment.uncertainty}" }
-                                }
-                            }
+                        div { key: "{a.number}", class: "ui-stack",
                             if let Some(assessment) = &a.assessment {
                                 p { "{assessment.summary}" }
+                                p { class: "ui-caption",
+                                    "Score {assessment.score} of 100 · {assessment.labels.join(\", \")} · uncertainty {assessment.uncertainty}"
+                                }
                             } else {
-                                p { "Made from preserved chat. Reading it needs the evidence grant." }
+                                p { "Reading this advice needs the evidence grant." }
                             }
-                            p { class: "ui-caption", "#{a.number} · {a.provider} · {a.model} · {a.at}" }
-                            match &a.review {
-                                Some(r) => rsx! {
-                                    p { class: "ui-caption",
-                                        if r.accepted { "Accepted by staff · {r.at}" } else { "Dismissed by staff · {r.at}" }
-                                    }
-                                },
-                                None if a.assessment.is_none() => rsx! {
-                                    p { class: "ui-caption", "Not reviewed yet" }
-                                },
-                                None => {
-                                    let number = a.number;
-                                    rsx! {
-                                        div { class: "ui-row",
-                                            Button { label: "Accept", disabled: busy,
-                                                on_press: move |_| on_review.call((number, true)) }
-                                            Button { label: "Dismiss", disabled: busy, variant: ButtonVariant::Secondary,
-                                                on_press: move |_| on_review.call((number, false)) }
-                                        }
-                                    }
+                            p { class: "ui-caption", "{a.provider} · {a.model} · " Ago { at: a.at.clone() } }
+                            if let Some(review) = &a.review {
+                                p { class: "ui-caption",
+                                    if review.accepted { "Accepted by staff" } else { "Dismissed by staff" }
+                                    " · " Ago { at: review.at.clone() }
+                                }
+                            } else if a.assessment.is_some() {
+                                div { class: "ui-row",
+                                    Button { label: "Accept advice", disabled: busy, variant: ButtonVariant::Secondary,
+                                        on_press: { let n = a.number; move |_| on_review.call((n, true)) } }
+                                    Button { label: "Dismiss advice", disabled: busy, variant: ButtonVariant::Ghost,
+                                        on_press: { let n = a.number; move |_| on_review.call((n, false)) } }
                                 }
                             }
                         }
                     }
                 }
+            }
+            if can_run && status.active {
+                Button { label: "Ask Tern for advice", disabled: busy || running,
+                    variant: ButtonVariant::Ghost, on_press: move |_| on_run.call(()) }
             }
         }
     }
@@ -510,20 +568,16 @@ mod tests {
                 ..CaseData::default()
             },
         );
-        assert!(html.matches(">Advisory<").count() >= 3, "{html}");
+        assert!(html.contains("Advice: Insults.") && !html.contains("tokens left"));
         for expected in [
             "Score 72 of 100",
             "Score 64 of 100",
             "Dismissed by staff",
-            ">Accept<",
-            ">Dismiss<",
-            "#0 · local · fake-local",
-            "Triage is on",
-            "Tokens left",
-            "3 of 5",
-            "2 overridden",
+            ">Accept advice<",
+            ">Dismiss advice<",
+            "local · fake-local",
             "Player A is the reported player",
-            "never sanction",
+            "Staff decide.",
         ] {
             assert!(html.contains(expected), "{expected} missing in {html}");
         }
@@ -542,11 +596,18 @@ mod tests {
             "decisions": {"days": 30, "accepted": 0, "overridden": 0}
         }))
         .unwrap();
-        let html = render(status, CaseData::default());
-        assert!(html.contains("Triage is off"));
+        let html = dioxus::ssr::render_element(settings_status(&status));
         assert!(html.contains("budget is spent"));
-        assert!(html.contains("No annotations yet"));
-        assert!(html.contains("disabled"), "run is disabled while off");
+        assert!(!render(status, CaseData::default()).contains("advice"));
+        let html = dioxus::ssr::render_element(settings_status(&active()));
+        for part in [
+            "Report advice is on",
+            "tokens left",
+            "3 of 5",
+            "dismissed 2",
+        ] {
+            assert!(html.contains(part), "{html}");
+        }
     }
 
     fn requested(state: &str, refused: Option<&str>, failure: Option<&str>) -> String {
@@ -661,7 +722,7 @@ mod tests {
         .unwrap();
         let html = render(active(), case);
         assert!(html.contains("needs the evidence grant"), "{html}");
-        assert!(html.contains("#0 · local · fake-local"), "{html}");
+        assert!(html.contains("local · fake-local"), "{html}");
         assert!(!html.contains(">Accept<"), "{html}");
     }
 }
