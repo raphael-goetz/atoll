@@ -13,8 +13,8 @@ use atoll_types::{
     insights::{Activity, CaseRow, OversightReport, Range},
 };
 use atoll_ui::{
-    Button, Choice, DataTable, EmptyKind, EmptyState, Glyph, ReadState, SegmentedControl, Select,
-    TableCell, TableColumn, TableIntent, TableRow,
+    Button, Choice, DataTable, DropdownMenu, EmptyKind, EmptyState, Glyph, MenuItem, ReadState,
+    SegmentedControl, TableCell, TableColumn, TableIntent, TableRow,
     page::{BackLink, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -119,11 +119,12 @@ pub(super) fn Insights(network: Option<String>) -> Element {
     let oversight = offers(&catalog, OVERSIGHT);
     let cases = offers(&catalog, CASES);
     let names = offers(&catalog, "group.list");
+    let game_names = names && offers(&catalog, "game.get");
     // Drop previously authorized results when a grant goes away.
     rsx! {
         PageHead { title: "Trends", back: BackLink { label: "Home".into(), href: Route::overview(Some(network)).to_string() } }
-        for key in [format!("{network}/{activity}/{oversight}/{cases}/{names}")] {
-            Dashboard { key: "{key}", network, activity, oversight, cases, names }
+        for key in [format!("{network}/{activity}/{oversight}/{cases}/{names}/{game_names}")] {
+            Dashboard { key: "{key}", network, activity, oversight, cases, names, game_names }
         }
     }
 }
@@ -179,6 +180,26 @@ fn group_choices(names: &[Group], history: &[GroupId], selected: Option<GroupId>
     options
 }
 
+async fn directory(
+    session: Session,
+    network: NetworkId,
+    game_names: bool,
+) -> Result<Vec<Group>, ApiError> {
+    crate::live::wait_until_visible().await;
+    let client = (session.client)();
+    let mut groups =
+        control::list::<Group>(&client, "group.list", json!({"network_id":network})).await?;
+    if game_names {
+        let names =
+            crate::words::ServerNames::load(&client, groups.iter().map(|g| g.name.as_str()))
+                .await?;
+        for group in &mut groups {
+            group.name = names.server(group.id, &group.name).to_owned();
+        }
+    }
+    Ok(groups)
+}
+
 #[component]
 fn Dashboard(
     network: NetworkId,
@@ -186,6 +207,7 @@ fn Dashboard(
     oversight: bool,
     cases: bool,
     names: bool,
+    game_names: bool,
 ) -> Element {
     let session = use_context::<Session>();
     let Filters {
@@ -194,12 +216,7 @@ fn Dashboard(
     } = use_context::<Filters>();
     let mut directory = use_resource(move || async move {
         if activity && names {
-            let result = control::list::<Group>(
-                &(session.client)(),
-                "group.list",
-                json!({"network_id":network}),
-            )
-            .await;
+            let result = directory(session, network, game_names).await;
             if let Err(error) = &result
                 && error.code == ErrorCode::Unauthorized
             {
@@ -226,9 +243,21 @@ fn Dashboard(
         let result = query::<OversightReport>(session, OVERSIGHT, json!({"range":range})).await;
         Some((range, result))
     });
-    let loading = directory.state().cloned() == UseResourceState::Pending
-        || counts.state().cloned() == UseResourceState::Pending
-        || review.state().cloned() == UseResourceState::Pending;
+    use_future(move || async move {
+        loop {
+            crate::live::wait(60_000).await;
+            crate::live::wait_until_visible().await;
+            if !counts.pending() {
+                counts.restart();
+            }
+            if !review.pending() {
+                review.restart();
+            }
+            if !directory.pending() {
+                directory.restart();
+            }
+        }
+    });
     // A refresh may keep the last confirmed reading, but a different range
     // or group must never relabel the old numbers.
     let current = period();
@@ -252,6 +281,11 @@ fn Dashboard(
         history,
         group(),
     );
+    let selected = group().map_or_else(|| "network".to_owned(), |id| id.to_string());
+    let filter = options
+        .iter()
+        .find(|item| item.id == selected && selected != "network")
+        .map(|item| item.label.clone());
     rsx! {
         div { class: "ui-stack studio-insights",
             div { class: "ui-row insights-filters",
@@ -265,8 +299,12 @@ fn Dashboard(
                     }
                 }
                 if activity && options.len() > 1 {
-                    Select { id: "insights-group", label: "Players and wait times",
-                        value: group().map_or_else(|| "network".into(), |id| id.to_string()), options,
+                    DropdownMenu {
+                        id: "insights-group", label: "Choose a server", icon: Glyph::More,
+                        items: options.into_iter().map(|choice| {
+                            let checked = choice.id == selected;
+                            MenuItem::new(choice.id, choice.label).checked(checked)
+                        }).collect::<Vec<_>>(),
                         on_select: move |id: String| {
                             if id == "network" {
                                 group.set(None);
@@ -275,12 +313,8 @@ fn Dashboard(
                             }
                         }
                     }
-                }
-                Button { label: "Refresh", icon: Glyph::Retry, pending: loading.then(|| "Updating".to_string()),
-                    on_press: move |_| {
-                        counts.restart();
-                        review.restart();
-                        directory.restart();
+                    if let Some(name) = filter {
+                        span { class: "ui-caption", "Players and wait times for {name}" }
                     }
                 }
             }
