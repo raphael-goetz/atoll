@@ -4,6 +4,7 @@
 pub mod actions;
 mod assistant;
 mod auth;
+pub mod confirm;
 mod console;
 mod content;
 mod control;
@@ -26,6 +27,7 @@ mod route_tests;
 mod staff;
 mod support;
 mod theme;
+pub mod words;
 mod workspace;
 
 use assistant::settings::TernSettings;
