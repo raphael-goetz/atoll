@@ -138,7 +138,8 @@ fn first_visit(
     click: &MenuClick,
 ) -> atoll_store::Result<ClickOutcome> {
     if !tx.get(LIVE, &subject)?.is_some_and(|row| {
-        Some(row.value.epoch) == epoch && row.value.destination.backend == click.instance_id
+        let current = row.value.session;
+        Some(current.epoch) == epoch && current.destination.backend == click.instance_id
     }) {
         return Ok(ClickOutcome::Expired);
     }
@@ -1662,7 +1663,14 @@ mod tests {
         click.instance_id = replica;
         assert_eq!(claim(&next, &click), AlreadyThere);
         click.menu = ContentId::generate();
-        assert_eq!(claim(&next, &click), Done);
+        // A transfer receipt remembers the previous epoch for retries. It
+        // cannot authorize a first visit at the new destination.
+        let mut destination = next.session().destination.clone();
+        destination.backend = here;
+        let moved = host.auth.player_transfer(&next, destination).unwrap();
+        click.instance_id = here;
+        assert_eq!(claim(&next, &click), Expired);
+        assert_eq!(claim(&moved, &click), Done);
     }
 
     #[tokio::test]
