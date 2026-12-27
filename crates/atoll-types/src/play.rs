@@ -3,6 +3,75 @@
 
 use uuid::Uuid;
 
+/// Maximum width and depth of a match with map lighting, in chunks.
+pub const LIT_MAP_SIDE: u32 = 24;
+
+/// Stored overworld terrain, including any gaps between occupied region slots.
+/// Deployment checks the immutable index. The server checks the mounted files.
+#[derive(Default)]
+pub struct LitMap {
+    bounds: Option<([i32; 2], [i32; 2])>,
+}
+
+/// A lit match must fit in memory before players can enter.
+#[derive(Debug, thiserror::Error)]
+#[error(
+    "Map lighting requires the stored overworld to fit within {LIT_MAP_SIDE} by {LIT_MAP_SIDE} chunks"
+)]
+pub struct LitMapTooLarge;
+
+impl LitMap {
+    /// Add one occupied slot of a 32 by 32 region and return its chunk coordinates.
+    pub fn include(&mut self, region: [i32; 2], slot: usize) -> Result<[i32; 2], LitMapTooLarge> {
+        if slot >= 1024 {
+            return Err(LitMapTooLarge);
+        }
+        let coordinate = |r: i32, offset: usize| {
+            r.checked_mul(32)
+                .and_then(|v| v.checked_add(offset as i32))
+                .filter(|v| (-1_875_000..1_875_000).contains(v))
+                .ok_or(LitMapTooLarge)
+        };
+        let pos = [
+            coordinate(region[0], slot % 32)?,
+            coordinate(region[1], slot / 32)?,
+        ];
+        let (mut min, mut max) = self.bounds.unwrap_or((pos, pos));
+        for axis in 0..2 {
+            min[axis] = min[axis].min(pos[axis]);
+            max[axis] = max[axis].max(pos[axis]);
+            if max[axis].abs_diff(min[axis]) >= LIT_MAP_SIDE {
+                return Err(LitMapTooLarge);
+            }
+        }
+        self.bounds = Some((min, max));
+        Ok(pos)
+    }
+
+    /// Include a ring of air. Light travels at most 14 blocks horizontally.
+    pub fn pinned_chunks(&self) -> impl Iterator<Item = [i32; 2]> {
+        self.bounds
+            .into_iter()
+            .flat_map(|([x, z], [right, bottom])| {
+                (x - 1..=right + 1).flat_map(move |cx| (z - 1..=bottom + 1).map(move |cz| [cx, cz]))
+            })
+    }
+}
+
+#[test]
+fn lit_map_includes_holes_and_corners_across_negative_region_boundaries() {
+    let mut map = LitMap::default();
+    assert_eq!(map.pinned_chunks().count(), 0);
+    assert_eq!(map.include([-1, -1], 20 + 20 * 32).unwrap(), [-12, -12]);
+    assert_eq!(map.include([0, 0], 11 + 11 * 32).unwrap(), [11, 11]);
+    assert_eq!(map.pinned_chunks().count(), 26 * 26);
+    assert!(map.pinned_chunks().any(|pos| pos == [-13, 12]));
+    assert!(map.include([0, 0], 12).is_err());
+    assert!(map.include([0, 0], 12 * 32).is_err());
+    assert!(map.include([i32::MAX, 0], 0).is_err());
+    assert!(map.include([0, 0], 1024).is_err());
+}
+
 /// Client mixer channel, in protocol order.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Category {
