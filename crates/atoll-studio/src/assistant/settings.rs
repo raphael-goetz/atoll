@@ -40,7 +40,12 @@ pub(crate) fn navigation(
     catalog: &[OperationDescriptor],
     links: &mut Vec<Destination>,
 ) {
-    if network.is_some() && can_manage(catalog) {
+    if network.is_some()
+        && (can_manage(catalog)
+            || catalog
+                .iter()
+                .any(|op| op.name == "moderation.assist.configure"))
+    {
         links.push(Destination {
             name: format!("{ASSISTANT_NAME} settings"),
             href: route(network).to_string(),

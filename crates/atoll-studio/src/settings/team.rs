@@ -129,7 +129,7 @@ pub(super) fn Team(client: Signal<Client>, accounts: bool, tokens: bool, staff: 
         if staff {
             section { class:"settings-block ui-stack", h3 { "Moderation limits" }
                 Button { label:"Manage staff limits", shell_link:true,
-                    href:Route::operations(session.network, "moderation.staff.list".to_owned()).to_string() }
+                    href:Route::Support { network:session.network.map(|id| id.to_string()), case:None }.to_string() }
             }
         }
         if tokens { tokens::Programs { client } }

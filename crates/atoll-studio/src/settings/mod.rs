@@ -100,7 +100,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
     let session = use_context::<Session>();
     // The browser session owns both clients. Never use a network's catalog
     // to decide whether someone may make an installation-wide change.
-    let Some(origin) = crate::origin_client() else {
+    let Some(origin) = use_hook(crate::origin_client) else {
         return rsx! { p { role: "alert", "Reload Studio to reconnect to this installation." } };
     };
     let client = use_signal(|| origin);
@@ -191,4 +191,79 @@ pub(crate) fn TeamSettings(network: Option<String>) -> Element {
 #[component]
 pub(crate) fn NetworkSettings(network: Option<String>) -> Element {
     rsx! { Layout { section: Section::Networks } }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn catalog(names: &[&str]) -> Vec<OperationDescriptor> {
+        names
+            .iter()
+            .map(|name| {
+                serde_json::from_value(serde_json::json!({
+                    "name":name, "version":1, "summary":"", "description":"",
+                    "capability":"system.read", "risk":"read", "idempotent":true,
+                    "supports_plan":false, "input_schema":{}, "output_schema":{}
+                }))
+                .unwrap()
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_network_grant_cannot_expose_an_installation_setting() {
+        let network = Some(NetworkId::generate());
+        let local = catalog(&[
+            "network.create",
+            "account.list",
+            "backup.status",
+            "privacy.retention.preview",
+        ]);
+        let limited = sections(network, false, &local, &[]);
+        assert!(limited == [Section::Appearance, Section::Console]);
+        let global = sections(network, false, &local, &local);
+        for section in [
+            Section::Team,
+            Section::Retention,
+            Section::Networks,
+            Section::About,
+        ] {
+            assert!(global.contains(&section));
+        }
+        assert!(sections(network, true, &[], &[]).contains(&Section::Networks));
+    }
+
+    #[test]
+    fn network_tools_require_a_network_and_preserve_it_in_deep_links() {
+        let local = catalog(&[
+            "moderation.staff.list",
+            "moderation.assist.configure",
+            "webhook.list",
+        ]);
+        let id = NetworkId::generate();
+        let unscoped = sections(None, false, &local, &[]);
+        let allowed = sections(Some(id), false, &local, &[]);
+        for section in [Section::Team, Section::Tern, Section::Integrations] {
+            assert!(!unscoped.contains(&section));
+            assert!(allowed.contains(&section));
+            let route = section.route(Some(id));
+            assert_eq!(
+                route
+                    .to_string()
+                    .parse::<Route>()
+                    .unwrap()
+                    .network()
+                    .unwrap(),
+                Some(id)
+            );
+        }
+        assert!(
+            Section::Retention
+                .route(Some(id))
+                .network()
+                .unwrap()
+                .is_none()
+        );
+    }
 }
