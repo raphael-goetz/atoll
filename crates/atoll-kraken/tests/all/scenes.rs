@@ -4,12 +4,46 @@ use std::collections::BTreeMap;
 
 use atoll_content::{Definition, SCHEMA_VERSION};
 use atoll_kraken::{
-    DraftEdit, Kraken,
+    DraftEdit, Kraken, Schema,
     builtin::{BindingCatalog, FONT, RIG, SCENE, SCENE_VERSION, SOUND},
 };
 use atoll_store::Store;
 use atoll_types::{AccountId, ErrorCode, NetworkId};
 use serde_json::json;
+
+#[test]
+fn a_manual_scene_can_be_published_again_after_adding_starts()
+-> Result<(), Box<dyn std::error::Error>> {
+    let dir = tempfile::tempdir()?;
+    let cms = Kraken::new(Store::open(dir.path())?, NetworkId::generate());
+    let original = Schema::new(SCENE, SCHEMA_VERSION, json!({"type":"object"}));
+    cms.register_schema(original.clone())?;
+    let mut scene = json!({
+        "duration_ticks":40, "cancellation":"skippable",
+        "tracks":[{"kind":"text","cues":[{"tick":0,"value":[{"text":"Hello"}]}]}]
+    });
+    let before = cms.create("port:hello".parse()?, SCENE, SCHEMA_VERSION, scene.clone())?;
+    cms.register_builtins(&BindingCatalog::default())?;
+    assert_eq!(cms.schema(SCENE, SCHEMA_VERSION)?, Some(original));
+    scene["starts"] = json!({"enter":"gate"});
+    let after = cms.update(before.id, before.revision, SCENE_VERSION, scene)?;
+    assert_eq!(after.id, before.id);
+    assert_eq!(after.schema_version, SCENE_VERSION);
+    let author = AccountId::generate();
+    let draft = cms.create_draft("dev", "Gate", author)?;
+    let draft = cms.save_draft(
+        draft.id,
+        draft.edit_version,
+        &[DraftEdit::Pin(after.reference())],
+    )?;
+    let candidate = cms.submit_draft(draft.id, draft.edit_version)?;
+    let release = cms.publish(draft.id, candidate.digest, author)?;
+    let set = cms.hud_content(&release.content, BTreeMap::new())?;
+    let entry = set.entry(before.id).ok_or("missing upgraded scene")?;
+    assert!(matches!(&entry.definition, Definition::Scene(scene)
+        if scene.starts.as_ref().and_then(|s| s.enter.as_deref()) == Some("gate")));
+    Ok(())
+}
 
 #[test]
 fn timeline_checks_and_freezes_the_resources_of_each_track()
