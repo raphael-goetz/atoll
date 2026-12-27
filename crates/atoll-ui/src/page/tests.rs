@@ -67,6 +67,8 @@ fn failures_offer_retry_and_keep_the_code_in_a_closed_disclosure() {
 
 #[test]
 fn relative_times_change_units_and_direction() {
+    assert_eq!(relative_time(-1), "in less than a minute");
+    assert_eq!(relative_time(0), "just now");
     assert_eq!(relative_time(59), "just now");
     assert_eq!(relative_time(60), "1 minute ago");
     assert_eq!(relative_time(720), "12 minutes ago");

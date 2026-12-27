@@ -219,11 +219,14 @@ fn ScopedWorkspace(
         links,
         settings,
         current,
-        commands: pages,
+        pages,
     } = navigation::destinations(selected, &catalog.read(), &route, waiting);
-    let mut commands = registry.commands();
-    index.append(session, &mut commands);
-    commands.extend(pages);
+    let commands = if palette_open() {
+        let pages = navigation::commands(pages, selected, &catalog.read(), &route);
+        index.commands(session, registry.commands(), pages)
+    } else {
+        Vec::new()
+    };
     let items = notifications(live.read().visible(), &read.read());
     let editor = matches!(
         route,

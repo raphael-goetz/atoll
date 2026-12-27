@@ -220,6 +220,7 @@ pub fn Details(
 pub fn relative_time(seconds: i64) -> String {
     let age = seconds.unsigned_abs();
     let (count, unit) = match age {
+        0..60 if seconds < 0 => return "in less than a minute".into(),
         0..60 => return "just now".into(),
         60..3600 => (age / 60, "minute"),
         3600..86400 => (age / 3600, "hour"),
@@ -250,7 +251,7 @@ pub fn Ago(at: String) -> Element {
         let date = Date::new(&wasm_bindgen::JsValue::from_str(&at));
         if date.get_time().is_finite() {
             (
-                relative_time(((now() - date.get_time()) / 1000.) as i64),
+                relative_time(((now() - date.get_time()) / 1000.).floor() as i64),
                 String::from(date.to_string()),
             )
         } else {
