@@ -545,30 +545,24 @@ fn next(
     };
     let network = s.desired.network.id;
     let template = group.template_id;
-    let expected = if manifest.distro == "lobby" {
-        match crate::maps::followed_lobby(tx, cms, network, template, release) {
-            Ok(source) => source,
-            Err(error) => return blocked(Some(release), error),
-        }
-    } else {
-        None
-    };
-    let candidates = s
+    let mut candidates = s
         .desired
         .templates
         .get(&template)
         .into_iter()
         .flat_map(|t| &t.revisions)
         .filter_map(|(&revision, m)| (m == &manifest).then_some(revision));
-    let revision = match crate::maps::followed_revision(
-        tx,
-        network,
-        template,
-        candidates,
-        expected.as_ref(),
-    ) {
-        Ok(revision) => revision,
-        Err(error) => return blocked(Some(release), error),
+    let revision = if manifest.distro == "lobby" {
+        let expected = match crate::maps::followed_lobby(tx, cms, network, template, release) {
+            Ok(source) => source,
+            Err(error) => return blocked(Some(release), error),
+        };
+        match crate::maps::followed_revision(tx, network, template, candidates, expected.as_ref()) {
+            Ok(revision) => revision,
+            Err(error) => return blocked(Some(release), error),
+        }
+    } else {
+        candidates.next()
     };
     // A rollout to this pin that rolled back stays the last word until the
     // environment moves again or an operator sets the policy again. One that
