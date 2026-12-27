@@ -11,7 +11,7 @@ mod tests;
 
 use atoll_types::Timestamp;
 use atoll_ui::{
-    Button, Icon, ReadState, format_number, format_quantity,
+    Button, Glyph, Icon, ReadState, Sheet, format_number, format_quantity,
     page::{Ago, Figure, PageHead, PageTab, PageTabs, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -152,6 +152,7 @@ fn Now(access: Access) -> Element {
             .any(|op| op.name == "network.create");
     rsx! {
         section { class: "studio-home", aria_label: "Network overview",
+            HomeTools {}
             PageHead { title, summary }
             HomeTabs { trends: false }
             div { class: "home-sections",
@@ -189,8 +190,66 @@ fn Now(access: Access) -> Element {
                     Trouble {
                         title: "Some information is missing",
                         body: format!("Couldn’t load {}.", facts.failures.iter().copied().collect::<Vec<_>>().join(", ")),
-                        on_retry: move |_| refresh.restart(),
+                        on_retry: move |_| {
+                            if !session.connected() {
+                                session.retry.call(());
+                            }
+                            refresh.restart();
+                        },
                     }
+                }
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Inspection {
+    Capacity,
+    Player,
+}
+
+/// Keep the detailed inspectors available from search without loading every
+/// server or a player's session history when someone visits Home.
+#[component]
+fn HomeTools() -> Element {
+    let session = use_context::<Session>();
+    let catalog = session.catalog.read();
+    let has = |op| insights::offers(&catalog, op);
+    let servers = has("group.list")
+        && has("instance.list")
+        && (session.network.is_some() || has("network.list"));
+    let players = session.network.is_some() && has("player.lookup") && has("player.sessions");
+    let mut active = use_signal(|| None::<Inspection>);
+    let capacity = use_callback(move |()| active.set(Some(Inspection::Capacity)));
+    let lookup = use_callback(move |()| active.set(Some(Inspection::Player)));
+    let mut tools = vec![];
+    if servers {
+        tools.push(Action::callback(
+            "Check server capacity",
+            "running copies groups",
+            Glyph::Servers,
+            capacity,
+        ));
+    }
+    if players {
+        tools.push(Action::callback(
+            "Look up a player session",
+            "last visit player name",
+            Glyph::Players,
+            lookup,
+        ));
+    }
+    actions::use_actions(tools);
+    rsx! {
+        if servers && active() == Some(Inspection::Capacity) {
+            Sheet { id: "home-capacity", title: "Server capacity", on_dismiss: move |_| active.set(None),
+                crate::control::ServerGroups {}
+            }
+        } else if players && active() == Some(Inspection::Player) {
+            Sheet { id: "home-session", title: "Player session", on_dismiss: move |_| active.set(None),
+                crate::player::PlayerLookup {
+                    client: session.client, paused: session.live.read().paused.is_some(), on_expired: session.expired,
                 }
             }
         }
