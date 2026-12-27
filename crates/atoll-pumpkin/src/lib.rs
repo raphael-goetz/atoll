@@ -86,7 +86,9 @@ pub use menus::{
     MenuViewer, Menus, OPEN_PERMISSION, OPERATION_PERMISSION, TRANSFER_PERMISSION,
 };
 pub use packs::PackGate;
-pub use scenes::{PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent, SceneVisit};
+pub use scenes::{
+    PreparedScenes, SceneContent, SceneEnd, SceneError, SceneEvent, SceneVisit, SceneVisitDecision,
+};
 pub use settings::{RestartReason, SettingsReport};
 pub use sounds::{SoundClock, SoundContent, SoundDeliveryError, SoundWorld, Sounds, game_sound};
 pub use storage::{MissingChunkPolicy, StorageConfig, StorageMode, copy_build_world};

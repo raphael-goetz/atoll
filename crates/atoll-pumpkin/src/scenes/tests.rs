@@ -351,6 +351,49 @@ async fn automatic_scene_releases_a_camera_even_if_its_timeline_stalls() -> Resu
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn seen_managed_arrivals_yield_to_the_next_scene_but_failures_do_not() -> Result {
+    let f = Fixture::new().await?;
+    let mut ids = [f.scene, ContentId::generate(), ContentId::generate()];
+    ids.sort_unstable();
+    let [first, second, fallback] = ids;
+    let starts = [
+        (first, serde_json::from_value(json!({"arrival":"once"}))?),
+        (second, serde_json::from_value(json!({"arrival":"once"}))?),
+        (fallback, serde_json::from_value(json!({"arrival":"always"}))?),
+    ].into();
+    let release = ReleaseId::generate();
+    for (answer, expected) in [
+        (Some(SceneVisitDecision::Seen), Some(fallback)),
+        (Some(SceneVisitDecision::First), Some(second)),
+        (None, None),
+    ] {
+        let mut scheduler = starts::Scheduler::default();
+        let mut visits = scheduler.visit_requests();
+        let mut sample = || scheduler.sample(
+            &f.player, &starts, &Default::default(), true, Some(release)
+        );
+        assert_eq!(sample(), None);
+        let request = visits.try_recv()?;
+        assert_eq!(request.scene, first);
+        assert!(request.answer.send(SceneVisitDecision::Seen).is_ok());
+        assert_eq!(sample(), None);
+        let request = visits.try_recv()?;
+        assert_eq!(request.scene, second);
+        // Waiting for the second authority decision still blocks the fallback.
+        assert_eq!(sample(), None);
+        if let Some(decision) = answer {
+            assert!(request.answer.send(decision).is_ok());
+        } else {
+            drop(request);
+        }
+        assert_eq!(sample(), expected);
+        assert_eq!(sample(), None);
+        assert!(visits.try_recv().is_err());
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Result {
     let f = Fixture::new().await?;
     let mut scheduler = starts::Scheduler::default();
@@ -376,11 +419,11 @@ async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Re
     assert_eq!(request.player, PlayerId(second.gameprofile.id));
     assert_eq!((request.scene, request.release), (f.scene, release));
     scheduler.reloaded();
-    assert!(request.answer.send(true).is_err());
+    assert!(request.answer.send(SceneVisitDecision::First).is_err());
     assert_eq!(sample(&mut scheduler, &second), None);
     let (third, _peer) = viewer(&f.server)?;
     assert_eq!(sample(&mut scheduler, &third), None);
-    assert!(visits.try_recv()?.answer.send(true).is_ok());
+    assert!(visits.try_recv()?.answer.send(SceneVisitDecision::First).is_ok());
     assert_eq!(sample(&mut scheduler, &third), Some(f.scene));
     assert_eq!(sample(&mut scheduler, &third), None);
     assert!(visits.try_recv().is_err());
@@ -392,7 +435,7 @@ async fn first_arrival_waits_for_a_matching_map_and_discards_late_grants() -> Re
         scheduler.sample(&busy, &starts, &due, false, Some(release)),
         None
     );
-    assert!(request.answer.send(true).is_err());
+    assert!(request.answer.send(SceneVisitDecision::First).is_err());
     assert_eq!(sample(&mut scheduler, &busy), None);
     assert!(visits.try_recv().is_err());
     Ok(())

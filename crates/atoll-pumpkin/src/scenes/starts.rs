@@ -24,8 +24,17 @@ pub struct SceneVisit {
     pub scene: ContentId,
     /// Pinned release to check on the control plane.
     pub release: ReleaseId,
-    /// True only after the authority has recorded the first visit.
-    pub answer: oneshot::Sender<bool>,
+    /// Drop the sender if the authority could not decide.
+    pub answer: oneshot::Sender<SceneVisitDecision>,
+}
+
+/// A decision for one verified player, release and arrival scene.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SceneVisitDecision {
+    /// The authority recorded the first visit. Play this scene.
+    First,
+    /// The viewer has seen this scene. Try the next eligible arrival.
+    Seen,
 }
 
 type Contains = dyn Fn(&str, &str, [f64; 3]) -> bool + Send + Sync;
@@ -62,7 +71,7 @@ struct Connection {
     arrived: bool,
     sampled: bool,
     inside: BTreeSet<ContentId>,
-    pending: Option<(ContentId, oneshot::Receiver<bool>)>,
+    pending: Option<(ContentId, oneshot::Receiver<SceneVisitDecision>)>,
 }
 
 impl Connection {
@@ -77,10 +86,10 @@ impl Connection {
         }
     }
 
-    fn answer(&mut self) -> Option<ContentId> {
+    fn answer(&mut self) -> Option<(ContentId, SceneVisitDecision)> {
         let (id, mut receiver) = self.pending.take()?;
         match receiver.try_recv() {
-            Ok(true) => Some(id),
+            Ok(decision) => Some((id, decision)),
             Err(oneshot::error::TryRecvError::Empty) => {
                 self.pending = Some((id, receiver));
                 None
@@ -199,7 +208,14 @@ impl Scheduler {
         if !available {
             connection.pending = None;
         }
-        let mut arrival = connection.answer();
+        let (mut arrival, after) = match connection.answer() {
+            Some((scene, SceneVisitDecision::First)) => (Some(scene), None),
+            Some((scene, SceneVisitDecision::Seen)) => (None, Some(scene)),
+            None => (None, None),
+        };
+        // Only a confirmed previous visit reopens this arrival. A dropped
+        // request or a stale connection must not trigger a different scene.
+        let mut choosing = available && (!connection.arrived || after.is_some());
         let mut entering = None;
         for (&scene, start) in starts {
             if !Self::matches(&self.site, start) {
@@ -221,19 +237,13 @@ impl Scheduler {
                     connection.inside.remove(&scene);
                 }
             }
-            if available
-                && !connection.arrived
-                && arrival.is_none()
-                && connection.pending.is_none()
+            if choosing
+                && after.is_none_or(|id| scene > id)
                 && let Some(mode) = start.arrival
             {
                 match (mode, release) {
-                    (SceneArrival::Always, _) => arrival = Some(scene),
-                    (SceneArrival::Once, None) => {
-                        if self.seen.insert((id, scene)) {
-                            arrival = Some(scene);
-                        }
-                    }
+                    (SceneArrival::Once, None) if !self.seen.insert((id, scene)) => continue,
+                    (SceneArrival::Always, _) | (SceneArrival::Once, None) => arrival = Some(scene),
                     (SceneArrival::Once, Some(release)) => {
                         let (answer, response) = oneshot::channel();
                         if let Some(visits) = &self.visits
@@ -250,6 +260,7 @@ impl Scheduler {
                         }
                     }
                 }
+                choosing = false;
             }
         }
         connection.arrived = true;

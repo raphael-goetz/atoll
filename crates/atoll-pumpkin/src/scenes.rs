@@ -13,7 +13,7 @@ mod hooks;
 mod presentation;
 mod starts;
 
-pub use starts::SceneVisit;
+pub use starts::{SceneVisit, SceneVisitDecision};
 
 use std::{
     collections::{BTreeMap, btree_map::Entry},

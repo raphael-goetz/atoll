@@ -13,7 +13,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use atoll_content::ContentId;
 use atoll_control::{CLICKS_DIR, ClickOutcome, LIVE_FILE, LiveFile, LiveValues, MenuClick};
-use atoll_pumpkin::SceneVisit;
+use atoll_pumpkin::{SceneVisit, SceneVisitDecision};
 use atoll_types::{InstanceId, PlayerId, Timestamp};
 use tracing::warn;
 
@@ -34,7 +34,7 @@ pub(crate) struct Network {
     link: Option<Link>,
     file: Option<LiveFile>,
     pending: BTreeMap<u64, (PlayerId, Instant)>,
-    visits: BTreeMap<u64, tokio::sync::oneshot::Sender<bool>>,
+    visits: BTreeMap<u64, tokio::sync::oneshot::Sender<SceneVisitDecision>>,
 }
 
 struct Link {
@@ -183,7 +183,9 @@ impl Network {
         for answer in ended {
             if let Some((player, _)) = self.pending.remove(&answer.sequence) {
                 if let Some(done) = self.visits.remove(&answer.sequence) {
-                    let _ = done.send(answer.outcome == ClickOutcome::Done);
+                    if let Some(decision) = visit_decision(answer.outcome) {
+                        let _ = done.send(decision);
+                    }
                 } else {
                     texts.push((player, text(answer.outcome)));
                 }
@@ -197,6 +199,23 @@ impl Network {
             waits
         });
         texts
+    }
+}
+
+fn visit_decision(outcome: ClickOutcome) -> Option<SceneVisitDecision> {
+    match outcome {
+        ClickOutcome::Done => Some(SceneVisitDecision::First),
+        ClickOutcome::AlreadyThere => Some(SceneVisitDecision::Seen),
+        _ => None,
+    }
+}
+
+#[test]
+fn only_a_recorded_visit_counts_as_seen() {
+    assert_eq!(visit_decision(ClickOutcome::Done), Some(SceneVisitDecision::First));
+    assert_eq!(visit_decision(ClickOutcome::AlreadyThere), Some(SceneVisitDecision::Seen));
+    for outcome in [ClickOutcome::Expired, ClickOutcome::Full, ClickOutcome::Failed] {
+        assert_eq!(visit_decision(outcome), None);
     }
 }
 
