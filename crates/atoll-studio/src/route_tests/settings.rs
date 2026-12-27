@@ -121,26 +121,21 @@ pub(super) fn press(dom: &mut VirtualDom, label: &str) {
         label: &str,
         parent: Option<ElementId>,
     ) -> Option<ElementId> {
-        let button = node
-            .dynamic_attrs
-            .iter()
-            .enumerate()
-            .find_map(|(i, attrs)| {
-                if attrs.iter().any(|a| a.name == "onclick")
-                    && attrs.iter().any(|a| a.name == "data-variant")
-                {
-                    node.mounted_dynamic_attribute(i, dom)
-                } else {
-                    None
-                }
+        use dioxus::dioxus_core::TemplateNode;
+        // The text and the listener live in different templates. A title
+        // span has no listener of its own in the native renderer.
+        let button = match node.template.roots {
+            [TemplateNode::Element { tag: "button", .. }] => node.mounted_root(0, dom),
+            _ => parent,
+        };
+        if button.is_some()
+            && node.dynamic_attrs.iter().any(|attrs| {
+                attrs.iter().any(|a| {
+                    a.name == "title" && matches!(&a.value, AttributeValue::Text(v) if v == label)
+                })
             })
-            .or(parent);
-        for (index, attrs) in node.dynamic_attrs.iter().enumerate() {
-            if attrs.iter().any(|a| {
-                a.name == "title" && matches!(&a.value, AttributeValue::Text(v) if v == label)
-            }) {
-                return button.or_else(|| node.mounted_dynamic_attribute(index, dom));
-            }
+        {
+            return button;
         }
         node.dynamic_nodes
             .iter()
