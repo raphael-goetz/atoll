@@ -12,10 +12,10 @@ use atoll_kraken::{
 use atoll_ops::follow::follow_content;
 use atoll_types::GroupId;
 
-#[path = "content/reload.rs"]
-mod reload;
 #[path = "content/lobby.rs"]
 mod lobby;
+#[path = "content/reload.rs"]
+mod reload;
 
 const FOLLOW: &str = "group.content.set";
 

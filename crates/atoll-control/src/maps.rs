@@ -3,10 +3,9 @@
 
 use std::collections::BTreeMap;
 
-use atoll_kraken::Kraken;
 use atoll_store::{BlobId, ReadTransaction, Store, Table, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, ContentId, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
+    ApiError, ErrorCode, GroupId, Impact, InstanceId, NetworkId, TemplateId, Timestamp,
 };
 use atoll_world::{
     ChannelChange, MapId, MapSelector, MapSource, MapStore, ReleaseRuntime, ResolvedMap, Roster,
@@ -25,169 +24,9 @@ type Key = (NetworkId, TemplateId, u64);
 type Lifetime = (InstanceId, u64);
 const BINDINGS: Table<Key, Binding> = Table::new("control.map_bindings", 1);
 
-// A draft may be discarded, superseded or restored. Only the exact settings
-// payload approved with the map can select it, in this network and template.
-type Lobby = (NetworkId, TemplateId);
-const SETTINGS: Table<Lobby, ContentId> = Table::new("control.lobby_settings", 1);
-const SELECTIONS: Table<(Lobby, BlobId), MapSource> = Table::new("control.lobby_maps", 1);
-
-/// Associate a reviewed network map with a proposed lobby settings entry.
-/// The caller must authorize the map publication in this same transaction.
-/// This does not change any running group or publish the content proposal.
-pub fn bind_lobby_map(
-    tx: &mut WriteTx,
-    network: NetworkId,
-    template: TemplateId,
-    settings: &atoll_kraken::RevisionMetadata,
-    release: &atoll_world::MapRelease,
-) -> Result<(), ApiError> {
-    let lobby = (network, template);
-    match tx.get(SETTINGS, &lobby)? {
-        None => {
-            tx.put(SETTINGS, &lobby, &settings.id, Some(0))?;
-        }
-        Some(row) if row.value != settings.id => {
-            return Err(conflict("The lobby settings entry has changed"));
-        }
-        Some(_) => {}
-    }
-    let source = MapSource {
-        map: release.candidate.map,
-        selector: MapSelector::Release(release.id),
-    };
-    tx.put(SELECTIONS, &(lobby, settings.digest), &source, Some(0))?;
-    Ok(())
-}
-
-/// Return the previous approval of this exact proposal, if any.
-pub fn lobby_map(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    template: TemplateId,
-    settings: &atoll_kraken::RevisionMetadata,
-) -> Result<Option<MapSource>, ApiError> {
-    let lobby = (network, template);
-    if tx
-        .get(SETTINGS, &lobby)?
-        .is_some_and(|row| row.value == settings.id)
-    {
-        return Ok(tx
-            .get(SELECTIONS, &(lobby, settings.digest))?
-            .map(|row| row.value));
-    }
-    Ok(None)
-}
-
-/// Content followers use the same publication path as an explicit pin.
-/// An older release without the settings entry keeps the original platform.
-pub(crate) fn published_lobby(
-    tx: &impl ReadTransaction,
-    store: &Store,
-    template: &PublishTemplate,
-) -> Result<Option<PublishMapTemplate>, ApiError> {
-    let network = template.network_id;
-    let id = template.template_id;
-    let Some(release) = template.manifest.content_release else {
-        return Ok(None);
-    };
-    let cms = Kraken::new(store.clone(), network);
-    let Some(source) = followed_lobby(tx, &cms, network, id, release)? else {
-        return Ok(None);
-    };
-    Ok(Some(PublishMapTemplate {
-        template: PublishTemplate {
-            network_id: network,
-            template_id: id,
-            manifest: template.manifest.clone(),
-        },
-        sources: vec![source],
-        roster: lobby_roster(),
-    }))
-}
-
-fn lobby_roster() -> Roster {
-    Roster {
-        players: 1,
-        teams: BTreeMap::new(),
-        capabilities: Default::default(),
-    }
-}
-
-pub(crate) fn followed_lobby(
-    tx: &impl ReadTransaction,
-    cms: &Kraken,
-    network: NetworkId,
-    template: TemplateId,
-    release: atoll_types::ReleaseId,
-) -> Result<Option<MapSource>, ApiError> {
-    let Some(settings) = tx.get(SETTINGS, &(network, template))? else {
-        return Ok(None);
-    };
-    let release = cms.release(release)?;
-    let Some(row) = release.content.get(&settings.value) else {
-        return Ok(None);
-    };
-    let source = lobby_map(tx, network, template, row)?
-        .ok_or_else(|| conflict("Review the map for these lobby settings before deployment"))?;
-    Ok(Some(source))
-}
-
-// A content-only change keeps the serving map contract, including named
-// channels, its project and any non-default roster. A reviewed scaffold can
-// explicitly select a different map for this release.
-pub(crate) fn following_binding(
-    tx: &impl ReadTransaction,
-    cms: &Kraken,
-    network: NetworkId,
-    group: &crate::Group,
-    release: atoll_types::ReleaseId,
-) -> Result<Option<Binding>, ApiError> {
-    let serving = tx
-        .get(BINDINGS, &(network, group.template_id, group.revision))?
-        .map(|row| row.value);
-    let Some(source) = followed_lobby(tx, cms, network, group.template_id, release)? else {
-        return Ok(serving);
-    };
-    let scope = format!("network:{network}");
-    if serving.as_ref().is_some_and(|binding| {
-        binding.scope == scope && binding.sources == std::slice::from_ref(&source)
-    }) {
-        return Ok(serving);
-    }
-    Ok(Some(Binding {
-        scope,
-        sources: vec![source],
-        roster: lobby_roster(),
-        registry: None,
-    }))
-}
-
-// Each candidate has the same process manifest, which also pins the content
-// registry. Only reuse a revision that template.publish would bind identically.
-pub(crate) fn followed_revision(
-    tx: &impl ReadTransaction,
-    network: NetworkId,
-    template: TemplateId,
-    candidates: impl Iterator<Item = u64>,
-    expected: Option<&Binding>,
-) -> Result<Option<u64>, ApiError> {
-    for revision in candidates {
-        let binding = tx.get(BINDINGS, &(network, template, revision))?;
-        let matches = match (binding, expected) {
-            (None, None) => true,
-            (Some(row), Some(expected)) => {
-                row.value.scope == expected.scope
-                    && row.value.sources == expected.sources
-                    && row.value.roster == expected.roster
-            }
-            _ => false,
-        };
-        if matches {
-            return Ok(Some(revision));
-        }
-    }
-    Ok(None)
-}
+mod lobby;
+pub use lobby::{bind_lobby_map, lobby_map};
+pub(crate) use lobby::{followed_revision, following_binding, published_lobby};
 
 /// Check the sparse revision index before allocating a lit match. No chunk
 /// payloads need to be decoded or materialized to determine the footprint.
@@ -786,67 +625,6 @@ pub(crate) fn assigned_manifest(
         manifest.required_capabilities.extend(pin.capabilities);
     }
     Ok(manifest)
-}
-
-#[test]
-fn following_a_release_reuses_only_a_revision_with_the_reviewed_map() {
-    use atoll_store::Storage as _;
-    use atoll_world::MapReleaseId;
-
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(dir.path()).unwrap();
-    let network = NetworkId::generate();
-    let template = TemplateId::generate();
-    let map = MapId::generate();
-    let reviewed = MapSource {
-        map,
-        selector: MapSelector::Release(MapReleaseId::generate()),
-    };
-    let other = MapSource {
-        map,
-        selector: MapSelector::Release(MapReleaseId::generate()),
-    };
-    store
-        .write(|tx| {
-            // Revision one has no map. The others have the same manifest,
-            // but only the last selects the right release, scope and roster.
-            for revision in 2..=5 {
-                let mut binding = Binding {
-                    scope: format!("network:{network}"),
-                    sources: vec![reviewed.clone()],
-                    roster: lobby_roster(),
-                    registry: None,
-                };
-                match revision {
-                    2 => binding.sources = vec![other.clone()],
-                    3 => binding.scope = "local".into(),
-                    4 => binding.roster.players += 1,
-                    _ => {}
-                }
-                tx.put(BINDINGS, &(network, template, revision), &binding, Some(0))?;
-            }
-            Ok(())
-        })
-        .unwrap();
-    store
-        .read(|tx| {
-            let select = |range, source: Option<&MapSource>| {
-                let expected = source.map(|source| Binding {
-                    scope: format!("network:{network}"),
-                    sources: vec![source.clone()],
-                    roster: lobby_roster(),
-                    registry: None,
-                });
-                followed_revision(tx, network, template, range, expected.as_ref())
-            };
-            assert_eq!(select(1..=4, Some(&reviewed))?, None);
-            assert_eq!(select(1..=5, Some(&reviewed))?, Some(5));
-            assert_eq!(select(1..=5, Some(&other))?, Some(2));
-            assert_eq!(select(2..=5, None)?, None);
-            assert_eq!(select(1..=5, None)?, Some(1));
-            Ok(())
-        })
-        .unwrap();
 }
 
 #[test]

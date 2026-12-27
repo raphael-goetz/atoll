@@ -73,10 +73,17 @@ struct LobbyDraft {
 }
 
 #[derive(Eq, PartialEq, Serialize)]
+struct Follower {
+    name: String,
+    previous_revision: u64,
+}
+
+#[derive(Eq, PartialEq, Serialize)]
 struct Target {
     network: NetworkId,
     lobby: GroupId,
     template: TemplateId,
+    followers: BTreeMap<GroupId, Follower>,
     previous_revision: u64,
     previous_draft: Option<DraftId>,
     destination: GroupId,
@@ -112,6 +119,26 @@ fn target(
             "Set the lobby to follow dev with group.content.set first",
         ));
     }
+    let followers = groups
+        .iter()
+        .filter(|group| {
+            group.kind == GroupKind::Lobby
+                && group.template_id == lobby.template_id
+                && group
+                    .content
+                    .as_ref()
+                    .is_some_and(|policy| policy.follow == "dev")
+        })
+        .map(|group| {
+            (
+                group.id,
+                Follower {
+                    name: group.name.clone(),
+                    previous_revision: group.revision,
+                },
+            )
+        })
+        .collect();
     let arena = groups
         .iter()
         .find(|g| {
@@ -184,6 +211,7 @@ fn target(
         network: network_id,
         lobby: lobby.id,
         template: lobby.template_id,
+        followers,
         previous_revision: lobby.revision,
         previous_draft,
         destination: live.group_id,
@@ -429,9 +457,15 @@ impl Mutation for Scaffold {
             observed: json!({"target":hash(t)?, "world":staged.world.id(), "entries":hash(&staged.entries)?,
                 "previous":hash(&previous)?, "draft":batch.observed()?, "install":install, "reuse":reuse}),
             impact: Impact {
-                resources: vec![t.lobby.to_string(), t.destination.to_string()],
+                resources: t
+                    .followers
+                    .keys()
+                    .map(ToString::to_string)
+                    .chain(std::iter::once(t.destination.to_string()))
+                    .collect(),
                 changes: json!({
                     "template":input.template, "key":input.key, "lobby":t.lobby, "destination":t.destination,
+                    "groups": t.followers,
                     "game_release":t.release, "on_trial":t.on_trial, "previous_revision":t.previous_revision, "seed":t.profile.seed,
                     "map_release":{"world":staged.world.id(), "approve":reuse.is_none(), "reuse":reuse, "time":staged.time,
                         "lighting":"Bake sky and block light once off the servers. The lobby reads the saved light."},
@@ -480,18 +514,16 @@ impl Mutation for Scaffold {
             approved
         } else {
             let world = maps.keep(tx, &staged.world)?;
-            let release = operations::publish_world(
-                tx,
-                &maps,
-                ctx,
-                None,
-                "Manor forecourt",
-                &world,
-                &t.profile,
-            )?;
-            bind_lobby_map(tx, t.network, t.template, settings, &release)?;
-            release
+            operations::publish_world(tx, &maps, ctx, None, "Manor forecourt", &world, &t.profile)?
         };
+        bind_lobby_map(
+            tx,
+            t.network,
+            t.template,
+            settings,
+            &release,
+            t.followers.keys().copied().collect(),
+        )?;
         let draft = batch.save(tx, &cms, who, rows)?;
         tx.put(DRAFTS, &(t.network, t.template), &draft.id, None)?;
         Ok(LobbyDraft {

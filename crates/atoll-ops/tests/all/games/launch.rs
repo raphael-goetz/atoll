@@ -917,3 +917,71 @@ async fn ghost_lobby_selects_the_reviewed_map_only_with_its_release() {
     let repeated = f.change(SCAFFOLD, input).await;
     assert_eq!(repeated["map_release"], proposed["map_release"]);
 }
+
+async fn opened_lobby() -> (Fixture, Value) {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let lobby = f.groups().await[0].clone();
+    f.change("group.content.set", json!({
+        "network_id": f.network(), "group_id": lobby["id"], "follow":"dev"
+    })).await;
+    f.change("game.scaffold", json!({
+        "template":"ghost-house", "key":"manor", "name":"Manor", "seed":17
+    })).await;
+    assert_eq!(f.test("manor").await["passed"], true);
+    let publication = f.change("game.publish", json!({"key":"manor"})).await;
+    let pack = json!({"release":publication["release_id"]});
+    f.change("pack.build", pack.clone()).await;
+    f.change("pack.publish", pack).await;
+    f.change(LAUNCH, json!({"key":"manor","replicas":0})).await;
+    (f, lobby)
+}
+
+#[tokio::test]
+async fn ghost_lobby_approval_covers_exactly_the_followers_in_the_plan() {
+    let (f, lobby) = opened_lobby().await;
+    let input = json!({"template":"ghost-house","key":"manor"});
+    let plan = async || {
+        serde_json::from_value::<Plan>(
+            f.call("lobby.scaffold", Mode::Plan, &input).await.unwrap()
+        ).unwrap()
+    };
+    let apply = async |plan: Plan| {
+        f.ops.dispatch(&f.ctx.fresh(), "lobby.scaffold", Call {
+            mode: Mode::Apply, input: input.clone(), plan_id: Some(plan.plan_id)
+        }).await
+    };
+    let add = async |name: &str| {
+        f.change("group.create", json!({
+            "network_id": f.network(), "name":name, "kind":"lobby", "environment":"dev",
+            "template_id":lobby["template_id"], "revision":1, "follow":"dev",
+            "policy":{"fixed":{"replicas":0}}
+        })).await
+    };
+    let stale = plan().await;
+    let other = add("annex").await;
+    assert_eq!(apply(stale).await.unwrap_err().code, ErrorCode::Conflict);
+    let current = plan().await;
+    let groups = current.impact.changes["groups"].as_object().unwrap();
+    assert_eq!(groups.len(), 2);
+    for group in [&lobby, &other] {
+        let id = group["id"].as_str().unwrap();
+        assert_eq!(groups[id]["name"], group["name"]);
+        assert!(current.impact.resources.iter().any(|resource| resource == id));
+    }
+    let draft = apply(current).await.unwrap();
+    let late = add("late").await;
+    f.change("kraken.release.publish", f.submit(&draft["draft_id"]).await).await;
+    let follows = f.store.read(|tx| Ok(atoll_control::pending_follows(
+        tx, &f.store, atoll_types::Timestamp::now()
+    )?)).unwrap();
+    assert_eq!(follows.steps.len(), 2);
+    for group in [&lobby, &other] {
+        assert!(follows.steps.iter().any(|step| json!(step.group_id) == group["id"]));
+    }
+    assert_eq!(follows.blocked.len(), 1);
+    let ((_, id), blocked) = &follows.blocked[0];
+    assert_eq!(json!(id), late["id"]);
+    assert!(blocked.error.message.contains("approval"));
+}

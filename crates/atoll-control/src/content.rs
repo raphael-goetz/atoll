@@ -301,31 +301,52 @@ impl FollowStep {
         let group = state.desired.group(self.group_id)?;
         let cms = Kraken::new(store.clone(), self.network_id);
         let serving = state.desired.manifest(group.template_id, group.revision)?;
-        if group.revision != self.expected_revision || group.template_id != self.template_id
-            || input.network_id != self.network_id || input.template_id != self.template_id
+        if group.revision != self.expected_revision
+            || group.template_id != self.template_id
+            || input.network_id != self.network_id
+            || input.template_id != self.template_id
             || group.content.as_ref().map(|p| &p.follow) != Some(&self.follow)
-            || input.manifest != self.manifest || self.manifest != follow(&cms, serving, self.release)?
+            || input.manifest != self.manifest
+            || self.manifest != follow(&cms, serving, self.release)?
         {
             return Err(crate::conflict("The lobby changed before publication"));
         }
-        let binding = crate::maps::following_binding(tx, &cms, self.network_id, group, self.release)?;
+        let binding =
+            crate::maps::following_binding(tx, &cms, self.network_id, group, self.release)?;
         if let Some(revision) = self.revision
-            && crate::maps::followed_revision(tx, self.network_id, self.template_id,
-                std::iter::once(revision), binding.as_ref())?.is_none()
+            && crate::maps::followed_revision(
+                tx,
+                self.network_id,
+                self.template_id,
+                std::iter::once(revision),
+                binding.as_ref(),
+            )?
+            .is_none()
         {
             return Err(crate::conflict("The lobby map changed before publication"));
         }
-        binding.map(|binding| binding.publication(self.publication())).transpose()
+        binding
+            .map(|binding| binding.publication(self.publication()))
+            .transpose()
     }
 
     /// Validate the next release against the selected map outside the writer,
     /// even when the process revision already exists. Its channels can move.
-    pub fn check_lobby_map(&self, tx: &impl ReadTransaction, store: &Store) -> Result<(), ApiError> {
+    pub fn check_lobby_map(
+        &self,
+        tx: &impl ReadTransaction,
+        store: &Store,
+    ) -> Result<(), ApiError> {
         if let Some((publication, scope)) = self.map_publication(tx, store, &self.publication())? {
-            publication.preview(tx, store, scope, Timestamp::now()).map_err(|mut error| {
-                error.message = format!("Cannot use this content release with the lobby map. {}", error.message);
-                error
-            })?;
+            publication
+                .preview(tx, store, scope, Timestamp::now())
+                .map_err(|mut error| {
+                    error.message = format!(
+                        "Cannot use this content release with the lobby map. {}",
+                        error.message
+                    );
+                    error
+                })?;
         }
         Ok(())
     }
