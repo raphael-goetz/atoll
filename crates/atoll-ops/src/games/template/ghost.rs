@@ -25,6 +25,12 @@ pub(super) fn numbers() -> Vec<Number> {
     use NumberGroup::{Count, Duration, Strength};
 
     let mut fields = vec![
+        number(
+            "wish_seconds",
+            Duration,
+            "Choose a side (seconds, 0 skips the question)",
+            (0, 20, 8),
+        ),
         number("hide_seconds", Duration, "Hiding (seconds)", (20, 120, 45)),
         number("hunt_minutes", Duration, "Hunt (minutes)", (3, 20, 6)),
         number(
@@ -374,20 +380,22 @@ pub(super) fn settings(
             pack(settings, name, &keys)?;
         }
     }
-    pack(
-        settings,
-        "timing",
-        &[
-            "hide_seconds",
-            "hunt_minutes",
-            "escape_seconds",
-            "end_seconds",
-            "choice_seconds",
-            "open_seconds",
-            "reconnect_seconds",
-            "knock_seconds",
-        ],
-    )?;
+    let mut clocks = vec![
+        "hide_seconds",
+        "hunt_minutes",
+        "escape_seconds",
+        "end_seconds",
+        "choice_seconds",
+        "open_seconds",
+        "reconnect_seconds",
+        "knock_seconds",
+    ];
+    // Keep the original eight positions, including for older definitions
+    // that do not declare a wish window.
+    if settings.contains_key("wish_seconds") {
+        clocks.push("wish_seconds");
+    }
+    pack(settings, "timing", &clocks)?;
     pack(
         settings,
         "ranges",

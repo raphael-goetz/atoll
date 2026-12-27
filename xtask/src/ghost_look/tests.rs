@@ -204,7 +204,7 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
         }
         pins.push(DraftEdit::Pin(row.reference()));
     }
-    assert_eq!(pins.len(), 31);
+    assert_eq!(pins.len(), 33);
     // A real HUD needs the font ID issued by this installation of Kraken.
     let font = face.context("missing font")?;
     let panel = json!({
@@ -223,7 +223,7 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
     let pack = compile(&set, store.blobs(), CompileOptions::new(Target::Java26_4_1))
         .map_err(|e| anyhow::anyhow!("{:?}", e.diagnostics))?;
     pack.verify()?;
-    assert_eq!(pack.manifest.allocations.item_models.len(), 19);
+    assert_eq!(pack.manifest.allocations.item_models.len(), 21);
     let hud = pack.manifest.hud_registry(&pack.registry)?;
     let line = hud.preview(title.id, "en-US", &Default::default())?;
     assert_eq!(line.runs.len(), 1);
@@ -233,6 +233,11 @@ fn kraken_freezes_the_manor_and_java_gets_the_head_transform_face_and_subtitles(
         |name: &str| -> Result<Value> { Ok(serde_json::from_reader(zip.by_name(name)?)?) };
     let ghost = read("assets/ghost_house/models/item/ghost.json")?;
     assert_eq!(ghost["display"]["head"], ghost::display()["head"]);
+    assert_eq!(read("assets/ghost_house/models/item/haunt.json")?, ghost);
+    assert_eq!(
+        read("assets/ghost_house/models/item/be_haunted.json")?,
+        read("assets/ghost_house/models/item/key_yellow.json")?
+    );
     let eyes = read("assets/ghost_house/models/item/eyes.json")?;
     assert_eq!(eyes["display"]["head"], ghost["display"]["head"]);
     let glimmers = eyes["elements"].as_array().context("missing eyes")?;

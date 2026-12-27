@@ -9,16 +9,27 @@ use atoll_wire::{
 
 #[tokio::test]
 async fn ghost_house_bots_escape_and_lose_in_the_manor() -> Result<()> {
-    run_manor(false).await
+    run_manor(Visit::Solo).await
+}
+
+#[tokio::test]
+async fn ghost_house_two_bots_wait_for_the_draw() -> Result<()> {
+    run_manor(Visit::Pair).await
 }
 
 #[tokio::test]
 #[ignore = "Runs two published solo matches with the full hiding, hunting and result clocks"]
 async fn ghost_house_published_solo_plays_two_whole_rounds() -> Result<()> {
-    run_manor(true).await
+    run_manor(Visit::PublishedSolo).await
 }
 
-async fn run_manor(published: bool) -> Result<()> {
+enum Visit {
+    Solo,
+    PublishedSolo,
+    Pair,
+}
+
+async fn run_manor(visit: Visit) -> Result<()> {
     let bytes = ghost_guest::bytes()?;
     let home = tempfile::tempdir()?;
     let games = home.path().join("target/games");
@@ -45,12 +56,31 @@ async fn run_manor(published: bool) -> Result<()> {
         .await?
         .with_scope(Scope::Network(ready.network_id));
     let mut input = json!({"template":"ghost-house", "key":"manor", "name":"Ghost House"});
-    if !published {
-        input["values"] = json!({"numbers":{
-            "hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2
-        }});
+    match visit {
+        Visit::Solo => {
+            input["values"] = json!({"numbers":{
+                "hide_seconds":20, "end_seconds":4, "keys":0, "reconnect_seconds":2
+            }});
+        }
+        Visit::PublishedSolo => {}
+        Visit::Pair => {
+            input["values"] = json!({"players":2,"numbers":{
+                "house":0, "hide_seconds":20, "end_seconds":4, "turns":1
+            }});
+        }
     }
-    change(&staff, "game.scaffold", input).await?;
+    let written = change(&staff, "game.scaffold", input).await?;
+    if matches!(visit, Visit::Pair) {
+        let scenario = &written["manifest"]["scenario"];
+        ensure!(scenario["players"] == 2, "{scenario}");
+        // Both bots wait through the wish and the gift choice on either route.
+        for route in ["steps", "failure"] {
+            ensure!(
+                scenario[route][0] == json!({"act":{"do":"hear","text":"The hunt begins"}}),
+                "{scenario}"
+            );
+        }
+    }
     let report = report_for_game(&staff, "manor").await?;
     ensure!(levels(&report) == [true; 5], "{report}");
     let play = report["report"]["levels"][3]["detail"]
@@ -60,8 +90,22 @@ async fn run_manor(published: bool) -> Result<()> {
         play.contains("haunted won") && play.contains("ghost won"),
         "{report}"
     );
+    if matches!(visit, Visit::Pair) {
+        let timeline = report["timeline"].as_array().context("missing timeline")?;
+        for bot in ["Bot1", "Bot2"] {
+            let prompt = format!("title to {bot}: Haunt or be haunted?");
+            ensure!(
+                timeline
+                    .iter()
+                    .any(|entry| entry["part"] == "server" && entry["text"] == prompt),
+                "missing {prompt} in {report}"
+            );
+        }
+        return network.shutdown().await;
+    }
     // Use only the room made by the deploy. A repeat visit must go through
     // matchmaking again, not reclaim the first round's seat.
+    let published = matches!(visit, Visit::PublishedSolo);
     let layers = if published {
         publish_manor(&staff, &ready).await?
     } else {

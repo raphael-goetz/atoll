@@ -225,7 +225,7 @@
     "payload": {
       "display_name": [
         {
-          "text": "Runner"
+          "text": "Runner · Dash"
         }
       ],
       "material": "minecraft:paper",
@@ -241,7 +241,7 @@
       },
       "fallback": {
         "material": "minecraft:paper",
-        "label": "Runner"
+        "label": "Runner · Dash"
       }
     }
   },
@@ -252,7 +252,7 @@
     "payload": {
       "display_name": [
         {
-          "text": "Shade"
+          "text": "Shade · Vanish"
         }
       ],
       "material": "minecraft:paper",
@@ -268,7 +268,7 @@
       },
       "fallback": {
         "material": "minecraft:paper",
-        "label": "Shade"
+        "label": "Shade · Vanish"
       }
     }
   },
@@ -279,7 +279,7 @@
     "payload": {
       "display_name": [
         {
-          "text": "Medium"
+          "text": "Medium · Sense"
         }
       ],
       "material": "minecraft:paper",
@@ -295,7 +295,7 @@
       },
       "fallback": {
         "material": "minecraft:paper",
-        "label": "Medium"
+        "label": "Medium · Sense"
       }
     }
   },
@@ -306,7 +306,7 @@
     "payload": {
       "display_name": [
         {
-          "text": "Locksmith"
+          "text": "Locksmith · Trail"
         }
       ],
       "material": "minecraft:paper",
@@ -322,7 +322,7 @@
       },
       "fallback": {
         "material": "minecraft:paper",
-        "label": "Locksmith"
+        "label": "Locksmith · Trail"
       }
     }
   },
@@ -333,7 +333,7 @@
     "payload": {
       "display_name": [
         {
-          "text": "Medic"
+          "text": "Medic · Mend"
         }
       ],
       "material": "minecraft:paper",
@@ -349,7 +349,7 @@
       },
       "fallback": {
         "material": "minecraft:paper",
-        "label": "Medic"
+        "label": "Medic · Mend"
       }
     }
   },
@@ -360,7 +360,7 @@
     "payload": {
       "display_name": [
         {
-          "text": "Trapper"
+          "text": "Trapper · Snare"
         }
       ],
       "material": "minecraft:paper",
@@ -376,7 +376,7 @@
       },
       "fallback": {
         "material": "minecraft:paper",
-        "label": "Trapper"
+        "label": "Trapper · Snare"
       }
     }
   },
@@ -485,6 +485,54 @@
       "fallback": {
         "material": "minecraft:paper",
         "label": "Phantom step"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:haunt",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Haunt"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/ghost.json",
+        "hash": "d57f602f9f54cd84e985f79a84b45527f04c15146d1abceac5b1d039e575b525"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Haunt"
+      }
+    }
+  },
+  {
+    "key": "ghost_house:be_haunted",
+    "schema": "atoll.item",
+    "version": 1,
+    "payload": {
+      "display_name": [
+        {
+          "text": "Be haunted"
+        }
+      ],
+      "material": "minecraft:paper",
+      "model": {
+        "path": "ghost_house:models/key_yellow.json",
+        "hash": "5d7be323aa46b99a2f1506c28e8f9521851ae13bf698256df13702338da2b913"
+      },
+      "components": {
+        "max_stack_size": 1
+      },
+      "fallback": {
+        "material": "minecraft:paper",
+        "label": "Be haunted"
       }
     }
   },

@@ -45,8 +45,19 @@ pub(super) fn bind(files: &mut Files) -> Result<()> {
     .into_iter()
     .chain(KEYS.iter().map(|&(key, name)| (key, name, "paper")))
     .chain(TOOLS.iter().copied())
-    .chain(ICONS.iter().map(|&(key, name)| (key, name, "paper")));
+    .chain(ICONS.iter().map(|&(key, name)| (key, name, "paper")))
+    .chain([
+        ("haunt", "Haunt", "paper"),
+        ("be_haunted", "Be haunted", "paper"),
+    ]);
     for (key, name, material) in items {
+        // The wishes borrow the shroud and a key, without making the
+        // shroud wearable or giving the key a place in the hunt.
+        let model = match key {
+            "haunt" => "ghost",
+            "be_haunted" => "key_yellow",
+            _ => key,
+        };
         let mut components = json!({"max_stack_size":1});
         if key == "ghost" {
             components["equippable"] = json!({"slot":"head"});
@@ -61,7 +72,7 @@ pub(super) fn bind(files: &mut Files) -> Result<()> {
             "item",
             json!({
                 "display_name":[{"text":name}], "material":material,
-                "model":asset(&format!("models/{key}.json"))?,
+                "model":asset(&format!("models/{model}.json"))?,
                 "components":components, "fallback":{"material":material,"label":name}
             }),
         ));

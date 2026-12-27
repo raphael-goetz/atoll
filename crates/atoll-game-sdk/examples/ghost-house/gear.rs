@@ -1,9 +1,9 @@
 //! Build the fixed kits once. Equipping always replaces the inventory, so
 //! a spent key cannot be passed to another player or survive a death.
 
-use super::{Phase, Seat, abilities::Kind, assets, check, screen};
+use super::{Phase, Seat, abilities::Kind, assets, check, rules::Wish, screen};
 use atoll_game_sdk::{
-    Ctx, Status,
+    Ctx, ItemUse, PlayerId, Status,
     kits::{Kit, KitEntry},
 };
 
@@ -32,6 +32,52 @@ fn kit(id: &str, entries: Vec<KitEntry>) -> Kit {
     Kit {
         id: id.into(),
         entries,
+    }
+}
+
+// Resolve these two together, independently of the role kits. An older
+// release may have all the gifts and the shroud but neither wish.
+pub(super) struct WishKit(Kit);
+
+impl WishKit {
+    pub(super) fn read(ctx: &Ctx) -> Self {
+        let [(haunt, face), (haunted, key)] = assets::WISH_ITEMS;
+        let released = (ctx.released_item(face), ctx.released_item(key));
+        let (haunt, haunted) = match &released {
+            (Ok(Some(face)), Ok(Some(key))) => (face.as_str(), key.as_str()),
+            _ => (haunt, haunted),
+        };
+        Self(kit(
+            "wish",
+            vec![
+                entry("haunt", haunt, 0, 1),
+                entry("be_haunted", haunted, 1, 1),
+            ],
+        ))
+    }
+
+    pub(super) fn offer(&self, ctx: &Ctx, id: PlayerId) -> bool {
+        ctx.lock_slot(id, 0, true).is_ok()
+            && ctx.lock_slot(id, 1, true).is_ok()
+            && ctx.equip(id, &self.0, &[]).is_ok()
+    }
+
+    pub(super) fn pick(&self, used: &ItemUse) -> Option<Wish> {
+        let item = self.0.entries.get(usize::from(used.slot))?;
+        (used.item == item.item).then_some(if used.slot == 0 {
+            Wish::Haunt
+        } else {
+            Wish::BeHaunted
+        })
+    }
+
+    pub(super) fn clear(ctx: &Ctx, id: PlayerId) {
+        if let Err(error) = ctx.equip(id, &kit("waiting", Vec::new()), &[]) {
+            ctx.log(&format!("Could not clear the wish items. {error:?}"));
+        }
+        for slot in [0, 1] {
+            check(ctx, ctx.lock_slot(id, slot, false));
+        }
     }
 }
 
