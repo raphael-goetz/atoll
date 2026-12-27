@@ -34,6 +34,7 @@
 
 mod interactions;
 mod items;
+pub mod navigation;
 mod session;
 mod terrain;
 
