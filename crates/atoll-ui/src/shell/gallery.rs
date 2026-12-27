@@ -93,6 +93,7 @@ pub fn NavigationGallery() -> Element {
             pagination::PaginationGallery {}
             switching::SwitchingGallery {}
             progress::ProgressGallery {}
+            crate::page::PageGallery {}
         }
     }
 }

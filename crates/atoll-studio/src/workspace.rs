@@ -18,6 +18,11 @@ use crate::{
     networks,
 };
 
+/// Home fills this network-local signal once the public address is known.
+/// A session or network change discards it with the rest of the workspace.
+#[derive(Clone, Default, PartialEq)]
+pub(crate) struct JoinAddress(pub Option<String>);
+
 #[derive(Clone, Copy)]
 pub(super) struct Session {
     pub client: Signal<Client>,
@@ -240,6 +245,7 @@ pub(super) fn Workspace(
     catalog: Signal<Vec<OperationDescriptor>>,
     on_expired: EventHandler<()>,
 ) -> Element {
+    use_context_provider(|| Signal::new(JoinAddress::default()));
     let mut switcher = use_signal(|| false);
     let mut assistant = use_signal(|| false);
     let mut signing_out = use_signal(WriteState::default);
@@ -287,7 +293,13 @@ pub(super) fn Workspace(
         Route::Overview { .. } => ("Network overview", Route::overview(network)),
         Route::Insights { .. } => ("Insights", Route::insights(network)),
         Route::Queues { .. } => ("Queues and matches", Route::queues(network)),
-        Route::Games { .. } => ("Games", Route::games(network, None)),
+        Route::Games { .. } | Route::Game { .. } => ("Games", Route::games(network, None)),
+        Route::Reports { .. } => ("Reports", route.clone()),
+        Route::Machines { .. } => ("Machines", route.clone()),
+        Route::Settings { .. } => ("Settings", route.clone()),
+        Route::AppearanceSettings { .. } => ("Appearance", route.clone()),
+        Route::TeamSettings { .. } => ("Team and rights", route.clone()),
+        Route::NetworkSettings { .. } => ("Networks", route.clone()),
         Route::Players { .. } => ("Live players", Route::players(network)),
         Route::Chat { .. } => ("Chat", Route::chat(network)),
         Route::Support { .. } | Route::PlayerStats { .. } => {
@@ -319,7 +331,10 @@ pub(super) fn Workspace(
     scope.network = networks::label(network, &networks.read());
     let connection = live.read().connection(&topics);
     let throttled = live.read().throttled;
-    let (groups, commands) = destinations(network, &catalog.read());
+    let registry = crate::actions::use_registry();
+    let (groups, pages) = destinations(network, &catalog.read());
+    let mut commands = registry.commands();
+    commands.extend(pages);
     let items = notifications(live.read().visible(), &read.read());
     let editor = !matches!(
         route,
@@ -385,7 +400,11 @@ pub(super) fn Workspace(
         AppShell {
             title, route: current.to_string(), scope, connection, groups, commands, ancestors, descriptions, editor,
             on_command: move |intent| {
-                if let CommandIntent::Navigate(path) = intent { navigate.call(path); }
+                match intent {
+                    CommandIntent::Navigate(path) => navigate.call(path),
+                    CommandIntent::Action { owner, index, name } => registry.dispatch(owner, index, &name),
+                    CommandIntent::Review(_) => {}
+                }
             },
             on_action: move |action| {
                 if action == ShellAction::SwitchNetwork && !busy { switch_network.call(()); }

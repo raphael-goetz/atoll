@@ -17,6 +17,7 @@ mod media;
 mod motion;
 mod network;
 mod overlay;
+pub mod page;
 mod palette;
 mod panes;
 mod sections;
@@ -104,6 +105,7 @@ pub fn stylesheet() -> String {
         &comms::stylesheet(),
         &motion::stylesheet(),
         &media::stylesheet(),
+        page::CSS,
     ]
     .join("\n")
 }
