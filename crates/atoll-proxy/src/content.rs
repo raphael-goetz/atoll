@@ -133,7 +133,8 @@ impl Presentation {
             let view = list.render(list.default_locale(), &values)?;
             return Ok(Some(ServerStatus {
                 description: view.motd.description(),
-                version: Some(view.version_name),
+                // An entry without a label leaves the real game version.
+                version: Some(view.version_name).filter(|name| !name.is_empty()),
                 players: view.players.map(|p| (p.online, p.max)),
                 favicon: view.icon.and(self.icon.clone()),
             }));
@@ -684,6 +685,23 @@ mod tests {
             let live = bench.show(schema, payload).await?;
             let text = live.text(0, 0)?;
             assert!(text.contains("Hafen") && !text.contains("Harbor"), "{text}");
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn an_empty_version_label_leaves_the_real_game_version() -> anyhow::Result<()> {
+        let text = |text: &str| json!({"translations":{}, "packaged":text});
+        for (label, shown) in [("", atoll_wire::GAME_VERSION), ("Harbor 2", "Harbor 2")] {
+            let bench = Bench::new()?;
+            let payload = json!({
+                "locales":{"network_default":"en", "required":[]}, "refresh_ticks":20,
+                "normal":{"lines":[text("Harbor"), text("")], "version":text(label),
+                    "players":{"online_binding":"online", "display_max":20}}
+            });
+            let live = bench.show(SERVER_LIST, payload).await?;
+            let packet = live.ping(0, 0).ok_or(anyhow::anyhow!("no answer"))?;
+            assert_eq!(decode_status_response(&packet)?.version, shown);
         }
         Ok(())
     }
