@@ -14,18 +14,21 @@ You need a ZIP file of one world of Minecraft Java Edition. The file
 
 1. Choose **Upload a world**.
 2. Choose the ZIP file and enter a name.
-3. Choose **Import world**. Large worlds take a while. The map appears in
-   **Maps** when it is ready.
+3. Choose **Import world**. Large worlds take a while. **Keep this window open
+   until it shows Return to maps.** If you close it earlier, the upload stops.
 
 Good to know:
 
 - The world can have 1 GiB and 32,768 files after unpacking.
 - Atoll leaves out files that do not belong to a world, and lists them.
-- Custom items in chests and item frames become normal items.
-- If the world has its generator settings, new land looks like the rest. If
-  not, there is nothing around the part that exists.
+- Custom items in chests and item frames become normal items. Those that
+  somebody placed as blocks or furniture on their own server stay as they are.
+- Some ZIP files do not say how the world was made. Then there is only air
+  around the part that you uploaded.
 
-If Atoll refuses the ZIP, the message names the file inside it that is wrong.
+If Atoll refuses the ZIP during the upload, the message names the file inside it
+that is wrong. If it fails later, Studio only says that the host could not
+import this world. Check then that the ZIP holds exactly one Java world.
 
 [Before uploading a map](../architecture/privacy.md#before-uploading-a-map) says
 what to check when other people played in that world.
@@ -53,10 +56,12 @@ picture**.
 
 ## From the command line
 
-Replace `net_...` with the ID from `atoll ops call network.list`.
+Replace `your-sign-in-name`. Without `--handle` you sign in as `owner`. Replace
+`net_...` with the ID from `atoll ops call network.list`. If that is refused,
+ask the owner for the ID.
 
 ```sh
-atoll auth login
+atoll auth login --handle your-sign-in-name
 atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
 ```
 
