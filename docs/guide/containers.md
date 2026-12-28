@@ -30,22 +30,40 @@ yet, so you build one.
    docker compose run --rm -it atoll auth bootstrap --data-dir /var/lib/atoll/control
    ```
 
-5. Start Atoll.
+5. In `compose.yaml`, add this line to the service `atoll`, below
+   `network_mode`. Without it, players on other computers get no resource packs.
+
+   ```yaml
+       command: ["up", "--data-dir", "/var/lib/atoll/control", "--friends"]
+   ```
+
+6. Start Atoll.
 
    ```sh
    docker compose up --build -d
    ```
 
-6. Read what it reports. It is ready when you see `Atoll is ready`. Press Ctrl-C
+7. Read what it reports. It is ready when you see `Atoll is ready`. Press Ctrl-C
    to stop reading. Atoll keeps running.
 
    ```sh
    docker compose logs -f atoll
    ```
 
-7. Open TCP port 25565 in your firewall and connect Minecraft to the address of
-   the server.
-8. [Open Studio](installation.md#open-studio).
+8. Open two ports in your firewall: TCP 25565 for the game and TCP 8081 for the
+   resource packs. Nothing else answers on them.
+9. [Open Studio](installation.md#open-studio) and decide [who can
+   join](who-can-join.md).
+10. Connect Minecraft to the address of the server.
+
+If you forget the password of the owner, choose a new one while Atoll is
+stopped:
+
+```sh
+docker compose stop atoll
+docker compose run --rm -it atoll auth reset-password owner --data-dir /var/lib/atoll/control
+docker compose up -d
+```
 
 If the archive is in another folder, add a line `ATOLL_DIST=` with that folder
 to `.env`.
