@@ -27,7 +27,8 @@ then on your friend keeps the place under a new name, and nobody else gets in
 with the old one. Until then, whoever owns the name can use the invitation, so
 check the spelling.
 
-Taking somebody off the list does not end their visit. They cannot come back.
+Taking somebody off the list does not end their visit. Until they leave they can
+also go to another game with `/play`. They cannot come back.
 
 ## Close for a while
 
