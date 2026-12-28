@@ -9,6 +9,9 @@ pub enum CommandIntent {
     Navigate(String),
     /// Show a local result without putting its key in the browser address.
     Inspect(String),
+    /// Go on with this text in the owner's own search. Never put it in an
+    /// address, because it can be a name.
+    Find(String),
     /// Present this proposal for scoped confirmation.
     Review(Review),
     /// Open a registered workflow, provided its owner and name still match.
@@ -120,6 +123,7 @@ fn marked_text(text: &str, needle: &str) -> Element {
 
 /// Search permitted commands, grouping matches without changing their order
 /// within a group. Mount on demand, remove after either callback.
+/// `fallback` may add one last choice for the text as it was typed.
 /// Set `pending` while refreshing permissions, or supply safe guidance in
 /// `error` on failure. Both hide previous results and retain the search field
 /// and query. An error takes precedence over a pending refresh.
@@ -132,6 +136,7 @@ pub fn CommandPalette(
     #[props(default)] initial_query: String,
     #[props(default)] pending: bool,
     error: Option<String>,
+    fallback: Option<Callback<String, Option<Command>>>,
     #[props(default)] studio: bool,
 ) -> Element {
     let mut query = use_signal(|| initial_query);
@@ -139,11 +144,15 @@ pub fn CommandPalette(
     let needle = query.read().trim().to_lowercase();
     let loading = pending && error.is_none();
     let unavailable = loading || error.is_some();
-    let items = if unavailable {
+    let last = fallback
+        .filter(|_| !unavailable && !needle.is_empty())
+        .and_then(|offer| offer.call(query.read().trim().to_owned()));
+    let mut items = if unavailable {
         Vec::new()
     } else {
         matches(&commands, &needle, studio)
     };
+    items.extend(&last);
     let count = items.len();
     let index = items
         .iter()
@@ -210,7 +219,7 @@ pub fn CommandPalette(
                     }
                     {
                         let intent = cmd.intent.clone();
-                        let context = if studio && matches!(cmd.group.as_str(), "Do" | "Account") { "" } else { &cmd.context };
+                        let context = if studio && matches!(cmd.group.as_str(), "Do" | "Go to" | "Account") { "" } else { &cmd.context };
                         rsx! {
                             div { key: "{cmd.id}", id: "{id}-option-{cmd.id}", role: "option", aria_selected: "{i == index}",
                                 aria_label: "{cmd.group}, {cmd.label}, {context}",
@@ -442,6 +451,36 @@ mod tests {
         assert!(!html.contains("aria-activedescendant"));
         assert!(!html.contains(r#"role="option""#));
         assert!(!html.contains("<mark>"));
+    }
+
+    #[test]
+    fn the_last_choice_keeps_the_typed_text_and_needs_some() {
+        let html = render(|| {
+            let offer = use_callback(|text: String| {
+                Some(Command {
+                    id: "earlier".into(),
+                    group: "Players".into(),
+                    label: format!("Look for “{text}”"),
+                    context: String::new(),
+                    shortcut: None,
+                    icon: Glyph::Search,
+                    intent: CommandIntent::Find(text),
+                })
+            });
+            rsx! {
+                CommandPalette { id: "typed", commands: commands(), initial_query: " Logs", fallback: offer,
+                    on_select: |_| {}, on_dismiss: |_| {} }
+                CommandPalette { id: "blank", commands: commands(), fallback: offer,
+                    on_select: |_| {}, on_dismiss: |_| {} }
+                CommandPalette { id: "busy", commands: commands(), initial_query: "Logs", pending: true, fallback: offer,
+                    on_select: |_| {}, on_dismiss: |_| {} }
+            }
+        });
+        assert_eq!(html.matches("-option-earlier\"").count(), 1);
+        let last = html.find("typed-option-earlier").unwrap();
+        assert!(html.find("typed-option-archive").unwrap() < last);
+        assert!(html.contains("4 commands"));
+        assert!(html.contains("aria-label=\"Players, Look for “Logs”, \""));
     }
 
     #[test]

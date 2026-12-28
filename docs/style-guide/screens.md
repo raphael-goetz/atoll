@@ -10,7 +10,7 @@ Select a sole visible network automatically. Omit the name if it is still “def
 
 Keep the header quiet while connected. If data is over 30 seconds old or the connection fails, add one line with the age of the last good reading and what Studio is doing. Remove the line on recovery.
 
-Show the seven places below in order, subject to access. Put the copyable join address immediately above Settings when known. Count work needing attention beside Home and unanswered requests beside Players. At widths below 1200px use a rail with named icons and tooltips. Below 768px use a drawer.
+Show the seven places below in order, subject to access. Put the copyable join address immediately above Settings when known. Count work needing attention beside Home and unanswered requests beside Players. At widths below 1200px use a rail with named icons and tooltips. Below 768px use a drawer and put the highest count on its button.
 
 ## Places
 
@@ -35,8 +35,8 @@ Show the seven places below in order, subject to access. Put the copyable join a
 
 ## Keyboard and privacy
 
-Start search with up to six actions under **Do**, followed by the available places under **Go to**. Typing reveals other pages, names and recent choices. **Recent changes** opens the live feed in a side panel. Use a short verb and the authorized name for an action such as “Answer Guest42”.
+Start search with up to six actions under **Do**, followed by the available places under **Go to**. Typing reveals other pages, names and recent choices. Call a page by its title and let its other names find it. A player’s name opens their panel. Offer to look for a name among earlier players when nobody online has it. **Latest changes** opens the live feed in a side panel. Use a short verb and the authorized name for an action such as “Answer Guest42”.
 
 Open search with ⌘K, Ctrl K or `/`. Use arrows to move, Enter to choose and Escape to dismiss. Keep operation names behind a dotted query or the Developer console. Use `g` then `h`, `g`, `s`, `p`, `c` or `m` for the first six places. Use `n` for the page’s blue button and `?` for help. Leave typing and composition alone.
 
-Remember safe interface choices such as a tab, a fixed filter, sort direction, disclosure state and theme. Check restored choices against current permissions. Keep player identities, searches, messages and drafts out of browser preferences and URLs. Test keyboard use, light and dark themes, 200% text and a 390px viewport.
+A press on a place in the menu opens its first page. Only the tabs of Players are remembered. Remember other safe interface choices such as a fixed filter, sort direction, disclosure state and theme. Check restored choices against current permissions. Keep player identities, searches, messages and drafts out of browser preferences and URLs. Test keyboard use, light and dark themes, 200% text and a 390px viewport.

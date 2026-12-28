@@ -70,6 +70,8 @@ fn the_first_week_only_controls_the_invitation() {
 #[derive(Clone, PartialEq)]
 pub(super) struct Step {
     title: &'static str,
+    /// What stands in the way while the step is open.
+    detail: Option<&'static str>,
     pub done: bool,
     /// Something can be done about it now, even before the steps above it.
     ready: bool,
@@ -84,6 +86,7 @@ impl Step {
     fn link(title: &'static str, done: bool, label: &'static str, route: Route) -> Self {
         Self {
             title,
+            detail: None,
             done,
             ready: true,
             label,
@@ -129,6 +132,22 @@ pub(super) fn checklist(facts: &Facts, home: &Home, id: NetworkId) -> Option<Vec
             .clone()
             .map(|address| (address, place.local_only))
     });
+    let address = visit.address.as_ref();
+    // Without an address, players join this lobby through something Atoll knows
+    // nothing about, and the step could never be done.
+    let friends = (lobby.is_none() || address.is_some()).then(|| Step {
+        title: "Let friends join",
+        detail: address.map(|_| "So far the address works only on this computer."),
+        done: address.is_some_and(|(_, local_only)| !local_only),
+        ready: address.is_some(),
+        label: "Show me how",
+        href: Route::JoiningSettings {
+            network: Some(id.to_string()),
+        }
+        .to_string(),
+        address: None,
+        creates: false,
+    });
     let mut make = Step::link(
         "Make a game",
         !games.is_empty(),
@@ -143,9 +162,12 @@ pub(super) fn checklist(facts: &Facts, home: &Home, id: NetworkId) -> Option<Vec
         game.map_or(game_list, |game| game.route(id)),
     );
     publish.ready = game.is_some();
-    Some(vec![
+    let mut steps = vec![
         Step::link("Run a lobby", lobby.is_some(), "View servers", servers),
         visit,
+    ];
+    steps.extend(friends);
+    steps.extend([
         make,
         publish,
         Step::link(
@@ -156,7 +178,8 @@ pub(super) fn checklist(facts: &Facts, home: &Home, id: NetworkId) -> Option<Vec
                 network: Some(id.to_string()),
             },
         ),
-    ])
+    ]);
+    Some(steps)
 }
 
 #[component]
@@ -171,7 +194,7 @@ pub(super) fn FirstSteps(items: Vec<Step>, on_close: EventHandler<()>) -> Elemen
             }
             for (index, item) in items.into_iter().enumerate() {
                 Row { key: "{item.title}", title: item.title,
-                    detail: (!item.done && matches!(item.address, Some((_, true)))).then(|| "Only from this computer.".to_owned()),
+                    detail: item.detail.filter(|_| !item.done).map(str::to_owned),
                     leading: rsx! {
                         span { class: "home-step", "data-done": "{item.done}",
                             Icon { glyph: if item.done { Glyph::Check } else { Glyph::Circle } }

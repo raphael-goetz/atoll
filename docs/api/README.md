@@ -87,7 +87,7 @@ preference cookie leaves the choice active for the current page.
 
 ### Verify the live view
 
-1. On **Home**, open search and type **Recent changes**. The panel follows
+1. On **Home**, open search and type **Latest changes**. The panel follows
    up to four permitted operation streams and keeps the last 50 events
    in this workspace. Marking them read leaves later arrivals unread.
 2. In **Developer console**, choose `role.create` on a disposable
@@ -95,7 +95,9 @@ preference cookie leaves the choice active for the current page.
    `["system.read"]`. Review the changes, target and affected resources.
    The account menu has **Show technical details** for inspecting the raw
    effects. Cancel to leave the store unchanged, or apply and check
-   **Recent changes** for the committed event.
+   **Latest changes** for the committed event. Each kind of change has a
+   sentence of its own. With technical details on, the operation stands
+   behind it on Home.
 3. Stop the host. Once refresh or reconnect fails, the last confirmed
    readings stay visible with a stale indication. Restart the same host
    and retry. A revoked or expired session returns to sign-in.
@@ -106,18 +108,16 @@ preference cookie leaves the choice active for the current page.
    Player queries require an exact network scope and the appropriate grants.
    Opening `/operations/player.lookup` without a network offers a picker or
    setup guidance. Unknown operations show a message inside the console.
-   With both `player.lookup` and `player.sessions`, search for **Find a player**
-   on Home and enter their current name to inspect their session.
-5. On Home, search for **See how full the machine is** to compare desired
-   replicas with running instances from
-   `group.list` and `instance.list`. Running counts ready or allocated
-   instances that still have run intent. The state breakdown includes
-   starting, draining, stopped and failed instances. The installation view
-   reads up to four networks per page. Each instance shows its latest live
-   server-link phase, player count, tick rate and sample time. A dash in
-   the player total means the count is incomplete. A full but healthy
-   server still contributes its players. Stale reports expire after 30 seconds.
-6. Select a network and open **Queues and matches** (`/queues?network=<id>`).
+   With `player.lookup`, search for **Find a player** on any page. Players
+   opens with the cursor in its search. The name of somebody online opens
+   their panel at once. For another name, choose **Look for “…” among
+   earlier players**, which also needs `player.list`. A typed name never
+   enters the address.
+5. On any page, search for **See how full the machine is** to open
+   `/machines` for the selected network. It compares what the servers reserve
+   with what the machine has. **Servers** shows for each server how many copies
+   run and who plays. Open a copy for its state, tick rate and last report.
+6. Select a network and open the waiting players (`/queues?network=<id>`).
    With `network.read`, the page refreshes `queue.inspect` and
    `reservation.inspect` every five seconds until you pause or leave. The
    readings can overlap. A player moving to a server can also hold a seat.

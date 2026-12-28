@@ -8,13 +8,18 @@ use atoll_types::{
 };
 use atoll_ui::{
     Button, Sheet,
-    page::{Ago, Trouble, Waiting},
+    page::{Ago, TechnicalDetails, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde::Deserialize;
 use serde_json::json;
 
-use super::data::Account;
+use super::{data::Account, lines};
+
+/// How many Home shows before "Show all".
+const SHOWN: usize = 5;
+/// Rows of one read for Home. Some of them are left out of the list.
+pub(super) const RECENT: u16 = 20;
 
 #[derive(Deserialize)]
 struct Change {
@@ -49,17 +54,6 @@ impl Change {
                 self.metadata.risk,
                 Some(Risk::Write | Risk::Production | Risk::Destructive)
             )
-            && !matches!(
-                self.operation.as_str(),
-                "auth.login"
-                    | "auth.logout"
-                    | "node.heartbeat"
-                    | "node.report"
-                    | "node.results"
-                    | "node.live"
-                    | "group.reconcile"
-                    | "group.rollout.advance"
-            )
     }
 
     fn sentence(&self, accounts: &[Account]) -> String {
@@ -72,55 +66,11 @@ impl Change {
             "api" => "An API client",
             "node" => "A machine",
             "server" => "A server",
+            // The host never tells which player it was.
+            _ if self.actor == "player" || self.actor.starts_with("menu-actions:") => "A player",
             _ => "Atoll",
         };
-        format!("{actor} {}", action(&self.operation))
-    }
-}
-
-pub(super) fn action(name: &str) -> &'static str {
-    match name {
-        "game.publish" => "published a game",
-        "game.launch" => "opened a game to players",
-        "game.deploy" => "updated a test server",
-        "game.test" => "started a game test",
-        "game.scaffold" => "saved a game",
-        "game.rollback" => "restored a game version",
-        "template.create" => "added a server template",
-        "group.create" => "added a server",
-        "group.scale" => "changed how many servers run",
-        "group.scaling.set" => "changed when servers start",
-        "instance.stop" => "stopped a server",
-        "instance.drain" => "closed a server to new players",
-        "group.rollout.begin" => "started a server update",
-        "group.rollout.rollback" => "reverted a server update",
-        "routing.policy.publish" => "changed where players join",
-        "queue.settings.set" => "changed how players wait",
-        "role.create" => "created a role",
-        "role.assign" => "changed a team member’s rights",
-        "account.create" => "added a team member",
-        "account.disable" => "disabled a team account",
-        "account.enable" => "let a team member back in",
-        "account.password.reset" => "gave a team member a new password",
-        "account.password.change" => "changed their password",
-        "kraken.review.approve" => "approved a change",
-        "kraken.review.request" => "asked for a review",
-        "kraken.release.publish" => "published content",
-        "kraken.release.promote" => "submitted content for publication",
-        "support.reply" => "answered a player",
-        "support.resolve" => "resolved a support request",
-        _ => match name.split('.').next() {
-            Some("game") => "updated a game",
-            Some("group" | "template" | "instance") => "updated a server",
-            Some("map") => "updated a map",
-            Some("kraken") => "updated content",
-            Some("moderation") => "updated a moderation case",
-            Some("support") => "updated a support request",
-            Some("backup") => "managed backups",
-            Some("token") => "updated access tokens",
-            Some("role" | "account") => "changed team settings",
-            _ => "changed network settings",
-        },
+        format!("{actor} {}", lines::action(&self.operation))
     }
 }
 
@@ -185,7 +135,7 @@ pub(super) async fn page(
                 .output
                 .items
                 .into_iter()
-                .filter(|row| !legacy || row.committed()),
+                .filter(|row| lines::listed(&row.operation) && (!legacy || row.committed())),
         );
         if response.next_cursor.is_some() && response.next_cursor == query.cursor {
             return Err(ApiError::new(
@@ -194,7 +144,7 @@ pub(super) async fn page(
             ));
         }
         query.cursor = response.next_cursor;
-        if items.len() >= 5 || query.cursor.is_none() {
+        if items.len() >= SHOWN || query.cursor.is_none() {
             break;
         }
     }
@@ -210,8 +160,45 @@ pub(super) async fn page(
 fn row(change: &Change, actors: &[Account]) -> Element {
     rsx! {
         div { class: "home-change",
-            span { {change.sentence(actors)} }
+            span { {change.sentence(actors)} Operation { name: change.operation.clone() } }
             Ago { at: change.timestamp.to_string() }
+        }
+    }
+}
+
+/// The exact name, for people who chose to see technical details.
+#[component]
+fn Operation(name: String) -> Element {
+    if !try_consume_context::<TechnicalDetails>().is_some_and(|show| (show.0)()) {
+        return rsx! {};
+    }
+    rsx! { " " code { class: "ui-page-detail", "{name}" } }
+}
+
+/// The same place for people who may not read the history. They see what this
+/// workspace received, without who did it.
+pub(super) fn received(items: Vec<(&str, Timestamp)>) -> Element {
+    if items.is_empty() {
+        return rsx! {};
+    }
+    let row = |(name, at): &(&str, Timestamp)| {
+        let action = lines::action(name);
+        rsx! {
+            div { class: "home-change",
+                span { "Someone {action}" Operation { name: name.to_string() } }
+                Ago { at: at.to_string() }
+            }
+        }
+    };
+    rsx! {
+        section {
+            div { class: "home-steps-title",
+                h2 { "Latest changes" }
+                if items.len() > SHOWN {
+                    ShowAll { for item in &items { {row(item)} } }
+                }
+            }
+            for item in items.iter().take(SHOWN) { {row(item)} }
         }
     }
 }
@@ -219,13 +206,17 @@ fn row(change: &Change, actors: &[Account]) -> Element {
 pub(super) fn latest(changes: Option<&Changes>, actors: &[Account]) -> Element {
     let items = changes.map_or(&[][..], |page| page.rows.items.as_slice());
     let legacy = changes.is_some_and(|page| page.legacy);
+    // Older rows can exist although the newest ones are all left out.
+    if items.is_empty() && changes.is_none_or(|page| page.rows.next_cursor.is_none()) {
+        return rsx! {};
+    }
     rsx! {
         section {
             div { class: "home-steps-title",
-                if !items.is_empty() { h2 { "Latest changes" } }
-                History { actors: actors.to_vec(), legacy }
+                h2 { "Latest changes" }
+                ShowAll { Pages { actors: actors.to_vec(), legacy } }
             }
-            for change in items.iter().take(5) {
+            for change in items.iter().take(SHOWN) {
                 {row(change, actors)}
             }
         }
@@ -233,16 +224,17 @@ pub(super) fn latest(changes: Option<&Changes>, actors: &[Account]) -> Element {
 }
 
 #[component]
-fn History(actors: Vec<Account>, legacy: bool) -> Element {
+fn ShowAll(children: Element) -> Element {
     let mut open = use_signal(|| false);
     rsx! {
         a { class: "ui-page-link", id: "home-all-changes", href: "#home-history",
             aria_haspopup: "dialog", onclick: move |event| { event.prevent_default(); open.set(true); },
-            "All changes"
+            "Show all"
+            span { class: "ui-sr-only", " changes" }
         }
         if open() {
-            Sheet { id: "home-history", title: "All changes", on_dismiss: move |_| open.set(false),
-                Pages { actors, legacy }
+            Sheet { id: "home-history", title: "Latest changes", on_dismiss: move |_| open.set(false),
+                {children}
             }
         }
     }
@@ -314,7 +306,7 @@ mod tests {
     fn both_views_filter_on_the_server_and_only_retry_a_rejected_first_page() {
         let network = NetworkId::generate();
         let invalid = ApiError::new(ErrorCode::InvalidInput, "Unknown field");
-        for limit in [5, 50] {
+        for limit in [RECENT, 50] {
             let first = request(Some(network), None, false, limit);
             assert_eq!(
                 first.input,
@@ -360,5 +352,11 @@ mod tests {
         assert!(applied.committed());
         assert_eq!(applied.sentence(&[account]), "Owner published a game");
         assert_eq!(applied.sentence(&[]), "A team member published a game");
+        let player: Change = serde_json::from_value(json!({
+            "timestamp":Timestamp::now(), "kind":"local", "actor":"player",
+            "operation":"moderation.case.report", "metadata":{}
+        }))
+        .unwrap();
+        assert_eq!(player.sentence(&[]), "A player reported a player");
     }
 }

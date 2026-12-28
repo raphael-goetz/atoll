@@ -47,7 +47,6 @@ r#"
   .trends-track rect { fill:CanvasText; forced-color-adjust:none }
 }
 
-.studio-metrics { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,15rem),1fr)); gap:var(--ui-gap) }
 .studio-home { min-inline-size:0; overflow-wrap:anywhere }
 .home-sections { display:grid; grid-template-columns:minmax(0,1fr); gap:clamp(1.75rem,4vw,2.5rem) }
 .home-sections h2 { margin:0 0 var(--space-3); font:400 1.75rem/1 var(--font-display); letter-spacing:normal }

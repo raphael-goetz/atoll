@@ -228,6 +228,15 @@ fn studio_host() -> String {
     String::new()
 }
 
+/// What this page calls itself, for a link to it.
+pub(crate) async fn title(client: &Client, network: NetworkId) -> Result<String, ApiError> {
+    let directory = directory(client, network).await?;
+    Ok(match directory.select(None) {
+        Destination::Machine(machine) => machine.name.clone(),
+        _ => "Machines".into(),
+    })
+}
+
 async fn directory(client: &Client, network: NetworkId) -> Result<Directory, ApiError> {
     let mut machines = list::<Machine>(client, "node.list", json!({"network_id":network})).await?;
     machines.sort_by(|a, b| a.name.cmp(&b.name));

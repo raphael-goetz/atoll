@@ -246,22 +246,6 @@ pub fn capacity() -> &'static str {
     "There isn’t enough room. Free up space or add a machine, then try again."
 }
 
-/// Event envelopes carry only the operation name and an ordering cursor.
-/// Do not invent a time, actor or target for the notification.
-pub fn change(operation: &str) -> &'static str {
-    match operation {
-        "group.create" => "Created a server",
-        "group.scale" => "Changed how many servers run",
-        "instance.stop" => "Stopped a server",
-        "role.create" => "Created a role",
-        "role.assign" => "Changed team access",
-        "network.create" => "Created a network",
-        name if name.starts_with("kraken.") => "Content changed",
-        name if name.starts_with("game.") => "A game changed",
-        _ => "The network changed",
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;

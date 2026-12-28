@@ -31,6 +31,7 @@ pub(super) struct Facts {
     pub directory: Option<Directory>,
     pub games: Option<Vec<Game>>,
     pub queues: Option<Queues>,
+    pub rules: Option<WaitingRules>,
     pub support: Option<Vec<Ticket>>,
     pub previews: BTreeMap<TicketId, support::Preview>,
     pub reports: Option<Vec<CaseRow>>,
@@ -180,6 +181,31 @@ pub(super) struct Waiting {
     pub connecting: bool,
 }
 
+/// How many players a round needs, from the settings of the waiting rooms.
+#[derive(Deserialize)]
+pub(super) struct WaitingRules {
+    policy: Rooms,
+}
+
+#[derive(Deserialize)]
+struct Rooms {
+    #[serde(default)]
+    rooms: Vec<Room>,
+}
+
+#[derive(Deserialize)]
+struct Room {
+    group: GroupId,
+    minimum: u32,
+}
+
+impl WaitingRules {
+    pub(super) fn minimum(&self, group: GroupId) -> Option<usize> {
+        let room = self.policy.rooms.iter().find(|room| room.group == group)?;
+        usize::try_from(room.minimum).ok()
+    }
+}
+
 #[derive(Deserialize)]
 pub(super) struct Directory {
     pub total: u64,
@@ -294,6 +320,7 @@ const READS: &[&str] = &[
     "instance.list",
     "group.scaling.plan",
     "queue.inspect",
+    "queue.settings.get",
     "map.list",
     "game.list",
     "game.get",
@@ -578,6 +605,14 @@ async fn network_reads(
         batch.add("game.list", "games", games(client, access, facts), |s| {
             &mut s.games
         });
+        if whole && access.reads.contains("queue.inspect") {
+            batch.add(
+                "queue.settings.get",
+                "waiting rules",
+                read(client, "queue.settings.get", &scope),
+                |s| &mut s.rules,
+            );
+        }
         if whole && access.reads.contains("instance.list") {
             batch.add(
                 "map.list",
@@ -701,7 +736,7 @@ async fn installation_reads(
         batch.add(
             "audit.query",
             "changes",
-            changes::page(&client, network, None, legacy, 5),
+            changes::page(&client, network, None, legacy, changes::RECENT),
             |s| &mut s.changes,
         );
     }

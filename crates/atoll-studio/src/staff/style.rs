@@ -106,6 +106,11 @@ r#"
   padding-block:.5rem; border-block-end:1px solid var(--card-edge) }
 .players-figures dt { color:var(--muted) }
 .players-figures dd { margin:0; font-variant-numeric:tabular-nums }
+/* On a phone the messages come first. The search in the header finds people
+   from here too. */
+@media (width < 768px) {
+  .players-main:not([data-tab=Players]) > .ui-page-head > .ui-page-actions { display:none }
+}
 @media (width >= 70rem) {
   .players-desk:has(.ui-side-panel) { grid-template-columns:minmax(0,1fr) 26.25rem; column-gap:var(--ui-gutter);
     margin-inline-end:calc(-1 * var(--ui-gutter)) }

@@ -403,16 +403,16 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let can_message = can("support.reply") && can("support.list");
     let can_issue = known.is_some() && can("sanction.issue") && can("sanction.list");
     let mut sanction = use_signal(|| "mute".to_owned());
-    let start_ban = use_callback(move |()| {
-        sanction.set("ban".to_owned());
+    let start_sanction = use_callback(move |()| {
+        sanction.set("mute".to_owned());
         active.set("sanction");
     });
     crate::actions::use_actions(if can_issue {
         vec![crate::actions::Action::callback(
-            "Ban a player",
-            format!("Review a ban for {name}"),
+            format!("Kick, mute or ban {name}"),
+            "ban a player moderation sanction warn",
             atoll_ui::Glyph::Shield,
-            start_ban,
+            start_sanction,
         )]
     } else {
         Vec::new()
@@ -602,21 +602,6 @@ fn EarlierConversation(reference: PlayerRef) -> Element {
         },
         Some(Err(_)) => {
             rsx! { Button { label: "Try loading earlier conversations again", on_press: move |_| previous.restart() } }
-        }
-    }
-}
-
-/// Kept for the overview until its hand-off to the new Home shell.
-#[component]
-pub(super) fn PlayerLookup(
-    client: Signal<Client>,
-    paused: bool,
-    on_expired: EventHandler<()>,
-) -> Element {
-    let workspace = use_context::<Workspace>();
-    rsx! {
-        if let Some(network) = workspace.network {
-            Link { to: Tab::Players.href(network), "Find a player" }
         }
     }
 }

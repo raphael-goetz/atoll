@@ -92,16 +92,20 @@ fn page(name: &str, route: Route, icon: Glyph) -> Destination {
     }
 }
 
-// Persist a tab number within its place, never a URL, query, record or name.
+/// The panel of one player opens over the list of players.
+pub(super) fn permalink(route: &Route) -> bool {
+    matches!(route, Route::Support { case: Some(id), .. } if id.starts_with("pref_"))
+}
+
+// Number the pages of a place. Only the tabs of Players are remembered, as a
+// number, never a URL, query, record or name.
 fn tab(route: &Route) -> usize {
     match route {
-        Route::Insights { .. }
-        | Route::Queues { .. }
-        | Route::PlayerStats { .. }
-        | Route::AppearanceSettings { .. } => 1,
+        route if permalink(route) => 0,
+        Route::Insights { .. } | Route::Queues { .. } | Route::AppearanceSettings { .. } => 1,
         Route::Machines { .. } | Route::Chat { .. } | Route::TeamSettings { .. } => 2,
-        Route::Support { .. } | Route::TernSettings { .. } => 3,
-        Route::Reports { .. } | Route::IntegrationSettings { .. } => 4,
+        Route::Support { .. } | Route::Reports { .. } | Route::TernSettings { .. } => 3,
+        Route::IntegrationSettings { .. } => 4,
         Route::NetworkSettings { .. } => 5,
         Route::Operations { .. } | Route::Operation { .. } => 6,
         Route::RetentionSettings { .. } => 7,
@@ -114,10 +118,13 @@ pub(super) fn use_last_tab(route: &Route) {
     let place = Place::of(route);
     let choice = tab(route);
     use_effect(use_reactive((&place, &choice), move |(place, choice)| {
-        atoll_ui::preferences::write("tab", place.label(), choice);
+        if place == Place::Players {
+            atoll_ui::preferences::write("tab", place.label(), choice);
+        }
     }));
 }
 
+/// The first page of a place, or the remembered tab if it is still offered.
 fn preferred(pages: &[Destination], place: Place, saved: Option<usize>) -> Option<&Destination> {
     pages
         .iter()
@@ -125,7 +132,7 @@ fn preferred(pages: &[Destination], place: Place, saved: Option<usize>) -> Optio
             let route = page.href.parse::<Route>().ok()?;
             (Place::of(&route) == place).then_some((page, tab(&route)))
         })
-        .min_by_key(|(_, option)| Some(*option) != saved)
+        .min_by_key(|(_, option)| saved.is_some_and(|saved| *option != saved))
         .map(|(page, _)| page)
 }
 
@@ -149,7 +156,7 @@ pub(crate) fn settings_pages(
     }
     if catalog.iter().any(|op| op.name == "role.list") {
         pages.push(page(
-            "Team and rights",
+            "Team",
             Route::TeamSettings { network: scope() },
             Glyph::Shield,
         ));
@@ -164,7 +171,7 @@ pub(crate) fn settings_pages(
         ));
     }
     pages.push(page(
-        "Networks",
+        "This installation",
         Route::NetworkSettings {
             network: scope(),
             open: None,
@@ -179,7 +186,7 @@ pub(crate) fn settings_pages(
     for page in &mut pages {
         match page.href.parse::<Route>() {
             Ok(Route::TernSettings { .. }) => page.name = ASSISTANT_NAME.into(),
-            Ok(Route::IntegrationSettings { .. }) => page.name = "Discord and webhooks".into(),
+            Ok(Route::IntegrationSettings { .. }) => page.name = "Connections".into(),
             _ => {}
         }
     }
@@ -207,11 +214,8 @@ pub(super) fn destinations(
             pages.push(page("Servers", Route::groups(network), Glyph::Servers));
         }
         if crate::queues::available(catalog) {
-            pages.push(page(
-                "Waiting players",
-                Route::queues(network),
-                Glyph::Clock,
-            ));
+            // The people waiting stand on the Servers page. It has one entry.
+            pages.push(page("Servers", Route::queues(network), Glyph::Clock));
         }
         if offers("node.list") {
             pages.push(page(
@@ -221,25 +225,11 @@ pub(super) fn destinations(
             ));
         }
         if crate::staff::directory_available(catalog) {
-            pages.push(page("Online", Route::players(network), Glyph::Players));
+            pages.push(page("Players", Route::players(network), Glyph::Players));
         }
-        let mut players = Vec::new();
-        crate::support::navigation(network, catalog, &mut players);
-        for mut link in players {
-            if link.name == "Players" {
-                link.name = "Everyone".into();
-            }
-            pages.push(link);
-        }
+        crate::support::navigation(network, catalog, &mut pages);
         if crate::staff::chat_available(catalog) {
             pages.push(page("Chat", Route::chat(network), Glyph::Chat));
-        }
-        if offers(crate::support::SUMMARY) {
-            pages.push(page(
-                "Reports",
-                Route::Reports { network: scope() },
-                Glyph::Shield,
-            ));
         }
     }
     if offers("kraken.schema.list") {
@@ -266,17 +256,17 @@ pub(super) fn destinations(
         Place::Maps,
         Place::Settings,
     ] {
-        let saved = if place == Place::Home {
-            None
-        } else if place == active {
-            Some(tab(route))
-        } else {
-            atoll_ui::preferences::read("tab", place.label())
-        };
-        let Some(first) = preferred(&pages, place, saved) else {
+        let Some(first) = preferred(&pages, place, None) else {
             continue;
         };
-        let mut link = place.destination(first.href.clone());
+        // Search names the place, so it opens the first page. The menu comes
+        // back to the last tab of Players once, and then leads there too.
+        places.push(place.destination(first.href.clone()));
+        let saved = (place == Place::Players && active != place)
+            .then(|| atoll_ui::preferences::read("tab", place.label()))
+            .flatten();
+        let page = preferred(&pages, place, saved).unwrap_or(first);
+        let mut link = place.destination(page.href.clone());
         if active == place {
             current.clone_from(&link.href);
         }
@@ -286,7 +276,6 @@ pub(super) fn destinations(
             _ => 0,
         };
         link.count = (count > 0).then(|| count.to_string());
-        places.push(link.clone());
         if place == Place::Settings {
             settings = link;
         } else {
@@ -303,6 +292,33 @@ pub(super) fn destinations(
         settings,
         current,
         pages: places,
+    }
+}
+
+/// What else people call a page. Search finds these words and shows the title.
+fn words(route: &Route) -> &'static str {
+    match route {
+        Route::Overview { .. } => "network overview needs you first steps",
+        Route::Insights { .. } => "insights statistics numbers history",
+        Route::Groups { .. } | Route::Queues { .. } => {
+            "waiting players queues and matches groups lobby"
+        }
+        Route::Machines { .. } => "machines this computer nodes capacity memory",
+        Route::Players { .. } | Route::PlayerStats { .. } => "online players everyone people",
+        Route::Support { .. } => "reports support tickets conversations appeals cases",
+        Route::Chat { .. } => "messages filters",
+        Route::Kraken { .. } => "kraken items menus releases",
+        Route::AppearanceSettings { .. } => "theme dark light look",
+        Route::JoiningSettings { .. } => {
+            "invite friends guest list whitelist address router server list description picture"
+        }
+        Route::TeamSettings { .. } => "team and rights accounts roles moderators staff tokens",
+        Route::TernSettings { .. } => "connections assistant ai key",
+        Route::IntegrationSettings { .. } => "discord and webhooks integrations",
+        Route::NetworkSettings { .. } => "networks version data folder",
+        Route::RetentionSettings { .. } => "how long data is kept privacy",
+        Route::Operations { .. } => "operations api console",
+        _ => "",
     }
 }
 
@@ -327,7 +343,11 @@ pub(super) fn commands(
             },
             group: "Go to".into(),
             label: p.name,
-            context: String::new(),
+            context: p
+                .href
+                .parse::<Route>()
+                .map_or("", |route| words(&route))
+                .into(),
             icon: p.icon,
             shortcut: None,
             intent: CommandIntent::Navigate(p.href),
@@ -370,7 +390,10 @@ mod tests {
             .iter()
             .map(|section| section.name.as_str())
             .collect::<Vec<_>>();
-        assert_eq!(names, ["Appearance", "Networks", "Developer console"]);
+        assert_eq!(
+            names,
+            ["Appearance", "This installation", "Developer console"]
+        );
         let nav = destinations(network, &[], &Route::overview(network), 0, 0);
         let results = commands(nav.pages, network, &[], &Route::overview(network));
         for section in sections {
@@ -383,7 +406,7 @@ mod tests {
     fn a_tab_preference_uses_the_current_network_and_respects_revoked_access() {
         let network = Some(NetworkId::generate());
         let pages = [
-            page("Online", Route::players(network), Glyph::Players),
+            page("Players", Route::players(network), Glyph::Players),
             page("Chat", Route::chat(network), Glyph::Chat),
         ];
         let saved = Some(tab(&Route::chat(None)));
@@ -396,21 +419,112 @@ mod tests {
     }
 
     #[test]
-    fn returning_to_data_retention_keeps_its_installation_scope() {
-        let settings = Route::Settings {
-            network: Some(NetworkId::generate().to_string()),
+    fn a_place_leads_to_its_first_page_from_every_page() {
+        let network = Some(NetworkId::generate());
+        let op = |name: &str| -> OperationDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "version": 1, "summary": "", "description": "",
+                "capability": "network.read", "risk": "read", "idempotent": true,
+                "supports_plan": false, "input_schema": {}, "output_schema": {}
+            }))
+            .unwrap()
         };
-        let retention = crate::retention::route();
-        let saved = Some(tab(&retention));
-        let pages = [
-            page("Settings", settings, Glyph::Settings),
-            page("Data retention", retention, Glyph::Clock),
-        ];
-        assert_eq!(preferred(&pages, Place::Settings, saved), Some(&pages[1]));
-        assert_eq!(
-            preferred(&pages[..1], Place::Settings, saved),
-            Some(&pages[0])
-        );
+        let catalog = [
+            "group.list",
+            "node.list",
+            "queue.inspect",
+            "reservation.inspect",
+            "player.directory",
+            "chat.stream",
+            "support.list",
+            "role.list",
+        ]
+        .map(op);
+        let scope = || network.map(|id| id.to_string());
+        for route in [
+            Route::overview(network),
+            Route::Machines { network: scope() },
+            Route::chat(network),
+            Route::Support {
+                network: scope(),
+                case: None,
+            },
+            Route::TeamSettings { network: scope() },
+        ] {
+            let nav = destinations(network, &catalog, &route, 0, 0);
+            let href = |name: &str| {
+                let link = nav.links.iter().find(|link| link.name == name);
+                link.unwrap().href.clone()
+            };
+            assert_eq!(href("Servers"), Route::groups(network).to_string());
+            assert_eq!(href("Players"), Route::players(network).to_string());
+            assert_eq!(
+                nav.settings.href,
+                Route::Settings { network: scope() }.to_string()
+            );
+        }
+    }
+
+    #[test]
+    fn every_page_has_one_entry_with_its_title_and_is_found_by_its_old_names() {
+        let network = Some(NetworkId::generate());
+        let op = |name: &str| -> OperationDescriptor {
+            serde_json::from_value(serde_json::json!({
+                "name": name, "version": 1, "summary": "", "description": "",
+                "capability": "network.read", "risk": "read", "idempotent": true,
+                "supports_plan": false, "input_schema": {}, "output_schema": {}
+            }))
+            .unwrap()
+        };
+        let catalog = [
+            "group.list",
+            "node.list",
+            "queue.inspect",
+            "reservation.inspect",
+            "player.directory",
+            "chat.stream",
+            "support.list",
+            "insights.cases",
+            "webhook.list",
+            "role.list",
+        ]
+        .map(op);
+        let home = Route::overview(network);
+        let pages = destinations(network, &catalog, &home, 0, 0).pages;
+        let entries: Vec<_> = commands(pages, network, &catalog, &home)
+            .into_iter()
+            .filter(|entry| entry.group == "Go to")
+            .collect();
+        let mut labels: Vec<_> = entries.iter().map(|entry| &entry.label).collect();
+        labels.sort();
+        labels.dedup();
+        assert_eq!(labels.len(), entries.len(), "{labels:?}");
+        for (old, title) in [
+            ("online", "Players"),
+            ("reports", "Inbox"),
+            ("waiting players", "Servers"),
+            ("machines", "Machines"),
+            ("team and rights", "Team"),
+            ("discord", "Connections"),
+            ("webhooks", "Connections"),
+            ("networks", "This installation"),
+        ] {
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| entry.label == title && entry.context.contains(old)),
+                "{old} no longer finds {title}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_panel_of_a_player_belongs_to_the_first_tab() {
+        let route = |path: &str| path.parse::<Route>().unwrap();
+        assert_eq!(tab(&route("/support?case=pref_1")), tab(&route("/players")));
+        assert_eq!(tab(&route("/support?case=abc")), tab(&route("/reports")));
+        assert_ne!(tab(&route("/support")), tab(&route("/players")));
+        assert_ne!(tab(&route("/chat")), tab(&route("/players")));
     }
 
     #[test]
@@ -444,6 +558,6 @@ mod tests {
         assert_eq!(nav.links[0].name, "Home");
         assert_eq!(nav.settings.name, "Settings");
         assert!(nav.links[0].count.is_none());
-        assert!(!nav.pages.iter().any(|page| page.name == "Online"));
+        assert!(!nav.pages.iter().any(|page| page.name == "Players"));
     }
 }
