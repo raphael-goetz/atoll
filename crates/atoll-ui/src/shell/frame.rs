@@ -29,6 +29,14 @@ fn with_recent(mut commands: Vec<Command>, recent: &[CommandIntent]) -> Vec<Comm
     commands
 }
 
+/// What a person at the address would run into. The ordinary state is silence.
+/// `door` is the sentence of a network that does not let everyone in.
+fn join_hint(local_only: bool, door: Option<String>) -> Option<String> {
+    let place = local_only.then(|| "Only from this computer.".to_owned());
+    let hints: Vec<_> = door.into_iter().chain(place).collect();
+    (!hints.is_empty()).then(|| hints.join(" "))
+}
+
 #[component]
 fn Places(
     links: Vec<Destination>,
@@ -36,6 +44,7 @@ fn Places(
     settings: Destination,
     address: Option<String>,
     local_only: bool,
+    door: Option<String>,
     on_follow: EventHandler<()>,
 ) -> Element {
     rsx! {
@@ -48,7 +57,7 @@ fn Places(
             div { class: "ui-settings",
                 if let Some(value) = address.filter(|s| !s.trim().is_empty()) {
                     CopyField { label: "Players join at", value, compact: true,
-                        hint: local_only.then(|| "Only from this computer.".to_string()) }
+                        hint: join_hint(local_only, door) }
                 }
                 NavLink { link: settings, current, on_follow }
             }
@@ -109,6 +118,7 @@ pub fn StudioFrame(
     settings: Destination,
     address: Option<String>,
     #[props(default)] local_only: bool,
+    door: Option<String>,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
     #[props(default)] on_shortcuts: EventHandler<()>,
@@ -158,7 +168,7 @@ pub fn StudioFrame(
                 on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
             div { class: "ui-permanent",
                 Places { links: links.clone(), current: current.clone(), settings: settings.clone(),
-                    address: address.clone(), local_only, on_follow: |_| {} }
+                    address: address.clone(), local_only, door: door.clone(), on_follow: |_| {} }
             }
             div { class: "ui-workspace",
                 main { class: "ui-main", id: "ui-page-title", tabindex: "-1", aria_label: title,
@@ -167,7 +177,7 @@ pub fn StudioFrame(
             if menu() {
                 Drawer { id: "ui-places-drawer", kind: DrawerKind::Navigation, title: "Navigation",
                     on_dismiss: move |_| menu.set(false),
-                    Places { links, current, settings, address, local_only, on_follow: move |_| menu.set(false) }
+                    Places { links, current, settings, address, local_only, door, on_follow: move |_| menu.set(false) }
                 }
             }
             if palette() {
@@ -333,6 +343,17 @@ mod tests {
         assert!(html.find("play.example.org").unwrap() < html.find("href=\"/settings\"").unwrap());
         assert!(html.contains("Copy Players join at"));
         assert!(!html.contains("Only from this computer."));
+    }
+
+    #[test]
+    fn a_door_that_is_not_open_to_everyone_stands_under_the_address() {
+        assert_eq!(join_hint(false, None), None);
+        let door = || Some("Closed for players.".to_owned());
+        assert_eq!(join_hint(false, door()), door());
+        assert_eq!(
+            join_hint(true, door()).as_deref(),
+            Some("Closed for players. Only from this computer.")
+        );
     }
 
     #[test]
