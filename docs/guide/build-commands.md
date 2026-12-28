@@ -3,6 +3,15 @@
 This page lists every `/build` command. To get into a project and make a first
 edit, start with [Build in the game](building.md).
 
+## Open a project
+
+| Command | What it does |
+| --- | --- |
+| `/build list` | Lists the maps you may open. |
+| `/build open Castle` | Opens a map. Add the name of a branch to open that one: `/build open Castle halloween`. |
+| `/build leave` | Brings you back to the lobby. |
+| `/build help` | Shows the commands in the chat. |
+
 ## Mark an area
 
 | Command | What it does |
@@ -24,7 +33,7 @@ Directions are `north`, `south`, `east`, `west`, `up` and `down`.
 | `/build replace dirt stone` | Turns dirt into stone. |
 | `/build outline glass` | Writes the six faces of the area. |
 | `/build hollow` | Empties the inside. `hollow 2 water` keeps walls of two blocks and fills the rest with water. |
-| `/build clear` | Removes blocks and displays. |
+| `/build clear` | Removes all blocks, and models and texts that float in the area. |
 | `/build ball 4 stone` | Writes a ball around the block you look at. The radius is 1 to 16. |
 | `/build column 3 10 stone` | Writes a column with radius 3 and height 10 on that block. The height is 1 to 64. |
 
@@ -56,19 +65,23 @@ Add words to `paste` to change the copy. They apply in the order you type them.
 | `/build save` | Saves the project now, for everybody in it. |
 | `/build confirm` | Starts a large edit that waits for your answer. |
 | `/build cancel` | Stops a running edit and takes back what it wrote. |
-| `/build leave` | Brings you back to the lobby. |
 
 An undo leaves blocks alone that somebody changed since. It says how many.
 
 ## Place items such as furniture
 
-`/build item mynetwork:bench` gives you an item of your content. The map must
-use that content: it is one of the dependencies of the map. Use the item on a
-block to place it. Sneak and use the piece with an empty hand to turn it. Hit
+`/build item mynetwork:bench` gives you an item of your content. Use the item on
+a block to place it. Sneak and use the piece with an empty hand to turn it. Hit
 it to remove it.
 
+A new map uses none of your content. The answer is then
+`This map has no item with that key`. An **Owner** or **Administrator** adds
+your content to the map with the first two steps of [Map
+releases](../architecture/map-releases.md). Studio has no page for that yet.
+
 One builder can place 500 pieces until the map is opened again. A map holds
-2,000.
+2,000. [Placed furniture](../architecture/furniture.md) has the limits of a
+single piece.
 
 ## Name the blocks to write
 
@@ -111,7 +124,9 @@ else in the map.
 
 - The largest edit is 2,097,152 blocks in 1,024 chunks.
 - A map can hold 1 GiB and 32,768 files. At nine tenths of that, commands that
-  write are refused. Undo still works. Make room before you go on.
+  write are refused. Undo still works. **Atoll does not stop blocks that you
+  place by hand.** Past the limit the project cannot be saved any more, so make
+  room first.
 - Eight projects can be open at the same time. Wait until one closes.
 - Nobody can change the details, regions or dependencies of a map while its
   project is open, or archive it. It works again about a minute after the last
