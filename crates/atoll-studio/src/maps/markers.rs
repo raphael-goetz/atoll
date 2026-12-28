@@ -34,10 +34,61 @@ fn tone(kind: Kind) -> TagTone {
 
 fn coordinate(p: &Position) -> String {
     let [x, y, z] = p.xyz;
-    format!("{} · {x}, {y}, {z}", p.dimension)
+    format!("{x}, {y}, {z}")
 }
 
-fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
+/// One line of the list, with the rest behind it.
+#[derive(Clone, PartialEq)]
+struct Entry {
+    kind: Kind,
+    id: String,
+    name: String,
+    place: String,
+    summary: String,
+    editable: bool,
+}
+
+impl Entry {
+    fn found(&self, text: &str) -> bool {
+        [&self.name, &self.id, &self.summary]
+            .iter()
+            .any(|field| field.to_lowercase().contains(text))
+    }
+
+    /// The name without the number a builder counts with: "candle 12" is one
+    /// of the candles.
+    fn family(&self) -> (&str, u64) {
+        let stem = self.name.trim_end_matches(|c: char| c.is_ascii_digit());
+        let number = self.name[stem.len()..].parse().unwrap_or(0);
+        let short = stem.trim_end_matches([' ', '_', '-', '#', '.']);
+        if short.is_empty() {
+            (&self.name, 0)
+        } else {
+            (short, number)
+        }
+    }
+}
+
+/// Entries of one kind that share a name stand together, in counting order.
+fn families(items: Vec<Entry>) -> Vec<(String, Vec<Entry>)> {
+    let mut groups: Vec<(String, Vec<Entry>)> = Vec::new();
+    for item in items {
+        let stem = item.family().0.to_owned();
+        match groups
+            .iter_mut()
+            .find(|(name, group)| *name == stem && group[0].kind == item.kind)
+        {
+            Some((_, group)) => group.push(item),
+            None => groups.push((stem, vec![item])),
+        }
+    }
+    for (_, group) in &mut groups {
+        group.sort_by_key(|item| item.family().1);
+    }
+    groups
+}
+
+fn entries(layers: &Layers) -> Vec<Entry> {
     let mut list = Vec::new();
     for (id, marker) in &layers.markers {
         let visibility = if marker.public {
@@ -45,32 +96,50 @@ fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
         } else {
             "Private"
         };
-        let detail = format!(
-            "{} · {visibility} · {}",
-            marker.label,
-            coordinate(&marker.position)
-        );
-        list.push((Kind::Marker, id.clone(), detail, true));
+        let name = if marker.label.trim().is_empty() {
+            id
+        } else {
+            &marker.label
+        };
+        list.push(Entry {
+            kind: Kind::Marker,
+            id: id.clone(),
+            name: name.clone(),
+            place: coordinate(&marker.position),
+            summary: format!("{visibility} · {}", marker.position.dimension),
+            editable: true,
+        });
     }
     for (id, spawn) in &layers.spawns {
         let team = spawn.team.as_deref().unwrap_or("No team");
-        let detail = format!(
-            "{} · {team} · {} · Yaw {}° · Pitch {}°",
-            spawn.purpose,
-            coordinate(&spawn.position),
-            spawn.yaw,
-            spawn.pitch
-        );
-        list.push((Kind::Spawn, id.clone(), detail, true));
+        list.push(Entry {
+            kind: Kind::Spawn,
+            id: id.clone(),
+            name: id.clone(),
+            place: coordinate(&spawn.position),
+            summary: format!(
+                "{} · {team} · {} · Yaw {}° · Pitch {}°",
+                spawn.purpose, spawn.position.dimension, spawn.yaw, spawn.pitch
+            ),
+            editable: true,
+        });
     }
     for (id, region) in &layers.regions {
-        let (shape, editable) = match &region.shape {
-            Shape::Cuboid { bounds } => (format!("{:?} to {:?}", bounds.min, bounds.max), true),
+        let (place, shape, editable) = match &region.shape {
+            Shape::Cuboid { bounds } => {
+                let [x, y, z] = bounds.min;
+                (
+                    format!("{x}, {y}, {z}"),
+                    format!("{:?} to {:?}", bounds.min, bounds.max),
+                    true,
+                )
+            }
             Shape::Polygon {
                 vertices,
                 min_y,
                 max_y,
             } => (
+                "Polygon".to_owned(),
                 format!(
                     "Polygon · {} corners · Y {min_y} to {max_y} · Read only",
                     vertices.len()
@@ -78,11 +147,17 @@ fn entries(layers: &Layers) -> Vec<(Kind, String, String, bool)> {
                 false,
             ),
         };
-        let detail = format!(
-            "{} · {shape} · Priority {}",
-            region.dimension, region.priority
-        );
-        list.push((Kind::Region, id.clone(), detail, editable));
+        list.push(Entry {
+            kind: Kind::Region,
+            id: id.clone(),
+            name: id.clone(),
+            place,
+            summary: format!(
+                "{} · {shape} · Priority {}",
+                region.dimension, region.priority
+            ),
+            editable,
+        });
     }
     list
 }
@@ -96,59 +171,130 @@ fn EntryList(
     on_delete: EventHandler<(Kind, String)>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
 ) -> Element {
+    let mut opened = use_signal(|| None::<(Kind, String)>);
+    let mut search = use_signal(String::new);
     let data = layers.read();
-    let mut items = entries(&data)
+    let all = entries(&data);
+    let total = all.len();
+    let text = search.read().trim().to_lowercase();
+    let (hits, rest): (Vec<_>, Vec<_>) = all.into_iter().partition(|item| {
+        selected
+            .as_ref()
+            .is_some_and(|(dimension, block)| data.at_block(item.kind, &item.id, dimension, *block))
+    });
+    let rest = rest
         .into_iter()
-        .map(|(kind, id, summary, editable)| {
-            let hit = selected
-                .as_ref()
-                .is_some_and(|(dimension, block)| data.at_block(kind, &id, dimension, *block));
-            (kind, id, summary, editable, hit)
-        })
+        .filter(|item| item.found(&text))
         .collect::<Vec<_>>();
-    items.sort_by_key(|item| !item.4);
+    let nothing = hits.is_empty() && rest.is_empty();
+    // Somebody who searches wants the places, not the groups.
+    let groups = if text.is_empty() {
+        families(rest)
+    } else {
+        rest.into_iter()
+            .map(|item| (item.name.clone(), vec![item]))
+            .collect()
+    };
+    let row = |item: Entry, hit: bool| {
+        let key = (item.kind, item.id.clone());
+        let open = hit || *opened.read() == Some(key.clone());
+        rsx! {
+            EntryRow { key: "{item.kind.label()}-{item.id}", item, hit, open, writable,
+                on_open: move |()| {
+                    if *opened.peek() == Some(key.clone()) {
+                        opened.set(None);
+                        return;
+                    }
+                    opened.set(Some(key.clone()));
+                    if let Some(locate) = on_locate
+                        && let Some(location) = layers.peek().location(key.0, &key.1)
+                    {
+                        locate.call(location);
+                    }
+                },
+                on_edit: move |(kind, id): (Kind, String)| {
+                    if let Some(item) = layers.peek().edit(kind, &id) { on_edit.call(item); }
+                },
+                on_delete,
+            }
+        }
+    };
     rsx! {
-        if items.is_empty() {
+        if total > 8 {
+            TextField { id: "map-entry-search", label: "Find a marker, spawn or region", value: search(),
+                kind: TextKind::Search, on_edit: move |value| search.set(value) }
+        }
+        if total == 0 {
             p { class: "ui-pane-meta", "No markers, spawns or regions in this revision." }
+        } else if nothing {
+            p { class: "ui-pane-meta", role: "status", "Nothing has this name." }
         } else {
-            ul { class: "ui-stack map-entries", aria_label: "Map markers, spawns and regions",
-                for (kind, id, summary, editable, hit) in items {
-                    li { key: "{kind.label()}-{id}", class: "ui-stack", "data-picked": hit.then_some("true"),
-                        if hit { strong { "At this block" } }
-                        div { class: "ui-row",
-                            Tag { label: kind.label(), size: TagSize::Small, tone: tone(kind) }
-                            code { "{id}" }
-                        }
-                        p { class: "ui-pane-meta", {summary} }
-                        if editable && (writable || on_locate.is_some()) {
-                            div { class: "ui-row",
-                                if let Some(locate) = on_locate {
-                                    Button { label: "Go to {kind.label()} {id}", size: ControlSize::Small,
-                                        icon: Glyph::Map, icon_only: true,
-                                        on_press: {
-                                            let id = id.clone();
-                                            move |_| {
-                                                if let Some(location) = layers.read().location(kind, &id) {
-                                                    locate.call(location);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                                if writable {
-                                    Button { label: "Edit {kind.label()} {id}", size: ControlSize::Small,
-                                        on_press: {
-                                            let id = id.clone();
-                                            move |_| {
-                                                if let Some(item) = layers.read().edit(kind, &id) { on_edit.call(item); }
-                                            }
-                                        },
-                                    }
-                                    Button { label: "Delete {kind.label()} {id}", size: ControlSize::Small,
-                                        icon: Glyph::Trash, icon_only: true, variant: ButtonVariant::Ghost,
-                                        on_press: move |_| on_delete.call((kind, id.clone())) }
+            ul { class: "map-entries", aria_label: "Map markers, spawns and regions",
+                for item in hits { {row(item, true)} }
+                for (name, mut group) in groups {
+                    if group.len() > 1 {
+                        li { key: "group-{group[0].kind.label()}-{name}",
+                            details {
+                                summary { "{name}, {atoll_ui::format_number(group.len())}" }
+                                ul { class: "map-entries", aria_label: "{name}",
+                                    for item in group { {row(item, false)} }
                                 }
                             }
+                        }
+                    } else if let Some(item) = group.pop() {
+                        {row(item, false)}
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn EntryRow(
+    item: Entry,
+    hit: bool,
+    open: bool,
+    writable: bool,
+    on_open: EventHandler<()>,
+    on_edit: EventHandler<(Kind, String)>,
+    on_delete: EventHandler<(Kind, String)>,
+) -> Element {
+    let Entry {
+        kind,
+        id,
+        name,
+        place,
+        summary,
+        editable,
+    } = item;
+    let label = kind.label();
+    let target = (kind, id.clone());
+    rsx! {
+        li { "data-picked": hit.then_some("true"),
+            if hit { strong { "At this block" } }
+            button { id: "map-entry-row-{label}-{id}", class: "map-entry", r#type: "button",
+                aria_expanded: open.to_string(), onclick: move |_| on_open.call(()),
+                span { "{name}" }
+                span { class: "ui-caption", "{place}" }
+            }
+            if open {
+                div { class: "ui-stack map-entry-more",
+                    div { class: "ui-row",
+                        Tag { label, size: TagSize::Small, tone: tone(kind) }
+                        if id != name { code { "{id}" } }
+                    }
+                    p { class: "ui-pane-meta", {summary} }
+                    if editable && writable {
+                        div { class: "ui-row",
+                            Button { label: "Edit {label} {id}", size: ControlSize::Small,
+                                on_press: {
+                                    let target = target.clone();
+                                    move |_| on_edit.call(target.clone())
+                                } }
+                            Button { label: "Delete {label} {id}", size: ControlSize::Small,
+                                icon: Glyph::Trash, icon_only: true, variant: ButtonVariant::Ghost,
+                                on_press: move |_| on_delete.call(target.clone()) }
                         }
                     }
                 }

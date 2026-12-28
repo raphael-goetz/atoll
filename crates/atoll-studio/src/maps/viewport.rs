@@ -476,7 +476,7 @@ pub(super) fn Viewer(
                 }
                 if let Some(metadata) = page.metadata.as_ref().filter(|_|opened_markers()) {
                     div { hidden:active!=Some(Tool::Markers),
-                        Toggle { label:"Annotations", size:ControlSize::Small, pressed:labels(), on_toggle:move |v|labels.set(v) }
+                        Toggle { label:"Show on the map", size:ControlSize::Small, pressed:labels(), on_toggle:move |v|labels.set(v) }
                         markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
                             selection:selection.clone(), on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
                             on_locate:move |(dimension,target)| {

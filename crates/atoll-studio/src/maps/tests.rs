@@ -234,10 +234,17 @@ async fn rendered_revision_opens_in_studio_and_serves_verified_tiles_only_in_sco
         interact(&mut dom, "map-open-versions", None);
         assert!(dioxus::ssr::render(&dom).contains("Practice"));
         interact(&mut dom, "map-open-versions", None);
-        assert!(!view.contains("class=\"map-overlay\"") && !view.contains("Edit marker bridge"));
+        assert!(!view.contains("class=\"map-overlay\"") && !view.contains("Bridge deck"));
         interact(&mut dom, "map-tool-markers", None);
         let marked = dioxus::ssr::render(&dom);
-        assert!(marked.contains("Edit marker bridge") && marked.contains("Add spawn"));
+        assert!(marked.contains("Bridge deck") && marked.contains("Add spawn"));
+        assert!(!marked.contains("Edit marker bridge"));
+        // One click opens the rest of a marker, the next one closes it.
+        interact(&mut dom, "map-entry-row-marker-bridge", None);
+        let one = dioxus::ssr::render(&dom);
+        assert!(one.contains("Edit marker bridge") && one.contains("Visible to players"));
+        interact(&mut dom, "map-entry-row-marker-bridge", None);
+        assert!(!dioxus::ssr::render(&dom).contains("Edit marker bridge"));
         assert!(marked.contains("class=\"map-overlay\""));
         interact(&mut dom, "map-tool-markers", None);
         assert!(!dioxus::ssr::render(&dom).contains("class=\"map-overlay\""));

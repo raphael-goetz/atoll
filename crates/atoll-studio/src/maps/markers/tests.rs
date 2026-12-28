@@ -202,7 +202,7 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         "ui-tag-blue",
         "ui-tag-amber",
         "Edit marker flag",
-        "aria-label=\"Go to marker flag\"",
+        "id=\"map-entry-row-marker-flag\"",
         "aria-label=\"Delete region safe\"",
         "minecraft:overworld",
         "Yaw (degrees)",
@@ -221,6 +221,45 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
         assert!(html.contains(expected), "missing {expected}");
     }
     assert!(!html.contains("<script>"));
+}
+
+#[test]
+fn a_hundred_markers_fold_into_their_names_and_a_search_finds_one() {
+    let mut dom = VirtualDom::new(|| {
+        let mut layers = arena().layers;
+        let flag = layers.markers["flag"].clone();
+        for number in 1..=21 {
+            let mut candle = flag.clone();
+            candle.label = format!("candle {number}");
+            candle.position.xyz = [f64::from(number), 64., 7.5];
+            layers.markers.insert(format!("candle_{number}"), candle);
+        }
+        let layers = use_signal(|| layers);
+        let mut shown = use_signal(String::new);
+        rsx! {
+            EntryList { layers, writable: true, on_edit: |_| {}, on_delete: |_| {},
+                on_locate: move |(_, at): (String, [f64; 3])| shown.set(format!("{at:?}")) }
+            output { "{shown}" }
+        }
+    });
+    dom.rebuild_in_place();
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("<summary>candle, 21</summary>"));
+    assert!(!html.contains("Edit marker candle_2"));
+    // Counting order, not the order of the letters.
+    let at = |html: &str, id: &str| html.find(&format!("row-marker-{id}\"")).unwrap();
+    assert!(at(&html, "candle_2") < at(&html, "candle_10"));
+
+    crate::route_tests::interact(&mut dom, "map-entry-search", Some("Candle 12"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(!html.contains("<summary>") && !html.contains("row-marker-candle_2\""));
+    crate::route_tests::interact(&mut dom, "map-entry-row-marker-candle_12", None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("<output>[12.0, 64.0, 7.5]</output>"));
+    assert!(html.contains("Edit marker candle_12") && html.contains("Delete marker candle_12"));
+
+    crate::route_tests::interact(&mut dom, "map-entry-search", Some("lantern"));
+    assert!(dioxus::ssr::render(&dom).contains("Nothing has this name."));
 }
 
 #[test]
@@ -371,9 +410,18 @@ async fn reviewed_save_opens_the_new_revision_and_concurrent_drafts_survive_conf
     // The names of places stay out of the way until somebody wants them.
     interact(&mut dom, "map-tool-markers", None);
     settle(&mut dom, "the saved marker", |html| {
-        ["West crossing", "Edit marker bridge", "Edit spawn gate"]
-            .iter()
-            .all(|text| html.contains(text))
+        [
+            "West crossing",
+            "map-entry-row-marker-bridge",
+            "map-entry-row-spawn-gate",
+        ]
+        .iter()
+        .all(|text| html.contains(text))
+    })
+    .await;
+    interact(&mut dom, "map-entry-row-spawn-gate", None);
+    settle(&mut dom, "the opened spawn", |html| {
+        html.contains("Edit spawn gate") && !html.contains("Edit marker bridge")
     })
     .await;
 
