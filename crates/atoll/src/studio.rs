@@ -269,6 +269,7 @@ pub(super) fn router(
                 "/reports",
                 "/settings",
                 "/settings/appearance",
+                "/settings/joining",
                 "/settings/team",
                 "/settings/networks",
                 "/settings/tern",

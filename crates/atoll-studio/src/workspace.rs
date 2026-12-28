@@ -7,7 +7,7 @@ mod search;
 mod status;
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, access::Access};
 use atoll_ui::{
     ASSISTANT_NAME, AlertTone, Banner, Button, ButtonVariant, Command, CommandIntent, Destination,
     Glyph, Modal, Popover, ReadState, Scope, Sheet, ShellNavigation, StudioFrame, WriteState,
@@ -21,10 +21,10 @@ use crate::{
     networks,
 };
 
-/// The join address and its local-only restriction are one network-scoped
-/// answer. Either can change while the other stays the same.
+/// The join address, its local-only restriction and who may join are one
+/// network-scoped answer. Either can change while the other stays the same.
 #[derive(Clone, Default, PartialEq)]
-pub(crate) struct JoinAddress(pub Option<String>, pub bool);
+pub(crate) struct JoinAddress(pub Option<String>, pub bool, pub Access);
 
 #[derive(Clone, Copy, PartialEq)]
 struct HomeCount {
@@ -255,6 +255,7 @@ fn ScopedWorkspace(
         Route::Machines { .. } => "Machines",
         Route::Settings { .. } => "Settings",
         Route::AppearanceSettings { .. } => "Appearance",
+        Route::JoiningSettings { .. } => "Joining",
         Route::TeamSettings { .. } => "Team and rights",
         Route::NetworkSettings { .. } => "Networks",
         Route::Players { .. } => "Online players",
@@ -370,7 +371,7 @@ fn ScopedWorkspace(
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
-            home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1,
+            home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1, door: crate::settings::door(address.read().2),
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),
