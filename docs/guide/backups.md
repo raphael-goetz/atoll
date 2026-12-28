@@ -13,11 +13,13 @@ Atoll keeps running while it makes a backup, and players can stay.
 
 1. Sign in as the owner. On **Home**, choose **Set up backups**. You also find
    it under **Settings**, **This installation**.
-2. Enter the full path of the folder on the host, for example
-   `/mnt/backups/atoll`. Atoll makes the folder if it is missing. The top folder
-   of a disk is rarely empty, so name a new one on it. If Atoll runs as a
-   service, [give it access to the
-   folder](installation.md#allow-a-backup-repository) first. Choose **Next**.
+2. Studio suggests a folder. If another disk has room, it is there. If Studio
+   says that the folder is on the same disk as Atoll, choose a better one: enter
+   the full path of a folder on the host, for example `/mnt/backups/atoll`.
+   Atoll makes the folder if it is missing. The top folder of a disk is rarely
+   empty, so name a new one on it. If Atoll runs as a service, [give it access
+   to the folder](installation.md#allow-a-backup-repository) first. Choose
+   **Next**.
 3. Choose **Save the recovery key**. Look for the file in your downloads, such
    as `atoll-recovery-3fa2c1d0.key`, and move it to a USB stick or another
    computer. To put the key in a password manager, choose **Copy instead**.
@@ -38,7 +40,9 @@ file** there says whether a file opens your backups. The file never leaves your
 browser. Delete files with another mark, unless they belong to older backups.
 
 To go on with a folder that holds backups already, enter it and choose its key
-file. Studio forgets the key when you go on or close the dialog.
+file. For a new folder with a key that you have, open **More options** and
+choose **I already have a key**. A new key always needs a new, empty folder.
+Studio forgets the key when you go on or close the dialog.
 
 **Copy instead** works only over HTTPS or in a browser on the host itself.
 
