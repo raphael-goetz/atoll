@@ -49,11 +49,12 @@ pub fn handshake(packet: &[u8]) -> Result<Intent, WireError> {
     handshake_with_host(packet).map(|(intent, _)| intent)
 }
 
-/// Return the virtual host for routing. Never use this client input as a dial address.
+/// Return the virtual host for routing, without the marker that mod loaders
+/// append to it after a NUL. Never use this client input as a dial address.
 pub fn handshake_with_host(packet: &[u8]) -> Result<(Intent, String), WireError> {
     let hello = decode::<SHandShake>(packet)?;
-    if hello.server_address.encode_utf16().nth(255).is_some()
-        || hello.server_address.chars().any(char::is_control)
+    let host = hello.server_address.split('\0').next().unwrap_or_default();
+    if hello.server_address.encode_utf16().nth(255).is_some() || host.chars().any(char::is_control)
     {
         return Err(WireError::Invalid("invalid handshake hostname"));
     }
@@ -63,7 +64,7 @@ pub fn handshake_with_host(packet: &[u8]) -> Result<(Intent, String), WireError>
         ConnectionState::Transfer => Intent::Transfer(hello.protocol_version.0),
         _ => return Err(WireError::Invalid("unsupported handshake intent")),
     };
-    Ok((intent, hello.server_address.into_string()))
+    Ok((intent, host.to_owned()))
 }
 
 /// Validate a status request and respond with the pinned version and current counts.
