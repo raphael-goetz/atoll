@@ -330,3 +330,15 @@ async fn an_ordinary_job_overtakes_an_earlier_preview() {
         .unwrap();
     assert!(foreground);
 }
+
+#[test]
+fn a_map_that_cannot_be_read_is_skipped_until_its_next_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let key = world(&store, "local", 1);
+    store.blobs().gc(&HashSet::new(), Duration::ZERO).unwrap();
+    let healthy = world(&store, "other", 1);
+    let mut cache = HashSet::new();
+    assert_eq!(candidate(&store, &mut cache).unwrap(), Some(healthy));
+    assert!(cache.contains(&key.2));
+}

@@ -15,7 +15,7 @@ mod tests;
 pub(crate) const SYSTEM: &str = "system:map-preview";
 const MAX_CHUNKS: usize = 1_024;
 type Target = (String, MapId, BlobId);
-// Keep the last attempt even after job history is pruned. These identifiers
+// Keep the last attempt even after job history is pruned, These identifiers
 // do not pin any blobs. A deliberate manual retry may replace a terminal job.
 const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
 
@@ -131,13 +131,14 @@ pub(super) fn busy(tx: &impl ReadTransaction) -> Result<bool, ApiError> {
     Ok(false)
 }
 
-fn candidate(store: &Store, large: &mut HashSet<BlobId>) -> Result<Option<Target>, ApiError> {
+// Skip maps that are too large or cannot be read until their next revision.
+fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Target>, ApiError> {
     let targets = store.read(|tx| {
         let mut targets = Vec::new();
         if jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? == 0 {
             MapStore::visit_main_heads(tx, |scope, map, revision| {
                 let key = (scope, map, revision);
-                if !large.contains(&revision)
+                if !skipped.contains(&revision)
                     && tx.get(BUILDS, &key)?.is_none()
                     && tx.get(ATTEMPTS, &key)?.is_none()
                 {
@@ -157,14 +158,18 @@ fn candidate(store: &Store, large: &mut HashSet<BlobId>) -> Result<Option<Target
     for key in targets {
         match small(&maps, key.2) {
             Ok(true) => return Ok(Some(key)),
-            Ok(false) => {
-                if large.len() >= 4096 {
-                    large.clear();
-                }
-                large.insert(key.2);
-            }
-            Err(error) => tracing::warn!(code = %error.code, "Cannot count map chunks"),
+            Ok(false) => {}
+            // Another try reads the same bytes, so one warning says it all.
+            Err(error) => tracing::warn!(
+                code = %error.code,
+                map = %key.1,
+                "Cannot read a map, so it gets no preview"
+            ),
         }
+        if skipped.len() >= 4096 {
+            skipped.clear();
+        }
+        skipped.insert(key.2);
     }
     Ok(None)
 }
@@ -196,18 +201,18 @@ impl Registry {
     async fn queue_preview(
         &self,
         store: &Store,
-        large: &mut HashSet<BlobId>,
+        skipped: &mut HashSet<BlobId>,
     ) -> Result<Option<JobRef>, ApiError> {
         if self.render_service.pressure.load(Ordering::Acquire) {
             return Ok(None);
         }
         let source = store.clone();
-        let mut cache = std::mem::take(large);
+        let mut cache = std::mem::take(skipped);
         let (target, cache) =
             tokio::task::spawn_blocking(move || (candidate(&source, &mut cache), cache))
                 .await
                 .map_err(|_| unavailable())?;
-        *large = cache;
+        *skipped = cache;
         let Some((scope, map, revision)) = target? else {
             return Ok(None);
         };
@@ -249,9 +254,9 @@ impl Registry {
         if !self.workers.contains_key(Render::NAME) {
             return Ok(());
         }
-        let mut large = HashSet::new();
+        let mut skipped = HashSet::new();
         loop {
-            let delay = match self.queue_preview(&store, &mut large).await {
+            let delay = match self.queue_preview(&store, &mut skipped).await {
                 Ok(Some(_)) => 2,
                 Ok(None) => 10,
                 Err(error) => {
