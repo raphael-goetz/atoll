@@ -50,7 +50,7 @@ pub(super) fn Activity() -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let allowed = crate::staff::use_allowed(SUMMARY);
-    let (mut summary, delay) = crate::staff::refresh::use_kept(move || async move {
+    let (mut summary, delay) = crate::live::reads::use_kept(move || async move {
         if !allowed() {
             return Ok(Summary::default());
         }
@@ -62,7 +62,7 @@ pub(super) fn Activity() -> Element {
             on_press: move |_| summary.restart() } }
         }
         Some(Ok(data)) if data.known > 0 => {
-            rsx! { {crate::staff::refresh::warning(delay, "player totals")} {board(data)} }
+            rsx! { {crate::live::reads::warning(delay, "player totals")} {board(data)} }
         }
         _ => rsx! {},
     }

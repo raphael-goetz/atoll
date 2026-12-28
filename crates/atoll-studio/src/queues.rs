@@ -1,6 +1,6 @@
 //! Waiting players. Queue and reservation counts overlap, so never add them.
-//! Inspection deliberately omits player identities. Show the authorized
-//! waiting-area directory separately. Never infer a name from queue order.
+//! Inspection deliberately omits player identities. Never infer a place
+//! in line from the authorized waiting-area directory.
 
 mod settings;
 #[cfg(test)]
@@ -14,7 +14,7 @@ use atoll_types::{
 };
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Glyph, format_number, format_quantity,
-    page::{Ago, Details, PageHead, Trouble, Waiting},
+    page::{Ago, Details, PageHead, Trouble},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, Deserializer, de::IgnoredAny};
@@ -58,8 +58,42 @@ pub(super) fn QueuesScreen() -> Element {
     rsx! { GroupsScreen {} }
 }
 
+/// The rare things of the Servers page.
 #[component]
-pub(super) fn WaitingPlayers(network: NetworkId, names: BTreeMap<GroupId, String>) -> Element {
+pub(super) fn RulesMenu(rules: Signal<bool>) -> Element {
+    let session = use_context::<Session>();
+    let allowed = use_memo(move || has_rules(&session.catalog.read()));
+    rsx! {
+        if allowed() {
+            atoll_ui::DropdownMenu { id:"servers-more", label:"⋯", subject:"Servers",
+                items: vec![atoll_ui::MenuItem::new("rules", "Rules for waiting")],
+                on_select: move |_: String| rules.set(true) }
+        }
+    }
+}
+
+/// The waiting rules open from the page's menu, whether or not anybody waits.
+pub(super) fn has_rules(catalog: &[OperationDescriptor]) -> bool {
+    available(catalog) && catalog.iter().any(|op| op.name == "queue.settings.get")
+}
+
+/// The one game every waiting player is in line for. With several games
+/// nobody can tell from outside who waits for which.
+pub(crate) async fn sole_game(
+    client: &Client,
+    network: NetworkId,
+    visitors: usize,
+) -> Result<Option<GroupId>, ApiError> {
+    let queues = read::<Queues>(client, "queue.inspect", &json!({"network_id":network})).await?;
+    Ok(queues.sole_game(visitors))
+}
+
+#[component]
+pub(super) fn WaitingPlayers(
+    network: NetworkId,
+    names: BTreeMap<GroupId, String>,
+    rules: Signal<bool>,
+) -> Element {
     let session = use_context::<Session>();
     let catalog = session.catalog.read();
     let has = |name: &str, write| {
@@ -71,7 +105,7 @@ pub(super) fn WaitingPlayers(network: NetworkId, names: BTreeMap<GroupId, String
     let edit = has("queue.settings.set", true);
     let directory = has("player.directory", false) && has("player.sessions", false);
     // Drop old data, drafts and pending reviews when scope or access changes.
-    rsx! { Monitor { key: "{network}/{settings}/{edit}/{directory}", network, names, settings, edit, directory } }
+    rsx! { Monitor { key: "{network}/{settings}/{edit}/{directory}", network, names, settings, edit, directory, rules } }
 }
 
 #[derive(Deserialize)]
@@ -202,6 +236,34 @@ fn elapsed(seconds: u64) -> String {
 }
 
 impl Room {
+    /// What the whole group in line still needs, in one phrase.
+    fn next(&self, minimum: Option<u32>, suspended: bool, sampled: Timestamp) -> String {
+        if suspended {
+            return "New arrivals are paused".into();
+        }
+        if self.locked > 0 {
+            return "The next round is being prepared".into();
+        }
+        if let Some(at) = self.deadline {
+            let left = at.duration_since(sampled).unwrap_or_default().as_secs();
+            return format!("Starts in {}", elapsed(left));
+        }
+        if let Some(minimum) = minimum.map(|n| n as usize) {
+            match minimum.saturating_sub(self.players.len()) {
+                0 => {}
+                1 => return "One more player needed".into(),
+                needed => return format!("{} more players needed", format_number(needed)),
+            }
+        }
+        if let Some((reason, _)) = self.reasons.iter().max_by_key(|(_, count)| **count) {
+            return reason.trim_end_matches('.').into();
+        }
+        if self.ready < self.players.len() {
+            return "The players’ games haven’t answered yet".into();
+        }
+        "Waiting for the next round".into()
+    }
+
     fn reason(&self, ticket: &Ticket, minimum: Option<u32>, suspended: bool) -> String {
         if suspended {
             return "The network has paused new arrivals.".into();
@@ -234,6 +296,14 @@ impl Room {
 }
 
 impl Queues {
+    fn sole_game(&self, visitors: usize) -> Option<GroupId> {
+        let waiting = || self.tickets.iter().filter(|ticket| !ticket.detached);
+        let game = waiting().next()?.room?;
+        // More people than places means that somebody is only passing through.
+        (waiting().all(|ticket| ticket.room == Some(game)) && visitors <= waiting().count())
+            .then_some(game)
+    }
+
     fn snapshot(
         self,
         seats: Seats,
@@ -315,12 +385,13 @@ fn Monitor(
     settings: bool,
     edit: bool,
     directory: bool,
+    rules: Signal<bool>,
 ) -> Element {
     let Session {
         client, expired, ..
     } = use_context::<Session>();
     let mut feed = use_signal(live::Kept::<Snapshot>::default);
-    let mut open = use_signal(|| false);
+    let mut open = rules;
     let mut polling = use_future(move || async move {
         loop {
             live::wait_until_visible().await;
@@ -352,13 +423,24 @@ fn Monitor(
     } else {
         Vec::new()
     });
-    #[cfg(target_arch = "wasm32")]
-    let legacy = matches!(use_route::<Route>(), Route::Queues { .. });
+    // Somebody who asked for this list gets an answer when it is empty.
+    let asked = matches!(use_route::<Route>(), Route::Queues { .. });
+    let lines = view
+        .value
+        .as_ref()
+        .map(|snapshot| snapshot.lines(network))
+        .unwrap_or_default();
+    let paused = view.value.as_ref().is_some_and(|s| s.seats.suspended);
+    if lines.is_empty() && !asked && !paused && !open() && view.error.is_none() {
+        return rsx! {
+            if let Some(snapshot) = &view.value { {snapshot.render(network)} }
+        };
+    }
     rsx! {
         section { class: "ui-stack servers-waiting", aria_label:"Waiting players",id:"waiting-players",
             onmounted:move |_| {
                 #[cfg(target_arch="wasm32")]
-                if legacy && let Some(section) = web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("waiting-players")) {
+                if asked && let Some(section) = web_sys::window().and_then(|w|w.document()).and_then(|d|d.get_element_by_id("waiting-players")) {
                     section.scroll_into_view();
                 }
             },
@@ -370,16 +452,13 @@ fn Monitor(
             if let Some(snapshot) = &view.value {
                 div { class: "servers-work",
                     div { class: "ui-stack",
-                        div { class:"ui-row",
-                            if snapshot.queued == 0 { p { class:"servers-note", "Nobody is waiting." } }
-                            else { h2 { "Waiting players" } }
-                            if settings && !open() {
-                                Button { id:"queue-settings",label:"Rules for waiting",variant:ButtonVariant::Link,disabled:!can_open,on_press:show }
+                        if !lines.is_empty() {
+                            h2 { "Waiting players" }
+                            WaitingGames { lines, directory }
+                            Details { label: "Show details", remember: "queues.places",
+                                {snapshot.places(network)}
                             }
-                        }
-                        if directory && snapshot.queued > 0 {
-                            WaitingArea {}
-                        }
+                        } else if asked { p { class:"servers-note", "Nobody is waiting." } }
                         {snapshot.render(network)}
                     }
                     if open() && let Some(data) = &snapshot.settings {
@@ -392,16 +471,22 @@ fn Monitor(
                         }
                     }
                 }
-            } else if view.error.is_none() {
-                Waiting { what: "waiting players" }
             }
         }
     }
 }
 
-// A proxy also reports this world while a player is connecting. It does
-// not tell us which waiting place (if any) belongs to that player.
-#[derive(Deserialize)]
+/// One game and everybody in line for it.
+#[derive(Clone, PartialEq)]
+struct Line {
+    game: String,
+    href: Option<String>,
+    players: usize,
+    longest: String,
+    next: String,
+}
+
+#[derive(Default, Deserialize)]
 struct Directory {
     players: Vec<Visitor>,
     total: u32,
@@ -413,49 +498,85 @@ struct Visitor {
 }
 
 impl Directory {
-    fn render(&self) -> Element {
-        let names = self
+    /// "Ada, Milo, Zoe and 4 more".
+    fn names(&self) -> String {
+        const SHOWN: usize = 8;
+        let mut text = self
             .players
             .iter()
+            .take(SHOWN)
             .map(|p| p.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
-        let count = self.players.len();
-        let list = rsx! {
-            p { "{names}" }
-            if count < self.total as usize {
-                p { "Showing {format_number(count)} of {format_number(self.total)} players." }
-            }
-            p { class: "ui-caption", "This includes players still connecting. Atoll keeps places in line anonymous." }
-        };
-        rsx! {
-            if count > 8 {
-                Details { label: format!("{} in the waiting area", format_number(self.total)), remember: "queues.visitors", {list} }
-            } else if count > 0 {
-                div {
-                    strong { "In the waiting area" }
-                    {list}
+        let rest = (self.total as usize).max(self.players.len()) - self.players.len().min(SHOWN);
+        if rest > 0 {
+            text.push_str(&format!(" and {} more", format_number(rest)));
+        }
+        text
+    }
+}
+
+fn game_lines(lines: &[Line], directory: Option<&Directory>) -> Element {
+    // The waiting area also holds people who are still connecting, and says
+    // nothing about their game. Put a name beside a game only if it is certain.
+    let certain = directory
+        .filter(|d| lines.len() == 1 && d.total > 0 && d.total as usize <= lines[0].players);
+    let apart = directory.filter(|d| certain.is_none() && d.total > 0);
+    rsx! {
+        div { class:"servers-scroll", role:"region", aria_label:"Players in line",tabindex:"0",
+            table { class:"servers-table queue-games",aria_label:"Waiting players",
+                thead { tr {
+                    th { scope:"col","Game" }
+                    th { scope:"col","Who" }
+                    th { scope:"col","Longest wait" }
+                    th { scope:"col","What’s next" }
+                } }
+                tbody {
+                    for line in lines {
+                        tr { key:"{line.game}/{line.href:?}",
+                            th { scope:"row",
+                                if let Some(href) = &line.href {
+                                    ServerLink { label:line.game.clone(), href:href.clone() }
+                                } else { "{line.game}" }
+                            }
+                            td {
+                                if let Some(list) = certain { {list.names()} }
+                                else { {format_quantity(line.players,"player","players")} }
+                            }
+                            td { "{line.longest}" }
+                            td { "{line.next}" }
+                        }
+                    }
                 }
             }
+        }
+        if let Some(list) = apart {
+            p { "In the waiting area: {list.names()}" }
         }
     }
 }
 
 #[component]
-fn WaitingArea() -> Element {
-    let (directory, mut refresh) =
+fn WaitingGames(lines: Vec<Line>, directory: bool) -> Element {
+    let (names, mut refresh) =
         crate::instances::polling::use_poll(60_000, move |client| async move {
-            let input = json!({"world":"atoll:holding","limit":500});
+            if !directory {
+                return Ok(Directory::default());
+            }
+            let input = json!({"world":words::WAITING_AREA,"limit":500});
             read::<Directory>(&client, "player.directory", &input).await
         });
-    let directory = directory.read();
+    let names = names.read();
+    let refused = names
+        .error
+        .as_ref()
+        .is_some_and(|e| matches!(e.code, ErrorCode::Forbidden | ErrorCode::Unauthorized));
     rsx! {
-        if let Some(at)=directory.stale_since(){live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}}
-        match (&directory.value,&directory.error) {
-            (Some(list),_)=>list.render(),
-            (_,Some(error)) if matches!(error.code,ErrorCode::Forbidden|ErrorCode::Unauthorized)=>rsx!{},
-            (_,Some(_))=>rsx! { Trouble {title:"Couldn’t load player names",body:"The list of places is still available.",on_retry:move |_|refresh.restart()} },
-            _=>rsx! {Waiting {what:"players in the waiting area"}}
+        {game_lines(&lines, names.value.as_ref())}
+        if let Some(at)=names.stale_since() {
+            live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
+        } else if names.error.is_some() && !refused {
+            Trouble {title:"Couldn’t load player names",body:"The list of games is still correct.",on_retry:move |_|refresh.restart()}
         }
     }
 }
@@ -485,26 +606,17 @@ fn Places(
     suspended: bool,
     label: String,
     href: Option<String>,
-    sampled: Timestamp,
 ) -> Element {
     // Limit mounted rows without dropping anyone from the room's totals.
     let mut visible = use_signal(|| 20_usize);
     rsx! {
         tbody {
-            for (index,ticket) in room.players.iter().take(visible()).enumerate() {
+            for ticket in room.players.iter().take(visible()) {
                 tr {
                     th { scope:"row",
                         if let Some(link) = &href {
                             ServerLink { label:label.clone(), href:link.clone() }
                         } else { "{label}" }
-                        if index==0 {
-                            span { class:"servers-note",
-                                "{format_number(room.players.len())} waiting, {format_number(room.ready)} ready"
-                                if let Some(at) = room.deadline && room.locked == 0 {
-                                    ". Countdown ends " Deadline { at, sampled }
-                                }
-                            }
-                        }
                     }
                     td { {ticket.rank.map_or_else(|| "Waiting for a place".into(), |rank| format!("Place {}", format_number(rank)))} }
                     td { "Waiting for {elapsed(ticket.age_seconds)}" }
@@ -527,6 +639,48 @@ impl Snapshot {
             .unwrap_or_else(|| "Game".into())
     }
 
+    fn minimum(&self, group: Option<GroupId>) -> Option<u32> {
+        let settings = self.settings.as_ref()?;
+        Some(settings.room(group?)?.minimum)
+    }
+
+    fn lines(&self, network: NetworkId) -> Vec<Line> {
+        self.rooms
+            .iter()
+            .filter(|(_, room)| !room.players.is_empty())
+            .map(|(group, room)| Line {
+                game: group.map_or_else(|| "Joining the network".into(), |id| self.game(id)),
+                href: group.map(|id| Route::group(Some(network), id).to_string()),
+                players: room.players.len(),
+                longest: elapsed(room.oldest),
+                next: room.next(self.minimum(*group), self.seats.suspended, self.updated),
+            })
+            .collect()
+    }
+
+    fn places(&self, network: NetworkId) -> Element {
+        rsx! {
+            div { class:"servers-scroll", role:"region", aria_label:"Places in line",tabindex:"0",
+                table { class:"servers-table queue-places",aria_label:"Places in line",
+                    thead { tr {
+                        th { scope:"col","Game" }
+                        th { scope:"col","Place" }
+                        th { scope:"col","Wait" }
+                        th { scope:"col","Reason" }
+                    } }
+                    for (group,room) in &self.rooms {
+                        if !room.players.is_empty() {
+                            Places { key:"{group:?}", room:room.clone(),suspended:self.seats.suspended,
+                                label:group.map_or_else(||"Joining the network".into(), |id|self.game(id)),
+                                href:group.map(|id|Route::group(Some(network),id).to_string()),
+                                minimum:self.minimum(*group) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn render(&self, network: NetworkId) -> Element {
         let seats = &self.seats;
         let details = self.queued > 0
@@ -540,26 +694,6 @@ impl Snapshot {
             if seats.suspended {
                 Alert { title: "New arrivals are paused", tone: AlertTone::Warning,
                     body: "Players can’t take a new place on the network yet." }
-            }
-            if self.queued > 0 {
-                div { class:"servers-scroll", role:"region", aria_label:"Players in line",tabindex:"0",
-                    table { class:"servers-table queue-places",aria_label:"Waiting players",
-                        thead { tr {
-                            th { scope:"col","Game" }
-                            th { scope:"col","Place" }
-                            th { scope:"col","Wait" }
-                            th { scope:"col","Reason" }
-                        } }
-                        for (group,room) in &self.rooms {
-                            if !room.players.is_empty() {
-                                Places { key:"{group:?}", room:room.clone(),suspended:seats.suspended,sampled:self.updated,
-                                    label:group.map_or_else(||"Joining the network".into(), |id|self.game(id)),
-                                    href:group.map(|id|Route::group(Some(network),id).to_string()),
-                                    minimum:group.and_then(|id| self.settings.as_ref()?.room(id)).map(|r| r.minimum) }
-                            }
-                        }
-                    }
-                }
             }
             if details {
                 Details { label: "Technical details", remember: "queues.technical",

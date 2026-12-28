@@ -105,6 +105,8 @@ pub enum PlayPacket {
     },
     /// Plain text of a system message.
     SystemMessage(String),
+    /// Replacements offered for a line in the chat field.
+    Completions(Vec<String>),
     /// A boss bar appeared with this identifier.
     BossbarAdded(Uuid),
     /// A boss bar with this identifier was hidden or removed.
@@ -369,6 +371,24 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
             let text = component(&mut input)?;
             let _overlay = input.get_bool().map_err(WireError::codec)?;
             PlayPacket::SystemMessage(text)
+        }
+        id::COMMAND_SUGGESTIONS => {
+            for _ in ["request", "start", "length"] {
+                read_varint(&mut input)?;
+            }
+            let mut offers = Vec::new();
+            for _ in 0..read_varint(&mut input)? {
+                offers.push(
+                    input
+                        .get_str_borrowed()
+                        .map_err(WireError::codec)?
+                        .to_owned(),
+                );
+                if input.get_bool().map_err(WireError::codec)? {
+                    component(&mut input)?;
+                }
+            }
+            PlayPacket::Completions(offers)
         }
         id::DISCONNECT => PlayPacket::Disconnect(component(&mut input)?),
         id::SET_HEALTH => {

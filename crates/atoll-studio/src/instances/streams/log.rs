@@ -113,6 +113,21 @@ fn highlight(text: &str, query: &str) -> Element {
     }
 }
 
+/// Which panes need to cut this message: a "wide" one is long everywhere, a
+/// "narrow" one only on a phone. The whole text stays in the page, so the
+/// search, a selection and Copy never lose the end.
+fn long(message: &str) -> Option<&'static str> {
+    let lines = message.trim_end().lines().count();
+    let length = message.chars().count();
+    if lines > 3 || length > 300 {
+        Some("wide")
+    } else if length > 110 {
+        Some("narrow")
+    } else {
+        None
+    }
+}
+
 #[component]
 fn Line(
     entry: Entry,
@@ -123,9 +138,17 @@ fn Line(
 ) -> Element {
     let record = &entry.record;
     let inspect = record.clone();
+    let mut whole = use_signal(|| false);
+    let message = match &record.body {
+        LogBody::Line { message, .. } => &message.as_str()[entry.skip..],
+        LogBody::Gap { .. } => "",
+    };
+    // A hit must be visible, wherever it stands in the message.
+    let found = !query.is_empty() && message.contains(&query);
+    let long = long(message).filter(|_| !plain && !found);
     rsx! {
         button { r#type:"button", class:"server-log-line", id:"server-log-line-{record.id}",
-            "data-match":"{current}", aria_haspopup:"dialog", title:"{record.timestamp}",
+            "data-match":"{current}", "data-long":long.filter(|_| !whole()), aria_haspopup:"dialog", title:"{record.timestamp}",
             onclick:move |_| on_open.call(inspect.clone()),
             if plain {
                 span { class:"server-log-plain", {highlight(&entry.plain(), &query)} }
@@ -142,6 +165,13 @@ fn Line(
                         }
                     }
                 }
+            }
+        }
+        if let Some(long) = long {
+            button { r#type:"button", class:"server-log-more", id:"server-log-more-{record.id}", "data-long":long,
+                aria_expanded:"{whole}", aria_controls:"server-log-line-{record.id}",
+                onclick:move |_| whole.toggle(),
+                if whole() { "Show less" } else { "Show all" }
             }
         }
     }
@@ -492,6 +522,18 @@ mod tests {
         ] {
             assert!(!html.contains(extra), "{extra}: {html}");
         }
+        // Only the settings dump is cut, and one press shows all of it.
+        assert_eq!(html.matches("Show all").count(), 1);
+        assert_eq!(html.matches("data-long=\"wide\"").count(), 2);
+        interact(&mut dom, "server-log-more-4", None);
+        let whole = dioxus::ssr::render(&dom);
+        assert!(whole.contains("Show less") && whole.matches("data-long=\"wide\"").count() == 1);
+        interact(&mut dom, "server-log-more-4", None);
+        // A search must show its hit, also behind the cut.
+        interact(&mut dom, "server-log-find", Some("settings="));
+        assert!(!dioxus::ssr::render(&dom).contains("data-long"));
+        interact(&mut dom, "server-log-find", Some(""));
+        interact(&mut dom, "server-log-follow", None);
         interact(&mut dom, "server-log-line-2", None);
         assert!(dioxus::ssr::render(&dom).contains("WARN server::tick: Slow [redacted]"));
         interact(&mut dom, "server-log-filter", None);
@@ -517,6 +559,15 @@ mod tests {
         interact(&mut dom, "server-log-follow", None);
         let latest = dioxus::ssr::render(&dom);
         assert!(latest.contains("Another line") && latest.contains("No space"));
+    }
+
+    #[test]
+    fn a_message_is_cut_by_its_lines_or_its_length() {
+        assert_eq!(long("Ready"), None);
+        assert_eq!(long("one\ntwo\nthree\n"), None);
+        assert_eq!(long("one\ntwo\nthree\nfour"), Some("wide"));
+        assert_eq!(long(&"x".repeat(200)), Some("narrow"));
+        assert_eq!(long(&"x".repeat(301)), Some("wide"));
     }
 
     #[test]

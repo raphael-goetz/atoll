@@ -555,3 +555,46 @@ fn an_unmatched_request_cannot_use_an_implicit_default() {
     assert_eq!(denied.outcome, Outcome::NoDestination);
     assert_eq!(denied.rejected[0].reason, Rejection::NoRule);
 }
+
+#[test]
+fn a_waiting_room_needs_a_rule_that_leads_to_its_own_group() {
+    let at = |host: &str, group: Option<&str>, permission: Option<&str>, selection| {
+        let mut clause = rule(host, selection);
+        clause.when.host = Some(host.into());
+        clause.when.permissions = permission.into_iter().map(Into::into).collect();
+        clause.group = group.map(Into::into);
+        clause
+    };
+    let policy = CompiledPolicy::compile(
+        1,
+        &RuleSet {
+            rules: vec![
+                at("hill.example", Some("hill"), None, Selection::Game),
+                at("open.example", None, None, Selection::Auto),
+                at("moved.example", Some("other"), None, Selection::Game),
+                at("lobby.example", None, None, Selection::Lobby),
+                at("shut.example", None, None, Selection::Deny),
+                at("team.example", None, Some("team"), Selection::Game),
+            ],
+        },
+    )
+    .unwrap();
+    let leads = |host: &str, permissions: &[&str]| {
+        policy.leads_to_group(&RouteRequest {
+            host: host.into(),
+            group: Some("hill".into()),
+            permissions: permissions.iter().map(|&p| p.into()).collect(),
+            ..RouteRequest::default()
+        })
+    };
+    assert!(leads("hill.example", &[]) && leads("Open.example.", &[]));
+    for host in [
+        "moved.example",
+        "lobby.example",
+        "shut.example",
+        "none.example",
+    ] {
+        assert!(!leads(host, &[]), "{host}");
+    }
+    assert!(!leads("team.example", &[]) && leads("team.example", &["team"]));
+}

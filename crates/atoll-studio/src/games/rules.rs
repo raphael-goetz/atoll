@@ -1,5 +1,7 @@
 //! A single edit buffer across tabs. Keep the saved game with it for conflict
 //! detection, and the template alongside it for defaults.
+use std::collections::BTreeSet;
+
 use atoll_ui::{
     Button, ButtonVariant, Choice, ControlSize, Select, TextField, TextKind, page::Details,
 };
@@ -35,6 +37,13 @@ impl Edit {
                 Ok(input) => saved.input().as_ref() != Ok(&input),
                 Err(_) => true,
             }
+    }
+
+    /// Whether somebody else saved this game since the editing began.
+    pub(super) fn outdated(&self, latest: &Game) -> bool {
+        latest.form() != self.base.form()
+            || self.base.draft_id != latest.draft_id
+            || self.base.candidate != latest.candidate
     }
 }
 
@@ -99,6 +108,27 @@ fn options(path: &str) -> Option<(&'static str, &'static [&'static str])> {
     }
 }
 
+/// The label of a rule that is a choice rather than a number.
+pub(super) fn label(path: &str) -> Option<&'static str> {
+    options(path).map(|(label, _)| label)
+}
+
+/// A stored value in the words of its field.
+pub(super) fn shown(path: &str, value: &serde_json::Value) -> String {
+    let number = value.as_i64().or_else(|| value.as_bool().map(i64::from));
+    if let Some(number) = number {
+        if let Some((_, choices)) = options(path)
+            && let Some(name) = usize::try_from(number).ok().and_then(|i| choices.get(i))
+        {
+            return (*name).to_owned();
+        }
+        if let Some(unit) = super::duration::Unit::at(path) {
+            return unit.display(number);
+        }
+    }
+    value.to_string()
+}
+
 fn hint(field: &Field, default: &str) -> String {
     let mut hints = vec![];
     if default.is_empty() {
@@ -125,6 +155,98 @@ fn choice_hint(field: &Field, default: &str, choices: &[&str]) -> String {
             .ok()
             .and_then(|i| choices.get(i))
             .map_or_else(|| hint(field, default), |name| format!("Default is {name}")),
+    }
+}
+
+/// What is wrong with the rules, and which of it a person already sees. A
+/// field complains once it is left, never while somebody types in it.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Marks {
+    /// Found in the form, before any request.
+    pub wrong: Memo<Vec<Problem>>,
+    /// Found by the server.
+    refused: Signal<Vec<Problem>>,
+    left: Signal<BTreeSet<String>>,
+    /// The field to look at once the rules are on screen.
+    jump: Signal<Option<String>>,
+}
+
+pub(super) fn use_marks(edit: Signal<Edit>, template: Option<Template>) -> Marks {
+    let actions = use_context::<Actions>();
+    let left = use_signal(BTreeSet::new);
+    let jump = use_signal(|| None);
+    let wrong = use_memo(move || {
+        let edit = edit.read();
+        match &template {
+            Some(template) if edit.form != edit.base.form() => edit.form.wrong(template),
+            _ => vec![],
+        }
+    });
+    Marks {
+        wrong,
+        refused: actions.problems,
+        left,
+        jump,
+    }
+}
+
+impl Marks {
+    fn left(mut self, path: &str) {
+        if !self.left.peek().contains(path) {
+            self.left.write().insert(path.to_owned());
+        }
+    }
+
+    /// The answer of the server is about the value before this edit.
+    fn edited(mut self, path: &str) {
+        if form::error_at(&self.refused.peek(), path).is_some() {
+            self.refused
+                .write()
+                .retain(|problem| !form::covers(&problem.path, path));
+        }
+    }
+
+    fn error(self, path: &str) -> Option<String> {
+        self.left
+            .read()
+            .contains(path)
+            .then(|| form::error_at(&self.wrong.read(), path))
+            .flatten()
+            .or_else(|| form::error_at(&self.refused.read(), path))
+    }
+
+    pub(super) fn count(self) -> usize {
+        let wrong = self.wrong.read();
+        let refused = self.refused.read();
+        wrong.len()
+            + refused
+                .iter()
+                .filter(|other| wrong.iter().all(|problem| problem.path != other.path))
+                .count()
+    }
+
+    /// Show every problem in its field and go to the first one.
+    pub(super) fn look(mut self, form: &Form) {
+        let paths: Vec<_> = self.wrong.peek().iter().map(|p| p.path.clone()).collect();
+        let first = paths
+            .first()
+            .cloned()
+            .or_else(|| self.refused.peek().first().map(|p| p.path.clone()));
+        self.left.write().extend(paths);
+        self.jump.set(first.map(|path| form.target(&path)));
+    }
+}
+
+/// Beside a blue button that has to wait for a rule.
+#[component]
+pub(super) fn NeedsLook(marks: Marks, on_look: EventHandler<()>) -> Element {
+    let label = match marks.count() {
+        0 => return rsx! {},
+        1 => "1 rule needs a look".to_owned(),
+        n => format!("{n} rules need a look"),
+    };
+    rsx! {
+        Button { id:"game-look",label,variant:ButtonVariant::Link,on_press:on_look }
     }
 }
 
@@ -162,9 +284,10 @@ fn Rule(
     default: String,
     saved: String,
     edit: Signal<Edit>,
-    error: Option<String>,
+    marks: Marks,
     writable: bool,
 ) -> Element {
+    let error = marks.error(&field.path);
     let id = form::control(&field.path);
     let differs = |other: &str| {
         if let Some(unit) = super::duration::Unit::at(&field.path)
@@ -177,11 +300,18 @@ fn Rule(
     let changed = differs(&saved);
     let custom = !default.is_empty() && differs(&default);
     let path = field.path.clone();
-    let update = move |value: String| edit.write().form.set(&path, value);
+    let update = move |value: String| {
+        marks.edited(&path);
+        edit.write().form.set(&path, value);
+    };
+    let left = field.path.clone();
     let reset = {
         let path = field.path.clone();
         let default = default.clone();
-        move |_| edit.write().form.set(&path, default.clone())
+        move |_| {
+            marks.edited(&path);
+            edit.write().form.set(&path, default.clone());
+        }
     };
     rsx! {
         Setting { field_id:id.clone(),changed,custom,writable,on_reset:reset,
@@ -193,16 +323,20 @@ fn Rule(
             } else {
                 TextField { id, label:field.label.clone(), value:field.value.clone(), error, read_only:!writable,
                     kind:if field.kind==Kind::Number { TextKind::Number } else { TextKind::Text },
-                    hint:hint(&field,&default), on_edit:update }
+                    hint:hint(&field,&default), on_edit:update, on_validate:move |_| marks.left(&left) }
             }
         }
     }
 }
 
 #[component]
-fn Sections(edit: Signal<Edit>, template: Template, more: bool, writable: bool) -> Element {
-    let actions = use_context::<Actions>();
-    let problems = (actions.problems)();
+fn Sections(
+    edit: Signal<Edit>,
+    template: Template,
+    more: bool,
+    writable: bool,
+    marks: Marks,
+) -> Element {
     let draft = edit.read();
     let saved = draft.base.form();
     let defaults = Form::new(Some(&template));
@@ -220,9 +354,8 @@ fn Sections(edit: Signal<Edit>, template: Template, more: bool, writable: bool) 
                 }
                 div { class:"games-fields",
                     for field in &section.fields {
-                        Rule { key:"{field.path}", field:field.clone(),edit,writable,
-                            saved:saved.text(&field.path),default:defaults.text(&field.path),
-                            error:form::error_at(&problems,&field.path) }
+                        Rule { key:"{field.path}", field:field.clone(),edit,writable,marks,
+                            saved:saved.text(&field.path),default:defaults.text(&field.path) }
                     }
                 }
                 if writable {
@@ -242,42 +375,60 @@ fn Sections(edit: Signal<Edit>, template: Template, more: bool, writable: bool) 
     }
 }
 
-fn target(form: &Form, template: &Template, issue: &Problem) -> (String, String) {
-    let id = form.target(&issue.path);
-    let label = match issue.path.as_str() {
-        "/name" => "Game name".into(),
-        "/seed" => "Seed".into(),
-        _ => form
-            .sections(Some(template))
-            .into_iter()
-            .flat_map(|s| s.fields)
-            .find(|f| form::control(&f.path) == id)
-            .map_or_else(|| "Check the rules".into(), |f| f.label),
-    };
-    (id, label)
-}
-
 #[component]
-pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Element {
+pub(super) fn Rules(
+    edit: Signal<Edit>,
+    template: Template,
+    latest: Game,
+    marks: Marks,
+    /// The head of an open game has the blue button.
+    open: bool,
+) -> Element {
     let session = use_context::<Session>();
-    let mut actions = use_context::<Actions>();
+    let actions = use_context::<Actions>();
     let writable = allowed(session, "game.scaffold") && !actions.busy();
     let current = edit();
     let saved = current.base.form();
     let fractional = template.fractional_times(&saved);
     let changed = current.dirty();
-    let newer = changed
-        && (latest.form() != saved
-            || current.base.draft_id != latest.draft_id
-            || current.base.candidate != latest.candidate);
-    let problems = (actions.problems)();
-    let show_more = problems
+    let newer = changed && current.outdated(&latest);
+    let waits = marks.count() > 0;
+    let rare = parts(&current.form, &template, true);
+    let folded = |path: &str| {
+        matches!(path, "/seed" | "/values/dynamic_light")
+            || rare
+                .iter()
+                .flat_map(|group| &group.fields)
+                .any(|field| form::covers(path, &field.path))
+    };
+    let show_more = marks
+        .wrong
+        .read()
         .iter()
-        .any(|issue| matches!(issue.path.as_str(), "/seed" | "/values/dynamic_light"))
-        || parts(&current.form, &template, true)
-            .iter()
-            .flat_map(|group| &group.fields)
-            .any(|field| form::error_at(&problems, &field.path).is_some());
+        .chain(marks.refused.read().iter())
+        .any(|issue| folded(&issue.path) && marks.error(&issue.path).is_some());
+    // The server can refuse something that has no field of its own.
+    let loose: Vec<_> = marks
+        .refused
+        .read()
+        .iter()
+        .filter(|issue| {
+            !folded(&issue.path)
+                && issue.path != "/name"
+                && !parts(&current.form, &template, false)
+                    .iter()
+                    .flat_map(|group| &group.fields)
+                    .any(|field| form::covers(&issue.path, &field.path))
+        })
+        .map(|issue| form::title(&issue.message))
+        .collect();
+    let mut jump = marks.jump;
+    use_effect(move || {
+        if let Some(id) = jump() {
+            jump.set(None);
+            maps::focus(&id);
+        }
+    });
     let light = current.form.dynamic_light();
     let map_light = template.values["dynamic_light"] == true;
     let default_light = if map_light {
@@ -296,29 +447,18 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
             Ok(input) => actions.start.call(Change::Save {
                 input,
                 base: Box::new(draft.base.clone()),
+                template: Box::new(limits.clone()),
             }),
-            Err(issues) => actions.problems.set(issues),
+            // The button waits for these, so only a lost race gets here.
+            Err(_) => marks.look(&draft.form),
         }
     };
     rsx! {
         div { class:"games-sections",
-            if !problems.is_empty() {
-                section { role:"alert", class:"games-section games-error",
-                    h2 { "Check these rules" }
-                    for issue in &problems {
-                        {
-                            let (id, label) = target(&current.form,&template,issue);
-                            rsx! {
-                                div { class:"ui-row",
-                                    Button { label,variant:ButtonVariant::Link,on_press:move |_| maps::focus(&id) }
-                                    span { "{issue.message}" }
-                                }
-                            }
-                        }
-                    }
-                }
+            for message in loose {
+                p { role:"alert", class:"games-error", "{message}" }
             }
-            Sections { edit, template:template.clone(), more:false, writable }
+            Sections { edit, template:template.clone(), more:false, writable, marks }
             for show_more in [show_more] {
               Details { key:"{show_more}", label:"More rules", open:show_more,
                 remember:(!show_more).then_some("games.rules"),
@@ -327,8 +467,9 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                         Setting { field_id:"game-seed", changed:current.form.seed!=saved.seed,
                             custom:current.form.seed!="1",writable,on_reset:move |_| edit.write().form.seed="1".into(),
                             TextField { id:"game-seed", label:"Seed", value:current.form.seed.clone(), read_only:!writable,
-                                hint:if current.form.template=="ghost-house" { "Default is 1. The seed determines the house and where players start." } else { "Default is 1. Changing it can redraw the map." },error:form::error_at(&problems,"/seed"),
-                                on_edit:move |value| edit.write().form.seed=value }
+                                hint:if current.form.template=="ghost-house" { "Default is 1. The seed determines the house and where players start." } else { "Default is 1. Changing it can redraw the map." },error:marks.error("/seed"),
+                                on_validate:move |_| marks.left("/seed"),
+                                on_edit:move |value| { marks.edited("/seed"); edit.write().form.seed=value; } }
                         }
                         Setting { field_id:"game-light-kind",changed:light!=saved.dynamic_light(),
                             custom:light!=map_light,writable,on_reset:move |_| edit.write().form.set_dynamic_light(map_light),
@@ -338,7 +479,7 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                                 on_select:move |value:String| edit.write().form.set_dynamic_light(value=="map") }
                         }
                     }
-                    Sections { edit,template:template.clone(),more:true,writable }
+                    Sections { edit,template:template.clone(),more:true,writable,marks }
                 }
               }
             }
@@ -348,8 +489,9 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                     Setting { field_id:"game-name", changed:current.form.name!=saved.name, custom:current.form.name!=template.title,
                         writable,on_reset:{ let title=template.title.clone(); move |_| edit.write().form.name=title.clone() },
                         TextField { id:"game-name", label:"Game name", required:true, read_only:!writable, value:current.form.name.clone(),
-                            hint:"Default is {template.title}", error:form::error_at(&problems,"/name"),
-                            on_edit:move |value| edit.write().form.name=value }
+                            hint:"Default is {template.title}", error:marks.error("/name"),
+                            on_validate:move |_| marks.left("/name"),
+                            on_edit:move |value| { marks.edited("/name"); edit.write().form.name=value; } }
                     }
                 }
             }
@@ -359,8 +501,12 @@ pub(super) fn Rules(edit: Signal<Edit>, template: Template, latest: Game) -> Ele
                         else { "Unsaved changes" } }
                     Button { id:"game-reset", label:"Discard changes",variant:ButtonVariant::Quiet, disabled:!writable,
                         on_press:move |_| { actions.clear(); edit.set(Edit::from_game(&latest)); } }
-                    Button { id:"game-save", label:"Save rules", variant:ButtonVariant::Game,
-                        disabled:!writable || newer, pending:(actions.pending)().map(str::to_string), on_press:save }
+                    if !open {
+                        NeedsLook { marks,on_look:move |()| marks.look(&edit.peek().form) }
+                    }
+                    Button { id:"game-save", label:"Save rules",
+                        variant:if open { ButtonVariant::Secondary } else { ButtonVariant::Game },
+                        disabled:!writable || newer || waits, pending:actions.working(), on_press:save }
                 }
             }
             if !fractional.is_empty() {

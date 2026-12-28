@@ -142,6 +142,8 @@ pub fn ThingCard(
     detail: Option<String>,
     actions: Option<Element>,
 ) -> Element {
+    // A long name breaks after the dot, never in front of it.
+    let title = title.replace(" · ", "\u{a0}· ");
     rsx! {
         article { class: "ui-thing",
             if let Some(picture) = picture { div { class: "ui-thing-picture", {picture} } }

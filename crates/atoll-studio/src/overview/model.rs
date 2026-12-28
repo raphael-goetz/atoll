@@ -462,7 +462,19 @@ impl Home {
     }
 
     fn installation(&mut self, data: &Facts, network: Option<NetworkId>, now: Timestamp) {
+        // A network made today has nothing to lose yet. The missing backup
+        // starts to matter with the first open game or on the second day.
+        let new = network.is_some_and(|id| {
+            let created = id.into_ulid().timestamp_ms();
+            let now = now.into_jiff().as_millisecond().max(0) as u64;
+            now.saturating_sub(created) < 86_400_000
+        });
         if let Some(backup) = &data.backup
+            && !(new
+                && self.games.is_none_or(|open| open == 0)
+                && backup.config.is_none()
+                && !backup.suspended
+                && backup.last_failure.is_none())
             && (backup.suspended
                 || backup.config.as_ref().is_none_or(|config| !config.enabled)
                 || !backup.unsatisfied.is_empty()

@@ -304,6 +304,15 @@ impl CompiledPolicy {
         }
     }
 
+    /// Whether the rule for this request leads to the group it names, as the
+    /// address of a waiting room must. Free places are not looked at.
+    pub fn leads_to_group(&self, request: &RouteRequest) -> bool {
+        self.matched(request).is_some_and(|rule| {
+            !matches!(rule.selection, Selection::Deny | Selection::Lobby)
+                && (rule.group.is_none() || rule.group == request.group)
+        })
+    }
+
     pub(crate) fn matched(&self, request: &RouteRequest) -> Option<&Rule> {
         let host = request
             .host

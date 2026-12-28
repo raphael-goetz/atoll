@@ -10,8 +10,17 @@ struct Lobby {
     menu: Value,
 }
 
+/// An open game, with a menu in the lobby that leads to it.
 async fn with_game(
     ports: std::ops::Range<u16>,
+    play: impl AsyncFnOnce(&Lobby) -> Result<()>,
+) -> Result<()> {
+    with_open_game(ports, true, play).await
+}
+
+async fn with_open_game(
+    ports: std::ops::Range<u16>,
+    menu: bool,
     play: impl AsyncFnOnce(&Lobby) -> Result<()>,
 ) -> Result<()> {
     let guests = atoll_game_host::testing::fixtures(Path::new(env!("CARGO_TARGET_TMPDIR")))
@@ -38,7 +47,7 @@ async fn with_game(
     let published = change(&staff, "game.publish", key.clone()).await?;
     let release = published["release_id"].as_str().context("no release")?;
     // Let each startup peak pass before asking this one node for another server.
-    ready.serving_release(&staff, release).await?;
+    let serving = ready.serving_release(&staff, release).await?;
     let launched = placed(&staff, "game.launch", key.clone()).await?;
     ensure!(launched["release_id"] == release, "{launched}");
     let game: GroupId = serde_json::from_value(launched["group_id"].clone())?;
@@ -60,7 +69,11 @@ async fn with_game(
         "{view}"
     );
 
-    let menu = publish_menu(&ready, &staff, game).await?;
+    let menu = if menu {
+        publish_menu(&ready, &staff, game).await?
+    } else {
+        json!({"instance_id": serving["id"], "generation": serving["generation"]})
+    };
     let lobby = Lobby {
         ready,
         staff,
@@ -321,4 +334,80 @@ async fn cancel_from_a_menu_queue_returns_to_a_restarted_lobby() -> Result<()> {
         bot.disconnect().await?;
         Ok(())
     }).await
+}
+
+/// Nobody made a menu, a gate or a route here. The proxy names the game, and
+/// what a click on that name sends is the way to the match.
+#[tokio::test]
+async fn play_leads_from_a_plain_lobby_through_the_waiting_room_to_the_match() -> Result<()> {
+    with_open_game(24_620..24_630, false, async |lobby| {
+        let says = async |bot: &mut Bot, command: &str, answer: &str| {
+            bot.command(command).await?;
+            until(bot, |events| told(events, answer))
+                .await
+                .with_context(|| format!("waiting for {answer:?} after {command}"))
+        };
+        let mut first = lobby.connect("First").await?;
+        let mut second = lobby.connect("Second").await?;
+        for bot in [&mut first, &mut second] {
+            until(bot, |events| told(events, "Open now: [Hill]"))
+                .await
+                .context("waiting for the hint in the lobby")?;
+        }
+        says(&mut first, "/play", "[Hill]  nobody yet").await?;
+        let unknown = "There is no open game called moon.\n[Hill]";
+        says(&mut first, "/play moon", unknown).await?;
+
+        first.complete("/play h").await?;
+        let hill = |events: &[BotEvent]| {
+            matches!(events.last(), Some(BotEvent::Completions(keys)) if keys == &["hill"])
+        };
+        until(&mut first, hill).await.context("completing /play")?;
+
+        first.command("/play hill").await?;
+        lobby.ticket(&mut first).await?;
+        says(&mut first, "/play hill", "You are waiting for a game.").await?;
+        second.command("/play HILL").await?;
+        let (one, two) = tokio::try_join!(is_red(&mut first), is_red(&mut second))?;
+        ensure!(one != two, "both players were on the same team");
+        lobby
+            .wait_for("queue.inspect", "the arena's start acknowledgement", |q| {
+                q["matches"][0]["players"] == 2 && q["matches"][0]["phase"] == "running"
+            })
+            .await?;
+        // The command works in a game as well.
+        says(&mut second, "/play hill", "You are already in Hill.").await?;
+
+        let red = if one { &mut first } else { &mut second };
+        red.move_to(9.5, 64.0, 0.5).await?;
+        until(red, |events| told(events, "red wins")).await?;
+        lobby
+            .wait_for("queue.inspect", "the end of the match", |q| {
+                q["matches"].as_array().is_some_and(Vec::is_empty)
+            })
+            .await?;
+        lobby.both_in_lobby().await?;
+        // The hint came once. The list still answers.
+        let seen = says(&mut first, "/play", "[Hill]").await?;
+        ensure!(!told(&seen, "Open now:"), "a second hint: {seen:?}");
+
+        let network = json!({"network_id": lobby.ready.network_id});
+        let mut settings = lobby
+            .staff
+            .read::<Value>("queue.settings.get", &network)
+            .await?
+            .output;
+        settings["policy"]["rooms"] = json!([]);
+        let input = json!({
+            "network_id": lobby.ready.network_id,
+            "expected_revision": settings["revision"], "policy": settings["policy"],
+        });
+        change(&lobby.staff, "queue.settings.set", input).await?;
+        says(&mut first, "/play hill", "Hill is closed right now.").await?;
+        says(&mut second, "/play", "No game is open right now.").await?;
+        first.disconnect().await?;
+        second.disconnect().await?;
+        Ok(())
+    })
+    .await
 }
