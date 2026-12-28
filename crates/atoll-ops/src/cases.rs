@@ -789,8 +789,21 @@ struct SummaryInput {}
 
 // Every open Studio page asks for the summary several times a minute. Requests
 // share no service that outlives them, so keep the closed figures here.
-type Summaries = Mutex<HashMap<(PathBuf, NetworkId), Arc<stats::Cache>>>;
-static SUMMARIES: LazyLock<Summaries> = LazyLock::new(Mutex::default);
+type Summaries = HashMap<(PathBuf, NetworkId), Arc<stats::Cache>>;
+static SUMMARIES: LazyLock<Mutex<Summaries>> = LazyLock::new(Mutex::default);
+
+/// The network comes from the caller, who may name one that does not exist.
+const MAX_SUMMARIES: usize = 256;
+
+fn kept(summaries: &mut Summaries, key: (PathBuf, NetworkId)) -> Arc<stats::Cache> {
+    if summaries.len() >= MAX_SUMMARIES
+        && !summaries.contains_key(&key)
+        && let Some(other) = summaries.keys().next().cloned()
+    {
+        summaries.remove(&other);
+    }
+    summaries.entry(key).or_default().clone()
+}
 
 struct Summary;
 
@@ -813,13 +826,12 @@ impl ReadOperation for Summary {
     ) -> Result<stats::SupportSummary, ApiError> {
         let (network, _) = staff(ctx)?;
         let data = ctx.service::<WriteServices>()?.store.data_dir().to_owned();
-        let cache = SUMMARIES
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .entry((data, network))
-            .or_default()
-            .clone();
-        blocking(ctx, move |tx| {
+        let cache = kept(
+            &mut SUMMARIES.lock().unwrap_or_else(PoisonError::into_inner),
+            (data, network),
+        );
+        let store = ctx.service::<WriteServices>()?.store.clone();
+        scan(store, move |tx, _| {
             stats::support(tx, network, Timestamp::now(), &cache)
         })
         .await
@@ -876,4 +888,16 @@ mod tests {
         assert_eq!(list(false).unwrap_err().code, ErrorCode::Unavailable);
     }
 
+    #[test]
+    fn invented_networks_take_no_room_for_ever() {
+        let mut summaries = Summaries::default();
+        let key = (PathBuf::from("data"), NetworkId::generate());
+        for _ in 0..MAX_SUMMARIES * 2 {
+            kept(&mut summaries, (key.0.clone(), NetworkId::generate()));
+        }
+        assert_eq!(summaries.len(), MAX_SUMMARIES);
+        let first = kept(&mut summaries, key.clone());
+        assert!(Arc::ptr_eq(&first, &kept(&mut summaries, key)));
+        assert_eq!(summaries.len(), MAX_SUMMARIES);
+    }
 }
