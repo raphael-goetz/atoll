@@ -407,7 +407,7 @@ Periodic checkpoints use `RunningEngine::background_checkpoint()`. The game
 continues during the initial copy and final verification. One tick flushes
 pending writes. A later tick flushes again, checks for changes and copies
 what remains. If the check and copy exceed their budget, the previous
-checkpoint stays current. See the [backup guide](../../docs/guide/upgrades.md#how-current-a-world-in-a-backup-is)
+checkpoint stays current. See the [backup guide](../../docs/architecture/backups.md#how-current-a-world-in-a-backup-is)
 for the schedule and limits.
 
 Each distinct checkpoint stores a full copy of the world or overlay. Allow

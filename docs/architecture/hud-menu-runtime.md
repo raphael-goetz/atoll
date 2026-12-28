@@ -465,7 +465,7 @@ version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
 valid. To use
 the new actions in one of them, move it with the `version` field of
-`kraken.draft.patch`, see [Upgrades](../guide/upgrades.md#after-the-upgrade-add-the-second-menu-schema).
+`kraken.draft.patch`, see [Upgrades](../guide/release-notes.md#add-the-second-menu-type).
 
 `kraken.schema.install_gameplay` does the same for `atoll.game`, `atoll.map`,
 `atoll.kit`, `atoll.reward` and `atoll.network_settings`. In Studio, the same

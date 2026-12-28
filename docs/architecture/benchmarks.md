@@ -216,7 +216,7 @@ caused these two is not proven, because the log of the run is gone.
 A third fault showed in a run beside other work on the same disk: all game servers ended at once, because
 the answers of their monitors waited more than two seconds for the disk. A server in play now waits up to 30 seconds
 for its monitor, and the monitor answers while the disk is blocked. The limits are in
-[When the disk is blocked](../guide/upgrades.md#when-the-disk-is-blocked).
+[When the disk is blocked](backups.md#when-the-disk-is-blocked).
 
 The second version contains the repairs of all three. It also contains everything else that was merged between
 the two versions, such as live content updates and data erasure. Later changes to logins and the waiting room are not in it.

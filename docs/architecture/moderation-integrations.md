@@ -162,7 +162,7 @@ Turning Discord linking off or changing the key keeps existing links.
 the Discord account ID from whoever held `discord.link`. They are removed. No
 installation could use them: a code needed a player's web session, and no route
 creates one. The upgrade deletes what that flow stored, see
-[the upgrade guide](../guide/upgrades.md#before-the-upgrade-discord-links-are-dropped).
+[the upgrade guide](../guide/release-notes.md#players-link-discord-again).
 The built-in role `integration.discord` still exists, so assignments stay
 valid, but it only holds the grants every role has.
 

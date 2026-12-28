@@ -171,7 +171,7 @@ node agents. Do not roll out writable groups between those steps, including
 through automatic content updates. Wait for a current `world_recovery: true`
 heartbeat from each owner and start every persistent world on the serving
 revision. Each writer goes offline during its restart.
-[Verify the chosen backup with the recovery key](../../docs/guide/upgrades.md#steps)
+[Verify the chosen backup with the recovery key](../../docs/guide/restore.md#check-the-backup)
 before an irreversible change. Back up remote worlds separately.
 
 ```sh
@@ -239,7 +239,7 @@ If the rollout halts again, check `rollout.slots` in `group.get`.
 | `restore_failed` | Read the last transition in `instance.list`. Free space for two copies of the saved world, resolve a writer still holding the lock, or recover the exact saved checkpoint from a trusted copy. Then repeat step 3 |
 
 If the checkpoint or its host is lost, follow the
-[coordinated recovery procedure](../../docs/guide/upgrades.md#before-an-irreversible-upgrade).
+[coordinated recovery procedure](../../docs/architecture/store-versions.md#before-an-irreversible-upgrade).
 The installation backup does not contain remote worlds. Restore a remote
 node from its own backup together with the matching controller state.
 

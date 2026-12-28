@@ -101,7 +101,7 @@ Publish the server executable and UTF-8 TOML containing a `[server]` table
 through the [template workflow](../atoll-control/README.md). The node polls
 the v1 operation API about once per second and retries transient failures
 with a delay of up to 15 seconds. It starts with a full snapshot on every
-restart. A saved cursor fences rollback. A [restore](../../docs/guide/upgrades.md#restore)
+restart. A saved cursor fences rollback. A [restore](../../docs/guide/restore.md)
 leaves the cursor out and the file `restored` in its place. The node then
 matches its instance records with the first assignments. It removes every
 ended generation, with its logs, launch record and exit receipt, except those

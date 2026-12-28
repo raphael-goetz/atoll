@@ -197,7 +197,7 @@ revision. After a completed irreversible rollout, use the
 while the recorded rollout, worlds and owners still match. Later rollouts
 carry the incompatible revisions forward. They reject a return to one of
 those revisions and to any other revision with the same runtime digest.
-To return to one, use the [coordinated backups](../guide/upgrades.md#before-an-irreversible-upgrade)
+To return to one, use the [coordinated backups](store-versions.md#before-an-irreversible-upgrade)
 taken before the upgrade.
 
 ## Limits
