@@ -144,6 +144,53 @@ can count shared pages twice.
   groups weekly version updates by ecosystem, one group for Actions and one
   for Cargo. Both exclude the pinned `vendor/pumpkin/` subtree.
 
+## Build a release archive
+
+From the repository root, run
+
+```sh
+cargo xtask dist
+```
+
+It builds the Studio bundle, then the release binaries for the host with
+the revision and commit date compiled in, and writes to `target/dist`:
+
+- `atoll-<version>-<target>.tar.gz` and its `.sha256` file,
+- `atoll-<version>-source.tar.gz`, the committed tree as corresponding
+  source, and its `.sha256` file.
+
+Before archiving, it runs each staged binary with `--version` and checks
+every member against [the asset inventory](../../packaging/assets.toml).
+Unlisted or unapproved material stops the build. The license bundle comes
+from `cargo tree` for each binary, with the license and notice files each
+crate ships. Crates without a license file get the canonical text for their
+declared license. `--target TRIPLE` cross-builds without the smoke test.
+`--out DIR` changes the output directory.
+
+The Linux archives are built on Ubuntu 22.04. `--max-glibc 2.35` fails the
+release when a binary needs a newer glibc, and `manifest.json` records the
+measured minimum. The macOS archives use the Rust toolchain's default minimum
+macOS version and are not notarized.
+
+A source build downloads crates. Unless `PUMPKIN_MINECRAFT_SERVER_JAR` points
+to a local copy, it also downloads the vanilla server data that Pumpkin's build
+reads. See the
+[server build inputs](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
+
+The binaries are GPL-3.0-only because they link Pumpkin. `SOURCE.md` in each
+archive names the source revision and how to rebuild it. The
+[licensing decision](../adr/0012-licensing.md) records what is still open.
+
+| Archive member | Purpose |
+|---|---|
+| `atoll` | The single executable, with Studio embedded |
+| `atoll-proxy` | Optional standalone Java proxy for split deployments |
+| `systemd/` | Optional systemd units, the `atoll` account and environment templates |
+| `examples/proxy.toml` | Template for `atoll-proxy` |
+| `COPYING`, `SOURCE.md`, `PATCHES.md` | GPL-3.0 text, corresponding source and rebuild steps, and the vendored Pumpkin patch history |
+| `licenses/` | Texts for every bundled crate, font and data notice, indexed in `licenses/README.md` |
+| `manifest.json` | Version, source revision, build command, SHA-256 of every file and the resolved dependencies |
+
 ## Release and docs workflows
 
 - [Release](../../.github/workflows/release.yml) publishes only for a

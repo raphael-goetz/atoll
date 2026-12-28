@@ -1,10 +1,10 @@
 # Live staff console
 
-Step 86 gives staff a live view of the network and a safe way to watch a
-player. It covers
+Staff have a live view of the network and a safe way to watch a player. It
+covers
 [MD-002 and MD-033 to MD-036](../requirements/moderation.md#staff-console-and-live-support).
-Studio shows it on two pages, **Live players** (`/players/live`) and
-**Chat** (`/chat`), both in the network navigation.
+Studio shows it under **Players**, on the tabs **Players** (`/players`, and
+`/players/live` for who is online) and **Chat** (`/chat`).
 
 ## Player directory
 
@@ -25,10 +25,9 @@ Supporters see the rows for `players.read`; moderators see them all. Every
 login, transfer and disconnect of a visible player appends a
 `player.directory.changed` event. A person hidden with `social.hide` causes one
 event when they are hidden and one when they are shown again, and none in
-between. The event names only the network. The
-Live players page subscribes to `player.directory` on the event socket and
-reloads on each event, so a join, a move or a leave appears without a
-manual reload. Pausing keeps the list and counts missed changes.
+between. The event names only the network. The page subscribes to
+`player.directory` on the event socket and reloads on each event, so a join, a
+move or a leave appears without a manual reload. Pausing keeps the list and counts missed changes.
 
 A host started with `atoll up` writes down regularly that its proxy is alive.
 After a crash or a power cut, the open sessions end at that moment and not at the
@@ -40,11 +39,46 @@ session epoch and the destination. Studio reviews that scope before
 confirming. If the player moved or logged in again, the epoch no longer
 matches and the action is refused without changing anything.
 
+`player.list` returns the retained visits of a network, newest first. It holds
+everybody who is online or has a visit within the retention period for
+`history`. Filter by name `prefix` and use a `limit` of 1–100. Over HTTP, pass
+`next_cursor` as `cursor` on the next request envelope and keep the input
+unchanged. With `reference` the list holds exactly that person or nobody.
+Without `players.sessions`, it leaves out the first visit, the number of visits
+and the time connected.
+
+A person hidden with `social.hide` appears in no list, and the counts of
+connections stay true. Only staff who may act on people
+(`moderation.sanction`, `players.identity`, `players.links` or
+`social.moderate`), and those who answer privacy requests (`privacy.export` or
+`privacy.erase`), can still look up the exact name. Everybody else gets
+“Unknown player”, as for a name that does not exist, also from
+`player.sessions` and `observe.start`.
+
+Readers who may not act on people do not see a hidden person in game results
+either. `concealed` says how many entries are missing, and a hidden winner is
+called “Hidden player”. The recipients of a public message leave hidden people
+out in the same way. `chat.stream` does include what a hidden person writes,
+because the players on the server read it too.
+
+To kick a hidden person who is online, pass `session: true` to `player.lookup`.
+It adds the live session that the kick needs, for staff who may act on people.
+
+### Names that change hands
+
+The new owner of a Minecraft name gets it at their next login. The earlier
+holder keeps everything else: sanctions, reports, links, friends and support
+conversations belong to the person and never to the name. Until they return
+under their new name, lists show the old one with `former_name: true`, and the
+search finds both people. In the game it reads “(former name)”. A network
+started with `--offline-dev` cannot tell who owns a name, so there a name stays
+with the first player who used it.
+
 ## Support inbox
 
 `support.list` (capability `support.read`) is also a live subscription. Its
 events name only the network. Studio reads the list and the open conversation
-again after each one. See [live support](../guide/support.md).
+again after each one. See [support conversations](support.md).
 
 ## Chat stream
 
@@ -78,7 +112,7 @@ carry them out at the tick boundary.
 
 ### Link a character
 
-**Create link code** on the Live players page (`observe.link`) returns a
+**Create link code** in the panel of a player (`observe.link`) returns a
 command such as `/link K7…`. The staff member types it in the game with the
 character to use. The proxy consumes the command, so no server and no other
 player sees it. A code works once, for five minutes, and only while the
@@ -87,8 +121,8 @@ staff session that created it is valid.
 The code alone links nothing. The game names the staff account and asks for
 `/link confirm`, within the same five minutes. So nobody is linked without
 reading whose account it is. The question also says what a link means: the
-account can move the character, and the character acts for the account and
-builds with its rights. Links from before that sentence existed still serve
+account can move the character and change its game mode, and the character
+acts for the account and builds with its rights. Links from before that sentence existed still serve
 for observing. `/build` refuses them until the same character has confirmed a
 new code. The player can end the link at any time with
 `/link remove`, which also ends a running observation. Staff with

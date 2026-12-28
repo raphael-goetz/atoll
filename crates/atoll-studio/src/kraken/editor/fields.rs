@@ -1415,9 +1415,9 @@ mod tests {
     #[test]
     fn scene_guide_tracks_seed_and_validate_with_their_own_kind()
     -> Result<(), Box<dyn std::error::Error>> {
-        let guide = include_str!("../../../../../docs/guide/publish-content.md");
+        let guide = include_str!("../../../../../docs/guide/publish-scene.md");
         let example = guide
-            .split_once("## Publish a scene")
+            .split_once("## Write the scene")
             .ok_or("scene section")?
             .1
             .split_once("```json")

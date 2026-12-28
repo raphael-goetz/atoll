@@ -41,15 +41,12 @@ default handle `owner` and the password you entered at the hidden prompt.
 For an existing installation skip bootstrap. To isolate a test installation,
 pass the same `--data-dir` to bootstrap and serve. The sign-in page always
 includes first-run instructions. The anonymous API does not expose whether an
-owner exists. Account creation stays outside Studio.
-
-Open [Content](../development/kraken-studio.md)
-to manage content, compare revisions and review deployments.
+owner exists. The owner adds other accounts under **Settings**, **Team**.
 
 The [Rust builder](../../xtask/src/studio.rs) checks the token
 projection and builds `atoll-studio` for `wasm32-unknown-unknown` with the
-size-optimized `studio-wasm` profile. It installs the matching `wasm-bindgen` CLI from the workspace lockfile
-into `~/.cargo/bin` when needed. The generated self-starting ES module,
+size-optimized `studio-wasm` profile. It installs the matching `wasm-bindgen`
+CLI from the workspace lockfile into `~/.cargo/bin` when needed. The generated self-starting ES module,
 interpreter modules, CSS and WASM have content-hashed filenames. The builder
 adds a reproducible `.gz` copy wherever compression saves bytes. No separate
 JavaScript runtime or development server is needed.
@@ -57,8 +54,9 @@ JavaScript runtime or development server is needed.
 The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
 working directory at startup. Rebuild and restart after changes. Pass
 `--studio-dir <directory>` to load a different bundle. With no default bundle
-`atoll api serve` continues to serve the API alone. [`atoll up`](../../README.md#run-a-network-in-one-command)
-requires the Studio bundle and enables authenticated MCP on the same origin. For a self-contained
+`atoll api serve` continues to serve the API alone.
+[`atoll up`](../../README.md#run-a-network-in-one-command) requires the Studio
+bundle and enables authenticated MCP on the same origin. For a self-contained
 executable, build in this order and distribute the resulting `atoll` binary.
 
 ```sh
@@ -80,8 +78,8 @@ Both variants have the same cache lifetime. A caching proxy must respect
 `Vary: Accept-Encoding` and the index also varies by `Cookie`.
 
 Studio starts in **Dark**. Choose **System** to follow the device, including
-changes while Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
-first-party preference cookie. The host varies the index by cookie so the
+changes while Studio is open. The choices are in the account menu. An explicit
+**Light**, **Dark** or **System** choice sets a first-party preference cookie. The host varies the index by cookie so the
 stylesheet can apply the chosen palette before the app loads. A blocked
 preference cookie leaves the choice active for the current page.
 
@@ -101,32 +99,22 @@ preference cookie leaves the choice active for the current page.
    and retry. A revoked or expired session returns to sign-in.
 4. Studio selects a sole network automatically. With several networks,
    choose one in the header. Switching requests a new scoped catalog and
-   discards pending reviews.
-   The route carries only the operation name and optional network ID.
-   Player queries require an exact network scope and the appropriate grants.
-   Opening `/operations/player.lookup` without a network offers a picker or
-   setup guidance. Unknown operations show a message inside the console.
-   With both `player.lookup` and `player.sessions`, search for **Find a player**
-   on Home and enter their current name to inspect their session.
-5. On Home, search for **See how full the machine is** to compare desired
-   replicas with running instances from
-   `group.list` and `instance.list`. Running counts ready or allocated
-   instances that still have run intent. The state breakdown includes
-   starting, draining, stopped and failed instances. The installation view
-   reads up to four networks per page. Each instance shows its latest live
+   discards pending reviews. The route carries only the operation name and
+   optional network ID. Opening `/operations/player.lookup` without a network
+   offers a picker or setup guidance. Unknown operations show a message inside
+   the console.
+5. Open **Servers** and compare the wanted number of servers with the running
+   ones from `group.list` and `instance.list`. Running counts ready or allocated
+   instances that still have run intent. Each instance shows its latest live
    server-link phase, player count, tick rate and sample time. A dash in
    the player total means the count is incomplete. A full but healthy
    server still contributes its players. Stale reports expire after 30 seconds.
-6. Select a network and open **Queues and matches** (`/queues?network=<id>`).
-   With `network.read`, the page refreshes `queue.inspect` and
-   `reservation.inspect` every five seconds until you pause or leave. The
-   readings can overlap. A player moving to a server can also hold a seat.
-   Join the default lobby to see occupied seats. A fresh network has no
+6. Open **Waiting players** (`/queues?network=<id>`). With `network.read`, the
+   page refreshes `queue.inspect` and `reservation.inspect` every 15 seconds,
+   and every five while somebody waits. The readings can overlap. A player
+   moving to a server can also hold a seat. A fresh network has no
    [mode queues](../architecture/autoscaling.md#scaling-from-an-admission-queue)
-   or allocated matches. In a configured room, check the UTC roster deadline,
-   waiting and ready counts, and the last reason for each deferred placement.
-   Open a room to inspect its group or a match to inspect the serving instance.
-   Compare the generation on both pages in case the server has restarted.
+   or allocated matches.
 7. Check keyboard navigation, the command palette, all three theme choices,
    reduced motion and a 320 CSS pixel viewport. **Sign out** revokes the
    session on the host. Reload to verify that the cookie no longer grants
@@ -320,12 +308,47 @@ proof and the trusted `Origin`, like every other browser mutation.
 | `asset.get` | `content.read` | `path` or `hash`. Returns the asset and up to 20 published entries that reference its hash. |
 | `GET /v1/assets/{hash}` | `content.read` | The bytes of a library asset of the caller's scope, with `nosniff`, a sandbox CSP and private immutable caching. |
 
+#### What the checks accept
+
+| File | Use | Checked for |
+| --- | --- | --- |
+| `.png` | Item texture, block texture, other texture or font sheet | A real PNG. At most 8,192 pixels per side. Square power-of-two frames for item and block textures. An even glyph grid for fonts |
+| `.ogg` | Sound | One Ogg Vorbis stream, at most two channels, 8 to 96 kHz, at most ten minutes |
+| `.json` | Java block or item model | Valid model JSON within the nesting and size limits |
+| `.schem` | Schematic | A readable Sponge schematic. Whether the server knows its blocks is checked when it is pasted |
+| `.bbmodel` | Blockbench project | Readable by the model importer. Its findings, such as a texture it cannot find, are shown before saving |
+
+One file may be at most 32 MiB, a `.json` or `.bbmodel` 4 MiB including embedded
+textures. A network holds up to 512 MiB of assets. Paths use the network's own
+namespace; `minecraft:` is reserved for the game.
+
+An upload that nobody registers expires one hour after its last part, and its
+bytes are removed. Each session runs at most two uploads at once. The CLI sends
+parts of 1 MiB, so a large world needs little memory, and only a part that takes
+longer than two minutes stops the upload.
+
+Content that uses a replaced file keeps the old one until the file is chosen
+again. A picture that a model names by its path is different: a published release
+keeps the old one, and the next release that changes an item, a block or another
+entry of the resource pack takes the new one. The checks of a draft, the review
+request and the publication list such files.
+
+World ZIPs may expand to at most 1 GiB and 32,768 files. Archives with paths that
+leave the world folder, links or several worlds are refused. The `.atoll/` folder
+of an Atoll workspace and files an operating system adds (`__MACOSX/`,
+`.DS_Store`, `Thumbs.db` and similar) are left out and listed. Custom items in
+chests, item frames and other places of an imported world or schematic become
+plain items, and the import lists the files of a world that had some. A chunk
+that contains blocks and specifies an unknown generation stage or retrogen target
+is refused, because regenerating it could overwrite builds.
+
 ### Build projects
 
 These need the scope of a network and a host that runs build worlds, which is
 `atoll up`. Without one they answer `unavailable`. An edit belongs to the
 account that made it: nobody else can follow, cancel or undo it. The syntax of
-patterns and masks is in the [builder's guide](../guide/building.md).
+patterns and masks is in the
+[build commands](../guide/build-commands.md#name-the-blocks-to-write).
 
 | Operation | Grant | Notes |
 | --- | --- | --- |
@@ -393,6 +416,56 @@ and a `request` ID. For `item.delivery.get` use the same target with
 `request` in place of `release`. Only `delivered` confirms insertion.
 See [server setup and outcomes](../../crates/atoll-server/README.md#custom-items)
 before retrying a request.
+
+### Give items and open menus
+
+From a script or the CLI, use the operations.
+`item.deliver` puts one stack into the inventory of an online player. It
+takes the network, group, instance, its `generation`, the `release`, the
+player's UUID as `player`, the item's permanent ID as `id` and a `count`.
+`item.engine.list` shows the IDs of the items on an instance.
+
+- A count above the item's stack size is refused with "Count is outside this
+  item's stack limit".
+- The receipt only says that the delivery is queued. Call
+  `item.delivery.get` with its `request` ID. `delivered` means that the stack
+  is in the first empty slot, where the hotbar comes first.
+- **A replaced lobby starts every player with an empty inventory.** The lobby
+  distro does not save player data, so a delivered item is gone after the
+  next replacement. Live updates keep the inventory.
+
+`menu.open` opens a menu for an online player. It takes the same instance
+fields without the release, the UUID as `player` and the menu's permanent ID
+as `menu`. The items that the menu uses as icons must be in the same release.
+The answer says `queued`, not opened: a refusal by the server is a warning in
+`instance.logs`. A player who is not on that instance is refused at once.
+
+#### Find the UUID of a player
+
+`player.lookup` returns a reference (`pref_…`). Item delivery, menus and
+scenes need the UUID. `player.resolve` returns it in the field `player` for
+anyone who has joined the network:
+
+```sh
+atoll ops call player.resolve --input '{"name":"Player1"}' \
+  --scope '{"network":"<id>"}'
+```
+
+It needs the grant `players.identity`, which the roles `owner` and
+`duty.identity` hold, and a staff session. API and agent tokens cannot call
+it. Without a network in `--scope`, all `player.*` operations are refused and
+`atoll ops list` leaves them out. Its last line says how many operations are
+missing and which `--scope` shows them.
+
+With real accounts this is the Mojang UUID. Under `--offline-dev` it is the
+offline UUID that Minecraft derives from the name, including its upper and
+lower case.
+
+#### Sign in from a script
+
+Sign in once and reuse the session. An account has five sign-in attempts,
+and one comes back every 12 seconds. After that `auth.login` answers
+`rate_limited` with "Too many login attempts".
 
 ## Inspect custom blocks
 
@@ -564,6 +637,31 @@ the default same-origin browser session. `discover_page`, `read`, `dry_run`,
 `plan`, `apply`, `invoke` and `events` work on Tokio and browser WASM.
 See the [live transport tests](../../crates/atoll-api/tests/all/live.rs) for
 typed calls and subscriptions.
+
+### Scripts and a saved sign-in
+
+`atoll auth login` keeps a session for later commands. Scripts on a machine or
+account where somebody signed in see this, compared with versions before it:
+
+| Command | Before | Now |
+| --- | --- | --- |
+| `atoll system info`, `atoll ops list`, `atoll ops describe` after a sign-in | Answered from this machine with exit code 0 | Ask the host of the sign-in. Exit code 3 if the session has ended, 6 if the host does not answer. The message names the host. |
+| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file. If the file is damaged, or other users can change it or its directory, `atoll auth login` needs `--server` or `ATOLL_SERVER` |
+| `atoll system info` with `ATOLL_SERVER` set | Answered from this machine | Asks that server |
+| `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
+| A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |
+| `atoll ops list` against a host, without `--json` and without `--scope` | Printed the operations | Prints one more line on standard output if operations are missing because they need a network |
+
+A second `atoll auth login` to the same host ends the session it replaces. Its
+confirmations no longer count, and commands that still run with it fail, for
+example a long `atoll ops upload`. Scripts that run in parallel each use their
+own `HOME` or `ATOLL_SESSION`. [Review from a
+script](../architecture/ai.md#review-from-a-script) says how long the session
+of a reviewer must last.
+
+A script that must not depend on a sign-in sets `HOME` to its own directory or
+names `--server` and its own `ATOLL_TOKEN`. `atoll auth logout` restores the
+local answers.
 
 ## Review a contract change
 

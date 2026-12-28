@@ -50,8 +50,8 @@ Content releases, packs and configuration may change between the revisions.
 A group following a Kraken environment can use `strategy: live`. The
 [compatibility rules](content-delivery.md#which-changes-are-live) apply to
 the whole release. When the group needs a replacement, `rollout.reason`
-explains why. The same reason appears in `node.live` and on Studio's
-Releases page.
+explains why. The same reason appears in `node.live` and in Studio under
+**Content**, **More actions**, **Versions**, **Servers using this version**.
 
 Live batches reuse each instance ID, generation, connection and writer.
 There is no surge, drain or checkpoint. Each slot waits for an authenticated
@@ -197,7 +197,7 @@ revision. After a completed irreversible rollout, use the
 while the recorded rollout, worlds and owners still match. Later rollouts
 carry the incompatible revisions forward. They reject a return to one of
 those revisions and to any other revision with the same runtime digest.
-To return to one, use the [coordinated backups](../guide/upgrades.md#before-an-irreversible-upgrade)
+To return to one, use the [coordinated backups](store-versions.md#before-an-irreversible-upgrade)
 taken before the upgrade.
 
 ## Limits

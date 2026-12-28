@@ -68,7 +68,7 @@ are not loaded stay on the list until somebody loads the chunk. The
 each step, with and without a save of the terrain in between, and start it
 twice.
 
-A [world checkpoint](../guide/upgrades.md#how-current-a-world-in-a-backup-is)
+A [world checkpoint](backups.md#how-current-a-world-in-a-backup-is)
 waits for a change in progress and keeps the next one out while it copies. It
 can still hold a change whose player could not be saved. A server restored from
 it settles that change at its start like any other.

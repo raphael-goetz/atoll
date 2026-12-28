@@ -164,8 +164,34 @@ startup budget. A local lobby and a session can occupy both default ports.
 Stop the session before a lobby rollout if there is no replacement capacity.
 An empty session [expires automatically](autoscaling.md#development-sessions).
 
+**Servers**, **Add servers**, **Development** in Studio creates a group from a
+template of its own. This input to `group.create` does it with the starter
+template and follows a Kraken environment from the start.
+
+```json
+{
+  "network_id": "<network>",
+  "name": "workshop",
+  "environment": "dev",
+  "kind": "dev",
+  "template_id": "<template>",
+  "revision": 1,
+  "follow": "dev"
+}
+```
+
+Omit `follow` to use the template's release. A session without match slots takes
+most releases while it runs, and players stay connected. A session with match
+slots always gets a new server, and its current matches finish on the old one.
+A host shared with production is supported only with enforced kernel filesystem
+isolation and delegated cgroup v2 limits for CPU, memory and process counts.
+
+`group.scale` with zero replicas closes an empty session at once. One with
+players, a reserved seat or a waiting match command stays until it has been
+empty for the idle time. Capacity returns after the node confirms exit.
+
 Publish a revision with `world` set to `writable` for persistent terrain and
-player saves. For matches choose a disposable world and set
+player saves. Omit `follow` for lasting world edits. For matches choose a disposable world and set
 `capacity.matches` to 1–32. This enables the [arena interfaces](#hosting-arena-matches)
 on Dev. A game needs both a component and its manifest. Each match opens a
 private world from the assigned map or empty terrain.
@@ -199,6 +225,18 @@ the release the server reports as active. The managed `dev_debug` and
 game build. No profiler listener, file watcher or native plugin is required.
 
 The [development guide](../guide/dev-server.md) explains the controls.
+The developer and admin roles include `dev.debug`. `viewers` in
+`dev.profile.get` lists up to 256 Java logins. Its answer reports the `sequence`
+of the last command and whether the server `accepted` it, so wait for it before
+sending another command. A reconnect clears the overlay and assigns a new
+connection number. Delayed commands for the old login are refused. The action
+bar shows tick time, entity and chunk counts, resident memory where available,
+the release suffix and the viewer's game build prefix.
+
+A capture stops at the requested time or 1,200 ticks, whichever comes first. The
+summary has the final tick count, missed deadlines and mean and peak times in
+nanoseconds. Systems appear in descending order of mean time.
+
 Viewer state belongs to one Java connection. Private block displays outline
 nearby objects and regions without placing blocks or changing collisions.
 Each refresh considers up to three nearby objects of each kind within 12

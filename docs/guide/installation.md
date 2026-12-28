@@ -1,253 +1,237 @@
-# Installation
+# Install Atoll on a server
 
-Atoll ships as one archive per platform. The `atoll` executable inside is
-the whole default installation: CLI, `atoll up`, control plane, node agent,
-proxy with limbo, API, MCP and the embedded Studio. It also runs the game
-servers it supervises. The systemd units and container files are optional; `atoll up` needs none of them.
+At the end, Atoll runs as a service on your Linux server. It starts with the
+machine, and players can join from the internet. You need a Linux server with
+systemd, a way to become `root` on it, and about ten minutes.
+
+To try Atoll on your own computer first, follow the
+[Quickstart](quickstart.md). To run it with Docker, follow
+[Run Atoll in containers](containers.md).
 
 ## Platforms
 
-| Target | Runs on |
+| Archive name contains | Runs on |
 |---|---|
-| `x86_64-unknown-linux-gnu` | 64-bit x86 Linux with glibc 2.35 or newer, for example Ubuntu 22.04 or Debian 12 |
-| `aarch64-unknown-linux-gnu` | 64-bit Arm Linux with glibc 2.35 or newer |
+| `x86_64-unknown-linux-gnu` | Linux on a 64-bit Intel or AMD processor, for example Ubuntu 22.04 or Debian 12 |
+| `aarch64-unknown-linux-gnu` | Linux on a 64-bit Arm processor |
 | `aarch64-apple-darwin` | macOS on Apple silicon |
 | `x86_64-apple-darwin` | macOS on Intel |
 
-The Linux archives are built on Ubuntu 22.04. `cargo xtask dist --max-glibc 2.35`
-fails the release when a binary needs a newer glibc, and `manifest.json`
-records the measured minimum. The macOS archives use the Rust toolchain's
-default minimum macOS version and are not notarized.
+macOS may block the program the first time. See
+[Troubleshooting](troubleshooting.md).
+
+Linux needs glibc 2.35 or newer. `ldd --version` shows yours. Atoll plans with
+at least 3 processor cores and 2,816 MiB of memory, so take a server that has
+more than that.
 
 ## Verify a download
 
-Each archive has a `.sha256` file. The release also lists every file in
-`SHA256SUMS`.
+1. Download the archive for your platform and the file with the same name and
+   the ending `.sha256`. There is no release to download yet:
+   [build an archive](#build-an-archive-from-source) first.
+2. Check the archive. Continue only if the answer is `OK`.
 
-```sh
-sha256sum -c atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz.sha256      # Linux
-shasum -a 256 -c atoll-0.0.0-aarch64-apple-darwin.tar.gz.sha256      # macOS
-tar -xzf atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz
-```
+   ```sh
+   sha256sum -c atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz.sha256
+   ```
 
-| Archive member | Purpose |
-|---|---|
-| `atoll` | The single executable, with Studio embedded |
-| `atoll-proxy` | Optional standalone Java proxy for split deployments |
-| `systemd/` | Optional systemd units, the `atoll` account and environment templates |
-| `examples/proxy.toml` | Template for `atoll-proxy` |
-| `COPYING`, `SOURCE.md`, `PATCHES.md` | GPL-3.0 text, corresponding source and rebuild steps, and the vendored Pumpkin patch history |
-| `licenses/` | Texts for every bundled crate, font and data notice, indexed in `licenses/README.md` |
-| `manifest.json` | Version, source revision, build command, SHA-256 of every file and the resolved dependencies |
+   On macOS, use `shasum -a 256 -c` in place of `sha256sum -c`.
+3. Unpack it and go into the folder.
 
-`atoll --version` prints the version, source revision, commit date, target,
-whether Studio is embedded and the license.
+   ```sh
+   tar -xzf atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz
+   cd atoll-0.0.0-x86_64-unknown-linux-gnu
+   ```
+
+`README.md` in the folder says what each file is for. `./atoll --version`
+shows the version.
 
 ## Build an archive from source
 
-From the repository root, run
+Skip this part if you have a download. With the source code and Rust on your
+computer, run this in the folder of the source code:
 
 ```sh
 cargo xtask dist
 ```
 
-It builds the Studio bundle, then the release binaries for the host with
-the revision and commit date compiled in, and writes to `target/dist`:
-
-- `atoll-<version>-<target>.tar.gz` and its `.sha256` file,
-- `atoll-<version>-source.tar.gz`, the committed tree as corresponding
-  source, and its `.sha256` file.
-
-Before archiving, it runs each staged binary with `--version` and checks
-every member against [the asset inventory](../../packaging/assets.toml).
-Unlisted or unapproved material stops the build. The license bundle comes
-from `cargo tree` for each binary, with the license and notice files each
-crate ships. Crates without a license file get the canonical text for their
-declared license. `--target TRIPLE` cross-builds without the smoke test.
-`--out DIR` changes the output directory. The
-[release workflow](../../.github/workflows/release.yml) runs the same
-command for each platform when a version tag is pushed and attaches the
-archives to a draft release. A manual run of that workflow is a dry run;
-see [CI](../development/ci.md).
+The archive and its `.sha256` file are then in `target/dist`. The archive runs
+on the same kind of computer as the one that built it. For a Linux server, build
+on Linux. Developers find the details in [Build a release
+archive](../development/ci.md#build-a-release-archive).
 
 ## Install as a systemd service
 
-Atoll ships no install script. Run these steps as root from the extracted
-archive directory. They copy files only; nothing starts until you enable a
-unit. Skip the `install` lines for files in `/etc/atoll` that you have
-already edited, because `install` overwrites them.
+1. Become `root` and stay in the unpacked folder. `sudo -s` does both.
+2. Copy the programs and their documents.
 
-```sh
-# Binaries and the documents the units link to
-install -m 0755 atoll atoll-proxy /usr/local/bin/
-install -d -m 0755 /usr/local/share/doc/atoll
-cp -R README.md COPYING SOURCE.md manifest.json licenses /usr/local/share/doc/atoll/
+   ```sh
+   install -m 0755 atoll atoll-proxy /usr/local/bin/
+   install -d -m 0755 /usr/local/share/doc/atoll
+   cp -R README.md COPYING SOURCE.md manifest.json licenses /usr/local/share/doc/atoll/
+   ```
 
-# The unprivileged atoll account, home /var/lib/atoll
-install -D -m 0644 systemd/atoll.sysusers /etc/sysusers.d/atoll.conf
-systemd-sysusers /etc/sysusers.d/atoll.conf
-install -d -m 0700 -o atoll -g atoll /var/lib/atoll
+3. Create the system account `atoll` and its folder.
 
-# Configuration templates and units
-install -d -m 0755 /etc/atoll
-install -m 0600 systemd/atoll.env systemd/control.env systemd/node.env /etc/atoll/
-install -m 0644 examples/proxy.toml /etc/atoll/proxy.toml
-install -m 0644 systemd/*.service /etc/systemd/system/
-systemctl daemon-reload
-systemd-analyze verify /etc/systemd/system/atoll*.service
-```
+   ```sh
+   install -D -m 0644 systemd/atoll.sysusers /etc/sysusers.d/atoll.conf
+   systemd-sysusers /etc/sysusers.d/atoll.conf
+   install -d -m 0700 -o atoll -g atoll /var/lib/atoll
+   ```
 
-For a new installation, create the owner account and start the all-in-one
-unit. If you have a backup to recover, [restore it](upgrades.md#restore)
-before the first start and skip the bootstrap.
+4. Copy the settings. Do this only the first time: it overwrites files that
+   you have edited.
 
-```sh
-sudo -u atoll atoll auth bootstrap --data-dir /var/lib/atoll/control
-sudo systemctl enable --now atoll.service
-journalctl -u atoll.service -f
-```
+   ```sh
+   install -d -m 0755 /etc/atoll
+   install -m 0600 systemd/atoll.env systemd/control.env systemd/node.env /etc/atoll/
+   install -m 0644 examples/proxy.toml /etc/atoll/proxy.toml
+   ```
 
-The units start `/usr/local/bin/atoll`. Edit `ExecStart` if you install the
-binaries elsewhere.
+5. Copy the services and check them.
 
-| Unit | Role | Command | Configuration |
-|---|---|---|---|
-| `atoll.service` | All-in-one host | `atoll up` | `/etc/atoll/atoll.env`; set `ATOLL_UP_ARGS=--friends` to accept players from other computers |
-| `atoll-control.service` | Control plane, API, Studio and MCP | `atoll api serve` | `/etc/atoll/control.env`; a remote listener needs `--tls-cert`, `--tls-key` and `--origin` |
-| `atoll-node.service` | Node agent | `atoll node run` | `/etc/atoll/node.env` with the control URL and node tokens, and `/var/lib/atoll/node/node.toml` as in [Provision a host](../../crates/atoll-node/README.md#provision-a-host) |
-| `atoll-proxy.service` | Standalone proxy | `atoll-proxy` | `/etc/atoll/proxy.toml` as in the [proxy guide](../../crates/atoll-proxy/README.md#configuration) |
+   ```sh
+   install -m 0644 systemd/*.service /etc/systemd/system/
+   systemctl daemon-reload
+   systemd-analyze verify /etc/systemd/system/atoll*.service
+   ```
 
-Run either `atoll.service` or the split units on a host. The units conflict
-with each other where they would share a data directory. Each unit runs as
-`atoll` with no capabilities and `NoNewPrivileges`, a read-only system
-(`ProtectSystem=strict`), no access to home directories, a private `/tmp`,
-a system call filter and writable state under `/var/lib/atoll`.
-Run `systemd-analyze security atoll.service` to review the
-settings. Notes on behavior:
+6. Let players from other computers join. Open `/etc/atoll/atoll.env` in an
+   editor and change the last line to this:
 
-- `atoll.service` stops the main process first so it can drain the lobby.
-- `atoll-node.service` restarts only the agent. Supervised game servers
-  keep running and are adopted again, so drain a node from control before
-  shutting its host down.
-- Create the proxy's forwarding key once with
-  `sudo -u atoll sh -c 'cd /var/lib/atoll/proxy && atoll-proxy --config /etc/atoll/proxy.toml --generate-secret'`.
+   ```ini
+   ATOLL_UP_ARGS=--friends
+   ```
 
-### Size an all-in-one host
+7. Open two ports in the firewall of the server and of your provider: TCP 25565
+   for the game and TCP 8081 for your resource packs. Nothing else answers on
+   them. Leave port 8080, the port of Studio, closed.
 
-`atoll.service` runs `atoll up`. It gives the default network and local node
-the same planning limits. Each gets all available hardware threads and
-70% of machine memory, rounded down to whole MiB. On Linux the calculation
-uses the smaller of machine memory and the detected cgroup memory limit.
-The minimum is 3 CPUs and 2,816 MiB, even on smaller machines. Each limit
-includes headroom of half a CPU and 256 MiB. The API counts CPU in
-thousandths, so `"cpu_millis": 3000` means three CPUs.
+   Packs can also come [from another
+   address](../architecture/pack-hosting.md#remote-clients). Then 8081 stays
+   closed.
+8. Create the owner account. The command asks twice for a password with at least
+   12 characters and does not show it.
 
-At startup both limits follow the machine while both totals and both
-headroom settings still match the defaults Atoll last chose. This includes
-older installations with the original 2.5 CPUs and 2,304 MiB.
-If a decrease would displace a server, startup keeps the previous values
-and logs a warning. Changing either total or either reserve puts both
-limits under your control. Inspect them with `network.list` and `node.list`.
-Use `network.resources.set` and `node.resources.set` to
-[change them while the host runs](publish-content.md#more-servers-on-one-machine).
+   ```sh
+   sudo -u atoll atoll auth bootstrap --data-dir /var/lib/atoll/control
+   ```
 
-Reservations help the planner decide what fits. They cannot guarantee
-physical memory or cap actual use. The node limits worker pools to the
-server's steady CPU allocation rounded up to whole cores, bounded by the
-available threads. The supplied unit uses no per-server kernel limits.
+   It answers with an `account_id`. If it says `Owner already initialized`, the
+   account exists, and you can go on. If your server has no `sudo`, write
+   `runuser -u atoll --` in place of `sudo -u atoll`.
 
-On Linux you can delegate a writable cgroup v2 subtree with CPU, memory
-and PIDs controllers and set its absolute path as the top-level `cgroup_root` in
-`/var/lib/atoll/control/node/node.toml`. The supplied unit protects
-control groups, so delegation also needs a service override. The node then
-sets `cpu.max` and `memory.max` from each server's template at startup and
-switches to the steady values on the first successful readiness probe.
-It sets `pids.max` to 64 plus 16 per allowed core. A missing controller or
-a failed limit write prevents the server from becoming ready. See
-[Resource enforcement](../../crates/atoll-node/README.md#resource-enforcement-and-observations).
+   If you have a backup, [restore it](restore.md) here and skip this
+   step.
+9. Start Atoll. It now also starts with the machine.
 
-### Allow a backup repository
+   ```sh
+   systemctl enable --now atoll.service
+   ```
 
-Both `atoll.service` and `atoll-control.service` create
-`/var/lib/atoll/backups` for the `atoll` account on startup. It is private
-(mode `0700`), writable under `ProtectSystem=strict` and outside the control
-data directory. [Configure backups](upgrades.md#back-up) to use it. If this
-is on the same disk as the data, a disk failure can still cost you both.
+10. Read what it reports. It is ready when you see `Atoll is ready`. Press
+    Ctrl-C to stop reading. Atoll keeps running.
 
-For a different folder, mount the backup disk first. As root, give the
-service account a private folder there and open a systemd drop-in:
+    ```sh
+    journalctl -u atoll.service -f
+    ```
 
-```sh
-install -d -m 0700 -o atoll -g atoll /srv/atoll-backups
-systemctl edit atoll.service
-```
+    If the message does not come within two minutes, press Ctrl-C and run
+    `systemctl status atoll.service`. Look the message up in
+    [Troubleshooting](troubleshooting.md#services).
 
-In the editor, add these lines:
+## Open Studio
 
-```ini
-[Service]
-ReadWritePaths=/srv/atoll-backups
-```
+Studio listens only on the server itself, so nobody can reach it from the
+internet. Open a tunnel to it.
 
-Save the drop-in, run `systemctl restart atoll.service`, then use
-`/srv/atoll-backups` in `backup.configure`. With the split units, edit and
-restart `atoll-control.service` instead. Keep the folder outside `/home`,
-`/root`, `/tmp` and `/var/tmp`, which the units hide or replace.
+1. On your own computer, run this and leave the window open. Replace `you` and
+   `server.example.org`.
 
-### Uninstall
+   ```sh
+   ssh -L 8080:127.0.0.1:8080 you@server.example.org
+   ```
 
-To uninstall, disable the units, then remove `/usr/local/bin/atoll`,
-`/usr/local/bin/atoll-proxy` and `/etc/systemd/system/atoll*.service`. The
-data in `/var/lib/atoll` and the configuration in `/etc/atoll` stay until you
-delete them.
+2. Open `http://127.0.0.1:8080/` in your browser. Use exactly this address:
+   with `localhost` or another port you cannot sign in. If port 8080 on your
+   computer is taken, stop the Atoll that runs there first.
+3. Sign in as `owner`.
+4. Open **Settings**, **Joining** and decide [who can join](who-can-join.md).
+   Strangers find an open server within hours, and at first everyone can join.
+5. Connect Minecraft Java 26.4.1 to the address of your server. Other versions
+   cannot join.
 
-## Containers
+Next, [set up backups](backups.md). If you forget the password, [choose a new
+one on the server](invite-helpers.md#i-forgot-my-password).
 
-[packaging/container](../../packaging/container/) holds a minimal Dockerfile
-per role. Each one verifies a Linux release archive against its `.sha256`
-file, copies one binary into a distroless image and runs it as UID 65532.
-No images are published yet. Build them from an archive in `target/dist`:
+## Size an all-in-one host
 
-```sh
-docker build -f packaging/container/up.Dockerfile \
-  --build-context dist=target/dist \
-  --build-arg ARCHIVE=atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz \
-  -t atoll-up packaging/container
-```
+Atoll plans its servers with all processor threads and 70 percent of the
+memory of the machine. You need to set nothing. To give it more or less, see
+[Run more servers on one machine](machine-limits.md).
+How Atoll works out the numbers is in
+[Limits of the machine](../architecture/service-units.md#limits-of-the-machine).
 
-| Dockerfile | Starts | Notes |
-|---|---|---|
-| `up.Dockerfile` | `atoll up` | Studio, the API and MCP listen on loopback only. Use host networking, as the compose example does. |
-| `control.Dockerfile` | `atoll api serve` | Mount a TLS certificate and key as the `tls-cert` and `tls-key` secrets. |
-| `node.Dockerfile` | `atoll node run` | Supply the node tokens and mount `node.toml`. Publish the node's port range. |
-| `proxy.Dockerfile` | `atoll-proxy` | Mount the configuration at `/etc/atoll/proxy.toml`. |
+## Allow a backup repository
 
-The [compose example](../../packaging/container/compose.yaml) starts the
-all-in-one host by default and the split roles with `--profile split`. Every
-service has a read-only root filesystem, a private `/tmp`, no capabilities
-and `no-new-privileges`. State lives in named volumes under `/var/lib/atoll`.
+Atoll may write backups to `/var/lib/atoll/backups`. That folder is on the same
+disk as your network, so a broken disk costs you both. To use another disk:
 
-## Network access
+1. Mount the disk at `/srv/atoll-backups`. Then give that folder to Atoll.
 
-By default Atoll contacts one external service: Mojang's HTTPS session
-service, during online login. It sends no telemetry and checks for no
-updates. Studio, the API and MCP stay on loopback unless `atoll api serve`
-is configured with TLS.
+   ```sh
+   install -d -m 0700 -o atoll -g atoll /srv/atoll-backups
+   findmnt /srv/atoll-backups
+   ```
 
-| Port | Open to other computers | What it answers |
-|---|---|---|
-| 25565 | with `--friends` or `--listen-public` | Minecraft Java players |
-| 8081 | with `--friends` or `--listen-packs` | `GET` and `HEAD` for published resource packs, and nothing else |
-| 8080 | never under `atoll up` | Studio, the API and MCP |
+   The second command must show the disk. **If it shows nothing, the folder is
+   still on the old disk.**
 
-See [Let friends join](quickstart.md#let-friends-join). Building from source additionally downloads crates and,
-unless `PUMPKIN_MINECRAFT_SERVER_JAR` points to a local copy, the vanilla
-server data Pumpkin's build reads. See the
-[server build inputs](../../crates/atoll-server/README.md#build-inputs-and-offline-test).
+2. Open the settings of the service.
 
-## Licenses
+   ```sh
+   systemctl edit atoll.service
+   ```
 
-The binaries are GPL-3.0-only because they link Pumpkin. `SOURCE.md` in each
-archive names the source revision and how to rebuild it. The final license
-set awaits owner confirmation in roadmap step 100, as recorded in the
-[licensing decision](../adr/0012-licensing.md).
+3. Add these lines and save.
+
+   ```ini
+   [Service]
+   ReadWritePaths=/srv/atoll-backups
+   ```
+
+4. Restart Atoll. This disconnects all players.
+
+   ```sh
+   systemctl restart atoll.service
+   ```
+
+5. Use `/srv/atoll-backups` when you [set up backups](backups.md).
+
+The folder cannot be in `/home`, `/root`, `/tmp` or `/var/tmp`. The service
+cannot see those.
+
+## Uninstall
+
+1. Stop the service.
+
+   ```sh
+   systemctl disable --now atoll.service
+   ```
+
+2. Delete `/usr/local/bin/atoll`, `/usr/local/bin/atoll-proxy` and
+   `/etc/systemd/system/atoll*.service`.
+3. Your network is still in `/var/lib/atoll` and its settings are in
+   `/etc/atoll`. **The first folder also holds your backups**, in
+   `/var/lib/atoll/backups`, unless you chose another disk. Delete both only if
+   you never need them again.
+4. If you use nothing of Atoll any more, delete the documents in
+   `/usr/local/share/doc/atoll`, `/etc/sysusers.d/atoll.conf` and
+   `/etc/systemd/system/atoll.service.d`. The account `atoll` stays until you
+   delete it with `userdel atoll`.
+
+## More than one machine
+
+The archive also has services that run the parts of Atoll on different
+machines. [Service units](../architecture/service-units.md) describes them. It
+also says what each service may do and which addresses Atoll contacts.

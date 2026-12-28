@@ -91,6 +91,9 @@ goes through standard input to the detached monitor and then to the server.
 The launch record retains only names. The monitor masks exact values in
 child logs, including matches split across reads. Neither pipe protects
 against a compromised host or a server that deliberately exports its input.
+The heartbeat says `service_secrets` if the agent can do this. A node without it
+cannot take a template with secrets. The signal covers the agent only: an older
+server executable that the template pins can still reject the startup message.
 Use TLS for a remote control connection and restrict access to the host.
 See [service secrets](../../docs/guide/make-a-game.md#give-a-game-a-service-secret)
 for rotation, deletion and stale generations.
@@ -101,7 +104,7 @@ Publish the server executable and UTF-8 TOML containing a `[server]` table
 through the [template workflow](../atoll-control/README.md). The node polls
 the v1 operation API about once per second and retries transient failures
 with a delay of up to 15 seconds. It starts with a full snapshot on every
-restart. A saved cursor fences rollback. A [restore](../../docs/guide/upgrades.md#restore)
+restart. A saved cursor fences rollback. A [restore](../../docs/guide/restore.md)
 leaves the cursor out and the file `restored` in its place. The node then
 matches its instance records with the first assignments. It removes every
 ended generation, with its logs, launch record and exit receipt, except those

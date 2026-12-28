@@ -173,7 +173,7 @@ backups disabled, the configured repository must be writable. A failed
 prepare aborts erasure. After a crash the original store can reconcile
 `erasures.pending` against its committed deadline on the next scheduler run.
 Every backup refreshes the list. An offline restore cannot guess the outcome
-of a pending transaction. See [Restore](../guide/upgrades.md#restore) for
+of a pending transaction. See [Restore](backups.md#erasures-after-a-restore) for
 recovery and the limits of an explicit override.
 
 Restore stages the matching decisions in `backup.replay`. Before opening
@@ -335,7 +335,7 @@ Social outbox events contain no player references.
 
 ## First-visit scenes
 
-For [scenes set to play once](../guide/publish-content.md#start-a-scene-automatically),
+For [scenes set to play once](../development/scenes.md#start-a-scene-automatically),
 the network records the scene ID before playback. The ID can appear even if
 the player skipped the scene or lost the connection. The `players` export
 lists up to 1,024 IDs in `players.profiles` under `arrival_scenes`. It omits

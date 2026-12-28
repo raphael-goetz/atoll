@@ -1,217 +1,132 @@
-# Moderation team
+# Moderate chat and players
 
-This guide sets up moderators on an installation started with `atoll up`.
-Every step is a registry operation, so the CLI, REST, MCP and Studio offer
-the same steps. The rules are in
-[Reports and cases](../architecture/cases.md#staff-directory).
+At the end, you can answer reports, warn, mute, kick and ban. You need the role
+**Moderator** in the network. All pages are in Studio.
 
-## Add a moderator
+<a id="add-a-moderator"></a>
+## Who can moderate
 
-1. As the owner, create the account: `account.create` with a handle,
-   display name and password. The password works for 7 days, and the
-   moderator chooses their own at the first sign-in. Until then the session
-   can do nothing else. `account.password.reset` gives them a new one.
-2. Assign the built-in `moderator` role in the network:
-   `role.assign {account_id, scope: {"network": "<id>"}, role: "moderator"}`.
+An **Owner** [invites somebody](invite-helpers.md#invite-somebody) and chooses
+**Moderator**. If the person has a sign-in already, the owner [adds the
+role](invite-helpers.md#change-what-somebody-may-do).
 
-That is all. The moderator now acts with the role default limits: rank 1,
-timed sanctions of at most 30 days, every kind, the whole network. Permanent
-sanctions additionally need `moderation.permanent`, which only the owner
-role holds.
+A moderator can set mutes and bans of up to 30 days. Studio offers 7 days at
+most. Only an **Owner** can set one for ever, and only another **Owner** can
+lift it. A ban of more than ten years counts as one for ever. Make sure that
+there is a second owner first. Moderators read [support
+conversations](support.md) but cannot answer them. For that, they also need the
+role **Support**.
 
-Notifications in Discord and linked Discord accounts are optional. See
-[Discord](discord.md).
+<a id="your-role-is-for-one-network"></a>
+If Studio asks you for a network, you need [another
+address](invite-helpers.md#your-role-is-for-one-network).
 
-## Handle a player
+## Warn, mute, kick or ban
 
-Open **Players** and start typing a name. Players online appear first,
-followed by earlier visitors. Select a row for visit dates and time connected.
-With `players.read` in a network, `player.list` returns retained visits newest
-first. It holds everybody who is online or has a visit within the retention
-period for `history`. Filter by name `prefix` and use a `limit` of 1–100. Over
-HTTP, pass `next_cursor` as `cursor` on the next request envelope. Keep the input
-unchanged. With `reference` the list holds exactly that person or nobody.
+1. Open **Players** and type a name into **Find a player**.
+2. Choose the player.
+3. Choose **Kick, mute or ban**.
+4. Choose the action, the length and a reason. The player sees the reason.
+5. If there is no report about this player, the button says **Review report**.
+   Choose it and confirm. Each decision belongs to a report, so others can see
+   why it was made.
+6. Choose **Next**, read what will happen and confirm.
 
-The first visit, the number of visits and the time connected need
-`players.sessions`, which moderators have and supporters do not. Without it,
-`player.list` leaves these three fields out.
+The length counts from the moment you confirm. A kick follows the player if they
+change servers once before that. It is refused if they have left.
 
-A person hidden with `social.hide` appears in no list and causes no live event,
-the counts of connections stay true, and only staff who may act on people
-(`moderation.sanction`, `players.identity`, `players.links` or `social.moderate`)
-can still look up the exact name. So can those who answer privacy requests
-(`privacy.export` or `privacy.erase`). Everybody else gets “Unknown player”, as
-for a name that does not exist, also from `player.sessions` and `observe.start`.
-Readers who may not act on people do not see a hidden person in game results
-either. `concealed` says how many entries are missing, and a hidden winner is
-called “Hidden player”. The recipients of a public message leave hidden people
-out in the same way. `chat.stream` (`moderation.chat`) does include what a
-hidden person writes, because the players on the server read it too.
+A muted player reads why, where and for how long when the mute starts, and again
+each time they try to write.
 
-To kick a hidden person who is online, pass `session: true` to `player.lookup`.
-It adds the live session that the kick needs, for staff who may act on people.
+A punishment belongs to the person, not to the name. If somebody else takes a
+Minecraft name that a player gave up, lists in the game show the earlier player
+with "(former name)".
 
-When a Minecraft name changes hands, its new owner gets it at their next login.
-The earlier holder keeps everything else: sanctions, reports, links, friends and
-support conversations belong to the person and never to the name. Until they
-return under their new name, lists show the old one with `former_name: true`,
-and the search finds both people. In the game it reads “(former name)”. A network
-started with `--offline-dev` cannot tell who owns a name, so there a name stays
-with the first player who used it.
+## Lift a ban or a mute
 
-**Players → Inbox** shows reports and appeals alongside support conversations.
-Choose **Nothing wrong** or **Kick, mute or ban** to review and take a report
-in one step. If a sanction succeeds but the report stays open, choose
-**Close with an existing sanction**. For the same filters in
-`moderation.case.list`, use `mine: true` for your assignments and
-`oldest_first: true` to see the longest waits first. `subject` limits the list
-to the cases about one player reference.
+Somebody else has to do this, not the person who set it. Studio has no button
+for it yet.
 
-1. Find the player reference: `player.lookup {name}`.
-2. Open a case: `moderation.case.open {subject, reason, evidence: [...]}`.
-   Evidence entries are references such as message IDs or screenshot links.
-   A player's own report (`/report` in game) also opens a case.
-3. Issue the sanction against that case: `sanction.issue` with `case_id`,
-   `subject`, the subject's current revision (`sanction.list`), kind, scope
-   and `duration_seconds`. Null means without an end, and an end more than ten
-   years away counts the same: both parties need `moderation.permanent`. Staff confirm the plan
-   before it applies, and the length counts from that confirmation, however long
-   the plan was open. For a fixed period, supply `starts_at` and `expires_at`
-   instead.
+1. Open the player and copy the **Player reference** under **Technical
+   details**.
+2. Open **Settings**, **Developer console**, then `sanction.list`. Enter the
+   reference as `subject`.
+3. In the answer, copy the `subject_revision` and the `id` of the ban or mute.
+4. Open `sanction.revoke`. Enter `subject`, `id`, the number from step 3 as
+   `expected_revision`, and a reason.
+5. Choose **Review change** and confirm.
 
-A kick names the player's current session. If the player changes to another
-server before you confirm, the kick follows them. If they left, connected again
-or changed servers more than once, it is refused, because it would reach nobody.
+To make it shorter instead, open `sanction.reduce` in step 4 and also enter
+`duration_seconds`, counted from now.
 
-## Support conversations
+## Answer a report
 
-Moderators read, assign and escalate [support conversations](support.md). To
-answer players as well, they need the role `supporter` in addition.
+Players report somebody in the game with `/report <player> <reason>`. Atoll
+keeps the last public messages that the reporter saw.
 
-## Read network Insights
+1. Open **Players**, then **Inbox**.
+2. Choose the report and read it.
+3. Choose **Nothing wrong**, or **Kick, mute or ban**.
 
-Select a network in Studio and open **Insights**. Choose 24 hours, 7 days,
-30 days or 90 days. The last point includes the current hour or day so far,
-in UTC. Choose **View data** for the chart values in a table. **Refresh**
-updates the counts. A group selection changes only players and queues.
+If the player was punished but the report is still open, choose **Claim**, then
+**Close with an existing sanction** or **Close with a different reason**.
+**Mine** shows the reports that you took, **Done** the closed ones.
 
-**Counting since** shows when this network began collecting figures.
-For an existing network, that is the first start of Atoll with Insights.
-New networks start counting at creation. Earlier events are excluded.
-If the selected range begins before collection or reaches beyond retained
-history, each dashboard shows the first available time. Tern uses those
-same dates when you add figures to a question.
+## Read the chat
 
-- **Activity** shows players online now, peak concurrency and estimated
-  unique players per day. A transfer within the network counts the same
-  player once. Queue waits cover admitted tickets. Abandoned tickets have
-  their own count. First reply and resolution times cover completed
-  observations. “No sample” means there was no recorded duration. The
-  median and 90th percentile are [upper estimates](../architecture/moderation-integrations.md#dashboards).
-- **Unresolved cases** includes all open and claimed cases, even older
-  ones recorded since collection began. **View unresolved cases** loads
-  all pages, oldest first. This separate read requires `moderation.read`
-  and is audited. Follow a case link to the Inbox. Readers without assist
-  access see the case timeline. Evidence requires `moderation.evidence`.
-- **Oversight** shows repeat reports, appeal decisions, reversed sanctions,
-  explicit chat filter exceptions, failed deliveries and authorized economy
-  adjustments. Atoll has no built-in economy ledger.
+Open **Players**, then **Chat**. New messages appear at once. **Pause** stops
+the page while you read. To see one channel or one player, open **More
+filters**, fill it in and choose **Apply filters**.
 
-The CLI, REST and MCP use the same network reads. Use `insights.activity`
-with `{"range":"7d"}` and optionally a `group` ID, `insights.oversight` with
-the same range, or `insights.cases` with `{}`. Range values are `24h` (the
-default), `7d`, `30d` and `90d`. Supporters, moderators, administrators and
-the audit duty can see activity. Administrators and the audit duty can see
-oversight. The owner has all three reads.
+## Decide an appeal
 
-With Tern configured, open **Ask** on Insights and choose **Add activity**
-or **Add oversight**. Review the figures and edit your question before
-choosing **Send**. Only the text you send goes to the provider.
+A player with a mute can appeal in the game with `/appeal` and a reason, such as
+`/appeal I did not spam`. Appeals are in the **Inbox** too. A banned player
+cannot appeal through Atoll yet, so tell them another way to reach you.
+
+1. Open the appeal and choose **Claim**. You can do that only if you took no
+   part in the decision.
+2. Choose to uphold, shorten or lift the sanction.
+3. Write a reason for the staff and an answer to the player.
+4. Confirm.
+
+Nobody can shorten or lift their own decision. Another moderator has to do it.
+
+## Change what a moderator may do
+
+1. Open **Settings**, **Team**, then **Staff and limits**.
+2. Choose the moderator.
+3. Enter 1 as the rank. Ranks have no effect on players yet.
+4. Set the longest mute or ban in hours. Under **Kinds**, type the actions they
+   may use, such as `warn, mute`. The others are `kick`, `ban` and `confine`.
+5. Choose **Review entry** and confirm.
+
+Nobody can change their own entry. To ban a whole range of IP addresses, a
+person needs a permission in this entry, which a second **Owner** or
+**Administrator** gives. [Staff
+directory](../architecture/cases.md#staff-directory) has all the rules.
 
 ## When a moderator leaves
 
-Remove their role (`role.assign` with `remove: true`). Another moderator can
-then claim their cases with `moderation.case.claim` and decide the appeals.
-To move a case while its moderator is still on the team, an account with
-`moderation.staff` runs `moderation.case.reassign {id, expected_revision,
-assignee}`; without `assignee` the case goes back to the open cases.
-
-## Reverse a decision
-
-Whoever took part in a decision cannot revoke or reduce it. A second
-moderator runs `sanction.revoke` or `sanction.reduce`, or confirms the first
-moderator's plan with `plan.approve`. The longest length of a role limits what
-is left after a reduction, counted from now. How long ago the sanction began
-does not matter.
-
-## Narrow or widen a moderator
-
-Accounts with `moderation.staff` (the owner and `admin` roles) manage the
-staff directory in Studio under **Settings → Team** or with operations.
-
-- `moderation.staff.list` shows explicit entries and the limits that apply
-  without one.
-- `moderation.staff.set {account_id, limits: {rank, max_duration_secs,
-  scopes, address_ranges, kinds}}` creates or replaces an entry. Ranks run
-  from 1 to 999. Ranks do not protect a moderator's own player yet, see
-  [Known limit](#known-limit).
-- `moderation.staff.remove {account_id}` returns the account to the role
-  default. To end moderation entirely, remove the role: repeat
-  `role.assign` with `remove: true`.
-
-Nobody changes their own entry or grants more than they hold. The one
-exception is `address_ranges`: nobody has it by default, managers included,
-and a manager can grant it to someone else without holding it. A network with
-a single manager therefore needs a second one to give that manager the right.
-
-## Appeals
-
-A sanctioned player files an appeal in game with `/appeal`. The operations
-also accept one from a linked player session on the web, but no route creates
-such a session yet, so nobody can use that way and a banned player cannot
-appeal. A moderator who did not take part in the sanction claims the
-appeal's case and runs `moderation.appeal.decide`.
-
-## Data retention and privacy requests
-
-Open the installation in Studio and select **Data retention**. The page
-applies across networks. It requires `audit.retention`. Reading audit
-events requires `audit.read` and exporting them requires `audit.export`.
-Grant each permission separately.
-
-1. Check the counts due for cleanup under the saved policy. Set each
-   period in days, except export access, which uses hours. Set private
-   messages to zero to disable private capture everywhere. Raising this
-   value leaves capture off until staff enable it for a channel.
-2. Select **Review changes** and compare the old and new periods. Confirm
-   only when ready. Shorter export access applies immediately. Cleanup
-   can permanently remove eligible records on its next pass.
-3. Check holds in order of their next review. To renew one, choose the
-   reason and enter a future date within one year. To end preservation,
-   review the release. End active restrictions through their moderation
-   workflow before releasing the corresponding hold.
-
-The same controls use `privacy.retention.preview` and the planned
-`privacy.retention.change` operation. For a verified request in a network,
-use `privacy.export` or `privacy.erase` and follow `job.get`. For
-[nodes on separate hosts](../architecture/privacy.md#nodes-on-separate-hosts),
-mount their stopped state volumes before planning the request. A job at
-99% can be waiting for a running server to save and stop. Drain that
-server before restarting it. The player can sign back in to the
-network after world cleanup finishes. Only the original requester can use
-`privacy.download` during its access period. See the
-[data inventory and account checks](../architecture/privacy.md).
+An **Owner** takes the role away or [disables the
+sign-in](invite-helpers.md#when-somebody-leaves). Other moderators can now claim
+their reports and appeals.
 
 ## Known limit
 
-Privacy requests can verify an explicit staff account link. Moderation
-decisions do not yet use those links to enforce two protections.
+Atoll does not know yet which player belongs to a moderator. So a moderator can
 
-- A moderator can lift or shorten a sanction on their own player, and can
-  decide the appeal of their own player. Atoll only refuses whoever took part
-  in the original sanction.
-- A moderator can sanction the player of another moderator, whatever the
-  ranks are.
+- lift or shorten the punishment of their own player, if somebody else set it,
+- decide the appeal of their own player,
+- punish the player of another moderator, whatever the ranks are.
 
-Until then, agree in the team that nobody handles their own player, and check
-the audit log. It names who issued, lifted and decided.
+Agree in the team that nobody handles their own player. `audit.query` in the
+**Developer console** names who set, lifted and decided what. It needs the role
+**Auditor**, **Administrator** or **Owner** for all networks.
+
+## Without a browser
+
+[Moderate from a program](../architecture/cases.md#moderate-from-a-program)
+names the operations and their order. To give players their data, erase it or
+set how long Atoll keeps records, see [Answer a privacy
+request](privacy-requests.md).

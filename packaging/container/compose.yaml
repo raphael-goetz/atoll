@@ -2,9 +2,12 @@
 #
 #   ATOLL_ARCHIVE=atoll-<version>-x86_64-unknown-linux-gnu.tar.gz docker compose up --build
 #
-# starts the all-in-one host. `docker compose --profile split up --build`
-# starts the split control plane, node agent and proxy instead. Run the owner
-# bootstrap once before the first start, for example:
+# starts the all-in-one host. To start the split control plane, node agent and
+# proxy instead, name them, because the all-in-one host has no profile:
+#
+#   docker compose --profile split up --build control node proxy
+#
+# Run the owner bootstrap once before the first start, for example:
 #
 #   docker compose run --rm -it atoll auth bootstrap --data-dir /var/lib/atoll/control
 #

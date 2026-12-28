@@ -10,7 +10,8 @@
 #
 # Use the aarch64 archive for linux/arm64 images.
 # Studio, the API and MCP listen on loopback only, so run this image with host
-# networking (see compose.yaml) and open http://localhost:8080 on the host.
+# networking (see compose.yaml) and open http://127.0.0.1:8080 on the
+# host. Sign-in refuses other addresses, also localhost.
 ARG BASE=gcr.io/distroless/cc-debian12:nonroot
 
 FROM debian:12-slim AS unpack

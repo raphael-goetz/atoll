@@ -1,10 +1,10 @@
 # Animation playback
 
-[Step 44](../ROADMAP.md) part A runs in [`atoll_model::animation`](../../crates/atoll-model/src/animation.rs). It covers [CT-039, CT-041, CT-042, the pose input for CT-043, CT-048 and CT-049](../requirements/content.md#models-animation-and-actors). Studio and the server call the same Rust code. The host supplies elapsed time, inputs and controller targets. Game-event subscriptions and effect dispatch belong to part B.
+Animation playback runs in [`atoll_model::animation`](../../crates/atoll-model/src/animation.rs). It covers [CT-039, CT-041, CT-042, the pose input for CT-043, CT-048 and CT-049](../requirements/content.md#models-animation-and-actors). Studio and the server call the same Rust code. The host supplies elapsed time, inputs and controller targets. Game-event subscriptions and effect dispatch belong to the [actor runtime](../architecture/actor-runtime.md).
 
 ## Prepare a revision
 
-1. Import the model and build the [step 43 rig](rig-runtime.md) from the matching bake or pack manifest. Keep the rig and source animations alive for the lifetime of the machine. On import failure, `ImportError::describe(source_bytes)` adds object names to editor diagnostics. Use the plain error for logs.
+1. Import the model and build the [rig](rig-runtime.md) from the matching bake or pack manifest. Keep the rig and source animations alive for the lifetime of the machine. On import failure, `ImportError::describe(source_bytes)` adds object names to editor diagnostics. Use the plain error for logs.
 2. Wrap each imported `AnimationClip` with `Clip::from` or specify easing and a list of `TimedEvent` annotations. The [clip binding](../../crates/atoll-model/src/animation/clips.rs) keeps the import format unchanged. Sound, particle and script markers carry namespaced `Key` values. Raw Blockbench effect scripts, expressions and external file paths cannot become executable markers.
 3. Declare parameters and layers, then call [`Machine::new`](../../crates/atoll-model/src/animation/machine.rs) outside the tick. It validates even unused clips, targets, thresholds, mask UUIDs, state references and parameter types. Transitions may revisit states. Bone cycles, duplicate clip names and ambiguous thresholds fail validation. A layer mask names exact UUIDs. An unlisted child still inherits the parent's transform when the rig composes the hierarchy.
 

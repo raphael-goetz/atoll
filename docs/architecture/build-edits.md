@@ -309,8 +309,25 @@ does not hide it from these three roles**, although it does hide
 `build.history`. They are the roles that read the audit log, which already names
 every edit.
 
-The [builder's guide](../guide/building.md) has the commands and the grammar of
-patterns and masks. `crates/atoll-build/src/syntax.rs` reads both.
+The [list of commands](../guide/build-commands.md) says what a builder types.
+
+### Grammar of patterns and masks
+
+`crates/atoll-build/src/syntax.rs` reads the blocks to write (a pattern) and
+the blocks to change (a mask).
+
+```text
+blocks to write  = share { "," share }
+share            = [ weight "*" ] block          weight from 1 to 10000
+blocks to change = part { "&" part }
+part             = [ "!" ] block { "," block }
+block            = name [ "[" property "=" value { "," property "=" value } "]" ]
+```
+
+A name without a namespace means `minecraft:`. A mistake is answered with the
+number of the character where it is.
+
+### Balls and columns
 
 A ball or a column is a fill of its bounding box with a mask for the shape. So
 it is one edit, one undo, and subject to the same checks.
@@ -422,6 +439,11 @@ Air inside the area is written as air.
 - Blocks placed by hand and newly generated chunks can still take a world past
   the size that can be saved. The saves then fail and say so, and the world has
   to shrink before the last one.
+- A single chunk can hold about 500 chests full of filled shulker boxes. With
+  more than that the project cannot be saved, and the chat names the place. An
+  uploaded world may hold about 60 such chests in a chunk, unless somebody with
+  the grant `ops.production` uploads it. That includes an upload with
+  `--from-build`.
 - An error while the last save sets the published mark stops the publication.
   The project then waits for `build.abandon`, as after every failed last save.
 - One world has one bulk edit at a time. Others wait.

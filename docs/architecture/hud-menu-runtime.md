@@ -1,13 +1,13 @@
 # HUD and menu runtime
 
-Step 39B delivers the HUD layouts from part A
-([fonts and HUD layout](../development/fonts-and-hud.md)) to players. The
-pure layout in `crates/atoll-content/src/hud/layout.rs` decides every line.
+This runtime delivers
+[fonts and HUD layouts](../development/fonts-and-hud.md) to players. The pure
+layout in `crates/atoll-content/src/hud/layout.rs` decides every line.
 The [engine adapter](../../crates/atoll-pumpkin/src/hud.rs) owns handles,
 scopes, expiry and restoration and sends vanilla packets. The boundaries
 follow [CT-034](../requirements/content.md) and GM-023 in
-[gameplay](../requirements/gameplay.md). Menus (step 40, CT-035, CT-036,
-GM-025) follow in [Menus](#menus).
+[gameplay](../requirements/gameplay.md). [Menus](#menus) cover CT-035, CT-036
+and GM-025.
 
 ## Handles and scopes
 
@@ -87,9 +87,9 @@ the HUD or the menu.
 
 ## Menus
 
-Step 40 covers CT-035, CT-036 and GM-025 as far as listed below. The first
-table is for people who build a network. The sections after it describe the
-implementation.
+The first table is for people who build a network. The sections after it
+describe the implementation. The [menu guide](../guide/menu-actions.md) has the
+steps in Studio.
 
 ### What works and what does not
 
@@ -243,11 +243,24 @@ the immutable release that the server's assignment names
 - If the control plane did not answer in the last 15 seconds, the server
   refuses the click at once.
 
+The plan that publishes a release names the group behind each route, with its kind
+and environment. It warns if the group does not exist or if menus cannot move
+players there (`crates/atoll-ops/src/kraken.rs`). This is the moment to notice a
+wrong group.
+
 For `transfer`, the control plane checks the source session and resolves the
 route to a group in the same environment. It refuses `build`, `dev`, `proxy`
 and `limbo` groups. Routing excludes canaries. The proxy that holds the
 connection requests each move once and checks the source epoch again before
-switching. A full or missing direct destination leaves the player in place.
+switching. A full or missing direct destination leaves the player in place. A
+proxy without a connection to the control plane cannot take menu moves.
+
+For a published arena game, the route needs the managed room that `game.launch`
+created. Removing it or switching off matchmaking closes the route. If Kraken
+withdraws the game's release, players who joined through a menu and are still
+waiting return to a lobby. Launch an available release to reopen the route. A
+player ready to enter a lobby has priority for the last shared network place.
+Games can still start while the lobby is full.
 
 For a waiting room, the proxy first moves the player to limbo with the usual
 session handoff. Only the new epoch can join the line. The queue writer
@@ -305,8 +318,11 @@ cannot be limited to some players until ranks can set permission nodes.
 within limits. `player_wait_seconds` (1 to 3600, normally 5) is the time one
 player waits between two runs, and `runs_per_minute` (1 to 600, normally 30)
 counts the runs of all players of the network. For operations with the grant
-`instance.console` it is normally 10. Both are kept in memory and
-start again with the control plane. `menu.actions.list` shows all approvals and
+`instance.console`, such as `menu.open`, it is normally 10. A server accepts 30
+console commands a minute from everybody together, so staff keep two thirds of
+them. Each approval counts on its own: three such approvals on one server can
+use up the whole allowance. Both limits are kept in memory and start again with
+the control plane. `menu.actions.list` shows all approvals and
 `menu.actions.revoke` removes one from the next click on. An approval stays
 until it is revoked and holds for every menu, NPC, hologram and piece of
 furniture of the network.
@@ -453,18 +469,44 @@ queues just before its match is reset can still apply to the new world.
 and `atoll.hologram` schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
-in the content explorer of Kraken CMS installs all types. Repeating it changes
+on the page **Content** installs all types. Repeating it changes
 nothing. A differing registered version is a conflict. `atoll.menu` is at
 version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
 valid. To use
 the new actions in one of them, move it with the `version` field of
-`kraken.draft.patch`, see [Upgrades](../guide/upgrades.md#after-the-upgrade-add-the-second-menu-schema).
+`kraken.draft.patch`, see [Bring an entry to a new version](#bring-an-entry-to-a-new-version).
 
 `kraken.schema.install_gameplay` does the same for `atoll.game`, `atoll.map`,
 `atoll.kit`, `atoll.reward` and `atoll.network_settings`. In Studio, the same
 button installs them. A menu with `emit_event`,
 `transfer` or `give_kit` needs it.
+
+### Bring an entry to a new version
+
+New menus use version 2. A menu of version 1 cannot name an operation, move a
+player to another group or give a kit with the built-in roles. To bring one to
+version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
+edits or with `"edits": []`, then submit and publish the draft. The fields stay
+the same.
+
+NPCs of versions 1 and 2 have no place. To show one,
+bring it to version 4 with `kraken.draft.patch` and add `placements`. Version 3 keeps its placements
+and skins. A skin must be 64 by 64 pixels. Version 4 adds the option
+`"follow_viewer": true` to turn the NPC's head towards nearby players. All
+existing NPCs keep their placed facing.
+
+Bringing a menu to version 2 or an NPC to version 4 has two consequences,
+because a release that is brought back must keep every entry's schema version:
+
+- `kraken.release.restore` refuses a whole earlier release that holds the
+  entry in an earlier version ("restore would change the deployed schema version").
+  Restore the other entries by naming their IDs in `entries`, or correct the
+  entry in a draft and publish that. If one of the two releases carries its own
+  build, only the draft is left.
+- `kraken.rollout.schedule` refuses the release that moves the entry, because
+  it could not go back by itself. Publish that release directly, and use
+  guarded rollouts again for the ones after it.
 
 ### Not done yet
 

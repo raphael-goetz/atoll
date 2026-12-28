@@ -11,44 +11,48 @@ Use `atoll ops list` to inspect its schemas or `atoll mcp` to serve tools over s
 
 ## Run a network in one command
 
-With the [self-contained executable](docs/api/README.md#open-studio), run
+With a [release
+archive](docs/guide/installation.md#build-an-archive-from-source), run this in
+its folder:
 
 ```sh
-atoll up
+./atoll up
 ```
 
-From source, run `cargo xtask studio` once, then `cargo run -p atoll -- up`
-from the repository root. The development build reads `target/studio`.
+From source, run `cargo xtask studio` and `cargo xtask games` once, then
+`cargo run -p atoll -- up` from the repository root. The development build reads
+`target/studio`.
 
-1. Choose a password for Studio when the first start asks for it. Without a
-   terminal, run `atoll auth bootstrap` once before the first start. Use the same
-   `--data-dir DIR` on all commands if you change the default `~/.atoll/control`.
-2. Open the printed Studio URL, sign in as `owner` and connect a **Java
-   26.4.1** client to `localhost:25565`. Watch the lobby and its player count
-   on **Overview**. Run `atoll status` in another terminal for live endpoints.
-3. Press Ctrl-C to drain and stop. Restarting reuses the network, template,
-   node and forwarding keys, and the saved lobby target. The default lobby
-   uses a fresh flat world each time. The proxy keeps players in limbo while
-   the lobby is unavailable.
+1. Choose a password for Studio when the first start asks for it. It worked if
+   you read `Atoll is ready.`
+2. Join `127.0.0.1:25565` with Minecraft Java Edition 26.4.1. It worked if you
+   stand on a stone platform.
+3. Open `http://127.0.0.1:8080/` and sign in as `owner`. **Home** shows your
+   lobby and who is in it.
 
-Management stays on loopback (port 8080). Use the printed origin with a
-[hosted MCP profile](docs/architecture/ai.md) and a network-scoped
-`network.read` grant for `instance_list`. HTTP MCP is at `/v1/mcp`.
-`atoll up --friends` lets other computers join and
-[says what to forward](docs/guide/quickstart.md#let-friends-join). By
-default the only external service contacted is Mojang's HTTPS session
-service during online login. For isolated tests, `atoll up --offline-dev`
-skips account verification and requires loopback. Keep the data directory
-private. No external database, container daemon or model provider is needed.
+Press Ctrl-C to stop. The next start uses the same network. [Try Atoll on your
+computer](docs/guide/quickstart.md) goes on from here, until your friends are
+in, your first game is open and your backup runs.
 
-See the [end-to-end test and idle memory measurement](docs/development/ci.md#one-command-network).
+Studio, the API and MCP answer only on this computer. `atoll up --friends` [lets
+your friends in](docs/guide/friends.md) and opens two ports, one for the game
+and one for resource packs. By default Atoll contacts only Mojang, to check the
+accounts of players. It needs no database, container or AI model. Keep its
+folder `~/.atoll/control` private.
+
+[Use Atoll in a terminal](docs/guide/terminal.md) has other folders and ports,
+scripts and tests without Minecraft accounts. [Connect an
+agent](docs/architecture/ai.md) shows how AI clients use the same operations.
+
+See the [end-to-end test and idle memory
+measurement](docs/development/ci.md#one-command-network).
 
 ## Install a release
 
 Release archives for Linux (x86_64 and aarch64) and macOS (Apple silicon and
 Intel) contain the self-contained `atoll` executable, optional systemd units,
-license texts and a manifest. Follow the [quickstart](docs/guide/quickstart.md)
-from download to a running lobby, or the [installation guide](docs/guide/installation.md)
+license texts and a manifest. Follow [Try Atoll on
+your computer](docs/guide/quickstart.md) from the archive to a running lobby, or the [installation guide](docs/guide/installation.md)
 for services and containers. From source, `cargo xtask dist` builds the
 archive for the host in `target/dist`.
 
