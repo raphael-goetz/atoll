@@ -124,7 +124,7 @@ that, so the time does not tell a used code from one that never existed.
 
 Atoll never trusts forwarding headers. Behind a reverse proxy all requests share
 the proxy's address and so one budget, which unsigned requests can use up. Set a
-[limit per client at the proxy](../guide/discord.md#before-you-start). At most
+[limit per client at the proxy](../guide/discord.md#limit-requests). At most
 16,384 sources are counted at a time; while the table is full, new sources share
 one budget.
 
