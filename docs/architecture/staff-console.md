@@ -52,7 +52,7 @@ connections stay true. Only staff who may act on people
 
 `support.list` (capability `support.read`) is also a live subscription. Its
 events name only the network. Studio reads the list and the open conversation
-again after each one. See [live support](../guide/support.md).
+again after each one. See [support conversations](support.md).
 
 ## Chat stream
 
