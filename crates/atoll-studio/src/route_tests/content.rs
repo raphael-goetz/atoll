@@ -3,7 +3,7 @@
 use super::*;
 use atoll_types::Scope;
 
-fn select(dom: &mut VirtualDom, id: &str, value: &str) {
+pub(super) fn select(dom: &mut VirtualDom, id: &str, value: &str) {
     use dioxus_html::{
         PlatformEventData, SerializedFormData, SerializedHtmlEventConverter, set_event_converter,
     };
@@ -71,12 +71,20 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     )
     .await;
     interact(&mut dom, "kr-new", None);
+    settle(&mut dom, "the things that can be made", |html| {
+        html.contains("What do you want to make?")
+            && html.contains("Block")
+            && html.contains("Heads-up display")
+            // These live elsewhere.
+            && !html.contains("kr-kind-server_list")
+            && !html.contains("kr-kind-network_settings")
+    })
+    .await;
+    interact(&mut dom, "kr-kind-item", None);
     settle(&mut dom, "a name and starting point", |html| {
         html.contains("Start with")
             && html.contains("From the asset library")
             && html.contains("New item")
-            && html.contains("Block")
-            && html.contains("Heads-up display")
     })
     .await;
     interact(&mut dom, "kr-start", None);
@@ -104,7 +112,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
         |html| html.contains("Choose a model or add one.") && html.contains("Saved"),
     )
     .await;
-    assert!(!picker.contains("Retry save") && !picker.contains("Check one field"));
+    assert!(!picker.contains("Save again") && !picker.contains("Still missing"));
     interact(&mut dom, "kr-base-kind", Some("minecraft:iron_sword"));
     settle(
         &mut dom,
@@ -182,6 +190,7 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     })
     .await;
     interact(&mut dom, "kr-new", None);
+    interact(&mut dom, "kr-kind-item", None);
     settle(&mut dom, "a choice to copy the saved item", |html| {
         html.contains("Copy of Moon sword")
     })
@@ -206,17 +215,18 @@ async fn create_an_item_by_name_find_it_again_and_keep_it_unpublished() {
     let changes = crate::kraken::collect(&staff, "kraken.draft.list", json!({"environment":"dev"}))
         .await
         .unwrap();
-    assert_eq!(changes.len(), 2);
-    assert!(
-        changes
-            .iter()
-            .any(|r| r["changes"][0]["key"] == "studio:moon_sword" && r["edit_version"] == 2)
-    );
-    assert!(
-        changes
-            .iter()
-            .any(|r| r["changes"][0]["key"] == "studio:sun_sword" && r["edit_version"] == 1)
-    );
+    // Both belong to the changes that this person has open, so that one can
+    // lead to the other and one click publishes both.
+    assert_eq!(changes.len(), 1);
+    assert_eq!(changes[0]["edit_version"], 3);
+    let mut keys = changes[0]["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["key"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    keys.sort_unstable();
+    assert_eq!(keys, ["studio:moon_sword", "studio:sun_sword"]);
     server.abort();
 }
 
@@ -308,6 +318,7 @@ async fn copy_and_publish(environment: &str, destination: &str) {
     .await;
     assert!(!initial.contains("Publish 1 change"));
     interact(&mut dom, "kr-new", None);
+    interact(&mut dom, "kr-kind-item", None);
     settle(&mut dom, "the one available copy", |html| {
         html.contains("Copy of Moon sword")
     })
@@ -333,7 +344,7 @@ async fn copy_and_publish(environment: &str, destination: &str) {
             html.contains("Sun sword")
                 && html.contains("Saved")
                 && html.contains("Publish 1 change")
-                && !html.contains("Unsaved changes")
+                && !html.contains("Not saved yet")
         },
     )
     .await;
@@ -592,6 +603,7 @@ async fn choosing_a_game_next_to_search_hides_other_items_and_repeated_place_nam
     .await;
     interact(&mut dom, "kr-find", Some("compass"));
     interact(&mut dom, "kr-new", None);
+    interact(&mut dom, "kr-kind-item", None);
     interact(&mut dom, "kr-new-name", Some("Deep sea compass"));
     server.abort();
     let _ = server.await;

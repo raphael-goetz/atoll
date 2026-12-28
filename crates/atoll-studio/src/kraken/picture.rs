@@ -177,7 +177,7 @@ pub(super) fn Picture(schema: String, payload: Value) -> Element {
 }
 
 #[component]
-fn Pixels(frame: Shared<Frame>) -> Element {
+pub(super) fn Pixels(frame: Shared<Frame>) -> Element {
     let id = format!("kr-picture-{}", dioxus::core::current_scope_id().0);
     let drawn = use_signal(|| true);
     #[cfg(target_arch = "wasm32")]

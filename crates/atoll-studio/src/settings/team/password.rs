@@ -156,7 +156,7 @@ pub(super) fn NewPassword(
     // The new password may be in force while only this dialog knows it.
     let at_stake = use_memo(move || stage() != Stage::Asking);
     // A reload or a closed tab would lose it as well.
-    crate::kraken::use_edits((at_stake() || busy()) && copied() != Some(true));
+    crate::kraken::use_edits((at_stake() || busy()) && copied() != Some(true), false);
     let close = move |()| {
         // No way out may lose the password without a word.
         if at_stake() && *copied.peek() != Some(true) && !*warned.peek() {

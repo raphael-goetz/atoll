@@ -21,6 +21,7 @@ use tokio::{net::TcpListener, time::timeout};
 use super::*;
 
 mod content;
+mod editors;
 mod frame;
 mod games;
 mod home;

@@ -27,6 +27,18 @@ impl Stack {
         }
     }
 
+    /// Change every step, for something that a save made in the meantime.
+    pub(super) fn change(&mut self, change: &dyn Fn(&mut Value)) {
+        for bytes in self.past.iter_mut().chain(&mut self.future) {
+            if let Ok(mut value) = serde_json::from_slice::<Value>(bytes) {
+                change(&mut value);
+                if let Ok(next) = serde_json::to_vec(&value) {
+                    *bytes = next;
+                }
+            }
+        }
+    }
+
     pub(super) fn can_undo(&self) -> bool {
         !self.past.is_empty()
     }

@@ -443,6 +443,7 @@ pub(super) fn Invite(
     // A reload or a closed tab would lose the password as well.
     crate::kraken::use_edits(
         (written || unsure || busy() == Some("Creating")) && copied() != Some(true),
+        false,
     );
     let close = move |()| {
         // No way out may lose the password without a word.

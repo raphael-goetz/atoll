@@ -1,0 +1,285 @@
+//! What every reference of the built-in kinds points at, in one place. The
+//! type itself only says "an ID". The host checks the family when it saves, so
+//! a test compares this table with the types and with that check.
+
+use serde_json::Value;
+
+/// Paths use `*` for a place in a list or a name in a map.
+const TABLE: &[(&str, &str, &str)] = &[
+    ("atoll.kit", "/entries/*/item", "atoll.item"),
+    ("atoll.kit", "/entries/*/places", "atoll.block"),
+    ("atoll.menu", "/opened_by/*", "atoll.item"),
+    ("atoll.menu", "/pages/*/background/font", "atoll.font"),
+    ("atoll.menu", "/pages/*/slots/*/item", "atoll.item"),
+    ("atoll.hologram", "/destination/network", SETTINGS),
+    ("atoll.furniture", "/item", "atoll.item"),
+    ("atoll.item", "/components/use_remainder", "atoll.item"),
+    ("atoll.item", "/components/equippable/sound", "atoll.sound"),
+    ("atoll.block", "/item", "atoll.item"),
+    ("atoll.block", "/drops/*/item", "atoll.item"),
+    ("atoll.block", "/sounds/place", "atoll.sound"),
+    ("atoll.block", "/sounds/break_sound", "atoll.sound"),
+    ("atoll.block", "/sounds/step", "atoll.sound"),
+    ("atoll.block", "/sounds/hit", "atoll.sound"),
+    ("atoll.block", "/sounds/interact", "atoll.sound"),
+    ("atoll.block", "/sounds/fall", "atoll.sound"),
+    ("atoll.hud", "/layers/*/glyph/font", "atoll.font"),
+    ("atoll.hud", "/elements/*/parts/*/glyph/font", "atoll.font"),
+    ("atoll.hud", "/elements/*/parts/*/filled/font", "atoll.font"),
+    ("atoll.hud", "/elements/*/parts/*/empty/font", "atoll.font"),
+    ("atoll.mob", "/model", "atoll.rig"),
+    ("atoll.mob", "/drops/*/item", "atoll.item"),
+    ("atoll.sound", "/variants/*/source/sound", "atoll.sound"),
+    ("atoll.sound_emitter", "/sound", "atoll.sound"),
+    ("atoll.scene", "/tracks/*/actor/id", SIBLING),
+    ("atoll.scene", "/tracks/*/cues/*/value", "atoll.sound"),
+    ("atoll.scene", "/tracks/*/cues/*/value/*/item", "atoll.item"),
+    (
+        "atoll.network_settings",
+        "/maintenance/message",
+        "atoll.message",
+    ),
+    ("atoll.game", "/map/id", "atoll.map"),
+    ("atoll.game", "/dependencies/*/id", SIBLING),
+    ("atoll.game", "/loot_tables/*/*/item", "atoll.item"),
+    ("atoll.game", "/settings/*", SETTING),
+    ("atoll.game", "/settings_schema/*/default", SETTING),
+];
+
+/// Where a kind holds an action. Every action has the same references.
+const ACTIONS: &[(&str, &str)] = &[
+    ("atoll.menu", "/pages/*/slots/*/action"),
+    ("atoll.npc", "/on_click"),
+    ("atoll.npc", "/dialogue/*/choices/*/action"),
+    ("atoll.hologram", "/on_click"),
+    ("atoll.furniture", "/on_use"),
+];
+
+const ACTION_TARGETS: &[(&str, &str)] = &[
+    ("menu", "atoll.menu"),
+    ("kit", "atoll.kit"),
+    ("reward", "atoll.reward"),
+    ("game", "atoll.game"),
+    ("network", SETTINGS),
+];
+
+pub(super) const SETTINGS: &str = "atoll.network_settings";
+/// The field `kind` beside the ID names the family.
+const SIBLING: &str = "kind";
+/// The game's own declaration of the setting names the family.
+const SETTING: &str = "setting";
+
+pub(super) fn matches(pattern: &str, path: &str) -> bool {
+    let mut path = path.split('/');
+    pattern
+        .split('/')
+        .all(|part| path.next().is_some_and(|name| part == "*" || part == name))
+        && path.next().is_none()
+}
+
+fn rows(schema: &str) -> impl Iterator<Item = (String, &'static str)> {
+    let direct = TABLE
+        .iter()
+        .filter(move |row| row.0 == schema)
+        .map(|row| (row.1.to_owned(), row.2));
+    let actions = ACTIONS.iter().filter(move |row| row.0 == schema);
+    direct.chain(actions.flat_map(|(_, at)| {
+        ACTION_TARGETS
+            .iter()
+            .map(move |(field, family)| (format!("{at}/{field}"), *family))
+    }))
+}
+
+/// The family an ID at this place has to belong to.
+pub(super) fn family(schema: &str, path: &str, payload: &Value) -> Option<String> {
+    let (_, family) = rows(schema).find(|(pattern, _)| matches(pattern, path))?;
+    match family {
+        SIBLING => {
+            let parent = path.rsplit_once('/')?.0;
+            let kind = payload.pointer(parent)?["kind"].as_str()?;
+            Some(format!("atoll.{kind}"))
+        }
+        SETTING => {
+            let name = path.split('/').nth(2)?;
+            let target = payload
+                .pointer(&format!("/settings_schema/{name}"))?
+                .get("target")?;
+            Some(format!("atoll.{}", target.as_str()?))
+        }
+        // A scene has the same field for poses, clip names and sounds.
+        _ if schema == "atoll.scene" && path.ends_with("/value") => {
+            let track = path.split('/').nth(2)?;
+            (payload.pointer(&format!("/tracks/{track}"))?["kind"] == "sound")
+                .then(|| family.to_owned())
+        }
+        // A sound of the game itself is an object with a name, not an ID.
+        _ if schema == "atoll.sound_emitter" => {
+            (!payload["sound"].is_object()).then(|| family.to_owned())
+        }
+        _ => Some(family.to_owned()),
+    }
+}
+
+/// Families to read before a person can choose anything in this kind.
+pub(super) fn families(schema: &str) -> Vec<&'static str> {
+    let mut all = rows(schema)
+        .map(|(_, family)| family)
+        .filter(|family| !matches!(*family, SIBLING | SETTING))
+        .collect::<Vec<_>>();
+    if schema == "atoll.scene" {
+        all.extend(["atoll.mob", "atoll.npc", "atoll.rig"]);
+    }
+    all.sort_unstable();
+    all.dedup();
+    all
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use atoll_kraken::{Schema, builtin::BindingCatalog, builtin::validation};
+    use atoll_types::ContentId;
+    use serde_json::json;
+
+    use super::*;
+
+    /// Every place of a type that holds the ID of another entry.
+    fn ids(root: &Value, node: &Value, path: &str, depth: usize, out: &mut BTreeSet<String>) {
+        assert!(depth < 32, "{path} is deeper than this test walks");
+        let node = node["$ref"]
+            .as_str()
+            .and_then(|at| root.pointer(at.trim_start_matches('#')))
+            .unwrap_or(node);
+        if node["pattern"]
+            .as_str()
+            .is_some_and(|p| p.starts_with("^cnt_"))
+        {
+            out.insert(path.to_owned());
+        }
+        for branch in ["anyOf", "oneOf", "allOf"] {
+            for node in node[branch].as_array().into_iter().flatten() {
+                ids(root, node, path, depth + 1, out);
+            }
+        }
+        for (name, field) in node["properties"].as_object().into_iter().flatten() {
+            ids(root, field, &format!("{path}/{name}"), depth + 1, out);
+        }
+        for inner in ["items", "additionalProperties"] {
+            if node[inner].is_object() {
+                ids(root, &node[inner], &format!("{path}/*"), depth + 1, out);
+            }
+        }
+    }
+
+    #[test]
+    fn the_table_names_every_reference_of_every_built_in_kind_and_no_other() {
+        for schema in BindingCatalog::default().schemas() {
+            let mut found = BTreeSet::new();
+            ids(&schema.json_schema, &schema.json_schema, "", 0, &mut found);
+            let known = rows(&schema.id)
+                .map(|(path, _)| path)
+                .collect::<BTreeSet<_>>();
+            assert_eq!(found, known, "references of {}", schema.id);
+        }
+    }
+
+    fn schema(id: &str) -> Schema {
+        BindingCatalog::default()
+            .schemas()
+            .into_iter()
+            .find(|schema| schema.id == id)
+            .unwrap()
+    }
+
+    #[test]
+    fn the_host_expects_the_same_families() {
+        let text = json!({"translations":{"en":"Hi"},"packaged":"Hi"});
+        let locales = json!({"network_default":"en","required":["en"]});
+        let mut targets = validation::Targets::new();
+        let mut entry = |family: &str, payload: Value| {
+            let id = ContentId::generate();
+            targets.insert(
+                id,
+                validation::Target {
+                    schema: family.into(),
+                    schema_version: 1,
+                    revision: 1,
+                    payload,
+                },
+            );
+            json!(id)
+        };
+        let routes = json!({"routes":{"go":atoll_types::GroupId::generate()}});
+        let file = json!({"path":"demo:textures/font/a.png","hash":"a".repeat(64)});
+        let glyphs = json!({"glyphs":{"a":{"kind":"bitmap","source":file,"height":8,"ascent":7}}});
+        // An event needs a whole game to exist. The table's other test and
+        // the path of its field cover it.
+        let actions = [
+            json!({"kind":"open_menu","menu":entry("atoll.menu",Value::Null)}),
+            json!({"kind":"give_kit","kit":entry("atoll.kit",Value::Null)}),
+            json!({"kind":"give_reward","reward":entry("atoll.reward",Value::Null)}),
+            json!({"kind":"transfer","network":entry(SETTINGS,routes),"route":"go"}),
+        ];
+        let item = entry(
+            "atoll.item",
+            json!({"material":"minecraft:paper","display_name":[{"text":"Paper"}]}),
+        );
+        let font = entry("atoll.font", glyphs);
+        let kit = atoll_kraken::builtin::KitEntryId::generate();
+        let mut samples = BTreeMap::from([(
+            "atoll.kit",
+            vec![json!({"inventory_slots":36,"entries":[
+                {"id":kit,"slot":0,"item":item,"quantity":1,"places":null}]})],
+        )]);
+        for action in &actions {
+            let choices = json!([{"label":text,"next":null,"action":action}]);
+            samples.entry("atoll.npc").or_default().push(json!({
+                "locales":locales,"name":text,"skin":null,"on_click":action,
+                "dialogue":[{"id":"a","text":text,"choices":choices}]
+            }));
+            samples.entry("atoll.hologram").or_default().push(json!({
+                "locales":locales,"lines":[text],"on_click":action
+            }));
+            samples.entry("atoll.menu").or_default().push(json!({
+                "locales":locales,"opened_by":[item],
+                "pages":[{"title":text,"rows":1,"background":{"font":font,"glyph":"a"},
+                    "slots":[{"index":0,"item":item,"label":text,"action":action}]}]
+            }));
+        }
+        for (id, payloads) in samples {
+            let schema = schema(id);
+            for payload in payloads {
+                let edges = validation::check(&schema, &payload, &targets, &|_| true)
+                    .unwrap_or_else(|problem| panic!("{id}: {problem:?}"));
+                assert!(!edges.is_empty(), "{id}");
+                for edge in edges {
+                    assert_eq!(
+                        family(id, &edge.path, &payload).as_deref(),
+                        Some(edge.schema.as_str()),
+                        "{id}{}",
+                        edge.path
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_kind_beside_the_id_decides_where_the_type_leaves_it_open() {
+        let scene = json!({"tracks":[
+            {"kind":"actor","actor":{"kind":"mob","id":"x"},"cues":[{"tick":0,"value":"walk"}]},
+            {"kind":"sound","cues":[{"tick":0,"value":"x"}]}
+        ]});
+        let at = |path| family("atoll.scene", path, &scene);
+        assert_eq!(at("/tracks/0/actor/id").as_deref(), Some("atoll.mob"));
+        assert_eq!(at("/tracks/0/cues/0/value"), None);
+        assert_eq!(at("/tracks/1/cues/0/value").as_deref(), Some("atoll.sound"));
+        let game = json!({"dependencies":[{"id":"x","kind":"tab_list"}],
+            "settings_schema":{"start_kit":{"kind":"reference","target":"kit"},"seats":{"kind":"integer"}}});
+        let at = |path| family("atoll.game", path, &game);
+        assert_eq!(at("/dependencies/0/id").as_deref(), Some("atoll.tab_list"));
+        assert_eq!(at("/settings/start_kit").as_deref(), Some("atoll.kit"));
+        assert_eq!(at("/settings/seats"), None);
+    }
+}

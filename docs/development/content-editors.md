@@ -4,6 +4,71 @@ Items, blocks and furniture are Kraken entries. They use the same drafts,
 reviews and releases as every other entry (see [Kraken in Studio](kraken-studio.md)).
 This page covers what the typed editors add.
 
+## An editor for a kind
+
+A person who opens an entry sees the thing as players see it, and beside it the
+few questions that matter. The code is in
+`crates/atoll-studio/src/kraken/editor/`. A kind without an editor, and every
+type that a network made itself, opens as the form of its type. The same form
+stands behind the technical details of a kind with an editor.
+
+To add an editor:
+
+1. Write `kinds/<kind>.rs` with a `Kind` and add it to `KINDS` in `kinds.rs`.
+   Take the kind out of `WAITING` there. `kinds/hologram.rs` is the shortest
+   example.
+2. `page` draws the preview (`aside.ce-preview-column`) and the controls inside
+   `Fields`, which locks them for people without the right to change them. The
+   page around it saves, keeps, undoes, merges and shows technical details.
+3. Give every field of the type a place: `shown` (in the picture or beside it),
+   `more` (under **More options**) or `technical` (only in the form). `*` is any
+   list position or name, and a path includes all that is below it. The test
+   `no_field_of_a_built_in_kind_is_lost` fails for a field without a place.
+4. `check` finds what the type alone cannot say, such as an empty text
+   (`controls::text::check`). Its sentences are for people.
+5. `name` gives a place the name that it has on the page. The line at the head
+   uses it: "Still missing: line 1."
+6. `start` in `kinds.rs` returns a complete first version from a name. If the
+   kind cannot exist without a file, another entry or a place, add that to
+   `needs`; the New dialog then asks for it.
+
+The controls read and write one place of the document, by its JSON Pointer:
+
+| Control | Question |
+| --- | --- |
+| `TextBox`, `LanguageTabs`, `Languages` | A text with styles, in one or more languages |
+| `picker::EntryPicker` | Another entry, by picture and name, or a new one |
+| `ActionField`, `action::ServerField` | What a click does, and where it leads |
+| `PlaceList`, `place::PlaceField` | A server or a map, and the point in it |
+| `Amount`, `YesNo` | How much, with words for common numbers |
+| `Rows` | Things in an order, with a name for each |
+| `MoreOptions`, `Group` | What people rarely need |
+
+`Form::id(path)` is the ID of the control for a place. `controls::at` reads a
+value and `Body::set` writes one as one step of undo. To change several places
+in one step, build the new document and call `set("", document)`.
+
+**References.** `references.rs` lists every place of the built-in types that
+holds the ID of another entry. A test compares it with the types. Read IDs
+through this table and never show one.
+
+**Things that a save makes.** Where a person chooses a server, the document
+needs a route in the network settings. Write `settle::server(group)` into the
+two fields; the save finds or adds the route in the same draft.
+`settle::new_entry(family, name)` stands for an entry that does not exist yet.
+The document holds these wishes only in the browser. A save that stops halfway
+finds what it already made.
+
+**Saving.** A document without problems saves itself. New things join the draft
+that this person has open, because an entry can only refer to published content
+and to its own draft. Until a save succeeds, the edits are kept in the storage
+of this browser, for this account and entry (`kept.rs`). They are gone once the
+entry is saved or the person discards them.
+
+**Sentences.** No text of the host reaches the page. `refusal.rs` has the words
+for its refusals; add a line there for a new one. A control turns red only after
+somebody changed that place or after the host refused it (`Body::wrong`).
+
 ## Items, blocks and furniture
 
 Open an `atoll.item`, `atoll.block` or `atoll.furniture` entry on the page

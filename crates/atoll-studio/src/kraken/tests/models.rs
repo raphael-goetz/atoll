@@ -454,7 +454,7 @@ async fn item_edits_save_by_themselves_and_a_restore_keeps_both_published_versio
     let draft = saved_id(&*history);
     interact(&mut dom, "kr-edits-trigger", None);
     settle(&mut dom, "undo and redo in the editor menu", |html| {
-        html.contains("Undo") && html.contains("Redo") && html.contains("Save draft")
+        html.contains("Undo") && html.contains("Redo") && html.contains("Save now")
     })
     .await;
     interact(&mut dom, "kr-edits-menu-item-0", None);

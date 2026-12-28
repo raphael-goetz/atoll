@@ -219,7 +219,7 @@ fn GamePage(
     crate::actions::use_actions(commands);
     let dirty = edit.read().dirty();
     // A running update has the edits and keeps them on every page.
-    crate::kraken::use_edits(dirty && !running);
+    crate::kraken::use_edits(dirty && !running, false);
     let (mood, text) = if dirty && game.host().is_some() && game.draft_id.is_none() {
         unsaved(&game, counts)
     } else {

@@ -318,7 +318,7 @@ pub(super) fn Setup(
         unsure,
         problem,
     };
-    crate::kraken::use_edits((fresh.taken)() != Taken::No || (fresh.replaced)());
+    crate::kraken::use_edits((fresh.taken)() != Taken::No || (fresh.replaced)(), false);
     // Backups in one folder all belong to one key.
     let folder_in_use = original.as_ref().map(|config| config.repository.clone());
     let same_folder = use_callback(move |()| {

@@ -17,6 +17,7 @@ r#"
 /* Reading focus rests on this page while the map loads. It needs no caret. */
 .map-page > .ui-page-head { caret-color:transparent }
 .map-scene { position:relative; container:map-scene / inline-size }
+.map-pick { --map-height:min(60dvh,32rem) }
 .map-scene .map-tools { position:absolute; inset-block-start:.75rem; inset-inline-start:.75rem; z-index:2;
   flex-wrap:nowrap; inline-size:max-content; max-inline-size:calc(100% - 1.5rem);
   padding:.25rem; gap:.25rem; background:var(--canvas); border:1px solid var(--card-edge) }
