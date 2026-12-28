@@ -4,6 +4,7 @@ mod about;
 mod appearance;
 pub(crate) mod change;
 mod directory;
+pub(crate) mod host;
 pub(crate) mod kept;
 mod team;
 

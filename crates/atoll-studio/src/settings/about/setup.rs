@@ -1,8 +1,9 @@
 //! The private recovery key stays offline. Plan only the public recipient
 //! and the schedule, including any storage limit already set on the host.
 use super::super::change::{Change, Save};
+use super::super::host::{DataFolder, Suggestion};
 use super::{Config, Retention};
-use crate::workspace::Session;
+use crate::{instances::read, workspace::Session};
 use atoll_client::Client;
 use atoll_ui::{
     NumberField, TextField, TextKind,
@@ -12,6 +13,14 @@ use dioxus::prelude::*;
 use serde_json::json;
 
 const RECIPIENT: &str = "atoll-recipient-v1-";
+
+/// The part of `system.info` that a command on the host needs.
+#[derive(serde::Deserialize)]
+struct Host {
+    #[serde(default)]
+    data_folder: Option<DataFolder>,
+}
+
 const KEYGEN: &str = "atoll backup keygen --out /media/offline/atoll-recovery.key";
 
 fn public_key(value: &str) -> bool {
@@ -111,13 +120,30 @@ pub(super) fn Setup(
     client: Signal<Client>,
     current: Option<Config>,
     suspended: bool,
+    suggested: Option<Suggestion>,
     on_close: EventHandler<()>,
     on_saved: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let editing = current.is_some();
     let original = use_hook(|| current);
-    let mut draft = use_signal(|| Draft::from(original.clone().unwrap_or_default()));
+    let same_disk = suggested
+        .as_ref()
+        .filter(|folder| !folder.other_disk)
+        .map(|folder| folder.path.clone());
+    let mut draft = use_signal(|| {
+        Draft::from(original.clone().unwrap_or_else(|| Config {
+            repository: suggested.map(|folder| folder.path).unwrap_or_default(),
+            ..Config::default()
+        }))
+    });
+    let host = use_resource(move || async move {
+        read::<Host>(&client(), "system.info", &json!({}))
+            .await
+            .ok()?
+            .data_folder
+    });
+    let data_folder = host.read().clone().flatten();
     let mut step = use_signal(|| 1usize);
     let mut problem = use_signal(|| None::<&'static str>);
     let mut request = use_signal(|| None::<Change>);
@@ -176,12 +202,14 @@ pub(super) fn Setup(
                     placeholder:"/mnt/backups/atoll", value:value.repository.clone(),
                     hint:"Use an empty, writable folder outside the data folder or an existing Atoll backup folder.",
                     on_edit:move |v|{draft.write().repository = v; problem.set(None);} }
+                if same_disk.as_deref() == Some(value.repository.trim()) { p { "This folder is on the same disk as Atoll, because no other disk was found." } }
                 if suspended { p { "Keep the original copies safe. Choose a different folder to start a new collection." } }
             } else if step()==2 {
                 if editing { p { "Keep the existing recipient to use the same recovery key. A new key needs a new folder." } }
                 p { "To make a key, mount removable storage at /media/offline on the host and run this once." }
-                CopyField { label:"Create a recovery key", value:KEYGEN, compact:false }
-                p { "For a custom data folder, add " code { "--data-dir" } " and its full path. Keep two copies of the key file offline, away from the backups. Without it nobody can open them." }
+                CopyField { label:"Create a recovery key", value:format!("{KEYGEN}{}", data_folder.as_ref().map(DataFolder::option).unwrap_or_default()), compact:false }
+                if data_folder.is_none() { p { "For a custom data folder, add " code { "--data-dir" } " and its full path." } }
+                p { "Keep two copies of the key file offline, away from the backups. Without it nobody can open them." }
                 TextField { id:"backup-recipient", label:"Public recipient", required:true, autocomplete:"off",
                     value:value.recipient.clone(), hint:"Paste the recipient printed by the command. Never paste the key file.",
                     on_edit:move |v:String|{
