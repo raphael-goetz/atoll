@@ -1,4 +1,6 @@
 //! Every way in which a password changes hands, at the registry boundary.
+#![cfg(test)]
+
 use super::registry::{Fixture, apply_call, staff};
 use atoll_ops::{
     Call, Context, PrincipalKind,
