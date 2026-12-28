@@ -172,10 +172,13 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     })
     .map_err(|_| unavailable("Cannot initialize logging"))?;
     let store = bootstrap::open_store(args)?;
+    let auth = Authenticator::new(store.clone());
+    // Nothing answers yet, so nobody else can meet an installation without
+    // an owner while the person at the terminal chooses the password.
+    bootstrap::first_owner(&auth, args.get_flag("json"))?;
     let (http, api) = listen(api, "Cannot bind Studio and API. Check --listen-api").await?;
     let (java, public) = listen(public, "Cannot bind Java proxy. Check --listen-public").await?;
     let mut status = Status::new(args, api, public)?;
-    let auth = Authenticator::new(store.clone());
     let registry = Arc::new(registry);
     let origin = format!("http://{api}");
     let service = Api::new(registry.clone(), store.clone())

@@ -26,6 +26,12 @@ pub(super) fn directory(args: &ArgMatches) -> Result<PathBuf, ApiError> {
         .ok_or_else(|| invalid("Specify the control directory with --data-dir"))
 }
 
+/// The data directory as a path that works from every folder.
+pub(super) fn absolute(args: &ArgMatches) -> Result<PathBuf, ApiError> {
+    std::path::absolute(directory(args)?)
+        .map_err(|_| invalid("Specify the control directory with --data-dir"))
+}
+
 pub(super) fn open_store(args: &ArgMatches) -> Result<Store, ApiError> {
     let data = directory(args)?;
     // Restrict newly created directories without changing existing permissions.
@@ -90,6 +96,69 @@ pub(super) fn run(args: &ArgMatches) -> Result<Value, ApiError> {
     Ok(json!({ "account_id": id }))
 }
 
+/// Sign-in name of the account that the first start creates.
+const FIRST: &str = "owner";
+/// How often a person may choose a password before the start gives up.
+const TRIES: usize = 3;
+
+/// Let the person at the terminal choose the owner's password on the first
+/// start. Without a terminal nothing is asked and the installation has no owner.
+pub(super) fn first_owner(auth: &Authenticator, json: bool) -> Result<(), ApiError> {
+    if json || !io::stdin().is_terminal() || !io::stderr().is_terminal() || auth.owner_exists()? {
+        return Ok(());
+    }
+    choose_password(auth, secret, |line| eprintln!("{line}"))
+}
+
+fn choose_password(
+    auth: &Authenticator,
+    mut ask: impl FnMut(&str) -> Result<String, ApiError>,
+    mut say: impl FnMut(&str),
+) -> Result<(), ApiError> {
+    for _ in 0..TRIES {
+        let password = zeroize::Zeroizing::new(ask(
+            "Choose a password for Studio (you sign in as owner): ",
+        )?);
+        let repeated = zeroize::Zeroizing::new(ask("Once more: ")?);
+        if password != repeated {
+            say("The two passwords are different. Try again.");
+            continue;
+        }
+        match auth.bootstrap(FIRST, FIRST, &password) {
+            Ok(_) => return Ok(()),
+            Err(error) if error.code == ErrorCode::InvalidInput => {
+                say(&format!("{}. Try again.", error.message));
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    Err(invalid(
+        "No password was set. Start Atoll again to choose one",
+    ))
+}
+
+/// The name the first owner signs in with, for the person at this machine.
+pub(super) fn owner_name(auth: &Authenticator) -> Result<Option<String>, ApiError> {
+    use atoll_ops::moderation_staff::StaffAccounts;
+    let Some(owner) = auth.bootstrap_owner()? else {
+        return Ok(None);
+    };
+    Ok(auth
+        .names(owner)?
+        .and_then(|names| names.into_iter().next()))
+}
+
+/// One word of a shell command that a person can copy, including spaces and
+/// apostrophes.
+pub(super) fn quoted(word: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "/._-:=+,@%".contains(c);
+    if !word.is_empty() && word.chars().all(plain) {
+        word.to_owned()
+    } else {
+        format!("'{}'", word.replace('\'', "'\\''"))
+    }
+}
+
 fn read_password() -> Result<String, ApiError> {
     let password = secret("Owner password: ")?;
     if io::stdin().is_terminal() && password != secret("Confirm password: ")? {
@@ -126,6 +195,57 @@ mod tests {
     use atoll_store::{ReadTransaction, Table, WriteTransaction};
 
     use super::*;
+
+    fn choose(
+        answers: &[&str],
+    ) -> (
+        Result<(), ApiError>,
+        Vec<String>,
+        Authenticator,
+        tempfile::TempDir,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+        let mut answers = answers.iter();
+        let mut said = Vec::new();
+        let result = choose_password(
+            &auth,
+            |_| Ok((*answers.next().expect("asked too often")).to_owned()),
+            |line| said.push(line.to_owned()),
+        );
+        assert!(answers.next().is_none(), "asked too rarely");
+        (result, said, auth, dir)
+    }
+
+    #[test]
+    fn a_first_start_asks_again_until_the_password_fits_and_creates_the_owner() {
+        let good = "a long enough password";
+        let (result, said, auth, _dir) =
+            choose(&["short", "short", good, "another one", good, good]);
+        result.unwrap();
+        assert_eq!(said.len(), 2, "{said:?}");
+        assert!(said[0].contains("at least 12 characters"), "{said:?}");
+        assert!(said[1].contains("different"), "{said:?}");
+        assert!(!said.concat().contains(good));
+        assert_eq!(owner_name(&auth).unwrap().as_deref(), Some("owner"));
+        auth.login("owner", good, "test").unwrap();
+    }
+
+    #[test]
+    fn three_refusals_end_the_start_without_an_owner() {
+        let (result, said, auth, _dir) = choose(&["short", "short", "a", "b", "", ""]);
+        assert_eq!(result.unwrap_err().code, ErrorCode::InvalidInput);
+        assert_eq!(said.len(), 3);
+        assert_eq!(owner_name(&auth).unwrap(), None);
+    }
+
+    #[test]
+    fn copied_commands_survive_spaces_and_apostrophes() {
+        assert_eq!(quoted("/srv/atoll-1"), "/srv/atoll-1");
+        assert_eq!(quoted("/my games/it's"), r"'/my games/it'\''s'");
+        assert_eq!(quoted("$HOME;ls"), "'$HOME;ls'");
+        assert_eq!(quoted(""), "''");
+    }
 
     #[test]
     fn opening_the_store_charges_requests_of_a_stopped_process() {
