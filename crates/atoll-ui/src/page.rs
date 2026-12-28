@@ -320,6 +320,8 @@ pub fn Ago(at: String) -> Element {
 }
 
 /// A modal creation flow. The owner validates each step and controls progress.
+/// Pass a message that belongs to no single field as `problem`: it stands
+/// beside the buttons, where a long step cannot hide it.
 #[component]
 pub fn Steps(
     title: String,
@@ -331,6 +333,13 @@ pub fn Steps(
     on_next: EventHandler<()>,
     on_cancel: EventHandler<()>,
     #[props(default)] disabled: bool,
+    problem: Option<String>,
+    /// `false` once there is nothing left to go back to.
+    #[props(default = true)]
+    can_go_back: bool,
+    /// `false` once there is nothing left to cancel.
+    #[props(default = true)]
+    can_cancel: bool,
     children: Element,
 ) -> Element {
     let id = format!("ui-steps-{}", dioxus::core::current_scope_id().0);
@@ -347,9 +356,10 @@ pub fn Steps(
                 span { role: "status", "Step {step} of {of}" }
             }
             div { class: "ui-panel-body", {children} }
+            if let Some(problem) = problem { p { class: "ui-steps-problem", role: "alert", "{problem}" } }
             footer { class: "ui-panel-actions",
-                Button { label: "Cancel", variant: ButtonVariant::Quiet, disabled: busy, on_press: dismiss }
-                if step > 1 { Button { label: "Back", disabled: busy, on_press: on_back } }
+                if can_cancel { Button { label: "Cancel", variant: ButtonVariant::Quiet, disabled: busy, on_press: dismiss } }
+                if step > 1 && can_go_back { Button { label: "Back", disabled: busy, on_press: on_back } }
                 Button { label: next, variant: ButtonVariant::Game, disabled, pending, on_press: on_next }
             }
         }
