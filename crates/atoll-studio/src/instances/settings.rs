@@ -152,15 +152,29 @@ fn threshold(unit: &str, count: u32) -> String {
     format!("Start another one when fewer than {count} {noun} {verb} free.")
 }
 
-pub(super) fn policy_line(group: &GroupInfo) -> String {
+/// One server that always runs is what everybody expects, so it needs no line.
+pub(super) fn policy_line(group: &GroupInfo) -> Option<String> {
     if let Some(manual) = group.manual.filter(|m| m.expires_at > Timestamp::now()) {
-        return format!("Temporarily set to {}.", format_number(manual.replicas));
+        return Some(format!(
+            "Temporarily set to {}.",
+            format_number(manual.replicas)
+        ));
     }
     match group.policy {
-        Policy::Fixed { replicas } => format!("Atoll keeps {} running.", format_number(replicas)),
-        Policy::ReadyBuffer { max, .. } => {
-            format!("Atoll decides how many run, up to {}.", format_number(max))
+        Policy::Fixed { replicas: 1 } => None,
+        Policy::Fixed { replicas: 0 } => Some("Atoll keeps this server stopped.".into()),
+        Policy::Fixed { replicas } => {
+            Some(format!("Atoll keeps {} running.", format_number(replicas)))
         }
+        Policy::ReadyBuffer { ready: 0, max: 1 }
+            if group.counter.as_ref().is_none_or(|c| c.minimum == 0) =>
+        {
+            Some("Runs only while it is needed.".into())
+        }
+        Policy::ReadyBuffer { max, .. } => Some(format!(
+            "Atoll decides how many run, up to {}.",
+            format_number(max)
+        )),
     }
 }
 
@@ -387,6 +401,25 @@ mod tests {
         interact(&mut dom, "server-save", None);
         let recovered = dioxus::ssr::render(&dom);
         assert!(recovered.contains("Reviewed 17") && !recovered.contains("Couldn’t refresh"));
+    }
+
+    #[test]
+    fn the_policy_line_is_silent_about_one_server_that_always_runs() {
+        let mut info = group(GroupId::generate());
+        info.policy = Policy::Fixed { replicas: 1 };
+        assert_eq!(policy_line(&info), None);
+        info.manual = Some(crate::control::Override {
+            replicas: 1,
+            expires_at: Timestamp::now()
+                .checked_add(std::time::Duration::from_secs(60))
+                .unwrap(),
+        });
+        assert_eq!(policy_line(&info).unwrap(), "Temporarily set to 1.");
+        info.manual = None;
+        info.policy = Policy::Fixed { replicas: 2 };
+        assert_eq!(policy_line(&info).unwrap(), "Atoll keeps 2 running.");
+        info.policy = Policy::ReadyBuffer { ready: 0, max: 1 };
+        assert_eq!(policy_line(&info).unwrap(), "Runs only while it is needed.");
     }
 
     #[test]

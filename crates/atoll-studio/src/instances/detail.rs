@@ -133,6 +133,7 @@ async fn load(
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Action {
+    Rules,
     Count,
     Restart,
     Upgrade,
@@ -253,6 +254,7 @@ fn Server(
                 )));
             }
         }
+        Action::Rules => count.call(()),
         other => modal.set(Some(other)),
     };
     rsx! {
@@ -361,6 +363,10 @@ fn menu(row: &GroupRow, copy: Option<InstanceId>, rights: Rights) -> (Vec<MenuIt
         .collect::<Vec<_>>();
     let mut items = Vec::new();
     let mut actions = Vec::new();
+    if copy.is_none() {
+        items.push(MenuItem::new(actions.len().to_string(), "How many run?"));
+        actions.push(Action::Rules);
+    }
     if rights.scale
         && copy.is_none()
         && matches!(row.group.policy, control::Policy::ReadyBuffer { .. })
@@ -645,7 +651,9 @@ mod tests {
         let target = &row.replicas[0];
         let id = target.base.id;
         let generation = target.generation;
-        assert!(menu(&row, None, Rights::default()).1.is_empty());
+        // Everybody may read how many run. Changing it needs the grant.
+        assert!(menu(&row, None, Rights::default()).1 == [Action::Rules]);
+        assert!(menu(&row, Some(id), Rights::default()).1.is_empty());
         let rights = Rights {
             drain: true,
             versions: true,

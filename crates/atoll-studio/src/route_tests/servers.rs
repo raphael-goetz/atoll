@@ -49,23 +49,20 @@ async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights()
     open(
         &owner,
         &path,
-        &[
-            "harbor",
-            "Atoll keeps",
-            "Overview",
-            "Console",
-            "Files",
-            "What happened",
-        ],
+        &["harbor", "Overview", "Console", "Files", "What happened"],
     )
     .await;
     let mut edit = mount(owner.clone(), &path);
-    let overview = settle(&mut edit, "the current policy", |s| {
-        s.contains("server-rules")
+    let overview = settle(&mut edit, "the server", |s| {
+        s.contains("server-actions-trigger")
     })
     .await;
+    // One server that always runs is ordinary. How many run stays in the menu.
+    assert!(!overview.contains("Atoll keeps") && !overview.contains("server-rules"));
     assert!(!overview.contains("server-usual") && !overview.contains("tab=settings"));
-    interact(&mut edit, "server-rules", None);
+    interact(&mut edit, "server-actions-trigger", None);
+    assert!(dioxus::ssr::render(&edit).contains("How many run?"));
+    interact(&mut edit, "server-actions-menu-item-0", None);
     let form = settle(&mut edit, "the scaling panel", |s| {
         s.contains("server-save")
     })
@@ -201,7 +198,7 @@ async fn add_servers_requires_three_distinct_confirmations_and_opens_the_created
         press(&mut dom, action);
     }
     settle(&mut dom, "the newly created server", |s| {
-        s.contains("night-road") && s.contains("Atoll keeps") && s.contains("server-rules")
+        s.contains("night-road") && s.contains("Overview") && s.contains("server-actions-trigger")
     })
     .await;
     let saved = groups(&owner, network)

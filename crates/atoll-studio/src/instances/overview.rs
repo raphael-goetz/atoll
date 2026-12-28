@@ -61,11 +61,13 @@ pub(super) fn Overview(
                 if active > 1 && copy.is_none() {
                     Copies { network, row:row.clone(), copy, console:can("instance.logs"), technical:false }
                 }
-                div { class:"ui-row servers-policy",
-                    span { "{policy_line(group)}" }
-                    if !editing {
-                        Button { id:"server-rules", label:if editable && !pending { "Change" } else { "Rules" },
-                            variant:ButtonVariant::Link,on_press:on_count }
+                if let Some(policy) = policy_line(group) {
+                    div { class:"ui-row servers-policy",
+                        span { "{policy}" }
+                        if !editing {
+                            Button { id:"server-rules", label:if editable && !pending { "Change" } else { "Rules" },
+                                variant:ButtonVariant::Link,on_press:on_count }
+                        }
                     }
                 }
             }
