@@ -18,12 +18,14 @@ use subtle::ConstantTimeEq;
 
 use crate::{
     Account, AccountState, Authenticator, Issued, Scope, Service, Source, TokenInfo, TokenKind,
-    accounts::{ACCOUNTS, HANDLES, PASSWORDS, account, validate_scope},
+    accounts::{ACCOUNTS, HANDLES, PASSWORDS, account, passwords, validate_scope},
     agent, denied, forbidden, global_staff, invalid, password, preview, record_exchange, roles,
 };
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
 const ABSOLUTE: Duration = Duration::from_secs(12 * 60 * 60);
+/// Held only by a session that began with a temporary password.
+pub(crate) const CHOOSE_PASSWORD: &str = "auth.choose_password";
 const CREDENTIALS: Table<TokenId, Credential> = Table::new("auth.credentials", 1);
 const BY_HASH: Table<[u8; 32], TokenId> = Table::new("auth.by_hash", 1);
 const INVENTORY: Table<AccountId, Vec<TokenId>> = Table::new("auth.inventory", 1);
@@ -194,10 +196,34 @@ fn staff_grants(
     }
     // Only an explicitly scoped node credential can exercise these.
     grants.retain(|grant| !node_grant(grant));
+    // Marks a session that has to choose a password. No role can carry it.
+    grants.remove(CHOOSE_PASSWORD);
+    grants.insert("auth.password".into());
     grants.insert("auth.logout".into());
     if scope.is_some() {
         grants
             .retain(|g| g == "auth.logout" || !(g.starts_with("auth.") || g.starts_with("audit.")));
+    }
+    Ok(grants)
+}
+
+/// What a session may do. One that began with a temporary password can only
+/// choose another one or sign out, whatever the roles of the account are.
+fn session_grants(
+    tx: &impl ReadTransaction,
+    account: &Account,
+    scope: Option<&Scope>,
+    now: Timestamp,
+) -> Result<BTreeSet<String>, ApiError> {
+    if account.state != AccountState::Active || account.password_expires_at.is_none() {
+        return staff_grants(tx, account, scope);
+    }
+    if !passwords::usable(account, now) {
+        return Err(denied());
+    }
+    let mut grants = BTreeSet::from([CHOOSE_PASSWORD.into(), "auth.logout".into()]);
+    if scope.is_none() {
+        grants.insert("auth.password".into());
     }
     Ok(grants)
 }
@@ -294,7 +320,7 @@ impl Credential {
         }
         let issuer = account(tx, self.issuer)?.value;
         let Some(delegation) = &self.delegation else {
-            return Ok((staff_grants(tx, &issuer, scope)?, String::new()));
+            return Ok((session_grants(tx, &issuer, scope, now)?, String::new()));
         };
         if issuer.state != AccountState::Active {
             return Err(denied());
@@ -750,6 +776,12 @@ impl Authenticator {
             .map_err(|e| self.failure("auth.rotate", request_id, e.into()))
     }
 
+    /// Whether this session began with a temporary password and has to choose
+    /// another one before the host does anything else for it.
+    pub fn must_choose_password(&self, principal: &Principal) -> bool {
+        principal.kind() == PrincipalKind::Staff && principal.allows(CHOOSE_PASSWORD)
+    }
+
     /// Exchange a password for a session in a trusted local client. The
     /// registered login operation also accepts an optional second-factor proof.
     pub fn login(&self, handle: &str, password: &str, source: &str) -> Result<Issued, ApiError> {
@@ -786,7 +818,8 @@ impl Authenticator {
             let Some(id) = tx.get(HANDLES, &handle)? else {
                 return Ok(None);
             };
-            if account(tx, id.value)?.value.state != AccountState::Active {
+            let found = account(tx, id.value)?.value;
+            if found.state != AccountState::Active || !passwords::usable(&found, Timestamp::now()) {
                 return Ok(None);
             }
             Ok(tx.get(PASSWORDS, &id.value)?.map(|hash| (id.value, hash)))
@@ -813,14 +846,15 @@ struct Verified {
 
 fn begin_session(tx: &mut WriteTx, verified: &Verified) -> Result<Issued, ApiError> {
     let mut row = account(tx, verified.id)?;
+    let now = Timestamp::now();
     if row.value.state != AccountState::Active
+        || !passwords::usable(&row.value, now)
         || tx
             .get(PASSWORDS, &verified.id)?
             .is_none_or(|hash| hash.version != verified.revision)
     {
         return Err(denied());
     }
-    let now = Timestamp::now();
     row.value.last_login = Some(now);
     tx.put(ACCOUNTS, &verified.id, &row.value, Some(row.version))?;
     Credential {
@@ -917,6 +951,48 @@ fn revoke(tx: &mut WriteTx, id: TokenId) -> Result<TokenId, ApiError> {
     let mut row = tx.get(CREDENTIALS, &id)?.ok_or_else(denied)?;
     row.value.revoked_at = Some(Timestamp::now());
     tx.put(CREDENTIALS, &id, &row.value, Some(row.version))?;
+    Ok(id)
+}
+
+fn end(tx: &mut WriteTx, selected: impl Fn(&Credential) -> bool) -> Result<(), ApiError> {
+    let mut ids = Vec::new();
+    tx.visit(CREDENTIALS, |id, row| {
+        if row.value.revoked_at.is_none() && selected(&row.value) {
+            ids.push(id);
+        }
+        Ok(())
+    })?;
+    for id in ids {
+        revoke(tx, id)?;
+    }
+    Ok(())
+}
+
+/// End the selected staff sessions, by account and session. Tokens for
+/// programs stay.
+pub(super) fn end_sessions(
+    tx: &mut WriteTx,
+    selected: impl Fn(AccountId, TokenId) -> bool,
+) -> Result<(), ApiError> {
+    end(tx, |c| c.delegation.is_none() && selected(c.issuer, c.id))
+}
+
+/// The caller's own signed-in session. Work that outlives its session and
+/// delegated credentials have none.
+pub(super) fn live_session(
+    tx: &impl ReadTransaction,
+    principal: &Principal,
+    account: AccountId,
+) -> Result<TokenId, ApiError> {
+    let id = principal.credential().ok_or_else(denied)?;
+    let row = tx.get(CREDENTIALS, &id)?.ok_or_else(denied)?.value;
+    if row.issuer != account
+        || row.delegation.is_some()
+        || principal.generation() != Some(generation(&row.verifier))
+    {
+        return Err(denied());
+    }
+    row.grants(tx, None, Timestamp::now(), false)?;
     Ok(id)
 }
 

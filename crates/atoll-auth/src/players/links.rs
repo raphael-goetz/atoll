@@ -222,6 +222,9 @@ impl Authenticator {
         let (subject, staff) = if provider == LOCAL_PROVIDER {
             let principal =
                 self.authenticate(proof, PrincipalKind::Staff, Some(Scope::Network(network)))?;
+            if self.must_choose_password(&principal) {
+                return Err(failure());
+            }
             let session = StaffSession::new(&principal)?;
             (principal.id, Some(session))
         } else if provider == super::discord::PROVIDER {

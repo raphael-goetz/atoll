@@ -63,6 +63,10 @@ pub struct Account {
     pub last_login: Option<Timestamp>,
     /// Current role grants.
     pub assignments: Vec<Assignment>,
+    /// Set while somebody else has given this person their password. It signs
+    /// them in until this time, and only to choose a password of their own.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub password_expires_at: Option<Timestamp>,
 }
 
 /// Password exchange. The source is always supplied by the transport.
@@ -85,8 +89,19 @@ pub struct CreateAccount {
     pub handle: String,
     /// Name shown in staff tools.
     pub display_name: String,
-    /// Initial secret.
+    /// Temporary secret. It works for 7 days, and the first sign-in asks for
+    /// a new one.
     pub password: String,
+}
+
+/// Replace the caller's own password. Only the signed-in session itself may.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ChangePassword {
+    /// The password that works now.
+    pub current_password: String,
+    /// The password that replaces it.
+    pub new_password: String,
 }
 
 /// Select the account to disable.
@@ -302,6 +317,17 @@ contract!(
     CONFIRM
 );
 contract!(
+    ChangePassword,
+    AccountId,
+    "account.password.change",
+    "auth.password",
+    Write,
+    "Change your own password and end your other sessions",
+    SENSITIVE,
+    PRIVATE_EVENTS,
+    CONFIRM
+);
+contract!(
     ListAccounts,
     Vec<Account>,
     "account.list",
@@ -500,6 +526,7 @@ where
         + Change<Login>
         + Change<Logout>
         + Change<CreateAccount>
+        + Change<ChangePassword>
         + Change<DisableAccount>
         + Change<AssignRole>
         + Change<Role>
@@ -514,6 +541,7 @@ where
     registry.register_mutation(Handler::<S, Login>(PhantomData))?;
     registry.register_mutation(Handler::<S, Logout>(PhantomData))?;
     registry.register_mutation(Handler::<S, CreateAccount>(PhantomData))?;
+    registry.register_mutation(Handler::<S, ChangePassword>(PhantomData))?;
     registry.register_mutation(Handler::<S, DisableAccount>(PhantomData))?;
     registry.register_mutation(Handler::<S, AssignRole>(PhantomData))?;
     registry.register_mutation(Handler::<S, Role>(PhantomData))?;

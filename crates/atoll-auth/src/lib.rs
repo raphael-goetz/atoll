@@ -34,13 +34,15 @@ pub use atoll_ops::auth::{
 pub use credentials::looks_like_agent_token;
 
 const OPERATIONS: usize = atoll_ops::STORE_MIGRATIONS.len();
-const PLAN: [StoreMigration; OPERATIONS + 1] = {
-    let mut plan = [players::visits::FILL; OPERATIONS + 1];
+// Append only. A store remembers what ran, in this order.
+const PLAN: [StoreMigration; OPERATIONS + 2] = {
+    let mut plan = [players::visits::FILL; OPERATIONS + 2];
     let mut index = 0;
     while index < OPERATIONS {
         plan[index] = atoll_ops::STORE_MIGRATIONS[index];
         index += 1;
     }
+    plan[OPERATIONS + 1] = accounts::passwords::FENCE;
     plan
 };
 

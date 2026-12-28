@@ -229,6 +229,7 @@ impl Fixture {
             json!({"account_id":id, "role":"viewer"}),
         )
         .await;
+        host.auth.reset_password("sample", &password).unwrap();
         let account = host.auth.login("sample", &password, "fixture").unwrap();
         // An expired row awaiting its first policy sweep must never be copied
         // into a new export, even though its actor matches the subject.
