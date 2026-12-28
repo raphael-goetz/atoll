@@ -315,7 +315,8 @@ proof and the trusted `Origin`, like every other browser mutation.
 These need the scope of a network and a host that runs build worlds, which is
 `atoll up`. Without one they answer `unavailable`. An edit belongs to the
 account that made it: nobody else can follow, cancel or undo it. The syntax of
-patterns and masks is in the [builder's guide](../guide/building.md).
+patterns and masks is in the
+[build commands](../guide/build-commands.md#name-the-blocks-to-write).
 
 | Operation | Grant | Notes |
 | --- | --- | --- |

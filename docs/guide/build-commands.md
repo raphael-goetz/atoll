@@ -1,0 +1,129 @@
+# Build commands
+
+This page lists every `/build` command. To get into a project and make a first
+edit, start with [Build in the game](building.md).
+
+## Mark an area
+
+| Command | What it does |
+| --- | --- |
+| `/build wand` | Gives you the tool. Left click sets corner 1, right click sets corner 2. The block does not change. |
+| `/build corner 1` | Sets corner 1 where you stand. `corner 2` sets the other one. Add `x y z` for another place. |
+| `/build area` | Shows what is marked. |
+| `/build grow 5 up` | Moves one side out. Without a direction, all sides. |
+| `/build shrink 2 north` | Moves one side in. Without a direction, all sides. |
+| `/build shift 10 east` | Moves the area. Without a direction, it goes where you look. |
+
+Directions are `north`, `south`, `east`, `west`, `up` and `down`.
+
+## Change it
+
+| Command | What it does |
+| --- | --- |
+| `/build fill stone` | Fills the area. A second word limits it: `fill stone air` changes only air. |
+| `/build replace dirt stone` | Turns dirt into stone. |
+| `/build outline glass` | Writes the six faces of the area. |
+| `/build hollow` | Empties the inside. `hollow 2 water` keeps walls of two blocks and fills the rest with water. |
+| `/build clear` | Removes blocks and displays. |
+| `/build ball 4 stone` | Writes a ball around the block you look at. The radius is 1 to 16. |
+| `/build column 3 10 stone` | Writes a column with radius 3 and height 10 on that block. The height is 1 to 64. |
+
+`ball` and `column` need no marked area. They take a last word that limits
+them, as `fill` does.
+
+## Copy and paste
+
+| Command | What it does |
+| --- | --- |
+| `/build copy` | Copies the area. It remembers where you stood. |
+| `/build cut` | Copies the area and removes it. |
+| `/build load mynetwork:schematics/tower.schem` | Takes a schematic from the asset library as the copy. |
+| `/build paste` | Writes the copy where you stand. |
+
+Add words to `paste` to change the copy. They apply in the order you type them.
+
+- `turn 1`, `turn 2` or `turn 3`: quarter turns clockwise
+- `mirror x` or `mirror z`: mirrors it
+- `noair`: leaves out its air
+
+## Undo, save and stop
+
+| Command | What it does |
+| --- | --- |
+| `/build undo` | Takes back your last edit. Add a number for an older one. |
+| `/build redo` | Repeats an edit that you took back. |
+| `/build history` | Lists your last ten edits with their numbers. |
+| `/build save` | Saves the project now, for everybody in it. |
+| `/build confirm` | Starts a large edit that waits for your answer. |
+| `/build cancel` | Stops a running edit and takes back what it wrote. |
+| `/build leave` | Brings you back to the lobby. |
+
+An undo leaves blocks alone that somebody changed since. It says how many.
+
+## Place items such as furniture
+
+`/build item mynetwork:bench` gives you an item of your content. The map must
+use that content: it is one of the dependencies of the map. Use the item on a
+block to place it. Sneak and use the piece with an empty hand to turn it. Hit
+it to remove it.
+
+One builder can place 500 pieces until the map is opened again. A map holds
+2,000.
+
+## Name the blocks to write
+
+Separate several blocks with a comma. Each place gets one of them at random. A
+number before `*` makes one more likely. Do not type spaces.
+
+| You type | You get |
+| --- | --- |
+| `stone` | Stone |
+| `3*stone,andesite` | Three stone for each andesite |
+| `oak_stairs[facing=east]` | Stairs to the east |
+| `air` | Nothing |
+
+## Name the blocks to change
+
+A comma means "or", `!` means "not" and `&` means "and".
+
+| You type | It changes |
+| --- | --- |
+| `dirt,grass_block` | Dirt and grass blocks |
+| `!air` | Everything but air |
+| `!stone,dirt` | Everything but stone and dirt |
+| `oak_stairs[half=top]` | Oak stairs in the upper half, in any direction |
+| `!air&!bedrock` | Everything but air and bedrock |
+
+If you mistype something, the answer says at which character. The full
+[grammar](../architecture/build-edits.md#grammar-of-patterns-and-masks) is in
+the architecture pages.
+
+## Regions that are closed to you
+
+A map can have regions that you may not change. An edit that touches one is
+refused as a whole, also if only a corner touches it.
+
+In such a map you cannot build by hand at all, and the wand and `/build item`
+do not work. Set the corners with `/build corner`. The commands work everywhere
+else in the map.
+
+## Limits
+
+- The largest edit is 2,097,152 blocks in 1,024 chunks.
+- A map can hold 1 GiB and 32,768 files. At nine tenths of that, commands that
+  write are refused. Undo still works. Make room before you go on.
+- Eight projects can be open at the same time. Wait until one closes.
+- Nobody can change the details, regions or dependencies of a map while its
+  project is open, or archive it. It works again about a minute after the last
+  builder has left.
+
+## Who can see your edits
+
+The activity history names every project you enter and every edit you make with
+a command: who, where, how many blocks and how it ended. **Blocks that you
+place or break by hand are not recorded.**
+
+## Without the game
+
+Programs can make the same edits, with `build.edit` and the other `build`
+operations. See [Build projects](../api/README.md#build-projects).
