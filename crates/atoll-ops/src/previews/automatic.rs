@@ -2,6 +2,8 @@
 //! Only the candidate scan is speculative. Admission, the job lease and the
 //! revision marker live in the same store as the normal render operation.
 
+use std::collections::HashMap;
+
 use atoll_control::{Boundary, ListInstances, ListNetworks, Query};
 use atoll_types::Timestamp;
 use atoll_world::chunk::ChunkKind;
@@ -15,8 +17,8 @@ mod tests;
 pub(crate) const SYSTEM: &str = "system:map-preview";
 const MAX_CHUNKS: usize = 1_024;
 type Target = (String, MapId, BlobId);
-// Keep the last attempt even after job history is pruned, These identifiers
-// do not pin any blobs. A deliberate manual retry may replace a terminal job.
+// Keep the last attempt even after job history is pruned, as long as the map
+// revision has a picture. These identifiers do not pin any blobs. A deliberate manual retry may replace a terminal job.
 const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
 
 struct Automatic;
@@ -172,6 +174,83 @@ fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Targ
         skipped.insert(key.2);
     }
     Ok(None)
+}
+
+/// Pictures of earlier states that stay readable for each map.
+const SUPERSEDED: usize = 20;
+
+/// Forget the pictures of old map states. Every edit of a map leaves one, even
+/// a new name. The shared sweep reclaims their bytes, see [mark_render_roots].
+pub(super) fn maintain(store: &Store, _: Timestamp) -> Result<(), ApiError> {
+    // A damaged world must not stop the other maintenance tasks.
+    let result = store.read(|tx| Ok(superseded(store, tx)?)).and_then(|old| {
+        if old.is_empty() {
+            return Ok(());
+        }
+        store.write(|tx| {
+            // A map can have gone back to one of these states since.
+            let mut dropped = HashSet::new();
+            for key in superseded(store, tx)? {
+                if let Some(builds) = tx.get(BUILDS, &key)? {
+                    dropped.extend(builds.value);
+                    tx.delete(BUILDS, &key, None)?;
+                }
+                tx.delete(ATTEMPTS, &key, None)?;
+            }
+            tx.visit(BUILDS, |_, row| {
+                for report in &row.value {
+                    dropped.remove(report);
+                }
+                Ok(())
+            })?;
+            if let Some(row) = tx.get(ROOTS, &())? {
+                let mut roots = row.value;
+                roots.retain(|report| !dropped.contains(report));
+                tx.put(ROOTS, &(), &roots, Some(row.version))?;
+            }
+            Ok(())
+        })
+    });
+    if let Err(error) = result {
+        let error = ApiError::from(error);
+        tracing::warn!(code = %error.code, "Could not clean up old map previews");
+    }
+    Ok(())
+}
+
+fn superseded(store: &Store, tx: &impl ReadTransaction) -> Result<Vec<Target>, ApiError> {
+    let mut rows: HashMap<Target, Option<jobs::JobId>> = HashMap::new();
+    tx.visit(BUILDS, |key, _| {
+        rows.insert(key, None);
+        Ok(())
+    })?;
+    tx.visit(ATTEMPTS, |key, row| {
+        rows.insert(key, Some(row.value));
+        Ok(())
+    })?;
+    // Job IDs are in the order of their creation. A picture without one is
+    // older than all of them.
+    let mut maps: HashMap<(String, MapId), Vec<_>> = HashMap::new();
+    for ((scope, map, revision), job) in rows {
+        maps.entry((scope, map)).or_default().push((job, revision));
+    }
+    maps.retain(|_, states| states.len() > SUPERSEDED);
+    if maps.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named = MapStore::new(store.clone()).named_revisions(tx)?;
+    let mut old = Vec::new();
+    for ((scope, map), mut states) in maps {
+        states.retain(|(_, revision)| !named.contains(revision));
+        states.sort_by_key(|(job, _)| std::cmp::Reverse(*job));
+        for (job, revision) in states.into_iter().skip(SUPERSEDED) {
+            if job.map_or(Ok(false), |job| active(tx, job))? {
+                continue;
+            }
+            old.push((scope.clone(), map, revision));
+        }
+    }
+    Ok(old)
 }
 
 impl Registry {

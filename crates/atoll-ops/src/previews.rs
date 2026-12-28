@@ -494,6 +494,7 @@ impl ReadOperation for Thumbnail {
 }
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
+    registry.maintenance.push(Box::new(automatic::maintain));
     registry.register_job(Render)?;
     registry.register_read(Inspect)?;
     registry.register_read(Fetch)?;
