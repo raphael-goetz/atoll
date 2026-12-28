@@ -581,7 +581,8 @@ pub(crate) fn prune_receipts(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usiz
     Ok(keys.len())
 }
 
-pub(crate) const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
+/// Takes actor references out of the events of private operations.
+pub const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
     id: "privacy.private-event-audiences",
     summary: "Move private event audiences to expiring receipts and remove copied moderation text",
     reversibility: atoll_store::Reversibility::RequiresRestore,
@@ -1072,7 +1073,7 @@ mod private_events {
     use atoll_types::{AppealId, moderation::SanctionId};
 
     use super::*;
-    use crate::{Principal, STORE_MIGRATIONS};
+    use crate::Principal;
 
     #[tokio::test]
     async fn moving_audiences_preserves_order_and_never_opens_private_replay() {
@@ -1114,8 +1115,8 @@ mod private_events {
                 Ok(before)
             })
             .unwrap();
-        db.run_migrations(STORE_MIGRATIONS).unwrap();
-        assert!(db.run_migrations(STORE_MIGRATIONS).unwrap().is_empty());
+        db.run_migrations(&[PRIVATE_AUDIENCES]).unwrap();
+        assert!(db.run_migrations(&[PRIVATE_AUDIENCES]).unwrap().is_empty());
         let mut stream = db.subscribe_from(before);
         let migrated = stream.recv().await.unwrap().unwrap();
         assert_eq!(migrated.seq, before + 1);

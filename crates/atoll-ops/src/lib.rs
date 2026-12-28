@@ -72,23 +72,24 @@ pub use system::{SystemInfoInput, SystemInfoOutput};
 
 pub use atoll_types::{Impact, Mode, Plan, PlanId, Risk};
 
-/// Store-wide migrations of this release, in order. Hosts run them when they
-/// open the store; an interrupted run resumes on the next start. Each entry
-/// declares whether the previous release can still read the result.
-pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
-    discord::DROP_UNVERIFIED,
-    // Existing networks need no rewrite. Before storing a restored slot or
-    // incompatible reader history, fence binaries that could drop either.
-    atoll_store::StoreMigration {
+/// Steps of the store-wide upgrade that belong to the operations. They are no
+/// plan: `atoll_auth::STORE_MIGRATIONS` lists every step in its order.
+pub mod migrations {
+    use atoll_store::{Reversibility, StoreMigration};
+
+    pub use crate::{discord::DROP_UNVERIFIED as UNVERIFIED_DISCORD, mutation::PRIVATE_AUDIENCES};
+    pub use atoll_moderation::cases::INDEX_UNRESOLVED as UNRESOLVED_CASES;
+    pub use atoll_store::backup::REPLAY_MIGRATION as ERASURE_REPLAY;
+
+    /// Existing networks need no rewrite. Before storing a restored slot or
+    /// incompatible reader history, fence binaries that could drop either.
+    pub const WORLD_RECOVERY: StoreMigration = StoreMigration {
         id: "control.world-recovery-v1",
         summary: "Record world recovery states and incompatible server revisions",
-        reversibility: atoll_store::Reversibility::RequiresRestore,
+        reversibility: Reversibility::RequiresRestore,
         batch: |_, _| Ok(None),
-    },
-    mutation::PRIVATE_AUDIENCES,
-    atoll_store::backup::REPLAY_MIGRATION,
-    atoll_moderation::cases::INDEX_UNRESOLVED,
-];
+    };
+}
 
 /// Registry invocation after a transport resolves request metadata.
 /// Omitting the mode can never commit a mutation.
