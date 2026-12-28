@@ -306,7 +306,7 @@ pub(crate) async fn serve_raw(
     open(
         &client,
         "/operations/player.lookup",
-        &["Sign in", "auth bootstrap"],
+        &["Sign in", "First time here?"],
     )
     .await;
     (client.cookie(token.clone()), server, base, token)

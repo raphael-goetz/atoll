@@ -269,9 +269,8 @@ fn SignIn(
                     Divider { decorative: true }
                     aside { class: "studio-setup", aria_labelledby: "setup-heading",
                         h2 { class: "ui-data-heading", id: "setup-heading", "First time here?" }
-                        p { "If there’s no owner yet, stop the API and run "
-                            code { "atoll auth bootstrap" }
-                            " on the host. Restart the API, then sign in above." }
+                        p { "The password was chosen in the terminal when Atoll started for the first time." }
+                        p { "Atoll can’t set a new one yet, so keep it in a safe place." }
                     }
                 }
             }
@@ -292,11 +291,13 @@ mod tests {
     }
 
     #[test]
-    fn entry_is_an_offline_setup_hint_and_a_single_login_form() {
+    fn entry_says_where_the_password_comes_from_and_has_a_single_login_form() {
         let html = dioxus::ssr::render_element(rsx! { LoginFixture {} });
         assert_eq!(html.matches("class=\"ui-wordmark\"").count(), 1);
         assert_eq!(html.matches(">Atoll Studio</span>").count(), 1);
-        assert!(html.contains("atoll auth bootstrap"));
+        assert!(html.contains("chosen in the terminal when Atoll started for the first time"));
+        // The page is open to strangers, so it names no account.
+        assert!(!html.contains("value=\"owner\""));
         assert!(html.contains("class=\"ui-reveal studio-form ui-stack\""));
         assert!(html.contains("aria-labelledby=\"sign-in\""));
         assert!(html.contains("data-variant=\"primary\""));
