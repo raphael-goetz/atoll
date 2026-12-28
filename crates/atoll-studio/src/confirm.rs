@@ -258,7 +258,7 @@ pub fn Confirm(
                     }
                 }
                 if impact.approvals.iter().any(|a| a == "ops.production") {
-                    p { "Someone with permission to make live changes must confirm this." }
+                    p { "Only somebody with permission to make live changes can confirm this." }
                 }
                 if let Some(cost) = &impact.cost { p { "{cost}" } }
                 if let Some(migration) = &impact.migration { p { "{migration}" } }
