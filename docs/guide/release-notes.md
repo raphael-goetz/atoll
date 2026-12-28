@@ -15,14 +15,30 @@ the update. See [Store versions](../architecture/store-versions.md).
 - **Open changes of your content need a new review.** The message is "This
   submission is from before the upgrade". Change and save the content in Studio,
   then choose **Request review**. Start a promotion or a restore again.
-- **Your own command `/support` stops working.** Atoll answers `/support` itself
-  now. If one of your servers has such a command, rename it.
+- **Your own commands `/support` and `/play` stop working.** Atoll answers both
+  itself now. If one of your servers has such a command, rename it.
+- **Players read a line with your open games** when they first come to a lobby,
+  and `/play` lists them. [Lead players to your games](lobby.md) says how to
+  turn the line off.
+- **You can choose who gets in.** Until you do, everyone with the address can
+  join, as before. If you go back to a version without this setting, it lets
+  everybody in. See [Who can join](who-can-join.md).
+- **A password that you give somebody works for 7 days.** Then they need to have
+  chosen their own. Passwords from before the update stay as they are.
 - **People with a role for moderation see support conversations.** Moderators
   and administrators can read them and give them to somebody. The role
   **Support** can answer them. Custom roles and tokens with `support.read` or
   `support.respond` get what these grants allow now. Check who has them before
   you tell players about `/support`. See [Answer players who need
   help](support.md).
+
+### If players come from other computers
+
+Start Atoll with `--friends` in place of `--listen-public 0.0.0.0:25565`. It
+also opens port 8081, where players load your resource packs, so open that port
+in your firewall or router. With `--listen-public` alone, players on other
+computers get no packs, unless you set `--pack-base-url`. For a service, change
+`ATOLL_UP_ARGS` in `/etc/atoll/atoll.env`.
 
 ### If you have more than one machine
 
@@ -91,6 +107,13 @@ network, checks the address and saves it again. A provider at a public address
 keeps working.
 
 ### If you have scripts
+
+The first `atoll up` in a terminal now asks for the password of the owner.
+Without a terminal nothing changes: use `atoll auth bootstrap`. The text at the
+start is new, so read the addresses with `atoll up --json` or `atoll status`.
+
+A script that signs in with a password that somebody else made gets "Choose your
+own password first". Choose one in Studio before the script runs.
 
 `atoll auth login` now keeps a session, and later commands use it. A script on
 the same account then talks to that Atoll, and can end with another exit code.
