@@ -1,8 +1,10 @@
 # Moderation integrations: Discord, account linking and AI moderation assist
 
-This page covers step 88 (Discord and webhooks) and step 89 (AI moderation
-assist), plus the support and player dashboards of step 90. Delivery itself
-is the [webhook worker](webhooks.md); cases are described in [cases.md](cases.md).
+This page covers Discord and webhooks, the AI moderation assist and the figures
+about support and players. Delivery itself is the
+[webhook worker](webhooks.md); cases are described in [cases.md](cases.md).
+[Get notifications in Discord](../guide/notifications.md) has the steps in
+Studio.
 
 ## Moderation events
 
@@ -56,8 +58,8 @@ error.
 When all attempts fail, the delivery is marked `failed`, an audit row and an
 outbox fact `webhook.delivery.failed` are written, and the case stays as it was.
 Studio lists the destinations with their state and the last failed deliveries
-under **Integrations** (`/settings/integrations`), from `webhook.list` and
-`webhook.history`.
+under **Settings**, **Connections**, **Discord and webhooks**
+(`/settings/integrations`), from `webhook.list` and `webhook.history`.
 
 ## Linking a Minecraft player to Discord
 
@@ -89,8 +91,8 @@ has no command for it.
 
 Whoever controls the Discord application, or can change the saved key, can
 assert any Discord account. `discord.configure` therefore needs a signed-in
-staff session that holds the grant `discord.manage`, to plan and to apply. The
-grant cannot be delegated: API tokens, agents and characters that act for a staff
+staff session that holds the grant `discord.manage`, to plan and to apply.
+`discord.get` shows the path of the endpoint. The grant cannot be delegated: API tokens, agents and characters that act for a staff
 account never have it. An installed verifier for other providers cannot assert a
 Discord account.
 
