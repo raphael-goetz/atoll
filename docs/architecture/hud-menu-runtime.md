@@ -1,13 +1,13 @@
 # HUD and menu runtime
 
-Step 39B delivers the HUD layouts from part A
-([fonts and HUD layout](../development/fonts-and-hud.md)) to players. The
-pure layout in `crates/atoll-content/src/hud/layout.rs` decides every line.
+This runtime delivers
+[fonts and HUD layouts](../development/fonts-and-hud.md) to players. The pure
+layout in `crates/atoll-content/src/hud/layout.rs` decides every line.
 The [engine adapter](../../crates/atoll-pumpkin/src/hud.rs) owns handles,
 scopes, expiry and restoration and sends vanilla packets. The boundaries
 follow [CT-034](../requirements/content.md) and GM-023 in
-[gameplay](../requirements/gameplay.md). Menus (step 40, CT-035, CT-036,
-GM-025) follow in [Menus](#menus).
+[gameplay](../requirements/gameplay.md). [Menus](#menus) cover CT-035, CT-036
+and GM-025.
 
 ## Handles and scopes
 
@@ -87,9 +87,9 @@ the HUD or the menu.
 
 ## Menus
 
-Step 40 covers CT-035, CT-036 and GM-025 as far as listed below. The first
-table is for people who build a network. The sections after it describe the
-implementation.
+The first table is for people who build a network. The sections after it
+describe the implementation. The [menu guide](../guide/menu-actions.md) has the
+steps in Studio.
 
 ### What works and what does not
 
@@ -247,7 +247,15 @@ For `transfer`, the control plane checks the source session and resolves the
 route to a group in the same environment. It refuses `build`, `dev`, `proxy`
 and `limbo` groups. Routing excludes canaries. The proxy that holds the
 connection requests each move once and checks the source epoch again before
-switching. A full or missing direct destination leaves the player in place.
+switching. A full or missing direct destination leaves the player in place. A
+proxy without a connection to the control plane cannot take menu moves.
+
+For a published arena game, the route needs the managed room that `game.launch`
+created. Removing it or switching off matchmaking closes the route. If Kraken
+withdraws the game's release, players who joined through a menu and are still
+waiting return to a lobby. Launch an available release to reopen the route. A
+player ready to enter a lobby has priority for the last shared network place.
+Games can still start while the lobby is full.
 
 For a waiting room, the proxy first moves the player to limbo with the usual
 session handoff. Only the new epoch can join the line. The queue writer
@@ -300,8 +308,11 @@ cannot be limited to some players until ranks can set permission nodes.
 within limits. `player_wait_seconds` (1 to 3600, normally 5) is the time one
 player waits between two runs, and `runs_per_minute` (1 to 600, normally 30)
 counts the runs of all players of the network. For operations with the grant
-`instance.console` it is normally 10. Both are kept in memory and
-start again with the control plane. `menu.actions.list` shows all approvals and
+`instance.console`, such as `menu.open`, it is normally 10. A server accepts 30
+console commands a minute from everybody together, so staff keep two thirds of
+them. Each approval counts on its own: three such approvals on one server can
+use up the whole allowance. Both limits are kept in memory and start again with
+the control plane. `menu.actions.list` shows all approvals and
 `menu.actions.revoke` removes one from the next click on. An approval stays
 until it is revoked and holds for every menu, NPC, hologram and piece of
 furniture of the network.
@@ -448,7 +459,7 @@ queues just before its match is reset can still apply to the new world.
 and `atoll.hologram` schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
-in the content explorer of Kraken CMS installs all types. Repeating it changes
+on the page **Content** in Studio installs all types. Repeating it changes
 nothing. A differing registered version is a conflict. `atoll.menu` is at
 version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay

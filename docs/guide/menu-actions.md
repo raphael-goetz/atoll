@@ -1,112 +1,89 @@
-# Menus that reach the whole network
+# Make a lobby menu that sends players to games
 
-A menu can show how many players are online, move a player to another group,
-start an operation and hand out a kit. An account with the role
-`admin` can do all of the following. The role `developer` can write the
-entries and approve operations, but not install schemas or publish. How it
-works inside is described in [HUD and menu runtime](../architecture/hud-menu-runtime.md#actions).
+At the end, players open a menu in the lobby and choose a game. The menu can
+also show how many players are online, start a server and give a kit.
+
+You need the role **Administrator** in the network, and a game that is
+[open to players](make-a-game.md#let-players-in).
 
 ## Set it up
 
-1. In Studio, open the content explorer of Kraken CMS and install the pack
-   schemas, the menu, NPC and hologram schemas, and the game, kit and network
-   schemas.
-2. Create a network settings entry. Its `routes` give each destination a
-   name, for example `{"routes": {"arcade": "grp_…"}}`. For a game,
-   [open it to players](make-a-game.md#let-players-in) and use the
-   `group_id` from `game.launch`, also shown as `live.group_id` in `game.get`.
-   The group must exist by the time you request review.
-3. Create an item for the icons and, if you want one, a kit that contains it.
-   Set `cooldown_seconds` in the kit, up to one hour, to make players wait
-   between two kits. The time starts again when the server restarts and does
-   not follow a player to another server. Do not use it for something a player
-   may get only once. That will be the action `give_reward`, which is refused
-   today.
-4. Create the menu. These are typical slots:
+### Name the destination
 
-   | Slot | Setting |
+1. In Studio, open **Content**. If the page offers **Install built-in types**,
+   choose it.
+2. Choose **New**, then the kind for network settings.
+3. Add a route. Give it a name, such as `arcade`, and choose the server group of
+   the game. `game.get` shows it as `live.group_id`. The group of the game
+   `hill` is called `play-hill`.
+
+### Make the menu
+
+1. Create an item for each icon, and one item that opens the menu.
+2. Choose **New**, then the menu.
+3. Under **Opened by**, choose the item that opens it.
+4. Add a slot for each thing a player can do:
+
+   | The player | Set in the slot |
    | --- | --- |
-   | Players online | Label `<online:int> online`, no action |
-   | Go to the arcade | Action `transfer` with the network settings entry and the route `arcade` |
-   | Start a server | Action `run_operation` with `group.scale` and `{"replicas": 1}` |
-   | Starter kit | Action `give_kit` with the kit |
+   | sees who is online | The label `<online:int> online` and no action |
+   | goes to a game | The action `transfer`, your network settings and the route `arcade` |
+   | gets a kit | The action `give_kit` and the kit |
+   | starts a server | The action `run_operation` with `group.scale` and `{"replicas": 1}`. [Approve it](#approve-an-operation) first. |
 
-5. Publish the draft. The lobby restarts with the new release. The plan names
-   the kind and environment of the group behind each route.
+5. Choose **Publish**, look at the changes and publish them. The lobby restarts
+   with the new menu.
 
-The same actions work on an [NPC, a reply in its dialogue or a
-hologram](../development/kraken-interactions.md#npc). The approvals and limits
-below hold for all of them together.
+The same actions work on an [NPC, in its dialogue and on a
+hologram](../development/kraken-interactions.md#npc).
+
+A kit has a waiting time of up to one hour. It starts again when the server
+restarts, so do not use a kit for something a player may get only once.
 
 ## Join a waiting room
 
-With `atoll up`, a `transfer` to a game with a waiting room puts the player
-in the same line as players who use the room's address. The proxy shows their
-position and the countdown in limbo. Each party member must join the same
-room, using either the menu or the address. The group can start a server
-on demand.
+If the game has a waiting room, the player joins the line. They see their
+position and the countdown. Every member of a party has to join. A player who
+does not want to wait types `/cancel`.
 
-Players who clicked can type `/cancel` until the game confirms their seat.
-If the connection drops while they wait, reconnect at the lobby address
-within the queue's grace period to keep the place. After cancellation or a
-finished round, players return to a lobby and can click again. If no lobby
-has room, they wait in limbo for a lobby. Games can still start while the
-lobby is full. A player ready to enter a lobby has priority for the last
-shared network place.
+After the round, players return to the lobby and can choose again.
 
-For a published arena game, keep the managed room created by `game.launch`.
-Removing it or switching off matchmaking closes the menu route. If Kraken
-withdraws the game's release, players who joined through a menu and are
-still waiting return to a lobby. Launch an available release to reopen the route.
-
-Transfers stay within the same environment and cannot lead to a `build` or
-`dev` group. A proxy without a connection to the control plane cannot take
-menu moves.
-
-The values `rank` and `queue_position` usually show a dash. Ranks have no
-source yet. Players see their place in limbo after the lobby menu closes.
+Keep the waiting room that Atoll made for the game. If you remove it, the button
+stops working.
 
 ## Approve an operation
 
-A menu can only name an operation that exists and changes something. It does
-nothing until it is approved. The built-in roles `developer` and `admin` can
-approve, if they also hold the operation's own grant. A person has to confirm
-it.
+A button that runs an operation does nothing until you approve the operation.
 
-**The approval holds for every player who can open the menu, click the NPC or
-hologram, or use a piece of furniture that names the operation.** You cannot
-limit it to some players until Atoll has ranks that can set permission nodes.
+**The approval holds for every player who can open the menu.** You cannot limit
+it to some players yet.
 
-Run `menu.actions.approve` and confirm it, for example with the input shown
-under [Operations](../architecture/hud-menu-runtime.md#operations). Fix every value
-that players must not choose. `player_wait_seconds` is how long one player
-waits between two runs (normally 5), and `runs_per_minute` is how often all
-players together may run it (normally 30). `menu.actions.list` shows what is
-approved, `menu.actions.revoke` takes it back at once.
+1. In Studio, open **Settings**, **Developer console**, then
+   `menu.actions.approve`.
+2. Enter the operation and the values. Fix every value that a player must not
+   choose. [Operations](../architecture/hud-menu-runtime.md#operations) has an
+   example.
+3. Choose **Review change** and confirm.
 
-For operations with the grant `instance.console`, such as `menu.open`,
-`runs_per_minute` is normally 10. A server accepts 30 console commands a
-minute from everybody together, so staff keep two thirds of them. You can set
-another number. Each approval counts on its own: three such approvals on one
-server can use up the whole allowance.
+One player waits 5 seconds between two runs, and all players together can run it
+30 times a minute. You can change both numbers.
 
-Every run is in the audit log under the actor `menu-actions:<network ID>`,
-with the menu slot, its action and the release. It does not say which player
-clicked, because audit rows stay when a player's data is erased.
+`menu.actions.list` shows what is approved. `menu.actions.revoke` takes it back
+at once.
 
 ## If something does not work
 
-| You see | Reason |
+| The player sees | Do this |
 | --- | --- |
-| A dash instead of a number | The server has no current values. They come a few seconds after it starts. |
-| This action is not enabled on this network. | The operation is not approved, the menu asks for a value outside the approved limits, or the change needs a confirmation by staff. |
-| This destination is not available right now. | The group has no ready server, does not exist, is a `build` or `dev` group, or belongs to another environment. |
-| There is no free place right now. | All servers of the group are full. |
-| The game queue is full or locked. Returning to a lobby. | The line has reached its limit or a round is about to start. Try again after the room opens. |
-| The arena could not start this round. Returning to a lobby. | Inspect `failures` in `queue.inspect` for the cause. |
-| Your place in the game queue expired. Returning to a lobby. | The proxy lost the reservation. Click again to take a new place. |
-| Please wait a moment before you do that again. | The player's own waiting time for this operation has not ended. |
-| Too many players are doing this right now. | All players together reached the approval's runs per minute. |
-| That did not work. | The operation failed or took longer than three seconds. The log of the control plane names it. |
-| You are not allowed to do that. | A server module denied the player the action's permission node. Atoll has no operation for this yet. |
-| This kit needs the server resource pack. | An item of the kit has its own model and the player declined the pack. |
+| A dash instead of a number | Wait a few seconds after the server started. The rank is always a dash: Atoll has no ranks yet. |
+| `This action is not enabled on this network.` | [Approve the operation](#approve-an-operation), or allow the value that the button asks for. |
+| `This destination is not available right now.` | Check that the game has a running server and belongs to the same environment as the lobby. |
+| `There is no free place right now.` | Start more servers for the game. |
+| `The game queue is full or locked. Returning to a lobby.` | Try again when the next round opens. |
+| `The arena could not start this round. Returning to a lobby.` | Read `failures` in `queue.inspect`. |
+| `Your place in the game queue expired. Returning to a lobby.` | Choose the game again. |
+| `Please wait a moment before you do that again.` | Wait. One player did this too often. |
+| `Too many players are doing this right now.` | Allow more runs per minute in the approval. |
+| `That did not work.` | Read the log of `atoll up`. It names the operation. |
+| `You are not allowed to do that.` | A server module refused it. |
+| `This kit needs the server resource pack.` | The player has to accept the resource pack. |
