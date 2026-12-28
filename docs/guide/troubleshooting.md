@@ -8,79 +8,31 @@ from an operation. `--json` turns both into machine-readable output. Set
 |---|---|---|
 | `Cannot bind Studio and API. Check --listen-api` | Another program uses port 8080. | Start with `--listen-api 127.0.0.1:8081` or another free loopback port. |
 | `Cannot bind Java proxy. Check --listen-public` | Another server uses port 25565. | Start with `--listen-public 127.0.0.1:25566` or stop the other server. |
-| `--listen-api requires a loopback address` | Studio, the API and MCP are local in all-in-one mode. | Reach them through an SSH tunnel, or run `atoll api serve` with TLS for remote access. |
+| `--listen-api requires a loopback address` | Studio, the API and MCP are local in all-in-one mode. | Reach them through [an SSH tunnel](installation.md#open-studio), or run `atoll api serve` with TLS for remote access. |
 | `--offline-dev requires a loopback Java listener` | Offline mode skips account checks. | Use it only for local tests, without `--listen-public` on another address. |
-| `Cannot open port 8081 for resource packs` | Another program uses the port. | Start with `--listen-packs 0.0.0.0:8082` or another free port, and forward that one in your router. |
+| `Cannot open port 8081 for resource packs` | Another program uses the port. | Add `--listen-packs 0.0.0.0:8082` or another free port, and forward that one in your router. It opens the resource packs and nothing else. See [Other ports](friends.md#other-ports). |
 | `Without account checks anybody can call themselves by your name` | `--friends` and `--offline-dev` were used together. | Leave out `--offline-dev`. |
-| `Nobody can sign in to Studio yet` | The data directory has no owner account yet, and Atoll had no terminal to ask for a password in. | Stop Atoll, run the printed `atoll auth bootstrap` command, then start it again. |
-| Nobody can sign in, or a password no longer works | It was forgotten, or it came from an invitation and its 7 days are over. | See [I forgot my password](#i-forgot-my-password). |
+| `Nobody can sign in to Studio yet` | The data directory has no owner account yet, and Atoll had no terminal to ask for a password in. | Stop Atoll and start it in a terminal: it asks for the password. For a service, run the printed `atoll auth bootstrap` command. |
+| <a id="i-forgot-my-password"></a>Nobody can sign in, or a password no longer works | It was forgotten, or it came from an invitation and its 7 days are over. | See [If you forgot your password](invite-helpers.md#i-forgot-my-password). |
+| Studio opens almost empty and asks for a network ID | Your role is for one network, and the address does not name it. | Ask for the [address with the network in it](invite-helpers.md#your-role-is-for-one-network). |
 | `Choose your own password first` | You signed in with a password that somebody else made. | Open Studio, sign in and choose your own. Then run `atoll auth login` again. |
 | `You are not signed in to …` | No session is saved for this host, or it has ended. | Run `atoll auth login`. A session ends after 30 minutes without use or 12 hours in total. |
 | `Staff approval required` | The change needs a staff member to confirm its exact plan. | Follow the next step in the message. Staff can use `atoll ops call <operation> --review`; `atoll ops call plan.list` shows plans that wait for them. |
 | `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped, or it uses another data directory. | Pass the same `--data-dir` as `atoll up`. |
 | `Waiting for a game server from an earlier run to exit` | A game server from a crashed run still holds its world. | Follow the printed instructions to end that process. Atoll then continues on its own. |
 | Players see an authentication error | Online mode could not verify the account with Mojang. | Check outbound HTTPS from the host. The proxy denies logins while verification is unavailable. |
-| My friend cannot join and reads "This network is private" or "This network is closed right now" | Only invited people or only the team can join. | Open **Settings**, **Joining** in Studio and invite the friend's Minecraft name, or let everyone in. See [Who can join](who-can-join.md). |
+| <a id="my-friend-cannot-join"></a>A friend cannot reach your network | Atoll is not open to other computers, or a firewall, the router or the provider is in the way. | Go through [If a friend cannot join](friends.md#my-friend-cannot-join). |
+| A friend reads "This network is private" or "This network is closed right now" | Only invited people or only the team can join. | Open **Settings**, **Joining** in Studio and invite the friend's Minecraft name, or let everyone in. See [Who can join](who-can-join.md). |
 | A player sees "The connection to the server was interrupted" | The proxy ended the connection: no server could take the player, the client did not answer in time or it sent an invalid packet. | Look for `Proxy ends a player's connection` in the log of `atoll up`. It names the cause, the step the player was in (`step`) and the server, and no player. `A player was kicked` stands for a kick by a server or a rule. `A server did not take an arriving player` means that the player was moved to a lobby instead. `A write kept the store busy` near it means that the disk or a long change held up the control plane. |
 | A player sees "The server could not load your saved data" | The player's file or advancements exist on the server, but cannot be read or are damaged. The login is refused so that no save replaces them. | See [A player file cannot be read](#a-player-file-cannot-be-read). |
 | A player sees "Your previous session is still closing" | The same player is still connected, or their last save has not finished after ten seconds. The server lets nobody in before that save. | Try again. If it stays, check the disk and the log for a save that hangs. |
 | A player waits in an empty world and is not moved on | The control plane does not answer the proxy, or no server is free. In the first case the player reads "The network does not answer at the moment. You stay connected." | Look for `The authority does not answer, a player waits for it` and `A waiting player's queue ticket expired` in the log. The proxy asks again on its own. A player who was in the waiting room keeps the connection for 60 seconds without an answer, a player who has just lost a server for 20 seconds. |
 | A player who wanted to join a game ends up in the lobby | The queue of that game refused the player: it is full or closed, the player still has a place in another queue, or an earlier match is still on record. The player reads "This mode is full or about to start" in the first case. The log does not say which. Players whose match server has just ended probably meet the last case, but no run has confirmed that yet. | Look for `A queue refused a player, who now waits for a lobby` in the log and compare it with the queues and matches at that time. The player can join the game again when the reason is gone. |
+| Players on other computers get no resource pack, and the log says so at the start | Atoll was opened with `--listen-public` alone. | Start with `--friends` in place of it, or set `--pack-base-url`. |
 | The loader reports a `GLIBC_2.x` version as not found | The Linux host's glibc is older than the archive needs. `manifest.json` records the minimum, at most 2.35. | Use a newer distribution. |
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
 | "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
 | A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
-
-## I forgot my password
-
-Ask somebody who runs the network. They open **Settings → Team**, choose
-**New password** in the menu next to your name and send you the text. That
-password works for 7 days, and you choose your own when you sign in. They need
-every right that you have. Only an owner can do this for an owner.
-
-If you run the network yourself, choose a new password on the machine. Stop
-Atoll first, because only one process can open its data:
-
-```sh
-./atoll auth reset-password owner
-```
-
-Use your own sign-in name if it is not `owner`, and the same `--data-dir` as
-`atoll up`. The command asks for the new password twice and shows nothing
-while you type. It signs you out everywhere. Then start Atoll again.
-
-Whoever can open the data directory can do this. Keep other people on the
-machine out of it.
-
-To change a password that you still know, open the button with your initial in
-Studio and choose **Change password**.
-
-## My friend cannot join
-
-Check these in order.
-
-1. **Atoll is open to other computers.** Its start message has an address "in
-   your home network". If it does not, stop Atoll and start it with
-   `atoll up --friends`.
-2. **The firewall of this computer lets Atoll through.** Test it from another
-   computer in your home network, with the address Atoll prints. If that fails,
-   allow incoming connections for `atoll`, or for the TCP ports 25565 and 8081.
-   macOS asks at the first start. You can change the answer in System Settings
-   under Network > Firewall.
-3. **The router forwards both ports.** Friends from elsewhere need the TCP
-   ports 25565 and 8081 forwarded to this computer. The home address of a
-   computer can change, so give it a fixed one in the router. Your own public
-   address often does not work from inside your home network, so let a friend
-   test it.
-4. **You have a public address of your own.** Compare the address your router
-   shows with the one a website shows for you. If they differ, or if yours
-   starts with `100.64` to `100.127`, your provider shares one address between
-   several customers and no forwarding helps. Ask the provider for a public
-   IPv4 address.
-
-If a friend joins but gets no resource pack, port 8081 is the one that is
-closed. If Minecraft refuses the account, your friend needs to sign in to the
-launcher again.
 
 ## Masked chat
 
