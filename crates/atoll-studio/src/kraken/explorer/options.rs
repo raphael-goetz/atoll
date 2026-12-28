@@ -137,14 +137,12 @@ pub(super) fn Preferences(
     data: Rc<Catalog>,
     kinds: Vec<Kind>,
     mut starter: Signal<Kind>,
-    mut target: Signal<String>,
 ) -> Element {
     let cms = use_context::<Cms>();
     let mut filters = use_context::<Signal<Filters>>();
     let f = filters();
     let kind = starter();
     let schema = &kind.schema;
-    let versions = &data.versions[schema];
     let design = View::Designer {
         schema: schema.clone(),
         version: kind.version,
@@ -208,17 +206,6 @@ pub(super) fn Preferences(
                     Button {label:"Try loading names again", on_press:move |_|people.restart()}
                 }
             }
-            if versions.len()>1 && !f.schema.is_empty() {
-                Select { id:"kr-version", label:"Type version for new content", value:kind.version.to_string(),
-                    options:versions.iter().rev().map(|v|Choice::new(v.to_string(),format!("Version {v}"))).collect(),
-                    on_select:move |v:String| if let Ok(v)=v.parse() { starter.write().version=v; } }
-            }
-            if !data.drafts.is_empty() && (cms.can("draft.add") || cms.can("draft.patch")) {
-                Select { id:"kr-draft-target",label:"Save with",value:target(),
-                    hint:"You can add to changes you started yourself.",
-                    options:std::iter::once(Choice::new("","New changes")).chain(data.drafts.clone()).collect(),
-                    on_select:move |v|target.set(v) }
-            }
         }
         div {class:"ui-row",
             if !f.schema.is_empty() {Link {to:design,"Edit type"}}
@@ -232,17 +219,21 @@ pub(super) fn Preferences(
 #[component]
 pub(super) fn Technical(
     data: Rc<Catalog>,
-    schema: String,
-    version: u32,
-    target: String,
+    mut starter: Signal<Kind>,
+    mut target: Signal<String>,
 ) -> Element {
+    let cms = use_context::<Cms>();
     let mut selected = use_signal(String::new);
+    let chosen = starter();
+    let kind = use_context::<Signal<Filters>>().read().schema.clone();
+    let versions = data.versions.get(&chosen.schema);
+    let several = versions.filter(|all| all.len() > 1 && !kind.is_empty());
     let choices = &data.entries;
     let active = choices
         .iter()
         .find(|row| row.selection() == selected())
         .or_else(|| choices.first());
-    let (schema, version) = active.map_or((schema, version), |row| {
+    let (schema, version) = active.map_or((chosen.schema, chosen.version), |row| {
         (row.pin.schema.clone(), row.pin.schema_version)
     });
     rsx! {
@@ -254,7 +245,18 @@ pub(super) fn Technical(
                     Select { id:"kr-pin",label:"Saved or published content",value:row.selection(),
                         options:choices.iter().map(|entry|Choice::new(entry.selection(), format!("{} · {} {}",entry.pin.key,entry.status,entry.name))).collect(),
                         on_select:move |v| selected.set(v) }
-                    PinDetails { row:row.clone(), target, data:data.clone() }
+                    PinDetails { row:row.clone(), target:target(), data:data.clone() }
+                }
+                if let Some(versions) = several {
+                    Select { id:"kr-version", label:"Type version for new content", value:chosen.version.to_string(),
+                        options:versions.iter().rev().map(|v|Choice::new(v.to_string(),format!("Version {v}"))).collect(),
+                        on_select:move |v:String| if let Ok(v)=v.parse() { starter.write().version=v; } }
+                }
+                if !data.drafts.is_empty() && (cms.can("draft.add") || cms.can("draft.patch")) {
+                    Select { id:"kr-draft-target",label:"Save with",value:target(),
+                        hint:"You can add to changes you started yourself.",
+                        options:std::iter::once(Choice::new("","New changes")).chain(data.drafts.clone()).collect(),
+                        on_select:move |v|target.set(v) }
                 }
             }
         }

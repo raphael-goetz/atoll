@@ -210,7 +210,7 @@ const GROUPS: [&str; 6] = [
     "Sounds",
     "People and places",
     "Screens and texts",
-    "Rules",
+    "Other",
 ];
 
 fn group(schema: &str) -> Option<usize> {
@@ -500,7 +500,7 @@ fn Library(
                         variant:ButtonVariant::Quiet,expanded:filtering(),on_press:move |_|filtering.toggle() }
                     if filtering() {
                         div {class:"k-advanced",
-                            options::Preferences {data:data.clone(),kinds:kinds.clone(),starter,target}
+                            options::Preferences {data:data.clone(),kinds:kinds.clone(),starter}
                         }
                     }
                 }
@@ -511,7 +511,7 @@ fn Library(
                 }
             }
         }
-        options::Technical { data:data.clone(), schema:starter().schema, version:starter().version, target:target() }
+        options::Technical { data:data.clone(), starter, target }
         if importing() {
             ImportMap { on_close: move |_| importing.set(false) }
         } else if creating() {
