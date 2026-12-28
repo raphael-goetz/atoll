@@ -215,6 +215,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         .with_java_listener(atoll_ops::control::JavaListener {
             network: seed.network_id,
             address: public,
+            accounts_checked: !offline,
         })
         .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_games(games.clone())

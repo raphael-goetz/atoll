@@ -13,7 +13,7 @@ use atoll_control::{
 };
 use atoll_routing::{Purpose, RouteRequest, Selection};
 use atoll_store::Storage;
-use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId};
+use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp, access::Access};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -27,6 +27,8 @@ pub struct JavaListener {
     pub network: NetworkId,
     /// The public Java listener, independent of the management listener.
     pub address: SocketAddr,
+    /// Whether it checks accounts with Mojang. Without that, names prove nothing.
+    pub accounts_checked: bool,
 }
 
 pub(super) struct Join;
@@ -45,6 +47,8 @@ pub(super) struct JoinAddresses {
     local_only: bool,
     /// Exact virtual hosts, including the games' waiting rooms.
     hosts: Vec<JoinHost>,
+    /// Who may join right now. The address works for nobody else.
+    access: Access,
     // The address says where this machine is in its own network.
     #[serde(skip)]
     internal: bool,
@@ -76,7 +80,7 @@ impl Operation for Join {
     type Output = JoinAddresses;
     const NAME: &'static str = "network.join";
     const SUMMARY: &'static str = "Show the address players use to join this network";
-    const DESCRIPTION: &'static str = "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. A listener on a private address of this machine shows it only with network.write, everybody else gets the port. DNS and free places are not checked.";
+    const DESCRIPTION: &'static str = "Show the local Java proxy address, port and exact host names for games and other routes, and who may join. Addresses are absent when this host runs no proxy for the selected network. A listener on a private address of this machine shows it only with network.write, everybody else gets the port. DNS and free places are not checked.";
     const CAPABILITY: &'static str = "network.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -106,13 +110,18 @@ impl ReadOperation for Join {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let manages = ctx.principal.allows(MANAGE);
         tokio::task::spawn_blocking(move || {
-            let (routes, queues) = store.read(|tx| {
+            let (routes, queues, access) = store.read(|tx| {
                 Ok((
                     GetRoutingPolicy { network_id }.query(tx, scope)?,
                     GetQueueSettings { network_id }.query(tx, scope)?,
+                    crate::access::load(tx, network_id)?
+                        .at(Timestamp::now())
+                        .access,
                 ))
             })?;
-            addresses(listener, routes, queues.policy, manages)
+            let mut result = addresses(listener, routes, queues.policy, manages)?;
+            result.access = access;
+            Ok(result)
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not read join addresses"))?
@@ -219,6 +228,7 @@ fn addresses(
         port: listener.map(|addr| addr.port()),
         local_only: false,
         hosts,
+        access: Access::default(),
         internal: false,
     };
     if let Some(mut addr) = listener {

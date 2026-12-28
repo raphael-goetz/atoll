@@ -837,6 +837,7 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         client.ctx = client.ctx.with_service(control::JavaListener {
             network,
             address: address.parse().unwrap(),
+            accounts_checked: true,
         });
         client
     };
@@ -848,6 +849,7 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
     assert_eq!(result["port"], 23456);
     assert_eq!(result["local_only"], true);
     assert_eq!(result["hosts"], json!([]));
+    assert_eq!(result["access"], "everyone");
     for (bind, expected) in [
         ("0.0.0.0:25565", "127.0.0.1"),
         ("[::]:24444", "[::1]:24444"),
@@ -872,6 +874,7 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
             .with_service(control::JavaListener {
                 network: f.network,
                 address: bind.parse().unwrap(),
+                accounts_checked: true,
             });
         let registry = &host.registry;
         let result = Client { registry, ctx }.read(join, json!({})).await;
