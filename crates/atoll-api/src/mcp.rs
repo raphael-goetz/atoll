@@ -117,35 +117,23 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
         let registry = api.registry.clone();
         let network_post = matches!(scope, Scope::Network(_)) && request.method() == Method::POST;
         attempt = access::Attempt::Credential;
-        let (mut context, usage) = tokio::task::spawn_blocking(move || {
-            if network_post {
-                let principal =
-                    auth.authenticate_request(&secret, PrincipalKind::Agent, Some(scope.clone()), trace, true)?;
-                if registry
+        let (context, may_scan) = tokio::task::spawn_blocking(move || {
+            let principal =
+                auth.authenticate_request(&secret, PrincipalKind::Agent, Some(scope), trace, true)?;
+            let may_scan = network_post
+                && registry
                     .all_descriptors()
-                    .any(|op| registry.write_free_scan(op.name) && principal.allows(op.capability))
-                {
-                    return Ok((auth.context(principal), Some((auth, secret, scope))));
-                }
-            }
-            auth.authenticate_request(&secret, PrincipalKind::Agent, Some(scope), trace, false)
-                .map(|p| (auth.context(p), None))
+                    .any(|op| registry.write_free_scan(op.name) && principal.allows(op.capability));
+            Ok::<_, ApiError>((auth.context(principal), may_scan))
         })
         .await
         .map_err(|_| internal())??;
         attempt = access::Attempt::Identified(context.principal.clone());
-        let _permit = api.quotas.enter(&context.principal, access::peer(&request), &api)?;
-        if let Some((auth, secret, scope)) = usage
-            && !write_free_scan(&api, &mut request).await?
-        {
-            attempt = access::Attempt::Credential;
-            context = tokio::task::spawn_blocking(move || {
-                auth.authenticate_request(&secret, PrincipalKind::Agent, Some(scope), trace, false)
-                    .map(|p| auth.context(p))
-            })
-            .await
-            .map_err(|_| internal())??;
-            attempt = access::Attempt::Identified(context.principal.clone());
+        let _permit = api
+            .quotas
+            .enter(&context.principal, access::peer(&request), &api)?;
+        if !(may_scan && write_free_scan(&api, &mut request).await?) {
+            access::note_use(&api, &context.principal).await?;
         }
         let context = api.operation_context(context);
         let registry = api.registry.clone();

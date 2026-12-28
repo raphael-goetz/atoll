@@ -385,17 +385,35 @@ async fn authenticate(
         .map_err(|_| invalid("Invalid scope"))?;
     let secret = secret.to_owned();
     let auth = api.auth.clone();
-    // The staff client obtains a stateless CSRF proof before every POST,
-    // including a write-free scan. Leave activity tracking to the operation.
-    let snapshot = operation.is_some_and(|name| api.registry.write_free_scan(name))
-        || (request.method() == Method::GET && request.uri().path() == "/v1/session/csrf");
     *attempt = Attempt::Credential;
     tokio::task::spawn_blocking(move || {
-        let principal = auth.authenticate_request(&secret, kind, scope, trace, snapshot)?;
+        let principal = auth.authenticate_request(&secret, kind, scope, trace, true)?;
         Ok::<_, ApiError>(auth.context(principal))
     })
     .await
     .map_err(|_| internal())?
+}
+
+/// The staff client obtains a stateless CSRF proof before every POST, including
+/// a write-free scan. Leave activity tracking to the operation.
+fn passive(api: &Api, request: &Request) -> bool {
+    let path = request.uri().path();
+    match *request.method() {
+        Method::POST => path
+            .strip_prefix("/v1/operations/")
+            .is_some_and(|name| api.registry.write_free_scan(name)),
+        Method::GET => path == "/v1/session/csrf",
+        _ => false,
+    }
+}
+
+/// Note the use of a credential once its request passed the limits. A refused
+/// request must not keep the writer from everybody else.
+pub(super) async fn note_use(api: &Api, principal: &Principal) -> Result<(), ApiError> {
+    let (auth, principal) = (api.auth.clone(), principal.clone());
+    tokio::task::spawn_blocking(move || auth.note_use(&principal))
+        .await
+        .map_err(|_| internal())?
 }
 
 pub(super) async fn guard(
@@ -439,6 +457,9 @@ pub(super) async fn guard(
         ctx.request_id = trace;
         attempt = Attempt::Identified(ctx.principal.clone());
         let _permit = api.quotas.enter(&ctx.principal, peer(&request), &api)?;
+        if !passive(&api, &request) {
+            note_use(&api, &ctx.principal).await?;
+        }
         request.extensions_mut().insert(ctx);
         let response = next.run(request).await;
         // Registered operations, tiles and assets already audit in dispatch.

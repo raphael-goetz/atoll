@@ -962,6 +962,70 @@ async fn rate_and_live_concurrency_are_per_subject() {
 }
 
 #[tokio::test]
+async fn a_request_over_the_limit_notes_nothing_about_its_credential() {
+    let host = Host::new(Limits {
+        requests_per_minute: 0,
+        session_requests_per_minute: 60,
+        ..Default::default()
+    })
+    .await;
+    let token = host.delegate(&["system.read"]).await;
+    let used = async || {
+        let tokens: Vec<Value> = host.owner.read("token.list", &json!({})).await.unwrap();
+        let token = tokens.iter().find(|token| token["label"] == "test");
+        token.unwrap()["last_used"].clone()
+    };
+    let delegated = Client::new(&host.url).unwrap().bearer(&token);
+    for _ in 0..3 {
+        let refused = delegated.discover_page(None).await.unwrap_err();
+        assert_eq!(refused.code, ErrorCode::RateLimited);
+    }
+    assert_eq!(used().await, Value::Null);
+
+    // Refused and invented credentials share a small budget of audit rows.
+    // Beyond it they do not reach the writer at all.
+    let invented = format!("atl_api_{}", "0".repeat(64));
+    for token in [&token, &invented] {
+        let client = Client::new(&host.url).unwrap().bearer(token);
+        for _ in 0..10 {
+            client.discover_page(None).await.unwrap_err();
+        }
+        let before = host.store.read(|tx| tx.outbox_tail()).unwrap();
+        let rows = || {
+            let table: Table<(), u64> = Table::new("auth.audit_head", 1);
+            host.store.read(|tx| tx.get(table, &())).unwrap().unwrap()
+        };
+        let head = rows().value;
+        for _ in 0..3 {
+            client.discover_page(None).await.unwrap_err();
+        }
+        assert_eq!(rows().value, head);
+        assert_eq!(host.store.read(|tx| tx.outbox_tail()).unwrap(), before);
+    }
+
+    // A signed-in browser without its proof is refused on record, and those
+    // refusals count against the limit too.
+    let mut last = StatusCode::OK;
+    for _ in 0..120 {
+        let response = host
+            .http
+            .post(format!("{}/v1/operations/{}", host.url, Increment::NAME))
+            .header("cookie", host.cookie())
+            .header("origin", &host.url)
+            .json(&json!({"mode":"plan","input":{"amount":1}}))
+            .send()
+            .await
+            .unwrap();
+        last = response.status();
+        if last == StatusCode::TOO_MANY_REQUESTS {
+            break;
+        }
+        assert_eq!(last, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(last, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
 async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() {
     let host = Host::new(Limits::default()).await;
     let post = async || {
