@@ -95,8 +95,8 @@ staff session that created it is valid.
 The code alone links nothing. The game names the staff account and asks for
 `/link confirm`, within the same five minutes. So nobody is linked without
 reading whose account it is. The question also says what a link means: the
-account can move the character, and the character acts for the account and
-builds with its rights. Links from before that sentence existed still serve
+account can move the character and change its game mode, and the character
+acts for the account and builds with its rights. Links from before that sentence existed still serve
 for observing. `/build` refuses them until the same character has confirmed a
 new code. The player can end the link at any time with
 `/link remove`, which also ends a running observation. Staff with
