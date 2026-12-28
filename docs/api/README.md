@@ -41,15 +41,12 @@ default handle `owner` and the password you entered at the hidden prompt.
 For an existing installation skip bootstrap. To isolate a test installation,
 pass the same `--data-dir` to bootstrap and serve. The sign-in page always
 includes first-run instructions. The anonymous API does not expose whether an
-owner exists. Account creation stays outside Studio.
-
-Open [Content](../development/kraken-studio.md)
-to manage content, compare revisions and review deployments.
+owner exists. The owner adds other accounts under **Settings**, **Team**.
 
 The [Rust builder](../../xtask/src/studio.rs) checks the token
 projection and builds `atoll-studio` for `wasm32-unknown-unknown` with the
-size-optimized `studio-wasm` profile. It installs the matching `wasm-bindgen` CLI from the workspace lockfile
-into `~/.cargo/bin` when needed. The generated self-starting ES module,
+size-optimized `studio-wasm` profile. It installs the matching `wasm-bindgen`
+CLI from the workspace lockfile into `~/.cargo/bin` when needed. The generated self-starting ES module,
 interpreter modules, CSS and WASM have content-hashed filenames. The builder
 adds a reproducible `.gz` copy wherever compression saves bytes. No separate
 JavaScript runtime or development server is needed.
@@ -57,8 +54,9 @@ JavaScript runtime or development server is needed.
 The [host](../../crates/atoll/src/studio.rs) reads `target/studio` from its
 working directory at startup. Rebuild and restart after changes. Pass
 `--studio-dir <directory>` to load a different bundle. With no default bundle
-`atoll api serve` continues to serve the API alone. [`atoll up`](../../README.md#run-a-network-in-one-command)
-requires the Studio bundle and enables authenticated MCP on the same origin. For a self-contained
+`atoll api serve` continues to serve the API alone.
+[`atoll up`](../../README.md#run-a-network-in-one-command) requires the Studio
+bundle and enables authenticated MCP on the same origin. For a self-contained
 executable, build in this order and distribute the resulting `atoll` binary.
 
 ```sh
@@ -80,8 +78,8 @@ Both variants have the same cache lifetime. A caching proxy must respect
 `Vary: Accept-Encoding` and the index also varies by `Cookie`.
 
 Studio starts in **Dark**. Choose **System** to follow the device, including
-changes while Studio is open. An explicit **Light**, **Dark** or **System** choice sets a
-first-party preference cookie. The host varies the index by cookie so the
+changes while Studio is open. The choices are in the account menu. An explicit
+**Light**, **Dark** or **System** choice sets a first-party preference cookie. The host varies the index by cookie so the
 stylesheet can apply the chosen palette before the app loads. A blocked
 preference cookie leaves the choice active for the current page.
 
@@ -101,32 +99,22 @@ preference cookie leaves the choice active for the current page.
    and retry. A revoked or expired session returns to sign-in.
 4. Studio selects a sole network automatically. With several networks,
    choose one in the header. Switching requests a new scoped catalog and
-   discards pending reviews.
-   The route carries only the operation name and optional network ID.
-   Player queries require an exact network scope and the appropriate grants.
-   Opening `/operations/player.lookup` without a network offers a picker or
-   setup guidance. Unknown operations show a message inside the console.
-   With both `player.lookup` and `player.sessions`, search for **Find a player**
-   on Home and enter their current name to inspect their session.
-5. On Home, search for **See how full the machine is** to compare desired
-   replicas with running instances from
-   `group.list` and `instance.list`. Running counts ready or allocated
-   instances that still have run intent. The state breakdown includes
-   starting, draining, stopped and failed instances. The installation view
-   reads up to four networks per page. Each instance shows its latest live
+   discards pending reviews. The route carries only the operation name and
+   optional network ID. Opening `/operations/player.lookup` without a network
+   offers a picker or setup guidance. Unknown operations show a message inside
+   the console.
+5. Open **Servers** and compare the wanted number of servers with the running
+   ones from `group.list` and `instance.list`. Running counts ready or allocated
+   instances that still have run intent. Each instance shows its latest live
    server-link phase, player count, tick rate and sample time. A dash in
    the player total means the count is incomplete. A full but healthy
    server still contributes its players. Stale reports expire after 30 seconds.
-6. Select a network and open **Queues and matches** (`/queues?network=<id>`).
-   With `network.read`, the page refreshes `queue.inspect` and
-   `reservation.inspect` every five seconds until you pause or leave. The
-   readings can overlap. A player moving to a server can also hold a seat.
-   Join the default lobby to see occupied seats. A fresh network has no
+6. Open **Waiting players** (`/queues?network=<id>`). With `network.read`, the
+   page refreshes `queue.inspect` and `reservation.inspect` every 15 seconds,
+   and every five while somebody waits. The readings can overlap. A player
+   moving to a server can also hold a seat. A fresh network has no
    [mode queues](../architecture/autoscaling.md#scaling-from-an-admission-queue)
-   or allocated matches. In a configured room, check the UTC roster deadline,
-   waiting and ready counts, and the last reason for each deferred placement.
-   Open a room to inspect its group or a match to inspect the serving instance.
-   Compare the generation on both pages in case the server has restarted.
+   or allocated matches.
 7. Check keyboard navigation, the command palette, all three theme choices,
    reduced motion and a 320 CSS pixel viewport. **Sign out** revokes the
    session on the host. Reload to verify that the cookie no longer grants
