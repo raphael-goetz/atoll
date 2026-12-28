@@ -840,6 +840,7 @@ impl<'a> Session<'a> {
             .located_in(server.is_some_and(|server| server.assignment.backend.hosted));
         self.registration.confirm(destination);
         self.play.located();
+        self.play.greet();
     }
 
     fn remember(&mut self, key: (String, u64)) {
@@ -1577,6 +1578,7 @@ impl Play<'_> {
                 let line = limbo::status(support::unread(german))?;
                 return self.client.link.send(line).await;
             }
+            Mail::Games(open) => return self.name_games(open).await,
             Mail::Reply {
                 ticket,
                 message,

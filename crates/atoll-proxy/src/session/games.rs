@@ -1,5 +1,6 @@
 //! `/play` lists the open games and takes the player to one. The way in is
-//! that of a menu: the waiting room, with its checks and its party rules.
+//! that of a menu: the waiting room, with its checks and its party rules. A
+//! player who reaches a lobby without a way to a game reads the names once.
 
 use std::{
     collections::{BTreeMap, VecDeque},
@@ -8,7 +9,7 @@ use std::{
 
 use atoll_auth::players::play::{OpenGame, OpenGames};
 use atoll_routing::{Purpose, seats::Role};
-use atoll_types::GroupId;
+use atoll_types::{GroupId, PlayerId};
 use atoll_wire::{
     commands,
     limbo::{self, Piece},
@@ -16,14 +17,15 @@ use atoll_wire::{
 };
 
 use super::{Play, Relay};
-use crate::{ProxyError, SwitchError, waiting::Waiting};
+use crate::{ProxyError, SwitchError, sanctions::support, waiting::Waiting};
 
 const VERB: &str = "play";
 /// Most `/play` commands of one session in [MINUTE]. A visit takes two.
 const COMMANDS: usize = 20;
 const MINUTE: Duration = Duration::from_secs(60);
-/// Games named by `/play`.
+/// Games named by `/play`, and by the hint in a lobby.
 const LISTED: usize = 10;
+const HINTED: usize = 3;
 /// Most characters of a name that people chose.
 const NAME: usize = 32;
 /// How long completions use the same answer, and wait after none came.
@@ -42,6 +44,7 @@ pub(super) struct Desk {
     known: Option<(Instant, Option<OpenGames>)>,
     /// A game the player was asked to choose again, because of their round.
     leave: Option<(GroupId, Instant)>,
+    greeted: bool,
 }
 
 impl Desk {
@@ -287,6 +290,34 @@ fn missing(
     lines
 }
 
+/// The line for a player who reached a lobby.
+fn hint(open: &OpenGames, desk: &mut Desk, german: bool) -> Vec<Piece> {
+    let title = match (open.games.len(), german) {
+        (0, _) => return Vec::new(),
+        (1, false) => "Open now:",
+        (1, true) => "Jetzt offen:",
+        (_, false) => "Open games:",
+        (_, true) => "Offene Spiele:",
+    };
+    let mut line = vec![say(title)];
+    for game in open.games.iter().take(HINTED) {
+        line.push(say(" "));
+        line.push(desk.link(game));
+    }
+    if let more @ 1.. = open.games.len().saturating_sub(HINTED) {
+        line.push(say(if german {
+            format!(" und {more} weitere, ")
+        } else {
+            format!(" and {more} more, ")
+        }));
+        line.push(Piece::Run {
+            label: format!("/{VERB}"),
+            command: format!("/{VERB}"),
+        });
+    }
+    line
+}
+
 /// Where the game's name starts in a line that a client wants completed.
 fn completes(line: &str) -> Option<usize> {
     let (verb, rest) = line.split_once(' ')?;
@@ -469,6 +500,39 @@ impl Play<'_> {
         self.client.link.send(answer).await?;
         Ok(true)
     }
+
+    fn in_lobby(&self) -> bool {
+        self.target
+            .server
+            .as_ref()
+            .is_some_and(|server| server.assignment.backend.lobby)
+    }
+
+    /// Ask once in a session, at the first lobby, whether to name the games.
+    pub(super) fn greet(&mut self) {
+        if !self.games.greeted
+            && self.in_lobby()
+            && let Some(edge) = &self.proxy.sanctions
+            && let Some(epoch) = self.target.gate.epoch()
+        {
+            self.games.greeted = true;
+            support::games(edge, self.proxy.switches(), PlayerId(self.id), epoch);
+        }
+    }
+
+    pub(super) async fn name_games(&mut self, open: OpenGames) -> Result<(), ProxyError> {
+        // The player can have gone on while the answer was on its way.
+        if !self.in_lobby() {
+            return Ok(());
+        }
+        let open = self.reachable(open);
+        let german = self.german();
+        let line = hint(&open, &mut self.games, german);
+        if line.is_empty() {
+            return Ok(());
+        }
+        self.client.link.send(limbo::line(&line)?).await
+    }
 }
 
 /// What to say about a move that did not start.
@@ -642,6 +706,7 @@ mod tests {
         assert_eq!(text(&barred), "You cannot join Hill at the moment.");
         assert!(clicks(&barred).is_empty());
         assert!(offers(&banned, "").is_empty());
+        assert!(hint(&banned, &mut desk, false).is_empty());
     }
 
     #[test]
@@ -721,5 +786,30 @@ mod tests {
         assert_eq!(keys("ki"), ["hill"]);
         assert!(keys("ghost").is_empty());
         assert_eq!(offers(&games, "s")[0].1, "Sky Steps");
+    }
+
+    #[test]
+    fn the_hint_names_at_most_three_games() {
+        let mut games = open(vec![]);
+        let mut desk = Desk::default();
+        assert!(hint(&games, &mut desk, false).is_empty());
+        games.games.push(game("a", "A", 0));
+        assert_eq!(text(&hint(&games, &mut desk, false)), "Open now: [A]");
+        assert_eq!(text(&hint(&games, &mut desk, true)), "Jetzt offen: [A]");
+        games.games.push(game("b", "B", 0));
+        assert_eq!(text(&hint(&games, &mut desk, false)), "Open games: [A] [B]");
+        for key in ["c", "d", "e"] {
+            games.games.push(game(key, key, 0));
+        }
+        let line = hint(&games, &mut desk, false);
+        assert_eq!(text(&line), "Open games: [A] [B] [c] and 2 more, /play");
+        assert_eq!(clicks(&line), ["/play a", "/play b", "/play c", "/play"]);
+        assert_eq!(
+            text(&hint(&games, &mut desk, true)),
+            "Offene Spiele: [A] [B] [c] und 2 weitere, /play"
+        );
+        // Named once, a game may be called closed later.
+        let closed = said(ask(&open(vec![]), "a", &mut desk, false));
+        assert_eq!(text(&closed), "A is closed right now.");
     }
 }

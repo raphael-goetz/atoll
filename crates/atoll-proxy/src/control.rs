@@ -28,7 +28,7 @@ use crate::{
     Backend, Profile, ProxyError,
     sanctions::social::{Notification, Recipient},
 };
-use atoll_auth::players::game::Follow;
+use atoll_auth::players::{game::Follow, play::OpenGames};
 
 mod drain;
 
@@ -236,6 +236,8 @@ pub(crate) enum Mail {
     },
     /// The player may have missed a staff reply.
     Unread,
+    /// Games to name to a player who reached a lobby.
+    Games(OpenGames),
 }
 
 struct Entry {
@@ -393,6 +395,14 @@ impl SwitchHandle {
         if let Some(entry) = self.sessions().active.get(&player.0) {
             // A full inbox drops the hint. The next login repeats it.
             let _ = entry.mail.try_send(Mail::Unread);
+        }
+    }
+
+    /// Name the open games to a player who reached a lobby.
+    pub(crate) fn games(&self, player: PlayerId, open: OpenGames) {
+        if let Some(entry) = self.sessions().active.get(&player.0) {
+            // Not worth a retry. The player still has `/play`.
+            let _ = entry.mail.try_send(Mail::Games(open));
         }
     }
 
