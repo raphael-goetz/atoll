@@ -17,6 +17,9 @@ To try Atoll on your own computer first, follow the
 | `aarch64-apple-darwin` | macOS on Apple silicon |
 | `x86_64-apple-darwin` | macOS on Intel |
 
+macOS may block the program the first time. See
+[Troubleshooting](troubleshooting.md).
+
 Linux needs glibc 2.35 or newer. `ldd --version` shows yours. Atoll plans with
 at least 3 processor cores and 2,816 MiB of memory, so take a server that has
 more than that.
@@ -24,7 +27,8 @@ more than that.
 ## Verify a download
 
 1. Download the archive for your platform and the file with the same name and
-   the ending `.sha256`.
+   the ending `.sha256`. There is no release to download yet:
+   [build an archive](#build-an-archive-from-source) first.
 2. Check the archive. Continue only if the answer is `OK`.
 
    ```sh
@@ -51,12 +55,14 @@ computer, run this in the folder of the source code:
 cargo xtask dist
 ```
 
-The archive and its `.sha256` file are then in `target/dist`. Developers find
+The archive and its `.sha256` file are then in `target/dist`. The archive runs
+on the same kind of computer as the one that built it. For a Linux server, build
+on Linux. Developers find
 the details in [Build a release archive](../development/ci.md#build-a-release-archive).
 
 ## Install as a systemd service
 
-1. Become `root` and stay in the unpacked folder.
+1. Become `root` and stay in the unpacked folder. `sudo -s` does both.
 2. Copy the programs and their documents.
 
    ```sh
@@ -98,12 +104,21 @@ the details in [Build a release archive](../development/ci.md#build-a-release-ar
    ```
 
 7. Open TCP port 25565 in the firewall of the server and of your provider.
+
+   If you use your own items, models or sounds, players also need a public
+   address for the resource pack. Set `--pack-base-url` in the same line, as in
+   [Remote clients](../architecture/pack-hosting.md#remote-clients). Without it,
+   players get no pack, and items with a model cannot be used.
 8. Create the owner account. The command asks for a password with at least 12
    characters.
 
    ```sh
    sudo -u atoll atoll auth bootstrap --data-dir /var/lib/atoll/control
    ```
+
+   It answers with an `account_id`. If it says `Owner already initialized`, the
+   account exists, and you can go on. If your server has no `sudo`, write
+   `runuser -u atoll --` in place of `sudo -u atoll`.
 
    If you have a backup, [restore it](restore.md) here and skip this
    step.
@@ -120,6 +135,10 @@ the details in [Build a release archive](../development/ci.md#build-a-release-ar
     journalctl -u atoll.service -f
     ```
 
+    If the message does not come within two minutes, press Ctrl-C and run
+    `systemctl status atoll.service`. Look the message up in
+    [Troubleshooting](troubleshooting.md#services).
+
 ## Open Studio
 
 Studio listens only on the server itself, so nobody can reach it from the
@@ -132,13 +151,16 @@ internet. Open a tunnel to it.
    ssh -L 8080:127.0.0.1:8080 you@server.example.org
    ```
 
-2. Open `http://127.0.0.1:8080/` in your browser.
+2. Open `http://127.0.0.1:8080/` in your browser. Use exactly this address:
+   with `localhost` or another port you cannot sign in. If port 8080 on your
+   computer is taken, stop the Atoll that runs there first.
 3. Sign in as `owner`.
-4. Connect Minecraft to the address of your server.
+4. Connect Minecraft Java 26.4.1 to the address of your server. Other versions
+   cannot join.
 
 Next, [set up backups](backups.md).
 
-### Size an all-in-one host
+## Size an all-in-one host
 
 Atoll plans its servers with all processor threads and 70 percent of the
 memory of the machine. You need to set nothing. To give it more or less, see
@@ -146,16 +168,20 @@ memory of the machine. You need to set nothing. To give it more or less, see
 How Atoll works out the numbers is in
 [Limits of the machine](../architecture/service-units.md#limits-of-the-machine).
 
-### Allow a backup repository
+## Allow a backup repository
 
 Atoll may write backups to `/var/lib/atoll/backups`. That folder is on the same
 disk as your network, so a broken disk costs you both. To use another disk:
 
-1. Mount the disk and create a folder for Atoll.
+1. Mount the disk at `/srv/atoll-backups`. Then give that folder to Atoll.
 
    ```sh
    install -d -m 0700 -o atoll -g atoll /srv/atoll-backups
+   findmnt /srv/atoll-backups
    ```
+
+   The second command must show the disk. **If it shows nothing, the folder is
+   still on the old disk.**
 
 2. Open the settings of the service.
 
@@ -170,7 +196,7 @@ disk as your network, so a broken disk costs you both. To use another disk:
    ReadWritePaths=/srv/atoll-backups
    ```
 
-4. Restart Atoll.
+4. Restart Atoll. This disconnects all players.
 
    ```sh
    systemctl restart atoll.service
@@ -181,7 +207,7 @@ disk as your network, so a broken disk costs you both. To use another disk:
 The folder cannot be in `/home`, `/root`, `/tmp` or `/var/tmp`. The service
 cannot see those.
 
-### Uninstall
+## Uninstall
 
 1. Stop the service.
 
@@ -192,7 +218,13 @@ cannot see those.
 2. Delete `/usr/local/bin/atoll`, `/usr/local/bin/atoll-proxy` and
    `/etc/systemd/system/atoll*.service`.
 3. Your network is still in `/var/lib/atoll` and its settings are in
-   `/etc/atoll`. Delete both only if you never need them again.
+   `/etc/atoll`. **The first folder also holds your backups**, in
+   `/var/lib/atoll/backups`, unless you chose another disk. Delete both only if
+   you never need them again.
+4. If you use nothing of Atoll any more, delete the documents in
+   `/usr/local/share/doc/atoll`, `/etc/sysusers.d/atoll.conf` and
+   `/etc/systemd/system/atoll.service.d`. The account `atoll` stays until you
+   delete it with `userdel atoll`.
 
 ## More than one machine
 
