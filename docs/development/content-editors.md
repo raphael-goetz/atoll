@@ -6,8 +6,8 @@ This page covers what the typed editors add.
 
 ## Items, blocks and furniture
 
-Open an `atoll.item`, `atoll.block` or `atoll.furniture` entry from the
-explorer. Below the fields, the editor shows:
+Open an `atoll.item`, `atoll.block` or `atoll.furniture` entry on the page
+**Content**. The editor shows:
 
 - **Checks next to each field.** Besides the JSON Schema checks, Studio runs
   the content model's own checks (`Item::analyze`, `Block::analyze` and
@@ -120,28 +120,29 @@ could not place, such as one that fills more than 64 blocks. Install the type
 with the other pack schemas (`kraken.schema.install_packs`). See
 [Furniture](../architecture/furniture.md) for what the server does with it.
 
-Until step 38, Studio registered a version 1 of this schema by hand, with the
-shape alone. The built-in type is version 2. Entries of version 1 stay
+The built-in type is version 2. An old installation can still have version 1,
+which has the shape alone. Entries of version 1 stay
 readable and can be released, but nobody can place them, and they cannot be
 edited: rename the old entry, then create a new one with an item.
 
 ## Models and mobs
 
-**Kraken → Models** (`/operations/kraken?screen=models`) is the workbench
-for rigs and the mobs that stand on them:
+**Content**, **More actions**, **Model editor**
+(`/operations/kraken?screen=models`) is the workbench for rigs and the mobs that
+stand on them:
 
-- **Mob entry.** Choose an `atoll.mob` entry of the network. The page reads the
+- **Published mob.** Choose an `atoll.mob` entry of the network. The page reads the
   entry, its rig (`atoll.rig`) and the model from the asset library. The list
   has published entries. A mob that is only in a draft is not in it. The page
   shows the newest published revision, and a server can run an older one. A
   local file chosen at the same time takes the place of the library's model,
   so you can try a new export under the same hitboxes.
-- **Upload.** Choose a `.bbmodel`, or **Load generated sample** for a
+- **Blockbench project.** Choose a `.bbmodel`, or **Load generated sample** for a
   two-bone rig with a procedural texture and two clips (`nod`, `spin`). Import
   and bake findings appear with their JSON Pointer into the file, for example
   `/elements/3` for a polygon mesh. A rejected file shows every finding at
   once.
-- **Rig inspector.** The bone tree lists every bone with its cube count.
+- **Bones.** The bone tree lists every bone with its cube count.
   Select one to see its UUID, parent-relative pivot, rest rotation, locators
   and its world position at the playhead.
 - **Timeline.** Pick a clip, play, pause, scrub and loop. A single clip is
@@ -158,8 +159,9 @@ for rigs and the mobs that stand on them:
   no pack can be built with it.
 - **Behavior** (mob only). Stats, goals in their order, drops and spawn rules,
   to read. Change them in the entry editor.
-- **Preview in game.** Enter a running instance (group, instance and
-  generation from `instance.list`) and a published release. Every button plans
+- **Preview in game.** Choose a running server that has loaded a content
+  version, and a published model. **Enter IDs manually** takes the group,
+  instance and generation from `instance.list` instead. Every button plans
   its operation, says what it will do and where, and applies it after
   confirmation. Until then nothing on the page can change the plan. A refusal
   is shown in the server's words. An accepted order is only queued: the
@@ -179,6 +181,6 @@ permission `instance.console`. Removing mobs also needs `ops.production`.
 
 A Tern draft for an item links to the item editor once it is staged. A menu
 or a mob links to the entry editor, which shows and changes every field of
-the draft. The Models page has a mob only once it is published. Until then,
+the draft. The model editor has a mob only once it is published. Until then,
 choose the `.bbmodel` file there to look at the model, and use **Verify** in
 Tern to find a wrong bone, clip or reference.
