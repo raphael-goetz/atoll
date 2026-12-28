@@ -5,6 +5,7 @@ mod appearance;
 pub(crate) mod change;
 mod directory;
 pub(crate) mod host;
+pub(crate) mod joining;
 pub(crate) mod kept;
 mod team;
 
@@ -29,6 +30,7 @@ pub(crate) enum Section {
     Index,
     Appearance,
     Team,
+    Joining,
     Tern,
     Integrations,
     Retention,
@@ -43,6 +45,7 @@ impl Section {
             Self::Index => "Settings",
             Self::Appearance => "Appearance",
             Self::Team => "Team",
+            Self::Joining => "Joining",
             Self::Tern => "Tern",
             Self::Integrations => "Discord and webhooks",
             Self::Retention => "Data retention",
@@ -57,6 +60,7 @@ impl Section {
         match self {
             Self::Appearance => Route::AppearanceSettings { network },
             Self::Team => Route::TeamSettings { network },
+            Self::Joining => Route::JoiningSettings { network },
             Self::Tern => crate::assistant::settings::route(id),
             Self::Integrations => crate::integrations::route(id),
             Self::Retention => Route::RetentionSettings { network },
@@ -83,6 +87,9 @@ fn sections(
     let mut list = vec![];
     if global("account.list") || global("token.list") || scoped("moderation.staff.list") {
         list.push(Section::Team);
+    }
+    if network.is_some() && joining::available(local) {
+        list.push(Section::Joining);
     }
     if scoped("assistant.configure") || scoped("moderation.assist.configure") {
         list.push(Section::Tern);
@@ -171,6 +178,13 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         }
     });
     let link = |section: Section| section.route(network).to_string();
+    let joining = session
+        .live
+        .read()
+        .join
+        .as_ref()
+        .filter(|join| join.friends.is_some())
+        .map(joining::state);
     let first = |candidates: &[Section]| candidates.iter().copied().find(|s| allowed.contains(s));
     let networks = match &*session.networks.read() {
         ReadState::Ready(list) | ReadState::Stale { data: list, .. } => {
@@ -188,6 +202,9 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             if allowed.contains(&Section::Team) {
                 Row { title:"Team", href:link(Section::Team),
                     detail:people.read().clone().flatten().filter(|_|accounts).unwrap_or_else(|| "Sign-ins and rights".into()) }
+            }
+            if allowed.contains(&Section::Joining) && let Some(detail) = joining {
+                Row { title:"Joining", href:link(Section::Joining), detail }
             }
             if let Some(part) = first(&[Section::Tern, Section::Integrations]) {
                 Row { title:"Connections", href:link(part), detail:connections.read().clone() }
@@ -222,7 +239,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
         if session.network.is_none()
             || matches!(
                 section,
-                Section::Tern | Section::Integrations | Section::Appearance
+                Section::Tern | Section::Integrations | Section::Appearance | Section::Joining
             )
         {
             return Ok(());
@@ -309,6 +326,8 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                 } else if !allowed.contains(&section) {
                     EmptyState { kind:EmptyKind::MissingAccess, title:"These settings aren’t available",
                         guidance:"Check your network and permissions with an administrator." }
+                } else if section == Section::Joining {
+                    joining::Joining {}
                 } else if section == Section::Team {
                     team::Team { client, accounts:offers(global,"account.list"), tokens:offers(global,"token.list"),
                         staff:session.network.is_some() && offers(&local,"moderation.staff.list") }
@@ -333,6 +352,11 @@ pub(crate) fn AppearanceSettings(network: Option<String>) -> Element {
 #[component]
 pub(crate) fn TeamSettings(network: Option<String>) -> Element {
     rsx! { Layout { section: Section::Team } }
+}
+
+#[component]
+pub(crate) fn JoiningSettings(network: Option<String>) -> Element {
+    rsx! { Layout { section: Section::Joining } }
 }
 
 #[component]

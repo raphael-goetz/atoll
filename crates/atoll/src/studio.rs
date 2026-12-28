@@ -271,6 +271,7 @@ pub(super) fn router(
                 "/settings/appearance",
                 "/settings/team",
                 "/settings/networks",
+                "/settings/joining",
                 "/settings/tern",
                 "/settings/integrations",
                 "/settings/retention",

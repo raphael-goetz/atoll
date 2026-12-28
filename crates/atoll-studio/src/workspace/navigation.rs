@@ -66,6 +66,7 @@ impl Place {
             | Route::AppearanceSettings { .. }
             | Route::TeamSettings { .. }
             | Route::NetworkSettings { .. }
+            | Route::JoiningSettings { .. }
             | Route::TernSettings { .. }
             | Route::IntegrationSettings { .. }
             | Route::RetentionSettings { .. }
@@ -104,6 +105,7 @@ fn tab(route: &Route) -> usize {
         Route::NetworkSettings { .. } => 5,
         Route::Operations { .. } | Route::Operation { .. } => 6,
         Route::RetentionSettings { .. } => 7,
+        Route::JoiningSettings { .. } => 8,
         _ => 0,
     }
 }
@@ -143,6 +145,13 @@ pub(crate) fn settings_pages(
             "Team and rights",
             Route::TeamSettings { network: scope() },
             Glyph::Shield,
+        ));
+    }
+    if network.is_some() && crate::integrations::settings::joining::available(catalog) {
+        pages.push(page(
+            "Joining",
+            Route::JoiningSettings { network: scope() },
+            Glyph::Players,
         ));
     }
     crate::assistant::settings::navigation(network, catalog, &mut pages);

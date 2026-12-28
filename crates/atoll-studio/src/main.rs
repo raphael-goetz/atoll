@@ -42,7 +42,7 @@ use dioxus::prelude::*;
 use insights::Insights;
 use integrations::{
     IntegrationSettings,
-    settings::{AppearanceSettings, NetworkSettings, Settings, TeamSettings},
+    settings::{AppearanceSettings, JoiningSettings, NetworkSettings, Settings, TeamSettings},
 };
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
@@ -138,6 +138,8 @@ enum Route {
     TeamSettings { network: Option<String> },
     #[route("/settings/networks?:network")]
     NetworkSettings { network: Option<String> },
+    #[route("/settings/joining?:network")]
+    JoiningSettings { network: Option<String> },
     #[route("/settings/tern?:network")]
     TernSettings { network: Option<String> },
     #[route("/settings/integrations?:network")]
@@ -218,6 +220,7 @@ impl Route {
             | Self::AppearanceSettings { network }
             | Self::TeamSettings { network }
             | Self::NetworkSettings { network }
+            | Self::JoiningSettings { network }
             | Self::Players { network }
             | Self::Chat { network }
             | Self::Support { network, .. }
@@ -278,6 +281,9 @@ impl Route {
                 network: id.map(|id| id.to_string()),
             },
             Self::NetworkSettings { .. } => Self::NetworkSettings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::JoiningSettings { .. } => Self::JoiningSettings {
                 network: id.map(|id| id.to_string()),
             },
             Self::Players { .. } => Self::players(id),
@@ -503,6 +509,7 @@ mod tests {
             "/settings/appearance",
             "/settings/team",
             "/settings/networks",
+            "/settings/joining",
             "/settings/tern",
             "/settings/integrations",
             "/settings/retention",

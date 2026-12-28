@@ -22,9 +22,10 @@ use crate::{
 };
 
 /// The join address and its local-only restriction are one network-scoped
-/// answer. Either can change while the other stays the same.
+/// answer. Either can change while the other stays the same. The last field
+/// says whether this person may let other computers in.
 #[derive(Clone, Default, PartialEq)]
-pub(crate) struct JoinAddress(pub Option<String>, pub bool);
+pub(crate) struct JoinAddress(pub Option<String>, pub bool, pub bool);
 
 #[derive(Clone, Copy, PartialEq)]
 struct HomeCount {
@@ -257,6 +258,7 @@ fn ScopedWorkspace(
         Route::AppearanceSettings { .. } => "Appearance",
         Route::TeamSettings { .. } => "Team and rights",
         Route::NetworkSettings { .. } => "Networks",
+        Route::JoiningSettings { .. } => "Joining",
         Route::Players { .. } => "Online players",
         Route::Chat { .. } => "Chat",
         Route::Support { .. } | Route::PlayerStats { .. } => crate::support::title(&route),
@@ -371,6 +373,7 @@ fn ScopedWorkspace(
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
             home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1,
+            share: address.read().2.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),

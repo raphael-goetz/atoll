@@ -29,6 +29,8 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .settings-fields legend { padding:0; padding-block-end:var(--space-4) }
 .settings-body :where(.ui-stack,.ui-page-details) > .ui-btn { align-self:start; justify-self:start; max-inline-size:100% }
 .settings-body .ui-page-details[open] > :is(p,div,button,pre) { margin-block-start:.75rem }
+.settings-steps { margin:0; padding-inline-start:1.5rem; display:grid; gap:var(--space-5) }
+.settings-steps li > * + * { margin-block-start:var(--space-3) }
 .settings-credential { user-select:all; overflow-wrap:anywhere }
 .settings-body :is(pre,code) { white-space:pre-wrap; overflow-wrap:anywhere }
 .settings-body :is(.ui-theme-picker,.ui-segmented) { flex-wrap:wrap; max-inline-size:100% }
