@@ -1066,6 +1066,8 @@ async fn a_rule_that_names_the_lobby_itself_is_the_way_into_the_network() {
     reader.ctx = reader.ctx.with_service(control::JavaListener {
         network: f.network,
         address: "0.0.0.0:25565".parse().unwrap(),
+        accounts_checked: true,
+        friends: None,
     });
     let result = reader.read("network.join", json!({})).await;
     assert_eq!(result["address"], "play.example.invalid");
