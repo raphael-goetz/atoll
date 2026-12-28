@@ -6047,7 +6047,7 @@
                 ]
               },
               "changes": {
-                "description": "Only committed changes, without the reads between them. Reports that\nnodes and servers send on their own are left out.",
+                "description": "Only committed changes, without the reads between them. What the\ninstallation does on its own all day is left out, such as heartbeats,\nlogins and finished jobs.",
                 "type": [
                   "boolean",
                   "null"
@@ -6694,7 +6694,7 @@
             ]
           },
           "changes": {
-            "description": "Only committed changes, without the reads between them. Reports that\nnodes and servers send on their own are left out.",
+            "description": "Only committed changes, without the reads between them. What the\ninstallation does on its own all day is left out, such as heartbeats,\nlogins and finished jobs.",
             "type": [
               "boolean",
               "null"
@@ -17741,6 +17741,12 @@
             "additionalProperties": false,
             "description": "A stored round result.",
             "properties": {
+              "concealed": {
+                "description": "People of this round whom the reader may not see. Only in an answer,\nnever in the store.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "development": {
                 "description": "Played on a development server and excluded from released game bests.",
                 "type": "boolean"
@@ -81265,6 +81271,10 @@
                 },
                 "type": "array"
               },
+              "former_name": {
+                "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
+                "type": "boolean"
+              },
               "name": {
                 "type": "string"
               },
@@ -81617,7 +81627,7 @@
             ]
           },
           "prefix": {
-            "description": "Case-insensitive beginning of the current Minecraft name.",
+            "description": "Case-insensitive beginning of the current Minecraft name, or of one\nthat went to somebody else since the last visit.",
             "maxLength": 16,
             "type": [
               "string",
@@ -81657,6 +81667,10 @@
                   }
                 ],
                 "description": "Start of the earliest retained visit. Needs `players.sessions`."
+              },
+              "former_name": {
+                "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
+                "type": "boolean"
               },
               "last_seen": {
                 "anyOf": [
@@ -81748,18 +81762,65 @@
         "properties": {
           "name": {
             "type": "string"
+          },
+          "session": {
+            "default": false,
+            "description": "Also return the live session, which a kick needs. The answer is then an\nobject.",
+            "type": "boolean"
           }
         },
         "required": [
           "name"
         ],
-        "title": "ByName",
+        "title": "LookupInput",
         "type": "object"
       },
       "player.lookup.Output": {
-        "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-        "title": "PlayerRef",
-        "type": "string"
+        "$defs": {
+          "Actionable": {
+            "description": "A person whom the caller may act on.",
+            "properties": {
+              "reference": {
+                "$ref": "#/components/schemas/player.lookup.Output/$defs/PlayerRef"
+              },
+              "session": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.lookup.Output/$defs/SessionEpoch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Epoch of the live session, or `null` while the player is away."
+              }
+            },
+            "required": [
+              "reference",
+              "session"
+            ],
+            "type": "object"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/player.lookup.Output/$defs/PlayerRef",
+            "description": "The reference alone."
+          },
+          {
+            "$ref": "#/components/schemas/player.lookup.Output/$defs/Actionable",
+            "description": "The answer to a request with `session`."
+          }
+        ],
+        "title": "Found"
       },
       "player.resolve.Input": {
         "$defs": {
@@ -82043,10 +82104,11 @@
             "type": "string"
           }
         },
+        "description": "Retained sessions of one person.",
         "items": {
           "$ref": "#/components/schemas/player.sessions.Output/$defs/Session"
         },
-        "title": "Array_of_Session",
+        "title": "History",
         "type": "array"
       },
       "player.summary.Input": {
@@ -87635,7 +87697,7 @@
             "description": "Owning moderation case."
           },
           "duration_seconds": {
-            "description": "Length in seconds, counted from the confirmation. Null means without an\nend. A warning or a kick needs none.",
+            "description": "Length in seconds, counted from the confirmation. Null means without an\nend. More than ten years count as no end and need the same grant. A\nwarning or a kick needs none.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -106133,7 +106195,7 @@
     },
     "/v1/operations/game.results.best": {
       "post": {
-        "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results",
+        "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results. Hidden people are left out, unless you hold a grant to act on people.",
         "operationId": "game.results.best",
         "parameters": [
           {
@@ -106219,7 +106281,7 @@
     },
     "/v1/operations/game.results.list": {
       "post": {
-        "description": "List durable game round results, winners, placements and statistic changes, newest first",
+        "description": "List durable game round results, winners, placements and statistic changes, newest first. Hidden people are left out and counted in concealed, unless you hold a grant to act on people.",
         "operationId": "game.results.list",
         "parameters": [
           {
@@ -127874,7 +127936,7 @@
     },
     "/v1/operations/player.list": {
       "post": {
-        "description": "Find players by current name prefix or by reference in this network. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.",
+        "description": "Find players by name prefix or by reference in this network. former_name marks somebody whose name belongs to another player now. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.",
         "operationId": "player.list",
         "parameters": [
           {
@@ -127957,7 +128019,7 @@
     },
     "/v1/operations/player.lookup": {
       "post": {
-        "description": "Find an opaque network reference by the exact current name. A concealed person is found only with moderation.sanction, players.identity, players.links or social.moderate.",
+        "description": "Find an opaque network reference by the exact current name. With session it also returns the live session of the player, for a kick. That needs moderation.sanction, players.identity, players.links or social.moderate. A concealed person is found only with one of these or with privacy.export or privacy.erase.",
         "operationId": "player.lookup",
         "parameters": [
           {
