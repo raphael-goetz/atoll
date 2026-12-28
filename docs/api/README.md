@@ -180,6 +180,13 @@ Origin must match. The server removes the session secret from JSON and sets
 an HttpOnly, SameSite=Strict cookie scoped to `/v1`, with Secure on HTTPS.
 Applying `auth.logout` revokes the session and expires the browser cookie.
 
+A session that began with a password somebody else made reaches only
+`GET /v1/operations`, `GET /v1/session/csrf`, `account.password.change` and
+`auth.logout`. Everything else answers 403 with `Choose your own password
+first`. Discovery with `X-Atoll-Include-Handle` then also returns the header
+`X-Atoll-Choose-Password: 1`. The same session has all of its rights as soon
+as the change is applied.
+
 For cookie-authenticated POSTs, send the configured Origin and the `csrf`
 value from `GET /v1/session/csrf` in `X-Atoll-CSRF`. This proof changes with
 the session secret. The client handles it automatically. Responses use

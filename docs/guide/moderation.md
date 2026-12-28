@@ -8,7 +8,9 @@ the same steps. The rules are in
 ## Add a moderator
 
 1. As the owner, create the account: `account.create` with a handle,
-   display name and password.
+   display name and password. The password works for 7 days, and the
+   moderator chooses their own at the first sign-in. Until then the session
+   can do nothing else. `account.password.reset` gives them a new one.
 2. Assign the built-in `moderator` role in the network:
    `role.assign {account_id, scope: {"network": "<id>"}, role: "moderator"}`.
 
