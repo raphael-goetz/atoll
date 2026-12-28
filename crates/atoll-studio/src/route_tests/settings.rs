@@ -1,5 +1,8 @@
 use super::*;
 
+mod backups;
+mod invite;
+
 #[tokio::test]
 async fn console_index_does_not_run_or_select_an_operation() {
     let tmp = tempfile::tempdir().unwrap();
@@ -94,14 +97,24 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     let path = tmp.path().canonicalize().unwrap().join("copies");
     interact(&mut dom, "backup-folder", Some(path.to_str().unwrap()));
     press(&mut dom, "Next");
+    let html = settle(&mut dom, "the key step", |html| {
+        html.contains("Your recovery key")
+    })
+    .await;
+    assert!(!html.contains("atoll backup keygen"));
+    interact(&mut dom, "recovery-own", None);
     assert!(dioxus::ssr::render(&dom).contains("atoll backup keygen"));
     let recipient = format!("atoll-recipient-v1-{}", "01".repeat(32));
     interact(&mut dom, "backup-recipient", Some(&recipient));
     press(&mut dom, "Next");
+    settle(&mut dom, "the schedule", |html| {
+        html.contains("Back up every")
+    })
+    .await;
     interact(&mut dom, "backup-daily", Some("10"));
     press(&mut dom, "Review settings");
     settle(&mut dom, "the reviewed schedule", |html| {
-        html.contains("Start backups") && html.contains(&recipient)
+        html.contains("Start backups") && html.contains("Only the recovery key 01010101 opens")
     })
     .await;
     let status = || async {
@@ -117,6 +130,7 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
         html.contains("Back up now") && html.contains("Kept backups")
     })
     .await;
+    assert_eq!(status().await["config"]["recipient"], json!(recipient));
     assert_eq!(status().await["config"]["retention"]["daily"], 10);
     interact(&mut dom, "settings-backup", None);
     settle(&mut dom, "the backup request", |html| {
@@ -163,6 +177,7 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
         "atoll restore --repository",
         "--verify-only",
         "--target",
+        "/media/offline/atoll-recovery-01010101.key",
         "atoll up --data-dir",
     ] {
         assert!(instructions.contains(argument), "missing {argument}");
@@ -172,6 +187,11 @@ async fn backup_setup_reviews_the_public_recipient_before_saving_and_can_request
     // The automatically generated new plan must not authorize stale fields.
     interact(&mut dom, "backup-settings", None);
     press(&mut dom, "Next");
+    let html = settle(&mut dom, "the kept key", |html| {
+        html.contains("It stays the same")
+    })
+    .await;
+    assert!(!html.contains("Save the recovery key"));
     press(&mut dom, "Next");
     interact(&mut dom, "backup-daily", Some("20"));
     let mut elsewhere = latest["config"].clone();
@@ -220,7 +240,7 @@ async fn a_scoped_builder_changes_display_choices_without_installation_access() 
 }
 
 #[tokio::test]
-async fn invitations_require_review_and_create_no_implicit_role() {
+async fn the_team_page_protects_the_owner_who_is_signed_in() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let (owner, server) = serve(&store, Limits::default()).await;
@@ -251,38 +271,6 @@ async fn invitations_require_review_and_create_no_implicit_role() {
     .await;
     assert!(!html.contains("Remove Owner") && !html.contains("Disable sign-in"));
     interact(&mut dom, &format!("access-{id}-trigger"), None);
-    interact(&mut dom, "team-invite", None);
-    assert!(dioxus::ssr::render(&dom).contains("<h2>Invite somebody</h2>"));
-    interact(&mut dom, "invite-name", Some("Workshop builder"));
-    interact(&mut dom, "invite-handle", Some("workshop"));
-    let password = OperationId::generate().to_string();
-    interact(&mut dom, "invite-password", Some(&password));
-    interact(&mut dom, "invite-save", None);
-    let review = settle(&mut dom, "a private invitation review", |html| {
-        html.contains("What will happen") && html.contains("Create local sign-in")
-    })
-    .await;
-    assert!(!review.contains(&password));
-    let accounts = || async {
-        owner
-            .read::<Vec<Value>>("account.list", &json!({}))
-            .await
-            .unwrap()
-            .output
-    };
-    assert!(!accounts().await.iter().any(|a| a["handle"] == "workshop"));
-    press(&mut dom, "Create local sign-in");
-    let html = settle(&mut dom, "a new sign-in awaiting a role", |html| {
-        html.contains("Workshop builder") && html.contains("No rights yet.")
-    })
-    .await;
-    assert!(!html.contains(&password));
-    let created = accounts()
-        .await
-        .into_iter()
-        .find(|a| a["handle"] == "workshop")
-        .unwrap();
-    assert_eq!(created["assignments"], json!([]));
     server.abort();
 }
 

@@ -76,6 +76,19 @@ fn first_step_guards_pending_actions_and_marks_the_selected_choice() {
 }
 
 #[test]
+fn a_step_names_its_problem_beside_the_buttons_and_drops_ways_that_lead_nowhere() {
+    let html = render(|| {
+        rsx! {
+            Steps { title: "New game", step: 3, of: 3, next: "Done", can_go_back: false, can_cancel: false,
+                problem: "Copy it first.", on_next: |_| {}, on_cancel: |_| {}, on_back: |_| {}, p { "Long text" } }
+        }
+    });
+    let (body, footer) = html.split_once("Copy it first.").unwrap();
+    assert!(body.contains("Long text") && footer.contains("Done"));
+    assert!(!html.contains("Cancel") && !html.contains(">Back<"));
+}
+
+#[test]
 fn ordinary_disclosures_and_error_codes_do_not_need_the_technical_preference() {
     fn example() -> Element {
         rsx! {

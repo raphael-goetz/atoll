@@ -1,11 +1,12 @@
 //! Installation changes can return a credential exactly once. Keep the
 //! original request private and deliver the receipt only to its owner.
 use atoll_client::Client;
-use atoll_types::{ErrorCode, Plan};
+use atoll_types::{ApiError, ErrorCode, Plan};
 use atoll_ui::{Button, Modal, Scope};
 use dioxus::prelude::*;
 use serde_json::Value;
 
+use super::about::key::mark;
 use crate::{confirm::Confirm, instances::failure, workspace::Session};
 
 #[derive(Clone)]
@@ -17,11 +18,47 @@ pub(crate) struct Change {
     pub destructive: bool,
 }
 
+/// Why the host refused backup settings, in its own words. Only a request
+/// that got no answer is about a machine that may be offline.
+pub(crate) fn refusal(error: &ApiError) -> String {
+    if error.code == ErrorCode::InvalidInput
+        || (error.code == ErrorCode::Unavailable && !error.retryable)
+    {
+        format!("{}.", error.message.trim_end_matches('.'))
+    } else {
+        failure(error)
+    }
+}
+
+/// What to say when other backup settings are in force than the review
+/// started from: perhaps those of a lost answer, perhaps somebody else's.
+fn overtaken(expected: &Value, wanted: &Value, found: &Value) -> String {
+    let recipient = |config: &Value| config["recipient"].as_str().unwrap_or_default().to_owned();
+    let (old, new, now) = (recipient(expected), recipient(wanted), recipient(found));
+    let mut text = "The backup settings have changed, maybe by your last try.".to_owned();
+    if !now.is_empty() {
+        text.push_str(&format!(
+            " Only the recovery key {} opens the backups.",
+            mark(&now)
+        ));
+    }
+    if new != now && new != old {
+        text.push_str(&format!(
+            " The key {} is not used. If you saved it for this setup, delete it.",
+            mark(&new)
+        ));
+    }
+    text.push_str(" Close this and the setup to see the settings in force.");
+    text
+}
+
 #[component]
 pub(crate) fn Save(
     client: Signal<Client>,
     scope: Option<Scope>,
     expected_backup: Option<Value>,
+    /// Set once an answer was lost, so that the change may be in force.
+    unsure: Option<Signal<bool>>,
     mut request: Signal<Option<Change>>,
     on_saved: EventHandler<Value>,
 ) -> Element {
@@ -60,7 +97,7 @@ pub(crate) fn Save(
             return rsx! {
                 Modal { id: "settings-planning", title: "Checking the change", on_dismiss: dismiss,
                     if let Some(Err(error)) = other {
-                        p { role: "alert", {failure(error)} }
+                        p { role: "alert", if change.op == "backup.configure" { {refusal(error)} } else { {failure(error)} } }
                         Button { label: "Try again", on_press: move |_| planning.restart() }
                     } else {
                         p { role: "status", "Waiting for Atoll…" }
@@ -75,7 +112,7 @@ pub(crate) fn Save(
     {
         return rsx! {
             Modal { id:"settings-backup-changed", title:"Backup settings changed", on_dismiss:dismiss,
-                p {role:"alert","Someone changed the backup settings. Cancel setup and refresh the backup status before trying again."}
+                p {role:"alert",{overtaken(expected_backup.as_ref().unwrap_or(&Value::Null), &change.input, &plan.impact.changes["before"])}}
             }
         };
     }
@@ -157,8 +194,11 @@ pub(crate) fn Save(
                             on_saved.call(receipt.output);
                         }
                         Err(e) if e.code == ErrorCode::Unauthorized => session.expired.call(()),
-                        Err(e) if e.retryable && e.code != ErrorCode::Conflict => uncertain.set(Some(failure(&e))),
-                        Err(e) => refused.set(Some(failure(&e))),
+                        Err(e) if e.retryable && e.code != ErrorCode::Conflict => {
+                            if let Some(mut unsure) = unsure { unsure.set(true); }
+                            uncertain.set(Some(failure(&e)));
+                        }
+                        Err(e) => refused.set(Some(if change.op == "backup.configure" { refusal(&e) } else { failure(&e) })),
                     }
                 });
             }

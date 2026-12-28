@@ -671,3 +671,114 @@ async fn default_verification_reports_the_damaged_newest_generation_and_a_fallba
             .is_empty()
     );
 }
+
+/// Take write access to a folder away. `false` for a user who may write
+/// anywhere, for whom there is nothing to test.
+#[cfg(unix)]
+fn lock(folder: &Path, locked: bool) -> bool {
+    use std::os::unix::fs::PermissionsExt;
+    let mode = if locked { 0o500 } else { 0o700 };
+    fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    let probe = folder.join("probe");
+    let refused = fs::create_dir(&probe).is_err();
+    let _ = fs::remove_dir(&probe);
+    refused
+}
+
+// Fails without the fix: the host answered "unavailable", which a client
+// shows as a machine that does not answer.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_folder_that_cannot_be_used_is_refused_with_its_reason() {
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let root = host._dir.path();
+    let full = root.join("full");
+    fs::create_dir_all(full.join("lost+found")).unwrap();
+    let foreign = root.join("foreign");
+    Repository::init(&foreign, &RecoveryKey::generate().unwrap().recipient()).unwrap();
+    let file = root.join("file");
+    fs::write(&file, "text").unwrap();
+    let locked = root.join("locked");
+    fs::create_dir(&locked).unwrap();
+    let mut cases = vec![
+        (full.clone(), "not empty", Value::Null),
+        (foreign, "another recovery key", json!("other_key")),
+        (file.join("copies"), "through a file or a link", Value::Null),
+    ];
+    if lock(&locked, true) {
+        cases.push((locked.clone(), "may not write", Value::Null));
+        cases.push((locked.join("a/b"), "may not write", Value::Null));
+    }
+    for (path, reason, kind) in cases {
+        for mode in [Mode::DryRun, Mode::Plan] {
+            let call = Call {
+                mode,
+                input: settings(&path, &key, 1),
+                plan_id: None,
+            };
+            let error = host
+                .registry
+                .dispatch(&owner.fresh(), "backup.configure", call)
+                .await
+                .unwrap_err();
+            assert_eq!(error.code, ErrorCode::InvalidInput, "{path:?}");
+            assert!(error.message.contains(reason), "{}", error.message);
+            assert_eq!(error.details["path"], "/repository");
+            assert_eq!(error.details["reason"], kind);
+        }
+    }
+    lock(&locked, false);
+    assert_eq!(fs::read_dir(&locked).unwrap().count(), 0);
+
+    // A folder that does not exist yet is fine, and stays that way.
+    let fresh = full.join("atoll/copies");
+    planned(&host, &owner, "backup.configure", settings(&fresh, &key, 1)).await;
+    assert_eq!(fs::read_dir(&full).unwrap().count(), 1);
+}
+
+// Fails without the fix: the reason went to the log only, and the status said
+// that the repository was unavailable or had changed.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_setup_that_fails_later_names_its_reason_until_it_works() {
+    const CONFIG: Table<(), Value> = Table::new("backup.config", 1);
+    const BINDING: Table<(), Value> = Table::new("backup.binding", 1);
+    let host = Host::new();
+    let owner = host.client(OWNER);
+    let key = RecoveryKey::generate().unwrap();
+    let disk = host._dir.path().join("disk");
+    fs::create_dir(&disk).unwrap();
+    let config = settings(&disk.join("copies"), &key, 1);
+    host.store
+        .write(|tx| {
+            let version = tx.put(CONFIG, &(), &config, Some(0))?;
+            let target =
+                json!({"revision":version, "id":"13".repeat(16), "recipient":config["recipient"]});
+            tx.put(
+                BINDING,
+                &(),
+                &json!({"target":target, "pending":"Create"}),
+                Some(0),
+            )?;
+            Ok(())
+        })
+        .unwrap();
+    if !lock(&disk, true) {
+        return;
+    }
+    let now = unix_now();
+    for _ in 0..2 {
+        assert!(atoll_ops::backups::tick(&host.store, now).is_err());
+    }
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    let reason = status["last_failure"]["message"].as_str().unwrap();
+    assert!(reason.contains("may not write there"), "{status}");
+    assert!(status["unsatisfied"].to_string().contains(reason));
+    assert!(!reason.contains("disk/copies"));
+    lock(&disk, false);
+    assert!(atoll_ops::backups::tick(&host.store, now).unwrap());
+    let status = host.read(&owner, "backup.status", json!({})).await.unwrap();
+    assert!(status["last_failure"].is_null() && status["last_success"].is_object());
+}

@@ -136,8 +136,12 @@ enum Route {
     AppearanceSettings { network: Option<String> },
     #[route("/settings/team?:network")]
     TeamSettings { network: Option<String> },
-    #[route("/settings/networks?:network")]
-    NetworkSettings { network: Option<String> },
+    // `open=backups` leads straight into setting up backups.
+    #[route("/settings/networks?:network&:open")]
+    NetworkSettings {
+        network: Option<String>,
+        open: Option<String>,
+    },
     #[route("/settings/tern?:network")]
     TernSettings { network: Option<String> },
     #[route("/settings/integrations?:network")]
@@ -217,7 +221,7 @@ impl Route {
             | Self::Settings { network }
             | Self::AppearanceSettings { network }
             | Self::TeamSettings { network }
-            | Self::NetworkSettings { network }
+            | Self::NetworkSettings { network, .. }
             | Self::Players { network }
             | Self::Chat { network }
             | Self::Support { network, .. }
@@ -279,6 +283,7 @@ impl Route {
             },
             Self::NetworkSettings { .. } => Self::NetworkSettings {
                 network: id.map(|id| id.to_string()),
+                open: None,
             },
             Self::Players { .. } => Self::players(id),
             Self::Chat { .. } => Self::chat(id),

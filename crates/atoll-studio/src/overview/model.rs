@@ -514,8 +514,13 @@ impl Home {
                         .map_or("A backup is missing.", String::as_str),
                 )
             };
+            // Only a first setup or a disabled one opens the dialog itself.
+            let set_up = data.can_configure
+                && !backup.suspended
+                && backup.config.as_ref().is_none_or(|config| !config.enabled);
             let route = Route::NetworkSettings {
                 network: network.map(|id| id.to_string()),
+                open: set_up.then(|| "backups".into()),
             };
             self.needs.push(Need::new(
                 priority,

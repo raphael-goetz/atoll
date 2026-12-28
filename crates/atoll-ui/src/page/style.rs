@@ -47,7 +47,8 @@ pub(crate) const CSS: &str = r#"
 .ui-page-details > summary { color:var(--muted); font-weight:400; padding-block:.375rem }
 .ui-page-details > summary:hover { color:var(--text) }
 .ui .ui-steps { inline-size:min(53.75rem,100% - var(--space-8)); padding:clamp(1rem,3vw,2rem); margin-block-start:min(8dvh,4.5rem) }
-.ui-steps .ui-panel-actions > :first-child { margin-inline-end:auto }
+.ui-steps .ui-panel-actions > :first-child:not(:last-child) { margin-inline-end:auto }
+.ui-steps-problem { flex:none; margin:0; overflow-wrap:anywhere }
 .ui-steps .ui-panel-title span { color:var(--muted) }
 .ui .ui-choice { --pad:.875rem; gap:var(--space-1); white-space:normal; text-transform:none; text-align:start; letter-spacing:normal }
 .ui-choice strong { display:inline-flex; align-items:center; gap:var(--space-2); font-size:1.5rem }

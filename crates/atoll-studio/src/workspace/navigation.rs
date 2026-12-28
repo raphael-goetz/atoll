@@ -156,7 +156,10 @@ pub(crate) fn settings_pages(
     }
     pages.push(page(
         "Networks",
-        Route::NetworkSettings { network: scope() },
+        Route::NetworkSettings {
+            network: scope(),
+            open: None,
+        },
         Glyph::Servers,
     ));
     pages.push(page(

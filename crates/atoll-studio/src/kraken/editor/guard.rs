@@ -55,7 +55,9 @@ impl Guard {
     }
 }
 
-pub(super) fn use_edits(dirty: bool) -> Guard {
+/// Ask before a reload, a closed tab or a shell link loses what `dirty` marks.
+/// Shell links also need a [`LeavePrompt`]; a modal dialog has none to follow.
+pub(crate) fn use_edits(dirty: bool) -> Guard {
     let mut guard = use_context::<Guard>();
     use_drop(move || {
         guard.dirty.set(false);
