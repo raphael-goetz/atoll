@@ -4,6 +4,7 @@
 
 mod create;
 mod detail;
+mod failed;
 mod files;
 mod groups;
 mod health;
@@ -388,6 +389,7 @@ fn outcome(request: &Proposal, output: &Value) -> Option<(&'static str, Route)> 
         "group.create" => "Server added.",
         "group.scale" => "Atoll accepted the new count.",
         "group.scaling.set" => "Server rules saved.",
+        "group.reconcile" => "The server is starting again.",
         "instance.stop" => "Stop requested.",
         "instance.drain" => "Players can finish before the server stops.",
         "group.rollout.begin" => "Atoll accepted the update.",
@@ -401,7 +403,7 @@ fn outcome(request: &Proposal, output: &Value) -> Option<(&'static str, Route)> 
     let route = match request.operation {
         "queue.settings.set" => Route::queues(network),
         "group.create" => Route::group(network, output["id"].as_str()?.parse().ok()?),
-        "group.rollout.begin" => Route::group(network, group()?),
+        "group.rollout.begin" | "group.reconcile" => Route::group(network, group()?),
         "group.scale" | "group.scaling.set" => {
             Route::group_tab(network, group()?, Some("settings"))
         }

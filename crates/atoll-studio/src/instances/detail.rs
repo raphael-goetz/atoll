@@ -11,6 +11,7 @@ use serde_json::json;
 
 use super::{
     ChangeDialog, GroupInfo, Proposal, Replica,
+    failed::DidNotStart,
     files::FileBrowser,
     groups::{ChooseNetwork, MissingAccess, ScaleDialog, ServerLink, allowed, release_warning},
     overview::Overview,
@@ -264,6 +265,12 @@ fn Server(
             live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
         }
         {release_warning(&row.group)}
+        if selection.copy.is_none() && current == "overview" && row.status() == atoll_ui::Status::Failed {
+            DidNotStart { network, row:row.clone(), scope:scope(network,row,None), connected,
+                startable:allowed(&session,"group.reconcile") && !row.group.rollout.as_ref().is_some_and(|update| update.pending()),
+                console:permissions.console, on_review:move |input| change.set(Some(input)),
+                on_started:move |_| refresh.restart() }
+        }
         match current {
             "console" | "files" => rsx! { Workspace { network, row: row.clone(), selection: selection.clone(), connected } },
             _ => rsx! {

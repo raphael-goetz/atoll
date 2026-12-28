@@ -333,8 +333,8 @@ pub(super) fn History(
                                 }
                                 {when(now,event.last.at)}
                             }
-                            if event.last.phase == Phase::Failed {
-                                p { "{event.last.reason.replace('_', \" \")}" }
+                            if event.last.phase == Phase::Failed && let Some(why) = super::failed::reason(&event.last.reason) {
+                                p { "{why}" }
                             }
                         }
                     }
