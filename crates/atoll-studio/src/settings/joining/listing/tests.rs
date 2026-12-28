@@ -1,4 +1,6 @@
 //! The page and the chain behind its button, against a real API and store.
+#![cfg(test)]
+
 mod chain;
 mod drawing;
 
