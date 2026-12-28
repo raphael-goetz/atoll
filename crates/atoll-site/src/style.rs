@@ -154,6 +154,7 @@ pub(crate) const CSS: &str = r#"
   .site .load dl { column-gap:1.5rem }
   .load dd { font-size:clamp(4rem,17vw,6rem) }
   .site .command figcaption { padding:1rem }
+  .site .foot-links .brand { flex-basis:100% }
 }
 @media (forced-colors:active) {
   .site .chart dl div .meter span { background:CanvasText; forced-color-adjust:none }
