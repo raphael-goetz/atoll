@@ -557,7 +557,7 @@ pub(crate) fn is_item_picture(path: &str) -> bool {
         .is_some_and(|id| id.len() == 64 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn file_name(path: &str) -> &str {
+pub(crate) fn file_name(path: &str) -> &str {
     if is_item_picture(path) {
         return "Item picture";
     }

@@ -216,7 +216,7 @@ pub(super) fn Preferences(
             if !data.drafts.is_empty() && (cms.can("draft.add") || cms.can("draft.patch")) {
                 Select { id:"kr-draft-target",label:"Save with",value:target(),
                     hint:"You can add to changes you started yourself.",
-                    options:std::iter::once(Choice::new("","New changes")).chain(data.drafts.clone()).collect(),
+                    options:std::iter::once(Choice::new("","Your open changes")).chain(data.drafts.clone()).collect(),
                     on_select:move |v|target.set(v) }
             }
         }

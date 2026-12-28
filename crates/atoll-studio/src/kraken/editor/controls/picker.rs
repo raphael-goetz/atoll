@@ -1,0 +1,200 @@
+//! Choose another entry by its picture and name. Nobody types an ID. "New"
+//! makes a plain one with the next save, in the same set of changes.
+
+use atoll_ui::{
+    Button, ButtonVariant, Glyph, Icon, Modal, ModalKind, SearchField, TextField, format_number,
+};
+use dioxus::prelude::*;
+use serde_json::Value;
+
+use super::{Changes, Face, Faces, at, problem};
+use crate::kraken::{
+    Cms, Picture,
+    editor::{fields::Form, kinds, settle},
+    kind_name,
+};
+
+/// How many rows one window shows. The search finds the others.
+const SHOWN: usize = 48;
+
+/// Name of the entry behind an ID, also of one that the next save makes.
+pub(in crate::kraken::editor) fn name_of(form: &Form, family: &str, id: &str) -> Option<String> {
+    if let Some((_, name)) = settle::wished_entry(id) {
+        return Some(name.to_owned());
+    }
+    let choice = form.def.targets.get(family)?.iter().find(|c| c.id == id)?;
+    let face = try_consume_context::<Faces>().and_then(|faces| faces.0.read().get(id).cloned());
+    Some(face.map_or_else(|| choice.label.clone(), |face| face.title))
+}
+
+/// Read names and pictures of these entries for the page.
+pub(in crate::kraken::editor) fn use_names(form: &Form, ids: Vec<String>) {
+    let cms = use_context::<Cms>();
+    let faces = use_context::<Faces>();
+    let changes = use_context::<Changes>().0;
+    let def = form.def.clone();
+    let ids = ids
+        .into_iter()
+        .filter(|id| id.starts_with("cnt_"))
+        .collect::<Vec<_>>();
+    use_effect(use_reactive((&ids,), move |(ids,)| {
+        let def = def.clone();
+        spawn(async move {
+            let draft = changes.peek().clone();
+            faces.load(cms, &def, &draft, ids).await;
+        });
+    }));
+}
+
+#[component]
+fn Look(family: String, face: Option<Face>) -> Element {
+    rsx! {
+        span { class:"ce-look", aria_hidden:"true",
+            if let Some(Face { picture:Some(picture), schema, .. }) = face {
+                Picture { schema, payload:picture }
+            } else {
+                Icon { glyph:kinds::glyph(&family), size:20 }
+            }
+        }
+    }
+}
+
+/// `path` leads to the ID of an entry of `family`.
+#[component]
+pub(in crate::kraken::editor) fn EntryPicker(
+    form: Form,
+    path: String,
+    family: String,
+    label: String,
+    hint: Option<String>,
+) -> Element {
+    let mut body = form.body;
+    let mut open = use_signal(|| false);
+    let value = super::super::text(&at(&form, &path));
+    use_names(&form, vec![value.clone()]);
+    let faces = use_context::<Faces>().0;
+    let known = name_of(&form, &family, &value);
+    let title = match known {
+        Some(name) => name,
+        None if value.is_empty() => format!("Choose {}", article(&family)),
+        None => "Gone. Choose another one".into(),
+    };
+    let id = form.id(&path);
+    let error = problem(&form, &path);
+    rsx! {
+        div { class:"ui-field",
+            span { id:"{id}-label", class:"ui-field-label", "{label}" }
+            button { id:"{id}", class:"ce-choice", r#type:"button", aria_labelledby:"{id}-label {id}", aria_haspopup:"dialog",
+                onclick:move |_| open.set(true),
+                Look { family:family.clone(), face:faces.read().get(&value).cloned() }
+                span { "{title}" }
+                Icon { glyph:Glyph::ChevronDown }
+            }
+            if let Some(words) = &error { span { class:"ui-field-error", "{words}" } }
+            else if let Some(hint) = &hint { span { class:"ui-field-help", "{hint}" } }
+        }
+        if open() {
+            Choosing { form:form.clone(), id:id.clone(), family:family.clone(), selected:value,
+                on_close:move |_| open.set(false),
+                on_choose:move |next:String| {
+                    open.set(false);
+                    body.write().set(&path,Value::String(next));
+                } }
+        }
+    }
+}
+
+/// "a menu", "an item", "a sound".
+pub(in crate::kraken) fn article(family: &str) -> String {
+    let name = kind_name(family);
+    let an = name
+        .chars()
+        .next()
+        .is_some_and(|c| "aeiouAEIOU".contains(c))
+        || name.starts_with("NPC");
+    format!("{} {name}", if an { "an" } else { "a" })
+}
+
+/// The window with all entries of one kind.
+#[component]
+pub(in crate::kraken::editor) fn Choosing(
+    form: Form,
+    id: String,
+    family: String,
+    selected: String,
+    on_close: EventHandler<()>,
+    on_choose: EventHandler<String>,
+) -> Element {
+    let mut search = use_signal(String::new);
+    let mut naming = use_signal(|| None::<String>);
+    let faces = use_context::<Faces>().0;
+    let rows = form.def.targets.get(&family).cloned().unwrap_or_default();
+    use_names(&form, rows.iter().map(|row| row.id.clone()).collect());
+    let wanted = search().trim().to_lowercase();
+    let mut found = rows
+        .iter()
+        .map(|row| {
+            let face = faces.read().get(&row.id).cloned();
+            let name = face
+                .as_ref()
+                .map_or_else(|| row.label.clone(), |face| face.title.clone());
+            (row.id.clone(), name, row.label.clone(), face)
+        })
+        .filter(|(_, name, key, _)| {
+            wanted.is_empty()
+                || name.to_lowercase().contains(&wanted)
+                || key.to_lowercase().contains(&wanted)
+        })
+        .collect::<Vec<_>>();
+    found.sort_by_cached_key(|row| row.1.to_lowercase());
+    let more = found.len().saturating_sub(SHOWN);
+    found.truncate(SHOWN);
+    let can_make = kinds::start(&family, "x").is_some();
+    let kind = kind_name(&family);
+    let make = {
+        let family = family.clone();
+        use_callback(move |()| {
+            let name = naming.peek().clone().unwrap_or_default();
+            let name = name.trim();
+            if !name.is_empty() && name.len() <= 96 {
+                on_choose.call(settle::new_entry(&family, name));
+            }
+        })
+    };
+    rsx! {
+        Modal { id:"{id}-choose", title:"Choose {article(&family)}", kind:ModalKind::Form, on_dismiss:on_close,
+            div { class:"k-stack",
+                if rows.len() > 6 {
+                    SearchField { id:"{id}-find", label:"Find by name", value:search(), on_edit:move |term|search.set(term) }
+                }
+                if rows.is_empty() {
+                    p { "There is no {kind} yet." }
+                } else if found.is_empty() {
+                    p { role:"status", "Nothing has this name." }
+                }
+                div { class:"ce-choices",
+                    for (index,(entry,name,_,face)) in found.into_iter().enumerate() {
+                        button { key:"{entry}", id:"{id}-pick-{index}", class:"ce-choice", r#type:"button", aria_pressed:(entry==selected).to_string(),
+                            onclick:{ let entry=entry.clone(); move |_| on_choose.call(entry.clone()) },
+                            Look { family:family.clone(), face }
+                            span { "{name}" }
+                        }
+                    }
+                }
+                if more > 0 { p { class:"ui-field-help", "{format_number(more)} more. Search for a name to find them." } }
+                if can_make {
+                    if let Some(name) = naming() {
+                        TextField { id:"{id}-new-name", label:"Name of the new {kind}", value:name.clone(), autofocus:true, on_edit:move |next|naming.set(Some(next)) }
+                        div { class:"ui-row",
+                            Button { id:"{id}-make", label:"Use this new {kind}", disabled:name.trim().is_empty(), on_press:move |_|make.call(()) }
+                        }
+                    } else {
+                        Button { id:"{id}-new", label:"New {kind}…", icon:Glyph::Plus, variant:ButtonVariant::Quiet, on_press:move |_|naming.set(Some(String::new())) }
+                    }
+                } else {
+                    p { class:"ui-field-help", "Make a new one in Content, then choose it here." }
+                }
+            }
+        }
+    }
+}

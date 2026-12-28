@@ -15,6 +15,7 @@ r#"
 .map-page > .ui-page-head { margin-block-end:0 }
 .ui .map-page { gap:var(--space-3) }
 .map-scene { position:relative }
+.map-pick { --map-height:min(60dvh,32rem) }
 .map-scene .map-tools { position:absolute; inset-block-start:.75rem; inset-inline-start:.75rem; z-index:2;
   padding:.25rem; gap:.25rem; max-inline-size:calc(100% - 1.5rem); background:var(--canvas); border:1px solid var(--card-edge) }
 .map-tools > :is(code,.ui-caption) { padding-inline:.5rem }

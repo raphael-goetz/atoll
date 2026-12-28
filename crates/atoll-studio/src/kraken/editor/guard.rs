@@ -55,8 +55,12 @@ impl Guard {
     }
 }
 
-pub(super) fn use_edits(dirty: bool) -> Guard {
+/// `kept` says that the browser already has the edits, so that closing the tab
+/// loses nothing.
+pub(super) fn use_edits(dirty: bool, kept: bool) -> Guard {
     let mut guard = use_context::<Guard>();
+    let mut safe = use_signal(|| false);
+    use_effect(use_reactive((&kept,), move |(kept,)| safe.set(kept)));
     use_drop(move || {
         guard.dirty.set(false);
         guard.target.set(None);
@@ -70,7 +74,7 @@ pub(super) fn use_edits(dirty: bool) -> Guard {
         use web_sys::wasm_bindgen::{JsCast, closure::Closure};
         let listener = use_hook(move || {
             let handler = Closure::<dyn Fn(web_sys::Event)>::new(move |event: web_sys::Event| {
-                if *guard.dirty.peek() {
+                if *guard.dirty.peek() && !*safe.peek() {
                     event.prevent_default();
                 }
             });
@@ -97,7 +101,9 @@ pub(super) fn LeavePrompt(
     pending: bool,
     can_save: bool,
     action: String,
+    #[props(default)] kept: bool,
     on_save: EventHandler<()>,
+    #[props(default)] on_discard: EventHandler<()>,
 ) -> Element {
     let guard = use_context::<Guard>();
     if guard.target.read().is_none() {
@@ -105,7 +111,10 @@ pub(super) fn LeavePrompt(
     }
     let actions = rsx! {
         Button { label:"Discard changes", variant:ButtonVariant::Destructive,
-            disabled: pending, on_press:move |_| { guard.leave(); } }
+            disabled: pending, on_press:move |_| { on_discard.call(()); guard.leave(); } }
+        if kept {
+            Button { id:"kr-leave", label:"Leave and keep them", disabled:pending, on_press:move |_| { guard.leave(); } }
+        }
         if can_save {
             Button { label:action, variant:ButtonVariant::Primary, disabled:pending,
                 on_press:move |_| on_save.call(()) }
@@ -115,6 +124,7 @@ pub(super) fn LeavePrompt(
         Modal { id:"kr-unsaved",title:"Leave without saving?",kind:ModalKind::Confirmation,
             on_dismiss:move |_| guard.dismiss(), pending, actions,
             if pending { p { role:"status", "Waiting for your changes to save…" } }
+            else if kept { p { "Your changes are not saved yet. This browser keeps them until you come back." } }
             else { p { "Leaving this page discards your unsaved edits. Cancel to keep editing." } }
         }
     }

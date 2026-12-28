@@ -107,7 +107,7 @@ impl Tool {
     }
 }
 
-fn dimensions(page: &Page) -> BTreeSet<String> {
+pub(super) fn dimensions(page: &Page) -> BTreeSet<String> {
     let mut names = BTreeSet::new();
     if let Some(fields) = page
         .metadata
@@ -124,7 +124,12 @@ fn dimensions(page: &Page) -> BTreeSet<String> {
 
 /// Frame the blocks that exist when they are known, never wider than the
 /// bounds the map declares.
-fn fit_map(page: &Page, dimension: &str, aspect: f64, blocks: Option<&(String, Extent)>) -> Camera {
+pub(super) fn fit_map(
+    page: &Page,
+    dimension: &str,
+    aspect: f64,
+    blocks: Option<&(String, Extent)>,
+) -> Camera {
     let blocks = blocks
         .filter(|(name, _)| name == dimension)
         .map(|(_, extent)| *extent);
@@ -638,7 +643,7 @@ mod tests {
 // Key this component by report and dimension. Dioxus drops the frame task,
 // requests, signals and canvas together on navigation or a replacement render.
 #[component]
-fn Canvas(
+pub(super) fn Canvas(
     selection: Selection,
     report: Rc<Report>,
     view: View,

@@ -10,6 +10,7 @@ mod create;
 mod discussion;
 mod gallery;
 mod markers;
+mod pick;
 mod render;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests;
@@ -17,6 +18,7 @@ mod versions;
 mod viewport;
 
 pub(super) use camera::reduced_motion;
+pub(super) use pick::PickBlock;
 
 use std::{collections::BTreeMap, rc::Rc};
 

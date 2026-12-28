@@ -536,7 +536,7 @@ fn FieldRow(
                     on_press: move |_| on_remove.call(()) }
             }
             if field.kind == "object" {
-                Fields { prefix: "{index}.", fields: field.fields.clone(), targets, in_list: in_list || field.list,
+                SchemaFields { prefix: "{index}.", fields: field.fields.clone(), targets, in_list: in_list || field.list,
                     on_edit: {
                         let mut row = field.clone();
                         move |fields| { row.fields = fields; on_edit.call(row.clone()); }
@@ -548,7 +548,7 @@ fn FieldRow(
 }
 
 #[component]
-fn Fields(
+fn SchemaFields(
     prefix: String,
     fields: Vec<Field>,
     targets: Vec<Choice>,
@@ -629,7 +629,7 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
     let mut pending = use_signal(|| None::<&'static str>);
     let busy = pending().is_some();
     let current = design();
-    let guard = use_edits(busy || current != initial);
+    let guard = use_edits(busy || current != initial, false);
     let version = current.previous.saturating_add(1);
     let schema = current.schema();
     let latest = families.get(&current.id).copied();
@@ -743,7 +743,7 @@ fn DesignForm(initial: Design, families: BTreeMap<String, u32>) -> Element {
                             } }
                         }
                     }
-                    Fields { prefix: "", fields: current.fields.clone(), targets, in_list: false,
+                    SchemaFields { prefix: "", fields: current.fields.clone(), targets, in_list: false,
                         on_edit: move |fields| design.write().fields = fields }
                 }
             }
@@ -938,7 +938,7 @@ mod tests {
             name: " ".into(),
             ..Field::new()
         };
-        rsx! { Fields { prefix: "", fields: vec![invalid], targets: vec![], in_list:false, on_edit: |_| {} } }
+        rsx! { SchemaFields { prefix: "", fields: vec![invalid], targets: vec![], in_list:false, on_edit: |_| {} } }
     }
 
     #[test]
