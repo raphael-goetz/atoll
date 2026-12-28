@@ -4,14 +4,16 @@
 
 # Run Atoll
 
-- [Quickstart](guide/quickstart.md)
+- [Try Atoll on your computer](guide/quickstart.md)
 - [Make a game](guide/make-a-game.md)
 - [Ghost House](guide/ghost-house.md)
 - [Lead players to your games](guide/lobby.md)
 - [Make a lobby menu that sends players to games](guide/menu-actions.md)
 - [Give a kit or run an operation from a menu](guide/menu-buttons.md)
+- [Let your friends in](guide/friends.md)
 - [Who can join](guide/who-can-join.md)
 - [Name and picture in the server list](guide/server-list.md)
+- [Invite somebody to help you](guide/invite-helpers.md)
 - [Install Atoll on a server](guide/installation.md)
 - [Run Atoll in containers](guide/containers.md)
 - [Run more servers on one machine](guide/machine-limits.md)
@@ -37,6 +39,7 @@
 - [Go back to an earlier version](guide/content-versions.md)
 - [Try changes on a development server](guide/dev-server.md)
 - [Try your network with test bots](guide/test-bots.md)
+- [Use Atoll in a terminal](guide/terminal.md)
 - [Troubleshooting](guide/troubleshooting.md)
 
 # Project

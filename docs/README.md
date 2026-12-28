@@ -11,7 +11,9 @@ or connect programs to it.
 
 | I want to | Read |
 |---|---|
-| Try Atoll on my computer | [Quickstart](guide/quickstart.md) |
+| Try Atoll on my computer | [Try Atoll on your computer](guide/quickstart.md) |
+| Play with my friends | [Let your friends in](guide/friends.md) |
+| Get help from others | [Invite somebody to help you](guide/invite-helpers.md) |
 | Choose who gets in | [Who can join](guide/who-can-join.md) |
 | Give my network a name and a picture | [Name and picture in the server list](guide/server-list.md) |
 | Put it on a server | [Install Atoll on a server](guide/installation.md) or [in containers](guide/containers.md) |
