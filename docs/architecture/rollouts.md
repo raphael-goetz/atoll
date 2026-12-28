@@ -50,8 +50,8 @@ Content releases, packs and configuration may change between the revisions.
 A group following a Kraken environment can use `strategy: live`. The
 [compatibility rules](content-delivery.md#which-changes-are-live) apply to
 the whole release. When the group needs a replacement, `rollout.reason`
-explains why. The same reason appears in `node.live` and on Studio's
-Releases page.
+explains why. The same reason appears in `node.live` and in Studio under
+**Content**, **More actions**, **Versions**, **Servers using this version**.
 
 Live batches reuse each instance ID, generation, connection and writer.
 There is no surge, drain or checkpoint. Each slot waits for an authenticated

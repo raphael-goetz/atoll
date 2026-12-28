@@ -470,7 +470,7 @@ usable provider from an unusable one. It spends a few tokens. **Turn off** appli
   editor.
 - **A mob draft** needs a rigged model that a person brings. Tern cannot make
   a model file. Upload the `.bbmodel`, add an `atoll.rig` entry for it and
-  have it released ([guide](../guide/publish-content.md#publish-a-custom-mob)).
+  have it released ([guide](../guide/publish-creature.md)).
   `model` in `assistant.turn` names that entry. With one entry in the network
   it can be left out; with several, Tern asks the person to choose and does
   not guess. `items` lists up to 16 released items the mob may drop. Tern
@@ -548,10 +548,10 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
    `assistant.manage`, `assistant.use`, `content.read` and `cms.write`.
 2. Install the content schemas. `kraken.schema.install_packs` installs
    `atoll.item` and `atoll.mob` with the other
-   [pack schemas](../guide/publish-content.md#publish-a-custom-item).
+   [pack schemas](../guide/publish-content.md#make-the-item).
    `kraken.schema.install_interactions` installs `atoll.menu`, `atoll.npc`
    and `atoll.hologram` with the default action catalog. **Install built-in
-   types** in the content explorer of Kraken CMS installs both sets and all other types.
+   types** under **Content** in Studio installs both sets and all other types.
 3. Open **Tern settings** under Network, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
    above zero), save, review the effects and apply, then press **Test connection**.
