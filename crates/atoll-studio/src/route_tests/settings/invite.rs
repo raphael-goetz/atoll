@@ -339,7 +339,9 @@ async fn an_own_password_signs_in_and_is_never_shown_before_the_end() {
     interact(&mut dom, "invite-name", Some("Noor"));
     interact(&mut dom, "invite-password", Some("short"));
     press(&mut dom, "Next");
-    assert!(dioxus::ssr::render(&dom).contains("Use at least 12 characters"));
+    // At the field and beside the buttons, because "More options" may be closed.
+    let html = dioxus::ssr::render(&dom);
+    assert_eq!(html.matches("Use at least 12 characters").count(), 2);
     let own = OperationId::generate().to_string();
     interact(&mut dom, "invite-password", Some(&own));
     press(&mut dom, "Next");

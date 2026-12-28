@@ -516,7 +516,8 @@ pub(super) fn Invite(
             },
             pending:busy().map(str::to_owned),
             disabled:offline && !unknown,
-            problem:at(Field::None).or(leaving)
+            // The field may stand in a closed “More options”.
+            problem:at(Field::None).or_else(||at(Field::Password)).or(leaving)
                 .or(offline.then(||"Not connected to Atoll. You can go on when the connection is back.".to_owned())),
             // Once the sign-in exists, or may exist, only finishing is left.
             can_go_back:!written && !unsure && !unknown,
