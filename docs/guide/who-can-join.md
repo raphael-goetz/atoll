@@ -1,7 +1,12 @@
 # Who can join
 
 A Minecraft server with a public address gets visits from strangers within
-hours. Choose who gets in under **Settings**, **Joining** in Studio.
+hours. At the end, only the people that you want get into your network. You need
+the role **Developer**, **Administrator** or **Owner**.
+
+1. In Studio, open **Settings**, then **Joining**.
+2. Under **Who can join**, choose **Change**.
+3. Choose one of the three, then **Save**.
 
 | Choice | Who gets in |
 |---|---|
@@ -18,8 +23,9 @@ A ban is stronger than an invitation and stronger than a role.
 
 ## Invite friends
 
-Type or paste the Minecraft names, separated by spaces, commas or lines. Upper
-and lower case do not matter. A network can have up to 1000 invited people.
+Under **Who can join**, type or paste the **Minecraft names**, separated by
+spaces, commas or lines, and choose **Invite**. Upper and lower case do not
+matter. A network can have up to 1000 invited people.
 
 A name on the list becomes a person when somebody joins with it for the first
 time. Somebody who has been on your network before is recognized at once. From
@@ -37,10 +43,11 @@ also go to another game with `/play`. They cannot come back.
 
 ## Close for a while
 
-With **Only the team** you can choose when the network opens again. It then
-lets in the same people as before you closed it. Nobody has to be there, but
-Atoll has to run. The time follows the clock of the computer Atoll runs on. If
-that clock is wrong, the network opens too early or too late, but only once.
+With **Only the team** you choose under **How long?** when the network opens
+again. It then lets in the same people as before you closed it. Nobody has to be
+there, but Atoll has to run. The time follows the clock of the computer Atoll
+runs on. If that clock is wrong, the network opens too early or too late, but
+only once.
 
 The server list then shows the maintenance text of your `atoll.server_list` or
 `atoll.motd` content. Without such a text the second line says "Closed right
@@ -64,9 +71,9 @@ It also tells you if you could not join yourself.
 To play while only the team gets in, link your account first:
 
 1. Invite your own name, or let everyone in, and join the network.
-2. Open your own profile under **Players** in Studio, choose "Link your staff
-   character" and create a code.
-3. Type the command that Studio shows in the game and confirm it.
+2. Open your own profile under **Players** in Studio, open **Link your staff
+   character** and choose **Create link code**.
+3. Type the command that Studio shows in the game, then `/link confirm`.
 
 ## Without account checks
 
