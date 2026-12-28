@@ -14,15 +14,21 @@ r#"
 .map-render .ui-progress,.map-workspace .ui-progress { flex:1 1 14rem; max-inline-size:min(100%,24rem) }
 .map-page > .ui-page-head { margin-block-end:0 }
 .ui .map-page { gap:var(--space-3) }
-.map-scene { position:relative }
+/* Reading focus rests on this page while the map loads. It needs no caret. */
+.map-page > .ui-page-head { caret-color:transparent }
+.map-scene { position:relative; container:map-scene / inline-size }
 .map-scene .map-tools { position:absolute; inset-block-start:.75rem; inset-inline-start:.75rem; z-index:2;
-  padding:.25rem; gap:.25rem; max-inline-size:calc(100% - 1.5rem); background:var(--canvas); border:1px solid var(--card-edge) }
-.map-tools > :is(code,.ui-caption) { padding-inline:.5rem }
+  flex-wrap:nowrap; inline-size:max-content; max-inline-size:calc(100% - 1.5rem);
+  padding:.25rem; gap:.25rem; background:var(--canvas); border:1px solid var(--card-edge) }
+.map-scene .map-readout { position:absolute; inset-block-start:4rem; inset-inline-start:.75rem; z-index:2;
+  padding:.25rem .75rem; max-inline-size:calc(100% - 1.5rem); background:var(--canvas); border:1px solid var(--card-edge) }
 .map-tools .ui-btn[aria-pressed=true] { background:var(--card); color:var(--text); box-shadow:inset 0 -2px var(--series-1) }
-/* Signs alone where the words do not fit. The word stays the name and the tooltip of the button. */
-@container map-page (width < 46rem) { .map-tools .ui-btn-text { position:absolute; inset:0; opacity:0 } }
-@container map-page (width < 76rem) { .map-workspace[data-panel=true] .map-tools .ui-btn-text { position:absolute; inset:0; opacity:0 } }
-.map-tools .ui-btn { position:relative }
+.map-tools .ui-btn { position:relative; flex:none }
+/* Always one row. First the signs give way, then the words. The word stays the
+   name and the tooltip of the button. */
+@container map-scene (width < 42rem) { .map-tools .ui-btn { --control-padding:var(--space-2) } }
+@container map-scene (26rem <= width < 42rem) { .map-tools .ui-icon { display:none } }
+@container map-scene (width < 26rem) { .map-tools .ui-btn-text { position:absolute; inset:0; opacity:0 } }
 .map-workspace { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; --map-height:max(22rem,calc(100dvh - 11.5rem)) }
 .map-workspace[data-panel=true] { grid-template-columns:minmax(0,1fr) clamp(20rem,31%,25rem) }
 .map-scene,.map-inspector { min-inline-size:0 }

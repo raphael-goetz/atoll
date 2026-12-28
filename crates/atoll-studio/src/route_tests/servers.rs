@@ -49,23 +49,20 @@ async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights()
     open(
         &owner,
         &path,
-        &[
-            "harbor",
-            "Atoll keeps",
-            "Overview",
-            "Console",
-            "Files",
-            "What happened",
-        ],
+        &["harbor", "Overview", "Console", "Files", "What happened"],
     )
     .await;
     let mut edit = mount(owner.clone(), &path);
-    let overview = settle(&mut edit, "the current policy", |s| {
-        s.contains("server-rules")
+    let overview = settle(&mut edit, "the server", |s| {
+        s.contains("server-actions-trigger")
     })
     .await;
+    // One server that always runs is ordinary. How many run stays in the menu.
+    assert!(!overview.contains("Atoll keeps") && !overview.contains("server-rules"));
     assert!(!overview.contains("server-usual") && !overview.contains("tab=settings"));
-    interact(&mut edit, "server-rules", None);
+    interact(&mut edit, "server-actions-trigger", None);
+    assert!(dioxus::ssr::render(&edit).contains("How many run?"));
+    interact(&mut edit, "server-actions-menu-item-0", None);
     let form = settle(&mut edit, "the scaling panel", |s| {
         s.contains("server-save")
     })
@@ -201,7 +198,7 @@ async fn add_servers_requires_three_distinct_confirmations_and_opens_the_created
         press(&mut dom, action);
     }
     settle(&mut dom, "the newly created server", |s| {
-        s.contains("night-road") && s.contains("Atoll keeps") && s.contains("server-rules")
+        s.contains("night-road") && s.contains("Overview") && s.contains("server-actions-trigger")
     })
     .await;
     let saved = groups(&owner, network)
@@ -214,14 +211,36 @@ async fn add_servers_requires_three_distinct_confirmations_and_opens_the_created
     service.abort();
 }
 
-/// Supply the same readiness and routing evidence as a live node, without
-/// starting a game process. There is room for the original and its replacement.
-async fn ready_lobby(
-    owner: &Client,
-    base: &str,
-    store: &Store,
-    production: bool,
-) -> (NetworkId, Value) {
+/// A lobby with a place on a machine, and the identity of that machine.
+struct Placed {
+    network: NetworkId,
+    machine: Value,
+    node: Client,
+    copy: Value,
+}
+
+impl Placed {
+    /// What the machine says about the server, one step after the other.
+    async fn report(&self, steps: &[(&str, &str)]) {
+        for (phase, reason) in steps {
+            let input = json!({"network_id":self.network,"node_id":self.machine,"instance_id":self.copy["id"],
+                "generation":self.copy["generation"],"phase":phase,"reason":reason});
+            change(&self.node, "node.report", input).await;
+        }
+    }
+
+    async fn assignments(&self) -> Value {
+        let reference = json!({"network_id":self.network,"node_id":self.machine});
+        self.node
+            .read("node.assignments", &reference)
+            .await
+            .unwrap()
+            .output
+    }
+}
+
+/// There is room for the original and its replacement.
+async fn placed_lobby(owner: &Client, base: &str, store: &Store, production: bool) -> Placed {
     use atoll_types::{Scope, Timestamp};
     let room = json!({"cpu_millis":2000,"memory_mib":2048});
     let network = change(
@@ -284,20 +303,38 @@ async fn ready_lobby(
         .await
         .unwrap()
         .output;
-    let copy = &work["assignments"][0];
-    for phase in ["preparing", "starting", "ready"] {
-        let input = json!({"network_id":network,"node_id":machine["id"],"instance_id":copy["id"],
-            "generation":copy["generation"],"phase":phase,"reason":"node_acknowledged"});
-        let plan = node.plan("node.report", &input).await.unwrap();
-        node.apply::<Value>("node.report", &input, plan.plan_id, None)
-            .await
-            .unwrap();
+    Placed {
+        network,
+        machine: machine["id"].clone(),
+        node,
+        copy: work["assignments"][0].clone(),
     }
-    let work: Value = node
-        .read("node.assignments", &reference)
-        .await
-        .unwrap()
-        .output;
+}
+
+/// Supply the same readiness and routing evidence as a live node, without
+/// starting a game process.
+async fn ready_lobby(
+    owner: &Client,
+    base: &str,
+    store: &Store,
+    production: bool,
+) -> (NetworkId, Value) {
+    let placed = placed_lobby(owner, base, store, production).await;
+    let acknowledged = "node_acknowledged";
+    placed
+        .report(&[
+            ("preparing", acknowledged),
+            ("starting", acknowledged),
+            ("ready", acknowledged),
+        ])
+        .await;
+    let work = placed.assignments().await;
+    let Placed {
+        network,
+        machine,
+        node,
+        copy,
+    } = placed;
     let metrics = json!({
         "tick_count":5,"tps_milli":20000,"tick_ns":100000,"command_ns":0,"content_ns":0,
         "simulation_ns":0,"end_event_ns":0,"scheduling_delay_ns":0,"missed_deadlines":0,
@@ -311,7 +348,7 @@ async fn ready_lobby(
             "participant_limit":20,"connections":0,"participants":0,"metrics":metrics}
     });
     let input = json!({
-        "network_id":network,"node_id":machine["id"],"generation":work["generation"],
+        "network_id":network,"node_id":machine,"generation":work["generation"],
         "architecture":"test","labels":[],"logical_cpus":4,"total_memory_bytes":4_294_967_296_u64,
         "available_memory_bytes":3_221_225_472_u64,"cpu_millis":100,"cached_digests":[],
         "instances":[instance]
@@ -320,7 +357,7 @@ async fn ready_lobby(
     node.apply::<Value>("node.heartbeat", &input, plan.plan_id, None)
         .await
         .unwrap();
-    (network, machine["id"].clone())
+    (network, machine)
 }
 
 #[tokio::test]
@@ -390,5 +427,131 @@ async fn a_production_restart_waits_for_the_extra_approval_after_saving() {
     assert!(groups(&owner, network).await[0].rollout.is_none());
     press(&mut dom, "Cancel");
     assert!(groups(&owner, network).await[0].rollout.is_none());
+    service.abort();
+}
+
+/// The same host behind a line that loses the first answer to a confirmed
+/// start. It keeps the mode of every request for one.
+async fn on_a_bad_line(base: &str, token: &str) -> (Client, Seen, tokio::task::JoinHandle<()>) {
+    use axum::{body::Bytes, extract::State, http, response::IntoResponse};
+    let seen = Seen::default();
+    let direct = Client::new(base).unwrap().cookie(token.to_owned());
+    let state = (direct, seen.clone());
+    let app = axum::Router::new()
+        .route(
+            "/v1/operations",
+            axum::routing::get(|State((host, _)): State<(Client, Seen)>| async move {
+                let items = host.discover().await.unwrap();
+                axum::Json(json!({"items":items,"next_cursor":null}))
+            }),
+        )
+        .route(
+            "/v1/operations/{name}",
+            axum::routing::post(
+                |State((host, seen)): State<(Client, Seen)>,
+                 axum::extract::Path(name): axum::extract::Path<String>,
+                 headers: http::HeaderMap,
+                 body: Bytes| async move {
+                    let call: atoll_types::CallRequest = serde_json::from_slice(&body).unwrap();
+                    let start = name == "group.reconcile";
+                    let confirmed = headers
+                        .get("x-atoll-confirm-plan")
+                        .and_then(|digest| digest.to_str().ok());
+                    let host = confirmed.map_or(host.clone(), |digest| host.confirm(digest));
+                    let lost = {
+                        let mut seen = seen.lock().unwrap();
+                        if start {
+                            seen.push(call.mode);
+                        }
+                        start
+                            && call.mode == atoll_types::Mode::Apply
+                            && seen
+                                .iter()
+                                .filter(|mode| **mode == atoll_types::Mode::Apply)
+                                .count()
+                                == 1
+                    };
+                    let answer = host.invoke::<Value>(&name, &call).await;
+                    if lost {
+                        assert!(answer.is_ok(), "the host refused the start");
+                        return http::StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    match answer {
+                        Ok(done) => axum::Json(done).into_response(),
+                        Err(error) => {
+                            (http::StatusCode::CONFLICT, axum::Json(error)).into_response()
+                        }
+                    }
+                },
+            ),
+        )
+        .with_state(state);
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let line = format!("http://{}", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+    (Client::new(&line).unwrap(), seen, server)
+}
+
+type Seen = std::sync::Arc<std::sync::Mutex<Vec<atoll_types::Mode>>>;
+
+#[tokio::test]
+async fn a_server_that_did_not_start_says_why_and_starts_again_with_one_press() {
+    use atoll_types::Mode::{Apply, Plan};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let (owner, service, base, token) = serve_raw(&store, Limits::default()).await;
+    let placed = placed_lobby(&owner, &base, &store, false).await;
+    let network = placed.network;
+    placed
+        .report(&[
+            ("preparing", "node_acknowledged"),
+            ("starting", "node_acknowledged"),
+            ("failed", "startup_timeout"),
+        ])
+        .await;
+    let group = groups(&owner, network).await[0].id;
+    let path = format!("/groups/{group}?network={network}");
+
+    // Somebody who may only look reads the reason and gets no button.
+    let viewer = member(&owner, &store, &base, network, "viewer").await;
+    let mut reader = mount(viewer, &path);
+    let shown = settle(&mut reader, "the reason", |s| {
+        s.contains("This server did not start.") && s.contains("It took too long to start.")
+    })
+    .await;
+    assert!(!shown.contains("server-start-again") && !shown.contains("startup"));
+    drop(reader);
+
+    let (line, seen, proxy) = on_a_bad_line(&base, &token).await;
+    let mut dom = mount(line, &path);
+    settle(&mut dom, "the way out", |s| {
+        s.contains("server-start-again") && s.contains("See its console")
+    })
+    .await;
+    interact(&mut dom, "server-start-again", None);
+    let lost = settle(&mut dom, "the lost answer", |s| {
+        s.contains("Atoll did not answer") || !s.contains("server-start-again")
+    })
+    .await;
+    // The page may already have read that the server is starting.
+    if lost.contains("server-start-again") {
+        interact(&mut dom, "server-start-again", None);
+    }
+    settle(&mut dom, "the server getting ready", |s| {
+        s.contains("Starting") && !s.contains("This server did not start.")
+    })
+    .await;
+    let modes = seen.lock().unwrap().clone();
+    assert!(modes == [Plan, Apply, Apply] || modes == [Plan, Apply]);
+    let work = placed.assignments().await;
+    assert_eq!(work["assignments"].as_array().unwrap().len(), 1);
+    assert_ne!(
+        (
+            &work["assignments"][0]["id"],
+            &work["assignments"][0]["generation"]
+        ),
+        (&placed.copy["id"], &placed.copy["generation"])
+    );
+    proxy.abort();
     service.abort();
 }

@@ -210,7 +210,7 @@ const GROUPS: [&str; 6] = [
     "Sounds",
     "People and places",
     "Screens and texts",
-    "Rules",
+    "Other",
 ];
 
 fn group(schema: &str) -> Option<usize> {
@@ -500,7 +500,7 @@ fn Library(
                         variant:ButtonVariant::Quiet,expanded:filtering(),on_press:move |_|filtering.toggle() }
                     if filtering() {
                         div {class:"k-advanced",
-                            options::Preferences {data:data.clone(),kinds:kinds.clone(),starter,target}
+                            options::Preferences {data:data.clone(),kinds:kinds.clone(),starter}
                         }
                     }
                 }
@@ -511,7 +511,7 @@ fn Library(
                 }
             }
         }
-        options::Technical { data:data.clone(), schema:starter().schema, version:starter().version, target:target() }
+        options::Technical { data:data.clone(), starter, target }
         if importing() {
             ImportMap { on_close: move |_| importing.set(false) }
         } else if creating() {
@@ -554,6 +554,18 @@ fn thumbnail(name: &str, face: Option<&Rc<Face>>) -> Element {
     }
     let initial = name.chars().next().unwrap_or('?').to_uppercase();
     rsx! { span { class:"k-initial", aria_hidden:"true", "{initial}" } }
+}
+
+/// The general editor of a game's rules, for what its own page leaves out.
+#[component]
+fn MoreFor(name: String, to: String) -> Element {
+    let navigator = use_navigator();
+    let id = format!("kr-more-{}", dioxus::core::current_scope_id().0);
+    rsx! {
+        atoll_ui::DropdownMenu { id, label:"⋯", subject:name,
+            items:vec![MenuItem::new("edit", "Open in the general editor")],
+            on_select:move |_: String| { navigator.push(to.clone()); } }
+    }
 }
 
 // The list already supplies a key, usage and status. Only request a body
@@ -676,6 +688,17 @@ fn Results(
         view.route(Some(cms.network), cms.env)
     };
     let detail = |row: &Entry| row.detail_in(&data, &f.game);
+    // The rules of a game have their own page, with words for every rule.
+    let rules = |row: &Entry| {
+        if !crate::games::available(&cms.session.catalog.read()) {
+            return None;
+        }
+        Some(crate::Route::game_tab(
+            cms.network,
+            row.rules_of(&data)?,
+            "rules",
+        ))
+    };
     rsx! {
         if f.changed && matches!(order.as_ref(),Some(Err(_))) {
             div {class:"ui-row",role:"status",
@@ -704,11 +727,24 @@ fn Results(
                         tbody {
                             for (row,name) in rows {
                                 tr {key:"{row.pin.id}",
-                                    th {scope:"row", Link { to:edit(row), "{name}"
-                                        if let Some(size) = row.kit_size() { span { class:"kr-subtle", " · {size}" } }
-                                    }}
+                                    th {scope:"row",
+                                        if let Some(rules) = rules(row) {
+                                            Link { to:rules, "{name}" }
+                                        } else {
+                                            Link { to:edit(row), "{name}"
+                                                if let Some(size) = row.kit_size() { span { class:"kr-subtle", " · {size}" } }
+                                            }
+                                        }
+                                    }
                                     if *places {
                                         td { if let Some(place)=detail(row) {"{place}"} }
+                                    }
+                                    if kind.schema == "atoll.game" {
+                                        td { class:"k-row-more",
+                                            if rules(row).is_some() {
+                                                MoreFor { name:name.clone(), to:edit(row).to_string() }
+                                            }
+                                        }
                                     }
                                 }
                             }

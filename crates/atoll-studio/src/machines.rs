@@ -1,6 +1,7 @@
 //! Machine inventory, observed load and the limits used when starting servers.
 
 mod edit;
+mod panel;
 mod room;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) mod tests;
@@ -29,6 +30,7 @@ use crate::{
 
 pub(crate) use edit::summary;
 use edit::{Edit, Editor};
+pub(crate) use panel::ComputerPanel;
 pub(crate) use room::{Reservation, Room};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Deserialize, Serialize)]
@@ -317,9 +319,63 @@ pub(crate) fn MachinesScreen() -> Element {
 #[component]
 fn MachinePage(selected: Option<String>) -> Element {
     let session = use_context::<Session>();
-    let mut panel = use_signal(|| None::<Panel>);
     let access = allowed(session, "node.list") && allowed(session, "network.list");
-    let can_add = access && session.network.is_some() && allowed(session, "node.register");
+    rsx! {
+        if let Some(network) = session.network {
+            if access {
+                Inventory { key: "{network}", network, selected }
+            } else {
+                p { "Ask an administrator for access to this network’s machines." }
+            }
+        } else {
+            p { "Choose the network whose machines you want to see." }
+            Button { label: "Choose network", on_press: session.switch_network }
+        }
+    }
+}
+
+/// One machine is a panel beside the servers, several are a page. The address
+/// is the same for both, so an old link still works.
+#[component]
+fn Inventory(network: NetworkId, selected: Option<String>) -> Element {
+    let session = use_context::<Session>();
+    let beside =
+        use_memo(move || allowed(session, "group.list") && allowed(session, "instance.list"))();
+    let (data, mut refresh) = use_poll(15_000, move |client| async move {
+        directory(&client, network).await
+    });
+    let data = data.read();
+    match (&data.value, &data.error) {
+        (Some(directory), _)
+            if beside
+                && directory.machines.len() == 1
+                && matches!(
+                    directory.select(selected.as_deref()),
+                    Destination::Machine(_)
+                ) =>
+        {
+            rsx! { crate::instances::ServersBeside { network } }
+        }
+        (Some(directory), _) => {
+            rsx! { Page { directory:directory.clone(), stale:data.stale_since(), selected, on_reload: move |_| refresh.restart() } }
+        }
+        (_, Some(error)) => {
+            rsx! { Trouble { title:"Couldn’t load the machines",body:failure(error),on_retry:move |_|refresh.restart()} }
+        }
+        _ => rsx! {Waiting {what:"machines"}},
+    }
+}
+
+#[component]
+fn Page(
+    directory: Directory,
+    stale: Option<Timestamp>,
+    selected: Option<String>,
+    on_reload: EventHandler<()>,
+) -> Element {
+    let session = use_context::<Session>();
+    let mut panel = use_signal(|| None::<Panel>);
+    let can_add = allowed(session, "node.register");
     let open = use_callback(move |()| {
         if can_add {
             panel.set(Some(Panel::Enrol));
@@ -331,45 +387,16 @@ fn MachinePage(selected: Option<String>) -> Element {
             .into_iter()
             .collect(),
     );
+    let network = directory.network.id;
     rsx! {
-        if let Some(network) = session.network {
-            if access {
-                div { class: "machines",
-                    div { class: "machine-work",
-                        Inventory { key: "{network}", network, panel, selected }
-                        if can_add && matches!(panel(), Some(Panel::Enrol)) {
-                            Enrol { network, can_issue: allowed(session, "token.create"), on_close: move |_| panel.set(None) }
-                        }
-                    }
+        div { class: "machines",
+            div { class: "machine-work",
+                Settings { directory, stale, panel, selected, on_reload }
+                if can_add && matches!(panel(), Some(Panel::Enrol)) {
+                    Enrol { network, can_issue: allowed(session, "token.create"), on_close: move |_| panel.set(None) }
                 }
-            } else {
-                p { "Ask an administrator for access to this network’s machines." }
             }
-        } else {
-            p { "Choose the network whose machines you want to see." }
-            Button { label: "Choose network", on_press: session.switch_network }
         }
-    }
-}
-
-#[component]
-fn Inventory(
-    network: NetworkId,
-    panel: Signal<Option<Panel>>,
-    selected: Option<String>,
-) -> Element {
-    let (data, mut refresh) = use_poll(15_000, move |client| async move {
-        directory(&client, network).await
-    });
-    let data = data.read();
-    match (&data.value, &data.error) {
-        (Some(directory), _) => {
-            rsx! { Settings { directory:directory.clone(), stale:data.stale_since(), panel, selected, on_reload: move |_| refresh.restart() } }
-        }
-        (_, Some(error)) => {
-            rsx! { Trouble { title:"Couldn’t load the machines",body:failure(error),on_retry:move |_|refresh.restart()} }
-        }
-        _ => rsx! {Waiting {what:"machines"}},
     }
 }
 
@@ -521,17 +548,24 @@ fn Machines(
                         Waiting { what: "servers" }
                     }
                 }
-                if let Some(budget) = &overall {
-                    p { class:"machine-note",
-                        "A separate limit caps all servers together at {budget.budget.after(budget.headroom).allowance()}."
-                    }
-                }
+                if let Some(budget) = &overall { {overall_line(budget)} }
             }
         }
+        {technical(network, &machines)}
+    }
+}
+
+fn overall_line(budget: &Budget) -> Element {
+    let allowance = budget.budget.after(budget.headroom).allowance();
+    rsx! { p { class:"machine-note", "A separate limit caps all servers together at {allowance}." } }
+}
+
+fn technical(network: NetworkId, machines: &[Machine]) -> Element {
+    rsx! {
         Details { label: "Technical details", open: false,
             div { class:"ui-stack",
                 CopyField { label: "Network ID", value: network.to_string(), compact: true }
-                for machine in &machines {
+                for machine in machines {
                     div { class: "ui-stack", key:"{machine.id}",
                         if machines.len() > 1 { strong { "{machine.name}" } }
                         CopyField { label: "Machine ID", value: machine.id.to_string(), compact: true }
@@ -635,6 +669,23 @@ fn Readings(network: NetworkId, machine: Machine) -> Element {
 #[component]
 fn UsageBars(usage: Usage, allowance: Resources) -> Element {
     let (processor, memory_use) = usage.percentages();
+    let (processor_text, memory_text) = allowed_share(&usage, allowance);
+    rsx! {
+        div { class: "machine-usage",
+            div {
+                Meter { label: "Processor in use", value: processor, unit: "%" }
+                p { "{processor_text}" }
+            }
+            div {
+                Meter { label: "Memory in use", value: memory_use, unit: "%" }
+                p { "{memory_text}" }
+            }
+        }
+    }
+}
+
+/// How much of the processor and of the memory Atoll may take.
+fn allowed_share(usage: &Usage, allowance: Resources) -> (String, String) {
     let total = usage.total_memory_bytes;
     let cpus = usage.logical_cpus;
     let processor_limit = cores(allowance.cpu_millis);
@@ -654,18 +705,7 @@ fn UsageBars(usage: Usage, allowance: Resources) -> Element {
         let amount = memory_limit.trim_end_matches(" GiB");
         format!("Atoll may use {amount} of {total_memory} GiB.")
     };
-    rsx! {
-        div { class: "machine-usage",
-            div {
-                Meter { label: "Processor in use", value: processor, unit: "%" }
-                p { "{processor_text}" }
-            }
-            div {
-                Meter { label: "Memory in use", value: memory_use, unit: "%" }
-                p { "{memory_text}" }
-            }
-        }
-    }
+    (processor_text, memory_text)
 }
 
 fn configuration(network: NetworkId, machine: NodeId, env: &str) -> String {

@@ -52,6 +52,21 @@ pub(super) fn Overview(
         .map(|r| r.base.id)
         .collect::<Vec<_>>();
     directory.sort_unstable();
+    // A copy still on an earlier version may show players another map.
+    let running = if copy.is_some() {
+        Vec::new()
+    } else {
+        row.replicas
+            .iter()
+            .filter(|r| !r.base.phase.terminal() && r.revision != revision)
+            .map(|r| r.revision)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    let restart =
+        restart_private(network, &row).filter(|_| crate::games::available(&session.catalog.read()));
+    let policy = policy_line(group).filter(|_| restart.is_none());
     rsx! {
         div { class: "servers-columns",
             div {
@@ -61,18 +76,29 @@ pub(super) fn Overview(
                 if active > 1 && copy.is_none() {
                     Copies { network, row:row.clone(), copy, console:can("instance.logs"), technical:false }
                 }
-                div { class:"ui-row servers-policy",
-                    span { "{policy_line(group)}" }
-                    if !editing {
-                        Button { id:"server-rules", label:if editable && !pending { "Change" } else { "Rules" },
-                            variant:ButtonVariant::Link,on_press:on_count }
+                if let Some(versions) = restart {
+                    p { class:"servers-policy", "This private copy is stopped. "
+                        Link { to:versions, "Start it again under Versions" }
+                    }
+                }
+                if row.game.is_none() && group.kind.as_deref().map(crate::words::kind) == Some("Development") {
+                    super::create::Temporary { network }
+                }
+                if let Some(policy) = policy {
+                    div { class:"ui-row servers-policy",
+                        span { "{policy}" }
+                        if !editing {
+                            Button { id:"server-rules", label:if editable && !pending { "Change" } else { "Rules" },
+                                variant:ButtonVariant::Link,on_press:on_count }
+                        }
                     }
                 }
             }
             div { class:"servers-aside",
                 if can("map.template.resolve") && can("tiles.thumbnail") && can("tiles.status") && can("map.list") {
-                    for version in [revision] {
-                        Picture { key: "{group.template_id}-{version}", network, template:group.template_id, revision:version }
+                    for (version, running) in [(revision, running)] {
+                        Picture { key: "{group.template_id}-{version}-{running:?}", network, template:group.template_id,
+                            revision:version, running:running.clone() }
                     }
                 }
                 if let Some((address,local_only)) = host {
@@ -105,6 +131,14 @@ pub(super) fn Overview(
     }
 }
 
+/// Atoll stops a private copy when nobody is on it. The page of its game
+/// starts it with the newest build, which a higher count here would not do.
+fn restart_private(network: NetworkId, row: &GroupRow) -> Option<Route> {
+    let game = row.game.as_ref().filter(|game| game.private)?;
+    (row.desired == 0 && !row.sleeping() && row.replicas.iter().all(|r| r.base.phase.terminal()))
+        .then(|| Route::game_tab(network, &game.key, "versions"))
+}
+
 fn facts(row: &GroupRow, selected: Option<&Replica>) -> Element {
     let group = &row.group;
     let mut items = vec![
@@ -115,7 +149,12 @@ fn facts(row: &GroupRow, selected: Option<&Replica>) -> Element {
             format_number(selected.map_or(group.revision, |r| r.revision)),
         ),
         (
-            "Seats per copy".into(),
+            if row.game.is_some() {
+                "Connections per copy"
+            } else {
+                "Seats per copy"
+            }
+            .into(),
             format_number(group.capacity.players),
         ),
     ];
@@ -341,7 +380,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Resolved {
     map: String,
     revision: String,
@@ -356,14 +395,17 @@ struct Preview {
     name: String,
     map: String,
     revision: String,
+    /// Somebody is playing on another map right now.
+    differs: bool,
 }
 
-fn preview(resolved: Resolved, names: Vec<MapName>) -> Option<Preview> {
+fn preview(resolved: Resolved, names: Vec<MapName>, differs: bool) -> Option<Preview> {
     let name = names.into_iter().find(|row| row.id == resolved.map)?.name;
     Some(Preview {
         name,
         map: resolved.map,
         revision: resolved.revision,
+        differs,
     })
 }
 
@@ -372,22 +414,31 @@ async fn picture(
     network: NetworkId,
     template: TemplateId,
     revision: u64,
+    running: &[u64],
 ) -> Result<Option<Preview>, ApiError> {
-    let map: Resolved = read(
-        client,
-        "map.template.resolve",
-        &json!({"network_id":network,"template_id":template,"revision":revision}),
-    )
-    .await?;
+    let resolve = |revision: u64| async move {
+        read::<Resolved>(
+            client,
+            "map.template.resolve",
+            &json!({"network_id":network,"template_id":template,"revision":revision}),
+        )
+        .await
+    };
+    let map = resolve(revision).await?;
+    let mut differs = false;
+    for earlier in running {
+        differs |= resolve(*earlier).await.ok().as_ref() != Some(&map);
+    }
     let names = control::list(client, "map.list", json!({"include_archived":true})).await?;
-    Ok(preview(map, names))
+    Ok(preview(map, names, differs))
 }
 
 #[component]
-fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
+fn Picture(network: NetworkId, template: TemplateId, revision: u64, running: Vec<u64>) -> Element {
     let session = use_context::<Session>();
-    let mut image = use_resource(move || async move {
-        picture(&(session.client)(), network, template, revision).await
+    let mut image = use_resource(move || {
+        let running = running.clone();
+        async move { picture(&(session.client)(), network, template, revision, &running).await }
     });
     let result = image.read();
     match result.as_ref() {
@@ -395,7 +446,9 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
             rsx! {
                 figure { class:"servers-picture", aria_label:"Map of {preview.name}",
                     crate::map_picture::MapPicture { map:preview.map.clone(),revision:preview.revision.clone() }
-                    figcaption { strong { "{preview.name}" } span { class:"servers-note", "Map for new starts" } }
+                    figcaption { strong { "{preview.name}" } span { class:"servers-note",
+                        if preview.differs { "Map for new starts" } else { "Map" }
+                    } }
                 }
             }
         }
@@ -446,11 +499,11 @@ mod tests {
                 name: "Courtyard".into(),
             },
         ];
-        let shown = preview(map(), names).unwrap();
+        let shown = preview(map(), names, false).unwrap();
         assert_eq!(shown.name, "Courtyard");
         assert_eq!(shown.map, "court");
         assert_eq!(shown.revision, "pinned");
-        assert!(preview(map(), Vec::new()).is_none());
+        assert!(preview(map(), Vec::new(), false).is_none());
     }
 
     #[test]

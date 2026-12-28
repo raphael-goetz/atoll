@@ -5,7 +5,7 @@ use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, NumberField,
     ReadState, Scope, Select, ShellNavigation, format_number,
-    page::{PageHead, StateText, Trouble, Waiting},
+    page::{PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use super::{
     GroupInfo, Proposal, Replica,
     create::AddServers,
     failure,
-    summary::{GroupRow, Titles, ticks},
+    summary::{GroupRow, Square, Titles, ordinary, ticks},
 };
 use crate::{
     Route,
@@ -112,6 +112,14 @@ pub(crate) fn GroupsScreen() -> Element {
     rsx! { Directory { key: "{network}-{games}", network, games } }
 }
 
+/// The address of the only machine: the servers with its panel open.
+#[component]
+pub(crate) fn ServersBeside(network: NetworkId) -> Element {
+    let session = use_context::<Session>();
+    let games = use_memo(move || allowed(&session, "game.get"))();
+    rsx! { Directory { key: "{network}-{games}", network, games, address: true } }
+}
+
 #[component]
 fn OnlyWaiting(network: NetworkId) -> Element {
     let rules = use_signal(|| false);
@@ -122,7 +130,7 @@ fn OnlyWaiting(network: NetworkId) -> Element {
 }
 
 #[component]
-fn Directory(network: NetworkId, games: bool) -> Element {
+fn Directory(network: NetworkId, games: bool, #[props(default)] address: bool) -> Element {
     let session = use_context::<Session>();
     let client = session.client;
     let expired = session.expired;
@@ -141,7 +149,9 @@ fn Directory(network: NetworkId, games: bool) -> Element {
             live::interval().await;
         }
     });
-    let rules = use_signal(|| false);
+    let mut rules = use_signal(|| false);
+    let mut computer = use_signal(|| address);
+    let navigator = use_navigator();
     let mut adding = use_signal(|| false);
     let mut restart = use_signal(|| None::<GroupId>);
     let create = allowed(&session, "group.create")
@@ -197,15 +207,26 @@ fn Directory(network: NetworkId, games: bool) -> Element {
         if let Some(at) = snapshot.stale_since() {
             live::RefreshNotice {last_success:at,on_retry:move |_|refresh.restart()}
         }
-        if estimate && let Some(data) = data {
-            machines::Room { network,
-                reservations: data.iter().flat_map(|row| row.replicas.iter().filter_map(|copy| machines::Reservation::new(copy, row.group.template_id))).collect::<Vec<_>>(),
-                upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
-        }
-        GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
-        if !matches!(state, ReadState::Loading) && queues::available(&session.catalog.read()) {
-            queues::WaitingPlayers { network, rules,
-                names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
+        div { class: "servers-work",
+            div { class: "servers-main servers-list",
+                if estimate && let Some(data) = data {
+                    machines::Room { network, on_machine: move |()| { rules.set(false); computer.set(true); },
+                        reservations: data.iter().flat_map(|row| row.replicas.iter().filter_map(|copy| machines::Reservation::new(copy, row.group.template_id))).collect::<Vec<_>>(),
+                        upgrading: data.iter().any(|row| row.group.rollout.as_ref().is_some_and(|r| r.strategy == "in_place" && r.pending())) }
+                }
+                GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
+                if !matches!(state, ReadState::Loading) && queues::available(&session.catalog.read()) {
+                    queues::WaitingPlayers { network, rules,
+                        names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
+                }
+            }
+            // One panel at a time. The rules for waiting open from the menu.
+            if estimate && computer() && !rules() {
+                machines::ComputerPanel { network, on_close: move |()| {
+                    computer.set(false);
+                    if address { navigator.replace(Route::groups(Some(network))); }
+                } }
+            }
         }
         if adding() && create && !matches!(state, ReadState::Failed { .. }) {
             AddServers { network, fresh, names: data.unwrap_or_default().iter().map(|row| row.key.clone()).collect::<Vec<_>>(),
@@ -310,7 +331,11 @@ pub(crate) fn GroupsPanel(
         .iter()
         .any(|row| row.speed().is_some_and(|rate| rate <= 19_000));
     let show_count = data.iter().any(|row| row.running() != 1);
+    // Ordinary states are the square beside the name. A column of words
+    // stands only while one of the servers has something to say.
+    let show_state = data.iter().any(|row| !ordinary(row.state().0));
     let visible = |column| match column {
+        1 => show_state,
         3 => show_speed,
         4 => show_count,
         _ => true,
@@ -336,7 +361,7 @@ pub(crate) fn GroupsPanel(
             table { class: "servers-table servers-directory", aria_label: "Servers",
                 thead { tr {
                     for (index, label) in ["Name", "State", "Players", "Speed", "Running"].into_iter().enumerate().filter(|(index,_)|visible(*index)) {
-                        th { scope: "col",
+                        th { scope: "col", class: if index > 1 { "servers-number" },
                             aria_sort: if column != index { "none" } else if reverse { "descending" } else { "ascending" },
                             button { r#type: "button", onclick: move |_| sort_by(sorting,index), "{label}" }
                         }
@@ -344,7 +369,7 @@ pub(crate) fn GroupsPanel(
                 } }
                 tbody {
                     for row in order {
-                        {server_row(network, row, show_speed, show_count)}
+                        {server_row(network, row, show_state, show_speed, show_count)}
                     }
                 }
             }
@@ -352,24 +377,33 @@ pub(crate) fn GroupsPanel(
     }
 }
 
-fn server_row(network: NetworkId, row: &GroupRow, show_speed: bool, show_count: bool) -> Element {
+fn server_row(
+    network: NetworkId,
+    row: &GroupRow,
+    show_state: bool,
+    show_speed: bool,
+    show_count: bool,
+) -> Element {
     let (mood, text) = row.state();
+    let quiet = ordinary(mood);
     let running = row.running();
     let speed = row.speed();
     rsx! {
         tr { key: "{row.group.id}",
             th { scope: "row",
+                Square { mood, text, spoken: !quiet }
                 ServerLink { label: row.group.name.clone(), href: Route::group(Some(network), row.group.id).to_string() }
+                if let Some(kind) = row.tag() { span { class: "servers-kind", " {kind}" } }
             }
-            td { StateText { mood, text } }
-            td { "data-label": "Players", "{row.occupancy()}" }
+            if show_state { td { class: "servers-state", if !quiet { "{text}" } } }
+            td { class: "servers-number", "data-label": "Players", "{row.occupancy()}" }
             if show_speed {
-                td { "data-label": "Speed",
+                td { class: "servers-number", "data-label": "Speed",
                     if let Some(rate) = speed.filter(|rate| *rate <= 19_000) { "{ticks(rate)} of 20 ticks" }
                 }
             }
             if show_count {
-                td { "data-label": "Running",
+                td { class: "servers-number", "data-label": "Running",
                     if running == row.desired { "{running}" } else { "{running} of {row.desired}" }
                 }
             }

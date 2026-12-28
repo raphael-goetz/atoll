@@ -224,6 +224,42 @@ fn nonvisual_list_and_fields_are_available_without_a_canvas() {
 }
 
 #[test]
+fn only_the_chosen_markers_stand_on_the_map() {
+    let source = arena();
+    let mut layers = source.layers.clone();
+    let flag = layers.markers["flag"].clone();
+    for name in ["candle 1", "candle 2", "web"] {
+        let mut marker = flag.clone();
+        marker.label = name.into();
+        marker.position.xyz = [4.5, 64.5, 4.5];
+        layers.markers.insert(name.replace(' ', "_"), marker);
+    }
+    let ids = |group, opened, selected| {
+        visible(&layers, None, group, opened, selected)
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
+    assert!(ids(None, None, None).is_empty());
+    assert_eq!(ids(Some("candle"), None, None), ["candle_1", "candle_2"]);
+    let web = (Kind::Marker, "web".to_owned());
+    assert_eq!(ids(None, Some(&web), None), ["web"]);
+    let block = (WORLD.to_owned(), [0, 65, 0]);
+    assert_eq!(ids(None, None, Some(&block)), ["flag"]);
+    // What is not saved yet shows where it will stand.
+    assert_eq!(visible(&layers, Some(&source), None, None, None).len(), 3);
+}
+
+/// Effects run after the page is drawn.
+fn settle(dom: &mut VirtualDom, text: &str) {
+    for _ in 0..5 {
+        dom.process_events();
+        dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+    }
+    let html = dioxus::ssr::render(dom);
+    assert!(html.contains(&format!("<i>{text}</i>")), "{text}: {html}");
+}
+
+#[test]
 fn a_hundred_markers_fold_into_their_names_and_a_search_finds_one() {
     let mut dom = VirtualDom::new(|| {
         let mut layers = arena().layers;
@@ -236,23 +272,30 @@ fn a_hundred_markers_fold_into_their_names_and_a_search_finds_one() {
         }
         let layers = use_signal(|| layers);
         let mut shown = use_signal(String::new);
+        let mut circles = use_signal(BTreeSet::new);
         rsx! {
-            EntryList { layers, writable: true, on_edit: |_| {}, on_delete: |_| {},
+            i { "{circles.read().len()} circles" }
+            EntryList { layers, writable: true, on_edit: |_| {}, on_delete: |_| {}, on_show: move |ids| circles.set(ids),
                 on_locate: move |(_, at): (String, [f64; 3])| shown.set(format!("{at:?}")) }
             output { "{shown}" }
         }
     });
     dom.rebuild_in_place();
     let html = dioxus::ssr::render(&dom);
-    assert!(html.contains("<summary>candle, 21</summary>"));
+    assert!(html.contains(">candle, 21</summary>"));
     assert!(!html.contains("Edit marker candle_2"));
     // Counting order, not the order of the letters.
     let at = |html: &str, id: &str| html.find(&format!("row-marker-{id}\"")).unwrap();
     assert!(at(&html, "candle_2") < at(&html, "candle_10"));
 
+    settle(&mut dom, "0 circles");
+    crate::route_tests::interact(&mut dom, "map-entry-group-marker-candle", None);
+    settle(&mut dom, "21 circles");
+
     crate::route_tests::interact(&mut dom, "map-entry-search", Some("Candle 12"));
+    settle(&mut dom, "0 circles");
     let html = dioxus::ssr::render(&dom);
-    assert!(!html.contains("<summary>") && !html.contains("row-marker-candle_2\""));
+    assert!(!html.contains("<summary") && !html.contains("row-marker-candle_2\""));
     crate::route_tests::interact(&mut dom, "map-entry-row-marker-candle_12", None);
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("<output>[12.0, 64.0, 7.5]</output>"));
@@ -298,7 +341,8 @@ fn overlay_respects_dimension_and_height_clip() {
             ..Camera::default()
         };
         dioxus::ssr::render_element(rsx! {
-            Overlay { metadata: Rc::new(json!(arena().layers)), camera, aspect: 1.5, dimension: dimension.to_owned() }
+            Overlay { metadata: Rc::new(json!(arena().layers)), camera, aspect: 1.5, dimension: dimension.to_owned(),
+                shown: Rc::new(BTreeSet::from(["flag".to_owned()])) }
         })
     };
     let html = render(WORLD, None);

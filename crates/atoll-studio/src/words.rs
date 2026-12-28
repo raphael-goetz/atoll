@@ -95,10 +95,20 @@ pub fn environment(value: &str) -> &str {
 
 /// Display names for one network. Keep the actual group ID for every action.
 #[derive(Default)]
-pub(crate) struct ServerNames(BTreeMap<GroupId, String>);
+pub(crate) struct ServerNames(BTreeMap<GroupId, ServedGame>);
+
+/// The game a server runs, proven by the deployment and not by its name.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct ServedGame {
+    pub key: String,
+    pub name: String,
+    /// The copy for the team, not the one open to players.
+    pub private: bool,
+}
 
 #[derive(Deserialize)]
 struct Game {
+    key: String,
     name: String,
     live: Option<Deployment>,
     development: Option<Deployment>,
@@ -139,13 +149,28 @@ impl ServerNames {
     }
 
     fn add(&mut self, game: Game) {
-        for deployment in [game.live, game.development].into_iter().flatten() {
-            self.0.insert(deployment.group_id, game.name.clone());
+        for (deployment, private) in [(game.development, true), (game.live, false)] {
+            if let Some(deployment) = deployment {
+                let served = ServedGame {
+                    key: game.key.clone(),
+                    name: game.name.clone(),
+                    private,
+                };
+                self.remember(deployment.group_id, served);
+            }
         }
     }
 
+    pub(crate) fn remember(&mut self, id: GroupId, game: ServedGame) {
+        self.0.insert(id, game);
+    }
+
+    pub(crate) fn game(&self, id: GroupId) -> Option<&ServedGame> {
+        self.0.get(&id)
+    }
+
     pub(crate) fn server<'a>(&'a self, id: GroupId, fallback: &'a str) -> &'a str {
-        self.0.get(&id).map_or(fallback, String::as_str)
+        self.0.get(&id).map_or(fallback, |game| game.name.as_str())
     }
 }
 
@@ -272,11 +297,14 @@ mod tests {
         let dev = GroupId::generate();
         let mut names = ServerNames::default();
         names.add(Game {
+            key: "manor".into(),
             name: "Ghost House".into(),
             live: Some(Deployment { group_id: live }),
             development: Some(Deployment { group_id: dev }),
         });
         assert_eq!(names.server(dev, "game-manor"), "Ghost House");
+        assert!(names.game(dev).unwrap().private && !names.game(live).unwrap().private);
+        assert_eq!(names.game(live).unwrap().key, "manor");
         assert_eq!(
             names.server(GroupId::generate(), "play-manor"),
             "play-manor"

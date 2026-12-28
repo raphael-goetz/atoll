@@ -559,7 +559,8 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
     assert_eq!(ready.matches("scope=\"row\"").count(), 1);
     for cue in [
         "Lobbies",
-        "Running",
+        "Lobby",
+        "title=\"Running\"",
         "8 of 40",
         &Route::group(Some(network), id)
             .to_string()
@@ -567,12 +568,36 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
     ] {
         assert!(ready.contains(cue), "{cue} in {ready}");
     }
-    assert!(!ready.contains("Stopped"));
+    assert!(!ready.contains("Stopped") && !ready.contains(">State<"));
     assert!(!ready.contains("Smooth") && !ready.contains("Speed"));
+    let mut played = data.clone();
+    played.game = Some(crate::words::ServedGame {
+        key: "manor".into(),
+        name: "Ghost House".into(),
+        private: false,
+    });
+    assert_eq!(played.occupancy(), "8");
+    assert_eq!(played.audience(None), "8 players");
+    assert_eq!(played.audience(Some(&played.replicas[1])), "3 players");
+    assert_eq!(played.tag(), Some("Game"));
+    let mut names = crate::words::ServerNames::default();
+    names.remember(
+        id,
+        crate::words::ServedGame {
+            private: true,
+            ..played.game.clone().unwrap()
+        },
+    );
+    let trial = data.clone().named(&names);
+    assert_eq!(trial.group.name, "Ghost House (private copy)");
+    assert_eq!(trial.tag(), None);
+    assert_eq!(data.audience(None), "8 of 40 players");
     let mut single = data.clone();
     single.replicas.truncate(1);
     let ordinary = html(ReadState::Ready(vec![single]));
+    // One of the two copies is missing, so the state needs its words.
     assert_eq!(ordinary.matches("scope=\"col\"").count(), 3);
+    assert!(ordinary.contains(">State<") && ordinary.contains("Missing a report"));
     data.replicas[0]
         .base
         .runtime

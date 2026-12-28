@@ -132,6 +132,51 @@ async fn usage(session: Session, mut index: Signal<Usage>, access: Memo<bool>) {
     index.set(next_index);
 }
 
+#[derive(Deserialize)]
+struct Group {
+    kind: Option<String>,
+    template_id: atoll_types::TemplateId,
+    revision: u64,
+}
+
+#[derive(Deserialize)]
+struct Resolved {
+    map: String,
+}
+
+/// The maps of the network's lobbies. This is a help on the card and never a
+/// reason to hide a map, so without an answer the line is just missing.
+fn use_lobbies(session: Session) -> Signal<BTreeSet<String>> {
+    let access = use_memo(move || {
+        allowed(session, "group.list") && allowed(session, "map.template.resolve")
+    });
+    let mut maps = use_signal(BTreeSet::new);
+    use_future(move || async move {
+        let Some(network) = session.network.filter(|_| access()) else {
+            return;
+        };
+        crate::live::wait_until_visible().await;
+        let client = (session.client)();
+        let input = json!({"network_id":network});
+        let Ok(groups) = control::list::<Group>(&client, "group.list", input).await else {
+            return;
+        };
+        for group in groups
+            .into_iter()
+            .filter(|group| group.kind.as_deref() == Some("lobby"))
+        {
+            let input = json!({"network_id":network,"template_id":group.template_id,"revision":group.revision});
+            if let Ok(found) = client
+                .read::<Resolved>("map.template.resolve", &input)
+                .await
+            {
+                maps.write().insert(found.output.map);
+            }
+        }
+    });
+    maps
+}
+
 fn size(metadata: &Value) -> Option<String> {
     let dimensions = metadata["dimensions"].as_object()?;
     let dimension = dimensions
@@ -162,6 +207,7 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
     let target = selection.clone();
     let index = use_signal(Usage::default);
     let access = use_game_access(session);
+    let lobbies = use_lobbies(session);
     let mut games = use_resource(move || usage(session, index, access));
     let edits = use_memo(move || session.network.is_some() && allowed(session, "build.edits"));
     let changed = use_resource(move || {
@@ -184,6 +230,13 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
     });
     let bounds = page.metadata.as_deref().and_then(size);
     let usage = index.read();
+    let mut users = Vec::new();
+    if lobbies.read().contains(&selection.map) {
+        users.push("the lobby");
+    }
+    if let Some(names) = usage.names.get(&selection.revision) {
+        users.extend(names.iter().map(String::as_str));
+    }
     rsx! {
         div { class:"map-facts",
             if let Some(size) = bounds { p { "{size}" } }
@@ -196,9 +249,7 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
                     }
                 }
             }
-            if let Some(names) = usage.names.get(&selection.revision) {
-                p { "Used by " {names.join(", ")} }
-            }
+            if !users.is_empty() { p { "Used by " {users.join(", ")} } }
             if let Some(at)=usage.failed { p {role:"status","Couldn’t update game use. First missed update " Ago {at:at.to_string()} } }
             if games.finished() && (usage.failed.is_some() || usage.remaining.as_ref().is_some_and(|q| !q.is_empty())) {
                 Button { label:"Check more games", on_press:move |_|games.restart() }
@@ -210,13 +261,20 @@ pub(super) fn Facts(selection: Selection, page: Rc<Page>) -> Element {
     }
 }
 
-// Copies can share an immutable revision. Prefer the matching game name
-// for the caption, but only among games already matched by world digest.
-fn caption<'a>(name: &str, games: &'a [String]) -> Option<&'a str> {
-    games
+// Copies can share an immutable revision. A game with the name of its map
+// says nothing new, so then the card names no game at all. The games were
+// matched by world digest before. The page of the map lists every one.
+fn caption(name: &str, games: &[String], lobby: bool) -> Option<String> {
+    let game = games
         .iter()
         .min_by_key(|game| (!game.eq_ignore_ascii_case(name), game.len(), game.as_str()))
-        .map(String::as_str)
+        .filter(|game| !game.eq_ignore_ascii_case(name));
+    match (lobby, game) {
+        (true, Some(game)) => Some(format!("Used by the lobby and {game}")),
+        (true, None) => Some("Used by the lobby".into()),
+        (false, Some(game)) => Some(format!("Used by {game}")),
+        (false, None) => None,
+    }
 }
 
 #[component]
@@ -224,6 +282,7 @@ fn Card(
     item: Record,
     selection: Selection,
     names: Vec<String>,
+    lobby: bool,
     isometric: bool,
     reload: u64,
 ) -> Element {
@@ -247,7 +306,7 @@ fn Card(
             },
             state:rsx! {
                 if item.archived { p { "Archived" } }
-                if let Some(game) = caption(&item.name, &names) { p { "Used by {game}" } }
+                if let Some(line) = caption(&item.name, &names, lobby) { p { "{line}" } }
             },
             actions:can_make.then(||rsx! {
                 render::Make { selection:selection.clone(), label:"Make a picture", on_queued:move |_| {
@@ -284,6 +343,7 @@ pub(super) fn Gallery() -> Element {
     });
     let index = use_signal(Usage::default);
     let access = use_game_access(session);
+    let lobbies = use_lobbies(session);
     let mut games = use_resource(move || async move {
         let visible = library
             .read()
@@ -385,7 +445,7 @@ pub(super) fn Gallery() -> Element {
                     if let Some(selection) = item.primary() {
                         Card { key:"{item.id}/{selection.revision}", item:item.clone(),reload:refresh(),
                             names:if access() {index.read().names.get(&selection.revision).cloned().unwrap_or_default()} else {Vec::new()},
-                            selection, isometric:isometric() }
+                            lobby:lobbies.read().contains(&item.id), selection, isometric:isometric() }
                     }
                 }
             }
@@ -429,12 +489,18 @@ mod tests {
         assert!(show_search(7, ""));
         assert!(show_search(6, "reef"));
         let names = ["Ghost House with bots".into(), "Ghost House".into()];
-        assert_eq!(caption("Ghost House", &names), Some("Ghost House"));
+        for own in ["Ghost House", "Ghost House with bots"] {
+            assert_eq!(caption(own, &names, false), None);
+        }
         assert_eq!(
-            caption("Ghost House with bots", &names),
-            Some("Ghost House with bots")
+            caption("Manor", &names, false).unwrap(),
+            "Used by Ghost House"
         );
-        assert_eq!(caption("Ghost House", &[]), None);
+        assert_eq!(
+            caption("Ghost House", &names, true).unwrap(),
+            "Used by the lobby"
+        );
+        assert_eq!(caption("Spawn", &[], false), None);
     }
 
     #[test]

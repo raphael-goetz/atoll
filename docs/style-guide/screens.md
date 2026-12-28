@@ -18,7 +18,7 @@ Show the seven places below in order, subject to access. Put the copyable join a
 | --- | --- | --- |
 | Home | At `/overview`, lead with what needs attention. Link the figures to Players, Games and Trends. | Trends at `/insights` shows changes over time. |
 | Games | Use a gallery at `/games` and a separate New game flow. | At `/games/{key}`, put the map and recent rounds on Overview. Keep Rules and Versions linkable. |
-| Servers | Start at `/groups`. Link waiting players to `/queues` and machines to `/machines`. | Give `/groups/{group}` an overview, console and files. Keep history and copy counts on Overview. |
+| Servers | Start at `/groups`. Link waiting players to `/queues`. The only machine opens beside the list, several have a page. `/machines` leads to both. | Give `/groups/{group}` an overview, console and files. Keep history and copy counts on Overview. |
 | Players | Show online players first at `/players`. Keep `/players/live` working. | Keep Chat at `/chat`. Open the Inbox from both `/support` and `/reports`. |
 | Content | Group the library at `/operations/kraken` by type. Give items a picture, name and short second line. | Link to one entry, publishing, resource packs, versions and custom types. Distinguish development work from the live version. |
 | Maps | Use a gallery at `/maps`. | Give the selected map space to fill the workspace. Keep its revision and camera linkable. |

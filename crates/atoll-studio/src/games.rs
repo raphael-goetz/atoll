@@ -132,6 +132,11 @@ impl Route {
             },
         }
     }
+
+    /// One page of a game, such as its rules or versions.
+    pub(super) fn game_tab(id: NetworkId, key: &str, tab: &str) -> Self {
+        game_route(Some(id), key, tab)
+    }
 }
 
 pub(super) fn game_route(id: Option<NetworkId>, key: &str, tab: &str) -> Route {
