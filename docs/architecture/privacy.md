@@ -565,9 +565,13 @@ decision or an attempt to revive a released hold fails.
 Audit readers cannot change holds. Expired rows are hidden from ordinary
 audit inspection and export even while physical pruning is pending.
 The operation registry audits authorization failures and sensitive reads.
-When the same credential repeats a read of the same subject within five
-minutes, Atoll checks the rights again but adds no second row.
-Refusals and changes always get a row, and so does each call of an agent.
+When the same credential repeats a read with the same input within five
+minutes, Atoll checks the rights again but adds no second row. Another page,
+another search text, another file or another filter is another read and gets
+its own row. A chat stream or a server log that goes on, and the tiles of one
+map, count as one read. Refusals and changes always get a row, and so does each
+call of an agent, each downloaded privacy archive and each audit export.
+A page of the player list that shows exactly one person records that person.
 REST and MCP record refusals before dispatch with the request ID and a
 trusted operation or endpoint name. To bound anonymous writes, each
 authenticator limits anonymous and rate-limit refusal events to bursts of
