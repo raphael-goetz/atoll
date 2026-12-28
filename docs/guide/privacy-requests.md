@@ -5,7 +5,7 @@ simplest way is to do this as **Owner**. Another person needs two roles for the
 network: **Privacy**, and **Support** or **Moderator** to open the players. With
 these roles a person can export. Only an **Owner** can erase. If Studio asks
 this person for a network, see [Your role is for one
-network](moderation.md#your-role-is-for-one-network).
+network](invite-helpers.md#your-role-is-for-one-network).
 
 First make sure that the request comes from the person who plays this character.
 

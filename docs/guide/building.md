@@ -15,8 +15,8 @@ command can be undone.
    one.
 2. Create a code for your character. In Studio, open **Settings**, **Developer
    console**, search for `build.link` and open it. Choose **Review change** and
-   confirm. The result shows a command. If Studio asks for a network, see
-   [Your role is for one network](moderation.md#your-role-is-for-one-network).
+   confirm. The result shows a command. If Studio asks for a network, see [If
+   Studio asks for a network](invite-helpers.md#your-role-is-for-one-network).
 3. Join the network and type that command in the chat. It works once and for
    five minutes.
 4. Type `/link confirm`.

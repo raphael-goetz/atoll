@@ -3,7 +3,7 @@
 **Trends** shows when people play, how long they wait and which games they
 like. You need the role **Support**, **Moderator**, **Auditor**,
 **Administrator** or **Owner** in the network. If Studio asks for a network, see
-[Your role is for one network](moderation.md#your-role-is-for-one-network).
+[If Studio asks for a network](invite-helpers.md#your-role-is-for-one-network).
 
 1. In Studio, open **Home**, then **Trends**.
 2. Choose 24 hours, 7 days, 30 days or 90 days.
