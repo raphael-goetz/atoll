@@ -234,6 +234,7 @@ fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -
                 GameMap { game:game.clone(),focus_map }
                 if let Some(live)=game.live.as_ref().filter(|room| room.host.is_some()) {
                     super::GameAddress { group:live.group_id,private:false }
+                    super::play::PlayLine { game:game.key.clone() }
                 }
             }
         }

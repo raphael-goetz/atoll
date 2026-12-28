@@ -11,6 +11,7 @@ use super::{
     allowed,
     form::{self, Problem},
     model::Game,
+    play,
     publication::{Publication, WHOLE_DRAFT},
     read_message,
 };
@@ -134,6 +135,9 @@ impl Review {
                     format!("Players needed to start: {}. Places per round: {}.",room["minimum"],room["capacity"]),
                     "Games in progress finish on their current server. Unpublished changes stay private.".into(),
                 ];
+                if let (Some(key), Some(host)) = (self.input["key"].as_str(), room["host"].as_str()) {
+                    lines.insert(1, play::sentence(key, host));
+                }
                 if changes["previous_room"].is_object() && changes["previous_room"] != *room {
                     lines.push("The address or waiting room settings will change. Check them before opening.".into());
                 }
@@ -745,6 +749,7 @@ mod tests {
             "What will happen",
             "Hill",
             "play-hill.localhost",
+            "Players reach it with /play hill or at play-hill.localhost.",
             "selected published version",
             "grants no service secrets",
             "Needs a free port.",
