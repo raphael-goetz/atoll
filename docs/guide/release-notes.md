@@ -45,7 +45,7 @@ or that has another type. Correct the settings.
   2. Remove the old one with `secret.delete` for the whole installation, with
      `"unbound": true` and no `network_id`.
 - Before you give a secret to a server, update the server program that its
-  settings name. An older one refuses the start.
+  settings name. An older one can refuse to start.
 - Keep the file `secrets.key` with your backup. Without it, nobody can read the
   secrets.
 
