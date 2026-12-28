@@ -14,7 +14,7 @@ pub(crate) fn numbers() -> Element {
                 "Short bot tests can’t predict your bill or how many people a rented server can handle. We didn’t test the minimum memory Paper needs."
             }
             p {
-                "We measured each result once on {COMPARISON_DATE}, on a {PROCESSOR} desktop with {AVAILABLE_MEMORY} available. The bots ran on separate CPU threads."
+                "We measured each result once on {COMPARISON_DATE}, on a desktop computer with a Ryzen 9 {PROCESSOR} processor and {AVAILABLE_MEMORY} of memory available. The bots ran on separate CPU threads."
             }
             table { aria_label: "Atoll test setups and results",
                 thead { tr {
@@ -47,20 +47,20 @@ pub(crate) fn numbers() -> Element {
                     tr {
                         th { scope: "row", "At rest" }
                         td {
-                            "We counted the control plane, API, Studio, proxy, waiting room and node without game servers. The computer was doing other work."
+                            "We counted everything Atoll runs before the first game server: Studio, the proxy, the waiting room and the services behind them. The computer was doing other work."
                         }
                         td { strong { "{IDLE_MIB} MiB after {IDLE_TIME}" } }
                     }
                 }
             }
             p {
-                "With {FEWER_BOTS} bots the gap was smaller: {FEWER_ATOLL_MS} ms for Atoll and {FEWER_PAPER_MS} ms for Paper with Velocity. Paper’s ticks were then shorter on every server, and with {COMPARISON_BOTS} bots still in the arena."
+                "With {FEWER_BOTS} bots the gap was smaller: {FEWER_ATOLL_MS} ms for Atoll and {FEWER_PAPER_MS} ms for Paper with Velocity. Paper then needed less time per tick on every server, and with {COMPARISON_BOTS} bots still in the arena. A tick is one step of the game, 20 per second."
             }
             p {
-                "Paper {PAPER_BUILD} came from the alpha channel. We used Velocity {VELOCITY_VERSION} and Java {JAVA_RUNTIME}. Paper ran on Peaceful and Atoll on Normal. Atoll bots moved more often and respawned. Velocity compressed traffic more heavily, which costs CPU time. Bots couldn’t read {unread_low} to {unread_high} % of the packets from Paper and Velocity. A longer warm-up could lower Java’s CPU use."
+                "Paper {PAPER_BUILD} was an alpha version. We used Velocity {VELOCITY_VERSION} and Java {JAVA_RUNTIME}. Paper ran on Peaceful and Atoll on Normal. Atoll bots moved more often and respawned. Velocity compressed traffic more heavily, which costs CPU time. Bots couldn’t read {unread_low} to {unread_high} % of the packets from Paper and Velocity. A longer warm-up could lower Java’s CPU use."
             }
             p {
-                "We started Java with a fixed heap, so memory is no comparison. Memory totals can count shared pages more than once. All tests ran on Linux under WSL 2 on Windows. Studio used a test bundle and stayed closed."
+                "We gave Java a fixed amount of memory at the start, so memory is no comparison. Memory totals can count the same memory more than once. All tests ran on Linux inside Windows (WSL 2). Studio was a placeholder, and nobody opened it."
             }
         }
     }
@@ -112,12 +112,12 @@ mod tests {
             memory_gib()
         )));
         assert!(rows[2].contains(&format!("{IDLE_MIB} MiB after {IDLE_TIME}")));
-        assert!(html.contains(&format!("Paper {PAPER_BUILD} came from the alpha channel")));
+        assert!(html.contains(&format!("Paper {PAPER_BUILD} was an alpha version")));
         for limit in [
             format!("{FEWER_ATOLL_MS} ms for Atoll and {FEWER_PAPER_MS} ms for Paper"),
-            "Paper’s ticks were then shorter on every server".to_owned(),
+            "Paper then needed less time per tick on every server".to_owned(),
             "couldn’t read 26 to 30 % of the packets".to_owned(),
-            "under WSL 2".to_owned(),
+            "(WSL 2)".to_owned(),
         ] {
             assert!(html.contains(&limit), "{limit}");
         }
