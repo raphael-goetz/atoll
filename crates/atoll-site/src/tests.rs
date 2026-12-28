@@ -121,11 +121,11 @@ fn the_site_has_only_working_local_or_configured_destinations() -> Result<()> {
         let art = fs::read_to_string(path.join(picture.file()))?;
         assert!(art.contains(&format!("<title>{}</title>", picture.alt())));
         assert!(!art.contains("<script") && !art.contains("href=") && !art.contains("@import"));
+        assert!(!art.contains("infinite"), "{} never rests", picture.file());
         if art.contains("@keyframes") {
             assert!(art.contains("prefers-reduced-motion:no-preference"));
         }
     }
-    assert!(!Picture::Map.svg().contains("infinite"));
     let press = fs::read_to_string(path.join("press.html"))?;
     assert!(press.contains("href=\"index.html#load\""));
     let load = home

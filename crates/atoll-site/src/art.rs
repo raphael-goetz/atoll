@@ -231,11 +231,11 @@ fn haunted() -> String {
         r##"<style>
 .figure {{opacity:.65}}
 @media screen and (prefers-reduced-motion:no-preference) {{
- .lantern {{animation:flicker 5s steps(3) infinite}}
- .figure {{animation:visitor 13s steps(5) infinite}}
+ .lantern {{animation:flicker 5s steps(3) 2}}
+ .figure {{animation:visitor 10s steps(5) 1}}
 }}
 @keyframes flicker {{0%,27%,34%,41%,100%{{opacity:1}} 31%,38%{{opacity:.48}} 70%{{opacity:.85}}}}
-@keyframes visitor {{0%,57%,78%,100%{{opacity:0}} 62%,70%{{opacity:1}}}}
+@keyframes visitor {{0%,20%,53%,75%{{opacity:0}} 27%,45%{{opacity:1}} 100%{{opacity:.65}}}}
 </style>
 <path fill="#322A59" d="M13 44h13v-9h5v-6h7v-8h6v-8h29v8h13v7h7v9h6v6h13v7h9v8H8v-5h5z"/>
 <path fill="#514197" d="M6 49h23v1H6zM89 33h19v1H89zM20 34h17v1H20zM88 60h30v1H88zM16 82h36v1H16zM74 84h17v1H74z"/>
