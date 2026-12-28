@@ -652,17 +652,14 @@ pub fn get(tx: &impl ReadTransaction, network: NetworkId, id: CaseId) -> Result<
     Ok(tx.get(CASES, &(network, id))?.ok_or_else(missing)?.value)
 }
 
-/// Visit every case of a network, in storage order. This decodes all closed
+/// Visit every case of a network, in storage order, until one is refused. This decodes all closed
 /// cases too. Use [`visit_unresolved`] for the others.
 pub fn visit(
     tx: &impl ReadTransaction,
     network: NetworkId,
-    mut f: impl FnMut(&Case),
+    mut f: impl FnMut(&Case) -> Result<(), ApiError>,
 ) -> Result<(), ApiError> {
-    tx.visit_group(CASES, &network, |_, row| {
-        f(&row.value);
-        Ok(())
-    })?;
+    tx.visit_group(CASES, &network, |_, row| Ok(f(&row.value)?))?;
     Ok(())
 }
 
@@ -725,7 +722,10 @@ pub fn list(
     };
     match status {
         Some(Status::Open | Status::Claimed) => visit_unresolved(tx, network, &mut select)?,
-        Some(Status::Resolved) | None => visit(tx, network, &mut select)?,
+        Some(Status::Resolved) | None => visit(tx, network, |case| {
+            select(case);
+            Ok(())
+        })?,
     }
     cases.sort_by(|a, b| b.created_at.cmp(&a.created_at).then(b.id.cmp(&a.id)));
     cases.truncate(usize::from(limit));
@@ -910,6 +910,7 @@ pub fn release_claims(
         if case.status == Status::Claimed && case.assignee == Some(from) {
             held.push(case.id);
         }
+        Ok(())
     })?;
     for id in &held {
         let row = tx.get(CASES, &(network, *id))?.ok_or_else(missing)?;

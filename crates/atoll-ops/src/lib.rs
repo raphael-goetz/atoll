@@ -46,6 +46,7 @@ mod player_console;
 mod previews;
 pub mod privacy;
 mod sanctions;
+pub mod scan;
 pub mod scene_live;
 mod sealing;
 pub mod secrets;

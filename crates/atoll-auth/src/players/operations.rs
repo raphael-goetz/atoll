@@ -7,6 +7,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+pub(super) use atoll_ops::scan::Open;
 use atoll_ops::{
     Context, Operation, PrincipalKind, ReadCheck, ReadOperation, RegistrationError, Registry, Risk,
 };
@@ -95,52 +96,12 @@ macro_rules! query {
     };
 }
 
-/// Set while somebody waits for the answer. Dropping the request does not stop
-/// a blocking worker, so a longer read asks here between its rows.
-pub(super) struct Open(Arc<AtomicBool>);
-
-struct Waiting(Arc<AtomicBool>);
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
-    }
-}
-
-impl Open {
-    #[cfg(test)]
-    pub(super) fn new(open: bool) -> Self {
-        Self(Arc::new(AtomicBool::new(open)))
-    }
-
-    pub(super) fn check(&self) -> Result<(), ApiError> {
-        if self.0.load(Ordering::Relaxed) {
-            Ok(())
-        } else {
-            Err(ApiError::new(
-                ErrorCode::Unavailable,
-                "Nobody waits for this answer any more",
-            ))
-        }
-    }
-}
-
 /// Run a read over many rows on a blocking worker. It ends with its request.
 pub(super) async fn scan<T: Send + 'static>(
     ctx: &Context,
     read: impl FnOnce(&Snapshot, &Open) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let store = ctx.service::<Service>()?.0.store.clone();
-    let open = Arc::new(AtomicBool::new(true));
-    let _waiting = Waiting(open.clone());
-    let open = Open(open);
-    tokio::task::spawn_blocking(move || {
-        store
-            .read(|tx| Ok(read(tx, &open)?))
-            .map_err(ApiError::from)
-    })
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::Internal, "Player worker stopped"))?
+    atoll_ops::scan::scan(ctx.service::<Service>()?.0.store.clone(), read).await
 }
 
 /// Each of these lets staff act on a person, so its holder also finds a
