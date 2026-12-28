@@ -16,13 +16,14 @@ Do this first. The files hold the blocks that reached the disk.
    part shows it too.
 2. On the machine that runs Atoll, go into the data directory. That is
    `~/.atoll/control`, or `/var/lib/atoll/control` for the service. For the
-   service, become `root` first and put `sudo -u atoll` before the next two
+   service, become `root` first and put `sudo -u atoll` before the next
    commands.
 3. Sign in with `atoll auth login`.
-4. Run this with the folder from step 1.
+4. Run this with the folder from step 1 and the ID of your network.
+   `atoll ops call network.list` shows the ID.
 
    ```sh
-   atoll ops import-world --from-build build/session/instance/world --name Recovered
+   atoll ops import-world --from-build build/session/instance/world --name Recovered --scope '{"network":"net_..."}'
    ```
 
 5. In Studio, open **Maps** and look at the new map.
