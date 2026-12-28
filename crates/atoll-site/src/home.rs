@@ -121,7 +121,7 @@ fn Make() -> Element {
         (
             Picture::Lobby,
             "Open the gates",
-            "The proxy brings players to your lobby. Arenas can start when players queue and stop when empty.",
+            "In the lobby, players pick a game with /play. Arenas can start when needed and stop when empty.",
         ),
         (
             Picture::Support,
