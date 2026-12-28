@@ -263,6 +263,8 @@ pub enum BotEvent {
     Figure(atoll_wire::figures::FigurePacket),
     /// A system message or overlay.
     SystemMessage(String),
+    /// What the server offers to complete a line with.
+    Completions(Vec<String>),
     /// A boss bar appeared with this identifier.
     BossbarAdded(Uuid),
     /// A boss bar with this identifier was hidden or removed.
@@ -584,6 +586,12 @@ impl Bot {
     /// Send an unsigned command, with or without its initial slash.
     pub async fn command(&self, text: &str) -> Result<(), BotError> {
         self.send(serverbound::command(text)?, Change::None).await
+    }
+
+    /// Ask the server to complete a line in the chat field, with its slash.
+    pub async fn complete(&self, line: &str) -> Result<(), BotError> {
+        self.send(serverbound::completion(0, line)?, Change::None)
+            .await
     }
 
     /// Change the chat visibility, as in the client's options screen. The
