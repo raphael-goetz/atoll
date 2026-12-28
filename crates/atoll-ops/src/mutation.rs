@@ -116,6 +116,10 @@ fn reference_target(value: &Value) -> Option<String> {
 pub trait Mutation: Operation {
     /// Protect low-entropy inputs against offline guessing from plan fingerprints.
     const SENSITIVE_INPUT: bool = false;
+    /// Key the fingerprint of the request as for a sensitive input. Set it when
+    /// the input names people who may still be unknown here, so a stored plan
+    /// cannot confirm a guess. The operation stays open to every surface.
+    const KEYED_FINGERPRINT: bool = Self::SENSITIVE_INPUT;
     /// Never persist a bearer secret in the retry receipt.
     const ONE_TIME_OUTPUT: bool = false;
     /// Require a staff confirmation even for non-production changes.
@@ -763,7 +767,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
             O::HUMAN_CONFIRMATION,
             O::normalized_input(&input, &call.input)?,
         ),
-        O::SENSITIVE_INPUT,
+        O::KEYED_FINGERPRINT,
     )?;
 
     if let Some(plan_id) = call.plan_id {
