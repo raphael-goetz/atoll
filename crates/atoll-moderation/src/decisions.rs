@@ -291,6 +291,7 @@ impl NetworkPolicy {
         who: &str,
         terms: &Restriction,
         change: Change<'_>,
+        now: Timestamp,
     ) -> Result<(), ApiError> {
         let limits = self.limits(actor);
         if let Some(target) = self.bindings.get(&terms.subject)
@@ -374,6 +375,14 @@ pub struct Assessment {
     pub excluded_reviewers: Vec<AccountId>,
     terms: Restriction,
     original: Option<Sanction>,
+}
+
+/// A restriction that ends after this has no end for the player it hits, so it
+/// needs the same grant from both parties as one that says so.
+const LONGEST: Duration = Duration::from_secs(3653 * 24 * 60 * 60);
+
+fn endless(expires_at: Option<Timestamp>, now: Timestamp) -> bool {
+    expires_at.is_none_or(|end| end.duration_since(now).is_some_and(|left| left > LONGEST))
 }
 
 fn current(sanction: &Sanction) -> Option<Restriction> {
@@ -472,8 +481,8 @@ pub fn inspect_by(
             terms
         }
     };
-    policy.value.check(requester, "you", &terms, change)?;
-    let permanent = terms.expires_at.is_none()
+    policy.value.check(requester, "you", &terms, change, now)?;
+    let permanent = endless(terms.expires_at, now)
         && !matches!(terms.kind, SanctionKind::Warn | SanctionKind::Kick { .. });
     Ok(Assessment {
         policy_revision: policy.version,
@@ -545,6 +554,7 @@ pub fn commit_by(
         "the confirming reviewer",
         &review.terms,
         change,
+        now,
     )?;
     let (subject, expected, reason) = change.fields();
     let revision = next(expected)?;

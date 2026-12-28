@@ -412,6 +412,35 @@ async fn a_length_counts_from_the_confirmation_and_not_from_the_plan() {
 }
 
 #[tokio::test]
+async fn no_end_and_an_end_after_ten_years_need_the_permanent_grant_from_both() {
+    const DAY: u64 = 24 * 60 * 60;
+    let mut host = Host::new();
+    for limits in host.policy.staff.values_mut() {
+        limits.max_duration_secs = u64::MAX;
+    }
+    host.store
+        .write(|tx| Ok(configure(tx, host.network, &host.policy, 1)?))
+        .unwrap();
+    let name = "sanction.issue";
+    for length in [json!(null), json!(200 * 365 * DAY), json!(3660 * DAY)] {
+        let player = PlayerRef::generate();
+        let input = lasting(&host, player, 0, length);
+        let refused = host.proposal(&host.limited, name, input.clone()).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+        let (plan, call) = host.proposal(&host.issuer, name, input).await.unwrap();
+        let reviewed = host
+            .issuer
+            .fresh()
+            .with_approval(&plan, &host.limited.principal);
+        let refused = host.registry.dispatch(&reviewed, name, call.clone()).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
+        host.commit(name, &plan, call, &host.issuer).await.unwrap();
+    }
+    let years = lasting(&host, PlayerRef::generate(), 0, json!(9 * 365 * DAY));
+    host.proposal(&host.limited, name, years).await.unwrap();
+}
+
+#[tokio::test]
 async fn a_length_is_explicit_and_never_mixed_with_fixed_times() {
     let host = Host::new();
     let player = PlayerRef::generate();

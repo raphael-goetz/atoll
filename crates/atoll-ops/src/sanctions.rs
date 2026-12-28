@@ -107,7 +107,8 @@ struct IssueInput {
     /// Reviewed, localized snapshot.
     explanation: Explanation,
     /// Length in seconds, counted from the confirmation. Null means without an
-    /// end. A warning or a kick needs none.
+    /// end. More than ten years count as no end and need the same grant. A
+    /// warning or a kick needs none.
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
