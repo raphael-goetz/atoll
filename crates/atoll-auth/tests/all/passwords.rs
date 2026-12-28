@@ -278,7 +278,7 @@ async fn nobody_hands_out_a_password_for_rights_they_do_not_hold() {
             .authenticate(&script, PrincipalKind::Api, None)
             .unwrap(),
     );
-    for name in [name, "account.password.change"] {
+    for name in [name, "account.enable", "account.password.change"] {
         assert!(!f.registry.mcp_allowed(name), "{name}");
         let refused = f.plan(&api, name, &json!({})).await;
         assert_eq!(code(refused), ErrorCode::Forbidden, "{name}");
@@ -343,6 +343,55 @@ async fn a_repeated_change_after_a_lost_answer_succeeds_and_guessing_is_limited(
         code(f.auth.login("helper", &own, "another")),
         ErrorCode::RateLimited
     );
+}
+
+#[tokio::test]
+async fn letting_somebody_back_in_revives_no_old_session_or_token() {
+    let f = Fixture::new();
+    let (id, password) = f.account("helper").await;
+    assign(&f, id, "admin").await;
+    let session = f.auth.login("helper", &password, "test").unwrap();
+    let script = token(&f, &context(&f, &session).unwrap()).await;
+    let fresh = secret();
+    let input = json!({"account_id":id, "password":fresh});
+    let active = f.change(&f.owner, "account.enable", input.clone()).await;
+    assert_eq!(code(active), ErrorCode::Conflict);
+    f.change(&f.owner, "account.disable", json!({"account_id":id}))
+        .await
+        .unwrap();
+    let reset = f
+        .change(&f.owner, "account.password.reset", input.clone())
+        .await;
+    assert_eq!(code(reset), ErrorCode::Conflict);
+    assert_eq!(
+        code(f.auth.reset_password("helper", &fresh)),
+        ErrorCode::Conflict
+    );
+
+    let (other, password) = f.account("other").await;
+    assign(&f, other, "admin").await;
+    let plan = f.plan(&f.owner, "account.enable", &input).await.unwrap();
+    assert_eq!(plan.impact.changes["assignments"][0]["role"], "admin");
+    f.change(&f.owner, "account.enable", input).await.unwrap();
+    assert!(context(&f, &session).is_err());
+    assert!(
+        f.auth
+            .authenticate(&script, PrincipalKind::Api, None)
+            .is_err()
+    );
+    let ctx = staff(&f.auth, "helper", &fresh, None);
+    assert!(f.auth.must_choose_password(&ctx.principal));
+
+    // The same rule as for a new password: an admin enables no moderator.
+    let (moderator, _) = f.account("moderator").await;
+    assign(&f, moderator, "moderator").await;
+    f.change(&f.owner, "account.disable", json!({"account_id":moderator}))
+        .await
+        .unwrap();
+    let admin = staff(&f.auth, "other", &password, None);
+    let input = json!({"account_id":moderator, "password":secret()});
+    let refused = f.change(&admin, "account.enable", input).await;
+    assert_eq!(code(refused), ErrorCode::Forbidden);
 }
 
 #[tokio::test]

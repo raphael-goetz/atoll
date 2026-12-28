@@ -977,6 +977,10 @@ pub(super) fn end_sessions(
     end(tx, |c| c.delegation.is_none() && selected(c.issuer, c.id))
 }
 
+pub(super) fn end_tokens(tx: &mut WriteTx, issuer: AccountId) -> Result<(), ApiError> {
+    end(tx, |c| c.delegation.is_some() && c.issuer == issuer)
+}
+
 /// The names of this account's tokens that still work, oldest first.
 pub(super) fn active_tokens(
     tx: &impl ReadTransaction,

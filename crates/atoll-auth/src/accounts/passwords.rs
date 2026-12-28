@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use atoll_ops::{
     Context, Preview, PrincipalKind,
-    auth::{Change, ChangePassword, ResetPassword},
+    auth::{Change, ChangePassword, EnableAccount, ResetPassword},
 };
 use atoll_store::{
     ReadTransaction, Record, Reversibility, Storage, StoreMigration, WriteTransaction, WriteTx,
@@ -245,7 +245,8 @@ fn replacement(
     password::validate(password)?;
     if target.state != expected {
         return Err(match target.state {
-            AccountState::Disabled => conflict("This sign-in is disabled"),
+            AccountState::Disabled => conflict("This sign-in is disabled")
+                .with_guidance("Let the person back in with account.enable."),
             AccountState::Active => conflict("This sign-in is not disabled")
                 .with_guidance("Give the person a new password with account.password.reset."),
         });
@@ -284,9 +285,9 @@ impl Change<ResetPassword> for Service {
             json!({"password":"temporary", "works_for_days":DAYS, "ends_sessions":true, "active_tokens":&tokens}),
         );
         if !tokens.is_empty() {
-            plan.impact
-                .warnings
-                .push("Tokens that this person made for programs keep working.".into());
+            plan.impact.warnings.push(
+                "Tokens that this person made for programs keep working. To end them as well, disable the sign-in first and then enable it again.".into(),
+            );
         }
         Ok(plan)
     }
@@ -302,6 +303,62 @@ impl Change<ResetPassword> for Service {
         let until = works_until(Timestamp::now())?;
         store(tx, row, &ctx.service::<PreparedPassword>()?.0, Some(until))?;
         credentials::end_sessions(tx, |owner, _| owner == id)?;
+        Ok(id)
+    }
+
+    fn target(output: &AccountId) -> String {
+        output.to_string()
+    }
+}
+
+impl Change<EnableAccount> for Service {
+    fn prepare(&self, ctx: &Context, input: &EnableAccount) -> Result<Context, ApiError> {
+        global_staff(ctx)?;
+        Ok(ctx
+            .clone()
+            .with_service(PreparedPassword(password::hash(&input.password)?)))
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &EnableAccount,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let actor = global_staff(ctx)?;
+        let id = input.account_id;
+        let (target, observed) =
+            replacement(state, actor, id, &input.password, AccountState::Disabled)?;
+        let mut plan = preview(
+            id,
+            observed,
+            json!({
+                "before":target.state, "after":AccountState::Active, "assignments":target.assignments,
+                "password":"temporary", "works_for_days":DAYS,
+            }),
+        );
+        plan.impact.warnings.push(
+            "Tokens this person made before they were disabled stay ended. Programs need new ones."
+                .into(),
+        );
+        Ok(plan)
+    }
+
+    fn apply(
+        &self,
+        ctx: &Context,
+        input: EnableAccount,
+        tx: &mut WriteTx,
+    ) -> Result<AccountId, ApiError> {
+        let id = input.account_id;
+        let mut row = account(tx, id)?;
+        row.value.state = AccountState::Active;
+        let until = works_until(Timestamp::now())?;
+        store(tx, row, &ctx.service::<PreparedPassword>()?.0, Some(until))?;
+        // Disabling only blocked them. Without this, a session or a token that
+        // somebody kept would come back to life together with the account.
+        credentials::end_sessions(tx, |owner, _| owner == id)?;
+        credentials::end_tokens(tx, id)?;
         Ok(id)
     }
 

@@ -115,6 +115,17 @@ pub struct ResetPassword {
     pub password: String,
 }
 
+/// Let a disabled account sign in again, always with a new password.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct EnableAccount {
+    /// Staff identity.
+    pub account_id: AccountId,
+    /// Temporary secret. It works for 7 days, and the next sign-in asks for a
+    /// new one.
+    pub password: String,
+}
+
 /// Select the account to disable.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -349,6 +360,16 @@ contract!(
     CONFIRM
 );
 contract!(
+    EnableAccount,
+    AccountId,
+    "account.enable",
+    "auth.admin",
+    Write,
+    "Let a disabled staff account sign in again with a temporary password",
+    SENSITIVE,
+    CONFIRM
+);
+contract!(
     ListAccounts,
     Vec<Account>,
     "account.list",
@@ -549,6 +570,7 @@ where
         + Change<CreateAccount>
         + Change<ChangePassword>
         + Change<ResetPassword>
+        + Change<EnableAccount>
         + Change<DisableAccount>
         + Change<AssignRole>
         + Change<Role>
@@ -565,6 +587,7 @@ where
     registry.register_mutation(Handler::<S, CreateAccount>(PhantomData))?;
     registry.register_mutation(Handler::<S, ChangePassword>(PhantomData))?;
     registry.register_mutation(Handler::<S, ResetPassword>(PhantomData))?;
+    registry.register_mutation(Handler::<S, EnableAccount>(PhantomData))?;
     registry.register_mutation(Handler::<S, DisableAccount>(PhantomData))?;
     registry.register_mutation(Handler::<S, AssignRole>(PhantomData))?;
     registry.register_mutation(Handler::<S, Role>(PhantomData))?;
