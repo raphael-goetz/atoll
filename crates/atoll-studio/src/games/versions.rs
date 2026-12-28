@@ -40,6 +40,7 @@ pub(super) struct History {
     pub next: Option<u64>,
     pub draft: Option<String>,
     pub in_review: bool,
+    pub approved: bool,
 }
 
 #[derive(Clone, PartialEq)]
@@ -100,6 +101,7 @@ fn history(game: &Game, drafts: &[Value], releases: &[Value]) -> History {
         } else if game.draft_id.is_some() && row["draft_id"].as_str() == game.draft_id.as_deref() {
             history.draft = Some(summary);
             history.in_review = row["status"] == "in_review";
+            history.approved = row["status"] == "approved";
         }
     }
     for row in releases {
@@ -180,7 +182,7 @@ fn PrivateCopy(place: Deployment) -> Element {
     };
     rsx! {
         div { class:"games-version",
-            Link { to:Route::group(session.network,place.group_id), "Private server" }
+            Link { to:Route::group(session.network,place.group_id), "Your private copy" }
             if !state.is_empty() { " · {state}" }
             super::GameAddress { group:place.group_id,private:true }
         }
@@ -241,13 +243,13 @@ pub(super) fn Versions(
             }
             section { class:"games-section",
                 div { class:"games-split",
-                    h2 { "Try it yourself first" }
+                    h2 { "Your private copy" }
                     if allowed(session,"game.deploy") {
-                        Button { id:"game-deploy", label:"Start a private copy", disabled:actions.busy(),
+                        Button { id:"game-deploy", label:"Try it yourself", disabled:actions.busy(),
                             on_press:move |_| actions.start.call(Change::Deploy) }
                     }
                 }
-                p { class:"games-note", "A private copy for your team. Share its address only with them." }
+                p { class:"games-note", "Play a version before your players get it. Share the address only with your team." }
                 if let Some(dev) = &game.development { PrivateCopy { place:dev.clone() } }
                 for (i, build) in game.builds.iter().enumerate() {
                     div { key:"{build.revision}", class:"games-split games-version",
@@ -274,7 +276,7 @@ pub(super) fn Versions(
             Details { label:"Technical details", open:false,
                 p { if game.pushed { "An author supplied this build." } else { "This build came from the template." } }
                 CopyField { label:"Game key", value:game.key.clone(), compact:false }
-                CopyField { label:"Private build", value:game.component.clone(), compact:false }
+                CopyField { label:"Build of your private copy", value:game.component.clone(), compact:false }
                 if let Some(id) = &game.release_id { CopyField { label:"Latest publication", value:id.clone(), compact:false } }
                 for place in game.live.iter().chain(&game.development) {
                     div { class:"games-version",
@@ -288,7 +290,7 @@ pub(super) fn Versions(
                 for server in &game.servers {
                     div { class:"games-version",
                         p { "{server.phase} · Server version {server.revision}" }
-                        CopyField { label:"Private server", value:server.instance.clone(), compact:false }
+                        CopyField { label:"Server of your private copy", value:server.instance.clone(), compact:false }
                         if let Some(component) = &server.component {
                             CopyField { label:"Running build", value:component.clone(), compact:false }
                         }

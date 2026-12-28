@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::{Route, workspace::Session};
 pub(super) use api::collect;
-pub(super) use editor::{register, use_edits, use_guard};
+pub(super) use editor::{LeavePrompt, register, use_edits, use_guard};
 use names::{kind_name, title};
 use picture::Picture;
 

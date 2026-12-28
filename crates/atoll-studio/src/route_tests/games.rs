@@ -288,15 +288,15 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
             assert!(!html.contains("0 0 64 34"));
             assert!(html.contains("Last rounds"));
         } else if tab == "rounds" {
-            assert!(html.contains("All rounds") && html.contains("Show private rounds"));
+            assert!(
+                html.contains("All rounds") && html.contains("Show rounds in your private copy")
+            );
             interact(&mut page, "game-more-rounds", None);
             assert!(dioxus::ssr::render(&page).contains("Last rounds"));
         } else if tab == "versions" {
             assert!(html.contains("Test with bots"));
             assert!(!html.contains("Tested by bots"));
-            assert!(
-                html.contains("Try it yourself first") && html.contains("Start a private copy")
-            );
+            assert!(html.contains("Your private copy") && html.contains("Try it yourself"));
             assert!(!html.contains("Deploy to development"));
             interact(&mut page, "game-more-trigger", None);
             let menu = dioxus::ssr::render(&page);
@@ -334,9 +334,8 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     .await;
     assert!(!html.contains("Unsaved changes"));
     assert!(!html.contains("Tested by bots"));
-    let (main_rules, last) = html.split_once("More rules").unwrap();
-    assert!(main_rules.contains("How long") && !main_rules.contains("id=\"game-name\""));
-    assert!(last.contains(">Name</h2>") && last.contains("id=\"game-name\""));
+    let (main_rules, _) = html.split_once("More rules").unwrap();
+    assert!(main_rules.contains("How long") && !html.contains("id=\"game-name\""));
     assert!(html.contains("Atoll decides") && !html.contains("Ghosts (0 picks"));
     interact(
         &mut editor,
@@ -345,7 +344,7 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     );
     let changed = dioxus::ssr::render(&editor);
     assert_control_references(&changed);
-    assert!(changed.contains("Unsaved changes") && changed.contains("Default is 0 min 45 s"));
+    assert!(changed.contains("Unsaved changes") && changed.contains("Default is 45 s"));
     assert!(!changed.contains("id=\"game-test\""));
     interact(
         &mut editor,

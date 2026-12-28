@@ -29,7 +29,7 @@ use crate::{
 };
 
 use settings::Settings;
-pub(crate) use settings::summary;
+pub(crate) use settings::{GameWaiting, summary};
 
 pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
     ["queue.inspect", "reservation.inspect"].iter().all(|name| {

@@ -52,8 +52,11 @@ atoll-ai = { workspace = true, features = ["fake"] }
 atoll-api.workspace = true
 atoll-auth.workspace = true
 atoll-chat.workspace = true
+# Put a player in line for a game.
+atoll-control.workspace = true
 atoll-kraken.workspace = true
 atoll-moderation.workspace = true
+atoll-routing.workspace = true
 atoll-world.workspace = true
 atoll-ops.workspace = true
 reqwest.workspace = true

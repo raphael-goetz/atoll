@@ -1122,7 +1122,28 @@ async fn a_token_needs_a_person_to_scaffold_push_deploy_and_roll_back() {
         json!(f.ctx.principal.id)
     );
 
+    // The rules now belong to the token, not to the person who issued it.
+    let mut issuer = f.agent();
+    issuer.ctx.principal = Principal::new(
+        &agent.ctx.principal.id,
+        [
+            "content.read",
+            "content.publish",
+            "cms.write",
+            "network.read",
+        ],
+    )
+    .authenticated(PrincipalKind::Staff, TokenId::generate(), TestHost);
+    issuer.ctx.principal.scope = f.ctx.principal.scope.clone();
+    let hill = json!({"key": "hill"});
+    for (who, own) in [(&agent, true), (&issuer, false), (&f, false)] {
+        assert_eq!(who.read("game.get", hill.clone()).await["draft_own"], own);
+    }
     agent.test("hill").await;
+    for who in [&issuer, &f] {
+        let refused = who.refused("game.publish", hill.clone()).await;
+        assert_eq!(refused.code, ErrorCode::Forbidden, "{refused}");
+    }
     let first = agent
         .confirmed(&f, "game.deploy", json!({"key": "hill"}))
         .await;

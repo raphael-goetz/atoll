@@ -311,8 +311,11 @@ async fn editing_an_empty_games_countdown_previews_the_new_rule_before_writing()
     .await;
     interact(&mut dom, "servers-more-trigger", None);
     interact(&mut dom, "servers-more-menu-item-0", None);
-    let html = dioxus::ssr::render(&dom);
-    assert!(html.contains("A round starts with 1 player after 2 seconds, or at once with 8."));
+    // A room without a game has no other place for its numbers.
+    settle(&mut dom, "the form", |html| {
+        html.contains("A round starts with 1 player after 2 seconds, or at once with 8.")
+    })
+    .await;
     interact(&mut dom, "queue-minimum", Some("9"));
     assert!(dioxus::ssr::render(&dom).contains("Choose at least as many places"));
     interact(&mut dom, "queue-minimum", Some("2"));

@@ -194,7 +194,7 @@ struct Ordinary {
 const ORDINARY: &[Ordinary] = &[
     Ordinary {
         operation: "game.scaffold",
-        warnings: &[],
+        warnings: &["The game keeps the build its author pushed."],
         costs: &[],
     },
     Ordinary {
@@ -435,7 +435,8 @@ mod tests {
                 let mut plan = quiet.clone();
                 plan.impact.warnings = vec![format!("{text} More.")];
                 assert!(!asks(ordinary.operation, &plan), "{text}");
-                assert!(asks("game.scaffold", &plan), "{text}");
+                // It is ordinary for this operation only.
+                assert!(asks("game.test", &plan), "{text}");
             }
         }
         // Everything that nobody listed asks.

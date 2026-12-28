@@ -13,6 +13,7 @@ use atoll_control::{
 };
 use atoll_kraken::{
     Kraken,
+    builtin::PlayerBounds,
     distribution::ReleaseTrial,
     operations::{GetRelease, Query as _},
 };
@@ -33,6 +34,9 @@ use crate::{
     WriteServices, control::boundary, kraken,
 };
 
+/// Most players of a managed waiting room.
+const MAX_PLACES: u32 = 16;
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct LaunchInput {
@@ -41,7 +45,8 @@ struct LaunchInput {
     /// Published release to open. Omit for the newest publication that Kraken has not withdrawn.
     #[serde(default)]
     release: Option<ReleaseId>,
-    /// Waiting room settings within the published player bounds.
+    /// Waiting room settings within the published player bounds. A value that is
+    /// left out stays as it is in the room, or is that of the game in a new room.
     #[serde(default)]
     room: Option<LaunchRoom>,
     /// Fixed replica count. Zero starts one server on demand. Omit to keep the policy or start one.
@@ -239,20 +244,79 @@ fn policy(replicas: u32) -> Result<Policy, ApiError> {
     })
 }
 
+/// Players of a round in the release that the room was opened for. `None` if
+/// Kraken no longer keeps it.
+fn earlier_players(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    known: &Record,
+    key: &str,
+    release: Option<ReleaseId>,
+) -> Result<Option<PlayerBounds>, ApiError> {
+    let Some(release) = release else {
+        return Ok(None);
+    };
+    let rows = match publication(ctx, tx, &kraken::service(ctx)?, known, key, release) {
+        Ok((_, rows)) => rows,
+        Err(error) if matches!(error.code, ErrorCode::NotFound | ErrorCode::Conflict) => {
+            return Ok(None);
+        }
+        Err(error) => return Err(error),
+    };
+    let entry = definition::content_id(&definition::content_key(key, "game")?);
+    Ok(rows
+        .get(&entry)
+        .and_then(|row| serde_json::from_value(row.payload()["players"].clone()).ok()))
+}
+
+/// The players needed and the places of a room. A value that somebody chose
+/// for the room stays. One that was the game's own follows the game.
+fn kept_players(
+    custom: Option<&LaunchRoom>,
+    now: PlayerBounds,
+    room: Option<&RoomPolicy>,
+    earlier: Option<PlayerBounds>,
+) -> (u32, u32) {
+    let places = now.max.min(MAX_PLACES);
+    let kept = room.map_or(places, |room| {
+        if earlier.is_some_and(|earlier| room.capacity == earlier.max.min(MAX_PLACES)) {
+            places
+        } else {
+            room.capacity.min(places)
+        }
+    });
+    let capacity = custom.and_then(|r| r.capacity).unwrap_or(kept);
+    let kept = room.map_or(now.min, |room| {
+        if earlier.is_some_and(|earlier| room.minimum == earlier.min) {
+            now.min
+        } else {
+            // Not `clamp`: a wrong capacity is refused later, not here.
+            room.minimum.min(capacity).max(now.min)
+        }
+    });
+    (custom.and_then(|r| r.minimum).unwrap_or(kept), capacity)
+}
+
 fn waiting_room(
     input: &LaunchInput,
     game: &Definition,
     group: GroupId,
     previous: Option<&RoomPolicy>,
+    earlier: Option<PlayerBounds>,
 ) -> Result<RoomPolicy, ApiError> {
     let custom = input.room.as_ref();
-    let minimum = custom.and_then(|r| r.minimum).unwrap_or(game.players.min);
-    let capacity = custom.and_then(|r| r.capacity).unwrap_or(game.players.max);
-    let countdown_seconds = custom.and_then(|r| r.countdown_seconds).unwrap_or(2);
+    let (minimum, capacity) = kept_players(custom, game.players, previous, earlier);
+    let countdown_seconds = custom
+        .and_then(|r| r.countdown_seconds)
+        .unwrap_or_else(|| previous.map_or(2, |room| room.countdown_seconds));
+    let shorten_at = previous
+        .filter(|room| room.shorten_at != room.capacity)
+        .map_or(capacity, |room| room.shorten_at.min(capacity).max(minimum));
+    let short_seconds = previous.map_or(0, |room| room.short_seconds.min(countdown_seconds));
     if minimum < game.players.min
         || minimum > capacity
         || capacity > game.players.max
-        || !(1..=16).contains(&capacity)
+        || !(1..=MAX_PLACES).contains(&capacity)
         || countdown_seconds > 3600
     {
         return Err(ApiError::new(
@@ -260,7 +324,7 @@ fn waiting_room(
             format!(
                 "Use {} to {} players, a minimum no higher than capacity and a countdown of 0 to 3600 seconds",
                 game.players.min,
-                game.players.max.min(16)
+                game.players.max.min(MAX_PLACES)
             ),
         ));
     }
@@ -276,9 +340,9 @@ fn waiting_room(
         group,
         minimum,
         capacity,
-        shorten_at: capacity,
+        shorten_at,
         countdown_seconds,
-        short_seconds: 0,
+        short_seconds,
         matchmaking: Some(deploy::input(json!({
             "revision": 1, "teams": 1, "team_size": capacity, "seed": game.candidate.seed,
             "friendly_fire": true, "prepare_seconds": 90, "round_seconds": 1800,
@@ -435,7 +499,8 @@ impl Mutation for Launch {
             (replicas, _) => policy(replicas.unwrap_or(1))?,
         };
         let old_room = current.policy.rooms.iter().find(|r| r.group == id);
-        let room = waiting_room(input, &game, id, old_room)?;
+        let earlier = earlier_players(ctx, tx, &known, &input.key, previous_release)?;
+        let room = waiting_room(input, &game, id, old_room, earlier)?;
         let change = room_change(ctx, tx, network_id, &current, &room)?;
         let group = CreateGroup {
             network_id,
@@ -677,4 +742,46 @@ fn room_change(
 
 pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError> {
     registry.register_mutation(Launch)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_later_launch_keeps_what_somebody_chose_for_the_room() {
+        let players = |min, max| PlayerBounds { min, max };
+        let room = |minimum, capacity| RoomPolicy {
+            matchmaking: None,
+            host: "play-hill.localhost".into(),
+            group: GroupId::generate(),
+            minimum,
+            shorten_at: capacity,
+            capacity,
+            countdown_seconds: 2,
+            short_seconds: 0,
+        };
+        let kept = |now, room: &RoomPolicy, earlier| kept_players(None, now, Some(room), earlier);
+        let same = Some(players(2, 8));
+        assert_eq!(kept_players(None, players(2, 8), None, None), (2, 8));
+        assert_eq!(kept(players(2, 8), &room(3, 6), same), (3, 6));
+        // The game's own numbers follow the game, chosen ones stay.
+        assert_eq!(kept(players(1, 12), &room(2, 8), same), (1, 12));
+        assert_eq!(kept(players(1, 12), &room(3, 6), same), (3, 6));
+        // Without the earlier release nobody knows which one it is.
+        assert_eq!(kept(players(1, 12), &room(2, 8), None), (2, 8));
+        // Neither may leave the bounds of the new version.
+        assert_eq!(kept(players(4, 5), &room(3, 6), same), (4, 5));
+        assert_eq!(kept(players(2, 40), &room(2, 8), same), (2, 16));
+        let named = LaunchRoom {
+            minimum: None,
+            capacity: Some(4),
+            countdown_seconds: None,
+        };
+        let chosen = room(6, 8);
+        assert_eq!(
+            kept_players(Some(&named), players(2, 8), Some(&chosen), same),
+            (4, 4)
+        );
+    }
 }

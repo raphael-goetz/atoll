@@ -1,31 +1,16 @@
 use super::{Route, game_route};
 
 #[test]
-fn lobby_guidance_requires_a_local_public_room_and_a_reachable_lobby() {
-    let group = atoll_types::GroupId::generate();
-    let mut join: crate::live::JoinAddress = serde_json::from_value(serde_json::json!({
-        "address":"lobby.example","local_only":false,
-        "hosts":[
-            {"group_id":group,"selection":"game","address":"play.localhost:25566","room":true,"local_only":true},
-            {"selection":"lobby","address":"lobby.example:25566","room":false,"local_only":false}
-        ]
-    })).unwrap();
-    let render = |join: &crate::live::JoinAddress, private| {
-        dioxus::ssr::render_element(super::join_field(Some(join), group, private))
-    };
-    let local = "Only from this computer.";
-    let lobby = "Everybody else comes in through the lobby.";
-    assert!(render(&join, false).contains(&format!("{local} {lobby}")));
-    assert!(render(&join, true).contains(local));
-    assert!(!render(&join, true).contains(lobby));
-    join.hosts[1].local_only = true;
-    assert!(!render(&join, false).contains(lobby));
-    join.hosts[1].local_only = false;
-    join.hosts[1].address = None;
-    assert!(!render(&join, false).contains(lobby));
-    join.hosts[0].address = Some("play.example:25566".into());
-    join.hosts[0].local_only = false;
-    assert!(!render(&join, false).contains(local));
+fn an_address_says_who_can_use_it() {
+    use super::reach;
+    let local = Some("Only from this computer.");
+    assert_eq!(reach("play.localhost:25566", true), local);
+    assert_eq!(
+        reach("192.168.1.20:25565", false),
+        Some("Only from your own network.")
+    );
+    assert_eq!(reach("play.example:25566", false), None);
+    assert_eq!(reach("play.example", false), None);
 }
 
 #[test]
@@ -46,18 +31,20 @@ fn public_and_private_games_copy_only_their_own_routable_proxy_addresses() {
         dioxus::ssr::render_element(super::join_field(Some(&join), group, private))
     };
     let live = render(public, false);
-    assert!(live.contains("play-hill.localhost:25566") && live.contains("Players join at"));
+    assert!(live.contains("play-hill.localhost:25566") && live.contains("Straight into this game"));
     assert!(
         !live.contains("blocked") && !live.contains("game-hill") && !live.contains("127.0.0.1")
     );
     let test = render(private, true);
-    assert!(test.contains("game-hill.localhost:25566") && test.contains("Test address"));
+    assert!(
+        test.contains("game-hill.localhost:25566") && test.contains("Address of your private copy")
+    );
     assert!(!test.contains("play-hill"));
-    assert!(!render(closed, false).contains("Players join at"));
-    assert!(!render(atoll_types::GroupId::generate(), false).contains("Players join at"));
+    assert!(!render(closed, false).contains("Straight into this game"));
+    assert!(!render(atoll_types::GroupId::generate(), false).contains("Straight into this game"));
     assert!(
         !dioxus::ssr::render_element(super::join_field(None, public, false))
-            .contains("Players join at")
+            .contains("Straight into this game")
     );
 }
 

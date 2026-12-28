@@ -49,6 +49,16 @@ impl Publication {
         }
     }
 
+    /// Inside an update the yes also opens the version.
+    pub(super) fn on_the_way(&self) -> (&'static str, Vec<String>) {
+        if self.review {
+            return (self.action(), self.sentences());
+        }
+        let mut lines = self.sentences();
+        lines[0] = "Publish this version and open it to players.".into();
+        ("Publish and open", lines)
+    }
+
     pub(super) fn sentences(&self) -> Vec<String> {
         let mut lines = vec![if self.review {
             "A reviewer must approve the tested changes before publication.".to_string()
@@ -111,7 +121,17 @@ mod tests {
         let lines = publication.sentences();
         assert_eq!(lines[1], "This also publishes 2 changed items.");
         assert!(!lines[0].contains("review"));
+        let (action, lines) = publication.on_the_way();
+        assert_eq!(action, "Publish and open");
+        assert_eq!(
+            lines,
+            [
+                "Publish this version and open it to players.",
+                "This also publishes 2 changed items."
+            ]
+        );
         publication.review = true;
+        assert_eq!(publication.on_the_way().0, "Send for review");
         let lines = publication.sentences();
         assert!(lines[0].contains("reviewer"));
         assert_eq!(lines[1], "The review also covers 2 changed items.");

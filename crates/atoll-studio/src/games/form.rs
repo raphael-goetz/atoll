@@ -153,6 +153,9 @@ pub(super) struct Field {
     pub(super) hint: Option<String>,
 }
 
+/// The first group of every game.
+pub(super) const BEFORE: &str = "Before a round starts";
+
 #[derive(Clone, PartialEq)]
 pub(super) struct Section {
     pub(super) title: String,
@@ -240,6 +243,17 @@ impl Form {
         }
     }
 
+    /// The phases of a Ghost House round follow one another. Whoever changes
+    /// one of them wants to know what that means for the whole round.
+    pub(super) fn longest(&self) -> Option<String> {
+        let number = |name: &str| self.number(&format!("/values/numbers/{name}")).as_u64();
+        let seconds = number("hide_seconds")?
+            .checked_add(number("hunt_minutes")?.checked_mul(60)?)?
+            .checked_add(number("escape_seconds")?)?;
+        let minutes = seconds.div_ceil(60);
+        Some(format!("A round takes at most about {minutes} minutes."))
+    }
+
     pub(super) fn dynamic_light(&self) -> bool {
         self.values["dynamic_light"] == true
     }
@@ -313,16 +327,14 @@ impl Form {
                 )
             })
             .collect();
-        let grouped_players = !self.values["players"].is_null()
-            && template.is_some_and(|t| t.numbers.iter().any(|n| n.group == "count"));
-        if !self.values["players"].is_null() && !grouped_players {
+        if !self.values["players"].is_null() {
             seats.push(self.field(
                 "/values/players".into(),
                 "Places per round".into(),
                 Some("1 to 16".into()),
             ));
         }
-        sections.push(plain("Who plays", seats));
+        sections.push(plain(BEFORE, seats));
         for (group, title) in [
             ("phase", "Timing"),
             ("objective", "How to win"),
@@ -330,7 +342,7 @@ impl Form {
             ("count", "How many"),
             ("strength", "How strong"),
         ] {
-            let mut fields: Vec<_> = template
+            let fields: Vec<_> = template
                 .into_iter()
                 .flat_map(|t| &t.numbers)
                 .filter(|number| number.group == group)
@@ -355,16 +367,6 @@ impl Form {
                     }
                 })
                 .collect();
-            if group == "count" && grouped_players {
-                fields.insert(
-                    0,
-                    self.field(
-                        "/values/players".into(),
-                        "Places per round".into(),
-                        Some("1 to 16".into()),
-                    ),
-                );
-            }
             sections.push(plain(title, fields));
         }
         for team in names("kits") {
@@ -670,17 +672,30 @@ mod tests {
         let mut form = Form::new(Some(&template));
         let sections = form.sections(Some(&template));
         let names: Vec<_> = sections.iter().map(|s| s.title.as_str()).collect();
-        assert_eq!(names, ["How long", "How many", "How strong"]);
+        assert_eq!(names, [BEFORE, "How long", "How many", "How strong"]);
         form.key = "house".into();
-        assert_eq!(sections[1].fields[0].path, "/values/players");
-        let duration = &sections[0].fields[0];
-        assert_eq!(duration.value, "0 min 45 s");
-        assert_eq!(duration.hint.as_deref(), Some("0 min 20 s to 2 min 0 s"));
+        assert_eq!(sections[0].fields[0].path, "/values/players");
+        let duration = &sections[1].fields[0];
+        assert_eq!(duration.value, "45 s");
+        assert_eq!(duration.hint.as_deref(), Some("20 s to 2 min"));
         form.set(&duration.path, "1 min 0 s".into());
         assert_eq!(
             form.input().unwrap()["values"]["numbers"]["hide_seconds"],
             60
         );
+    }
+
+    #[test]
+    fn the_phases_of_a_round_add_up() {
+        let mut form = form();
+        assert_eq!(form.longest(), None);
+        form.values["numbers"] = json!({"hide_seconds":45,"hunt_minutes":6,"escape_seconds":120});
+        let about = |minutes| Some(format!("A round takes at most about {minutes} minutes."));
+        assert_eq!(form.longest(), about(9));
+        form.set("/values/numbers/hunt_minutes", "10 min".into());
+        assert_eq!(form.longest(), about(13));
+        form.set("/values/numbers/hunt_minutes", "ten".into());
+        assert_eq!(form.longest(), None);
     }
 
     #[test]
@@ -707,7 +722,7 @@ mod tests {
         form.set(path, "61 min".into());
         assert_eq!(
             form.rules_input(&template).unwrap_err()[0].message,
-            "Choose 0 min 10 s to 60 min 0 s"
+            "Choose 10 s to 60 min"
         );
         form.set(path, "2:".into());
         assert_eq!(form.input().unwrap_err()[0].path, path);
