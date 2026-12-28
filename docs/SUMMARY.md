@@ -6,6 +6,7 @@
 
 - [Installation](guide/installation.md)
 - [Quickstart](guide/quickstart.md)
+- [Who can join](guide/who-can-join.md)
 - [Publish content](guide/publish-content.md)
 - [Make a game](guide/make-a-game.md)
 - [Ghost House](guide/ghost-house.md)
