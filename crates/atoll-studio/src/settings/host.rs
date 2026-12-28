@@ -1,4 +1,4 @@
-//! Facts about the host that a command or a form in Studio starts from. The
+//! Facts about the host that a command in Studio needs. The
 //! server tells them only to people who run the installation.
 use serde::Deserialize;
 
@@ -20,13 +20,6 @@ impl DataFolder {
             format!(" --data-dir '{}'", self.path.replace('\'', "'\\''"))
         }
     }
-}
-
-/// A folder that fits the backups of this installation.
-#[derive(Clone, Debug, Deserialize, PartialEq)]
-pub(crate) struct Suggestion {
-    pub path: String,
-    pub other_disk: bool,
 }
 
 #[cfg(test)]

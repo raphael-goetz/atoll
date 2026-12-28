@@ -2,7 +2,6 @@
 mod restore;
 mod setup;
 use super::change::{Change, Save};
-use super::host::Suggestion;
 use super::kept::{RefreshNotice, use_kept};
 use crate::{
     instances::{failure, read},
@@ -27,8 +26,6 @@ struct Report {
     pending: bool,
     suspended: bool,
     unsatisfied: Vec<String>,
-    #[serde(default)]
-    suggested_folder: Option<Suggestion>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -219,7 +216,6 @@ fn Backups(client: Signal<Client>, create: bool) -> Element {
             }
             if can_configure && setup() {
                 setup::Setup { client, current:report.config.clone(), suspended:report.suspended,
-                    suggested:report.suggested_folder.clone(),
                     on_close:move |_|setup.set(false), on_saved:move |_| {
                         setup.set(false);
                         copies.set(false);

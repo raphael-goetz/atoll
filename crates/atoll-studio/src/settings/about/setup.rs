@@ -1,7 +1,7 @@
 //! The private recovery key stays offline. Plan only the public recipient
 //! and the schedule, including any storage limit already set on the host.
 use super::super::change::{Change, Save};
-use super::super::host::{DataFolder, Suggestion};
+use super::super::host::DataFolder;
 use super::{Config, Retention};
 use crate::{instances::read, workspace::Session};
 use atoll_client::Client;
@@ -120,23 +120,13 @@ pub(super) fn Setup(
     client: Signal<Client>,
     current: Option<Config>,
     suspended: bool,
-    suggested: Option<Suggestion>,
     on_close: EventHandler<()>,
     on_saved: EventHandler<()>,
 ) -> Element {
     let session = use_context::<Session>();
     let editing = current.is_some();
     let original = use_hook(|| current);
-    let same_disk = suggested
-        .as_ref()
-        .filter(|folder| !folder.other_disk)
-        .map(|folder| folder.path.clone());
-    let mut draft = use_signal(|| {
-        Draft::from(original.clone().unwrap_or_else(|| Config {
-            repository: suggested.map(|folder| folder.path).unwrap_or_default(),
-            ..Config::default()
-        }))
-    });
+    let mut draft = use_signal(|| Draft::from(original.clone().unwrap_or_default()));
     let host = use_resource(move || async move {
         read::<Host>(&client(), "system.info", &json!({}))
             .await
@@ -202,7 +192,6 @@ pub(super) fn Setup(
                     placeholder:"/mnt/backups/atoll", value:value.repository.clone(),
                     hint:"Use an empty, writable folder outside the data folder or an existing Atoll backup folder.",
                     on_edit:move |v|{draft.write().repository = v; problem.set(None);} }
-                if same_disk.as_deref() == Some(value.repository.trim()) { p { "This folder is on the same disk as Atoll, because no other disk was found." } }
                 if suspended { p { "Keep the original copies safe. Choose a different folder to start a new collection." } }
             } else if step()==2 {
                 if editing { p { "Keep the existing recipient to use the same recovery key. A new key needs a new folder." } }
