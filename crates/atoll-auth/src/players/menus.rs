@@ -197,10 +197,10 @@ struct Runs {
 }
 
 /// The players of one network, read once for all of its nodes.
-struct Players {
+pub(super) struct Players {
     read: Instant,
     /// Everyone online and their server.
-    online: Vec<(PlayerId, InstanceId)>,
+    pub(super) online: Vec<(PlayerId, InstanceId)>,
     queue: BTreeMap<PlayerId, u32>,
 }
 
@@ -400,7 +400,7 @@ fn bound(schema: &str, payload: Value, click: &MenuClick) -> Option<Action> {
     }
 }
 
-fn released_entry(
+pub(super) fn released_entry(
     cms: &Kraken,
     manifest: &atoll_kraken::ReleaseManifest,
     id: atoll_types::ContentId,
@@ -648,7 +648,7 @@ impl Authenticator {
 
     /// Reading them visits every session of the store, so the nodes of one
     /// network share the result for a second.
-    fn network_players(
+    pub(super) fn network_players(
         &self,
         network: NetworkId,
         now: Timestamp,
@@ -1378,6 +1378,8 @@ mod tests {
 
     use super::*;
     use crate::{Scope, players::PlayerSession};
+
+    mod open_games;
 
     struct Host {
         auth: Authenticator,
