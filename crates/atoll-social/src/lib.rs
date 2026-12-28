@@ -14,7 +14,7 @@ mod sessions;
 pub use changes::{Change, commit, preview};
 pub use queries::{
     admission_allowed, audience, concealed, follow, invite_delivery, lookup, overview,
-    remains_solo, reservation_roster, roster, waiting_allowed, waiting_party,
+    remains_solo, reservation_roster, roster, waiting_allowed, waiting_groups, waiting_party,
 };
 pub use repository::{TOPIC, maintain, revision, subscribe};
 pub use sessions::{bind_peer, session};

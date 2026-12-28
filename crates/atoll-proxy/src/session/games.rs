@@ -8,18 +8,27 @@ use std::{
 };
 
 use atoll_auth::players::play::{OpenGame, OpenGames};
-use atoll_routing::{Purpose, seats::Role};
+use atoll_routing::{
+    Purpose,
+    seats::{Claim, Role},
+};
 use atoll_types::{GroupId, PlayerId};
 use atoll_wire::{
     commands,
     limbo::{self, Piece},
     switch::ClientPacket,
 };
+use tokio::task::JoinHandle;
 
-use super::{Play, Relay};
-use crate::{ProxyError, SwitchError, sanctions::support, waiting::Waiting};
+use super::{Play, Relay, lobby};
+use crate::{Backend, ProxyError, SwitchError, sanctions::games, waiting::Waiting};
 
 const VERB: &str = "play";
+/// For a player who types without a pause, in English and German.
+pub(super) const TOO_FAST: (&str, &str) = (
+    "You are typing commands too fast. Wait a moment and try again.",
+    "Du schickst zu schnell Befehle. Warte einen Moment und versuche es noch einmal.",
+);
 /// Most `/play` commands of one session in [MINUTE]. A visit takes two.
 const COMMANDS: usize = 20;
 const MINUTE: Duration = Duration::from_secs(60);
@@ -31,24 +40,33 @@ const NAME: usize = 32;
 /// How long completions use the same answer, and wait after none came.
 const FRESH: Duration = Duration::from_secs(3);
 const PAUSE: Duration = Duration::from_secs(30);
+/// How long `/play` answers at once that the games cannot be reached. Asking
+/// each time would stop the player's own game for as long as that takes.
+const REST: Duration = Duration::from_secs(5);
+/// Most completions answered in a second. A person types fewer letters.
+const TYPED: u32 = 20;
 /// When a second click leaves a round. A double click is not one.
 const AGAIN: std::ops::Range<Duration> = Duration::from_millis(700)..Duration::from_secs(30);
 
-/// What one session remembers about `/play`.
+/// What one session remembers about `/play` and `/lobby`.
 #[derive(Default)]
 pub(super) struct Desk {
     recent: VecDeque<Instant>,
     /// Names this player has read, by key. Only these may be called closed.
     seen: BTreeMap<String, String>,
-    /// The last answer for completions.
+    /// The last answer of the control plane.
     known: Option<(Instant, Option<OpenGames>)>,
-    /// A game the player was asked to choose again, because of their round.
-    leave: Option<(GroupId, Instant)>,
+    /// Completions answered since this moment.
+    typed: Option<(Instant, u32)>,
+    /// When the player was asked whether to leave this round.
+    leave: Option<Instant>,
     greeted: bool,
+    /// Waits for the end of the round that the player left.
+    watch: Option<JoinHandle<()>>,
 }
 
 impl Desk {
-    fn allow(&mut self, now: Instant) -> bool {
+    pub(super) fn allow(&mut self, now: Instant) -> bool {
         self.recent.retain(|at| now.duration_since(*at) < MINUTE);
         let allowed = self.recent.len() < COMMANDS;
         if allowed {
@@ -57,11 +75,20 @@ impl Desk {
         allowed
     }
 
-    /// Whether the player chose the same game a moment ago. If not, this
-    /// choice is the first one.
-    fn insists(&mut self, group: GroupId, now: Instant) -> bool {
+    fn complete(&mut self, now: Instant) -> bool {
+        let (since, count) = self.typed.get_or_insert((now, 0));
+        if now.duration_since(*since) >= Duration::from_secs(1) {
+            (*since, *count) = (now, 0);
+        }
+        *count += 1;
+        *count <= TYPED
+    }
+
+    /// Whether the player was asked a moment ago. If not, this is the
+    /// question, and the next choice counts.
+    pub(super) fn insists(&mut self, now: Instant) -> bool {
         match self.leave {
-            Some((asked, at)) if asked == group && now.duration_since(at) < AGAIN.end => {
+            Some(at) if now.duration_since(at) < AGAIN.end => {
                 let again = AGAIN.contains(&now.duration_since(at));
                 if again {
                     self.leave = None;
@@ -69,7 +96,7 @@ impl Desk {
                 again
             }
             _ => {
-                self.leave = Some((group, now));
+                self.leave = Some(now);
                 false
             }
         }
@@ -84,20 +111,35 @@ impl Desk {
 }
 
 /// Where the player stands.
-#[derive(Clone, Copy, Default)]
-struct Place {
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Place {
     group: Option<GroupId>,
-    /// They would lose a running round.
-    round: bool,
+    /// They have a place in a round on this server.
+    pub(super) round: bool,
+    /// The control plane put that round together and knows when it is over.
+    managed: bool,
+}
+
+impl Place {
+    fn of(backend: &Backend, claim: &Claim) -> Self {
+        let managed = claim.placement.is_some();
+        Self {
+            group: backend.group,
+            round: claim.role == Role::Participant && (managed || backend.exclusive),
+            managed,
+        }
+    }
 }
 
 #[derive(Debug, PartialEq)]
 enum Reply {
     Say(Vec<Piece>),
+    /// The round they left has not ended, so no game takes them.
+    Busy,
     Join(OpenGame),
 }
 
-fn say(text: impl Into<String>) -> Piece {
+pub(super) fn say(text: impl Into<String>) -> Piece {
     Piece::Text(text.into())
 }
 
@@ -110,18 +152,24 @@ fn link(name: &str, key: &str) -> Piece {
 
 /// Recognize `/play` and return the rest of the line.
 fn parse(command: &str) -> Option<&str> {
-    let command = command.trim_start().trim_start_matches('/');
-    let (verb, rest) = command
-        .split_once(char::is_whitespace)
-        .unwrap_or((command, ""));
+    let (verb, rest) = verb(command);
     verb.eq_ignore_ascii_case(VERB).then(|| rest.trim())
 }
 
-/// Characters that take no room, turn the text around or stand for a picture
+/// The first word of a command without its slash, and the rest of the line.
+pub(super) fn verb(command: &str) -> (&str, &str) {
+    let command = command.trim_start().trim_start_matches('/');
+    command
+        .split_once(char::is_whitespace)
+        .unwrap_or((command, ""))
+}
+
+/// Characters that show nothing, turn the text around or stand for a picture
 /// of a resource pack.
 fn hidden(c: char) -> bool {
     c.is_control()
-        || matches!(c, '\u{ad}' | '\u{61c}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
+        || matches!(c, '\u{ad}' | '\u{34f}' | '\u{61c}' | '\u{115f}' | '\u{1160}'
+            | '\u{2800}' | '\u{3164}' | '\u{ffa0}' | '\u{180e}' | '\u{200b}'..='\u{200f}'
             | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{fe00}'..='\u{fe0f}'
             | '\u{feff}' | '\u{e000}'..='\u{f8ff}' | '\u{e0000}'..='\u{10ffff}')
 }
@@ -161,7 +209,18 @@ fn playing(count: u32, german: bool) -> String {
     }
 }
 
-/// One line for each game. Games that look the same show their key as well.
+/// The link to a game. Games that look the same show their key as well.
+fn entry(game: &OpenGame, games: &[&OpenGame], desk: &mut Desk) -> Vec<Piece> {
+    let name = label(&game.name, &game.key).to_lowercase();
+    let twin = |other: &&&OpenGame| label(&other.name, &other.key).to_lowercase() == name;
+    let mut pieces = vec![desk.link(game)];
+    if games.iter().filter(twin).count() > 1 {
+        pieces.push(say(format!(" {}", game.key)));
+    }
+    pieces
+}
+
+/// One line for each game.
 fn list(games: &[&OpenGame], desk: &mut Desk, german: bool) -> Vec<Piece> {
     if games.is_empty() {
         return vec![say(if german {
@@ -175,12 +234,7 @@ fn list(games: &[&OpenGame], desk: &mut Desk, german: bool) -> Vec<Piece> {
         if !lines.is_empty() {
             lines.push(say("\n"));
         }
-        lines.push(desk.link(game));
-        let name = label(&game.name, &game.key).to_lowercase();
-        let twin = |other: &&&OpenGame| label(&other.name, &other.key).to_lowercase() == name;
-        if games.iter().filter(twin).count() > 1 {
-            lines.push(say(format!(" {}", game.key)));
-        }
+        lines.extend(entry(game, games, desk));
         lines.push(say(format!("  {}", playing(game.playing, german))));
     }
     if games.len() > LISTED {
@@ -240,19 +294,14 @@ fn answer(
             format!("You are already in {name}.")
         })]);
     }
-    if place.round && !desk.insists(game.group, now) {
-        let (text, leave) = if german {
-            (
-                "Du bist in einer Runde: Wenn du gehst, ist sie für dich vorbei, und ein neues Spiel nimmt dich vielleicht erst nach ihrem Ende auf. ",
-                format!("Runde verlassen: {name}"),
-            )
-        } else {
-            (
-                "You are in a round: if you leave, it is over for you, and a new game may only take you once it has ended. ",
-                format!("Leave the round for {name}"),
-            )
-        };
-        return Reply::Say(vec![say(text), link(&leave, &game.key)]);
+    let over = place.managed && open.busy == Some(false);
+    if place.round && !over {
+        // The link runs `/lobby`, which then need not ask again.
+        desk.leave = Some(now);
+        return Reply::Say(lobby::question(german));
+    }
+    if open.busy == Some(true) {
+        return Reply::Busy;
     }
     Reply::Join(game.clone())
 }
@@ -300,9 +349,10 @@ fn hint(open: &OpenGames, desk: &mut Desk, german: bool) -> Vec<Piece> {
         (_, true) => "Offene Spiele:",
     };
     let mut line = vec![say(title)];
-    for game in open.games.iter().take(HINTED) {
+    let all: Vec<_> = open.games.iter().collect();
+    for game in all.iter().take(HINTED) {
         line.push(say(" "));
-        line.push(desk.link(game));
+        line.extend(entry(game, &all, desk));
     }
     if let more @ 1.. = open.games.len().saturating_sub(HINTED) {
         line.push(say(if german {
@@ -359,36 +409,37 @@ impl Play<'_> {
         open
     }
 
-    fn place(&self) -> Place {
-        let Some(server) = &self.target.server else {
-            return Place::default();
-        };
-        let (backend, claim) = (&server.assignment.backend, &server.assignment.seat.claim);
-        Place {
-            group: backend.group,
-            round: claim.role == Role::Participant
-                && (claim.placement.is_some() || backend.exclusive),
+    pub(super) fn place(&self) -> Place {
+        self.target
+            .server
+            .as_ref()
+            .map_or_else(Place::default, |server| {
+                let assignment = &server.assignment;
+                Place::of(&assignment.backend, &assignment.seat.claim)
+            })
+    }
+
+    /// The server's command tree with the proxy's own commands in it.
+    pub(super) fn with_commands(&self, packet: &[u8]) -> Option<Vec<u8>> {
+        if !self.proxy.answers_players() {
+            return None;
         }
-    }
-
-    /// The server's command tree with `/play` in it.
-    pub(super) fn with_play(&self, packet: &[u8]) -> Option<Vec<u8>> {
-        // Without the control plane nobody knows the games.
-        self.proxy.sanctions.as_ref()?;
         // The tree is not worth a connection.
-        commands::with_command(packet, VERB, "game").ok().flatten()
+        let tree = commands::with_command(packet, lobby::VERB, None).ok()??;
+        commands::with_command(&tree, VERB, Some("game")).ok()?
     }
 
-    /// Consume `/play` and the completions for it. A signed command counts
-    /// only where the listener owns the chat history, as for its others.
-    pub(super) async fn play_command(
+    /// Consume `/play` with its completions, `/lobby` and `/hub`. A signed
+    /// command counts only where the listener owns the chat history, as for
+    /// its others.
+    pub(super) async fn player_command(
         &mut self,
         kind: ClientPacket<'_>,
         owned: bool,
         mode: Relay,
         packet: &[u8],
     ) -> Result<bool, ProxyError> {
-        if self.proxy.sanctions.is_none() || mode != Relay::Playing {
+        if mode != Relay::Playing || !self.proxy.answers_players() {
             return Ok(false);
         }
         let command = match kind {
@@ -397,14 +448,28 @@ impl Play<'_> {
             ClientPacket::Other => return self.complete(packet).await,
             _ => return Ok(false),
         };
-        let Some(asked) = parse(command) else {
+        let reply = if let Some(asked) = parse(command) {
+            self.play(asked).await
+        } else if lobby::asked(command) {
+            self.lobby()
+        } else {
             return Ok(false);
         };
-        let reply = self.play(asked).await;
         if !reply.is_empty() {
             self.client.link.send(limbo::line(&reply)?).await?;
         }
         Ok(true)
+    }
+
+    /// Ask the control plane for the games, unless it just failed to answer.
+    async fn open_games(&mut self, rest: Duration) -> Option<&OpenGames> {
+        let resting = matches!(&self.games.known, Some((at, None)) if at.elapsed() < rest);
+        if !resting {
+            let open = self.target.gate.games().await;
+            let open = open.map(|open| self.reachable(open));
+            self.games.known = Some((Instant::now(), open));
+        }
+        self.games.known.as_ref()?.1.as_ref()
     }
 
     async fn play(&mut self, asked: &str) -> Vec<Piece> {
@@ -412,16 +477,18 @@ impl Play<'_> {
         let now = Instant::now();
         let text = |english: &str, other: &str| vec![say(if german { other } else { english })];
         if !self.games.allow(now) {
-            return text(
-                "You are using /play too fast. Wait a moment and try again.",
-                "Du nutzt /play zu schnell. Warte einen Moment und versuche es noch einmal.",
-            );
+            return text(TOO_FAST.0, TOO_FAST.1);
         }
         if self.target.server.is_none() {
             return if self.waiting.as_ref().is_some_and(Waiting::menu) {
                 text(
                     "You are waiting for a game. Type /cancel to go back to a lobby first.",
                     "Du wartest auf ein Spiel. Schreibe erst /cancel, um in eine Lobby zurückzukehren.",
+                )
+            } else if self.waiting.as_ref().is_some_and(Waiting::addressed) {
+                text(
+                    "You are waiting for players at this game's own address. Join the network's address to choose another game.",
+                    "Du wartest an der eigenen Adresse dieses Spiels auf Spieler. Verbinde dich mit der Adresse des Netzwerks, um ein anderes Spiel zu wählen.",
                 )
             } else {
                 text(
@@ -430,17 +497,36 @@ impl Play<'_> {
                 )
             };
         }
-        let Some(open) = self.target.gate.games().await else {
+        let Some(open) = self.open_games(REST).await.cloned() else {
             return text(
                 "The games cannot be reached right now. Try again later.",
                 "Die Spiele sind gerade nicht erreichbar. Versuche es später noch einmal.",
             );
         };
-        let open = self.reachable(open);
         let place = self.place();
         match answer(&open, asked, place, &mut self.games, now, german) {
             Reply::Say(lines) => lines,
+            Reply::Busy => {
+                self.watch_round();
+                text(
+                    "Your last round is still running. You can join another game when it has ended.",
+                    "Deine letzte Runde läuft noch. Sobald sie vorbei ist, kannst du ein anderes Spiel betreten.",
+                )
+            }
             Reply::Join(game) => self.enter_game(&game, german),
+        }
+    }
+
+    /// Name the open games once the round that the player left has ended.
+    fn watch_round(&mut self) {
+        let watched = self.games.watch.as_ref().is_some_and(|w| !w.is_finished());
+        if !watched
+            && self.in_lobby()
+            && let Some(edge) = &self.proxy.sanctions
+            && let Some(epoch) = self.target.gate.epoch()
+        {
+            let task = games::after_round(edge, self.proxy.switches(), PlayerId(self.id), epoch);
+            self.games.watch = Some(task);
         }
     }
 
@@ -453,7 +539,9 @@ impl Play<'_> {
             Ok(result) => {
                 // This relay carries the move out, so another task waits.
                 tokio::spawn(async move {
+                    // Whoever left has read there why no game takes them.
                     if let Ok(Err(error)) = result.await
+                        && switches.settled(id)
                         && let Some(text) = refused(error, &name, german)
                     {
                         switches.tell(id, text);
@@ -461,11 +549,7 @@ impl Play<'_> {
                 });
                 Vec::new()
             }
-            Err(SwitchError::Busy) => vec![say(if german {
-                "Du bist schon auf dem Weg."
-            } else {
-                "You are already on your way."
-            })],
+            Err(SwitchError::Busy) => vec![say(lobby::on_the_way(german))],
             Err(error) => refused(error, &name, german).map(say).into_iter().collect(),
         }
     }
@@ -478,14 +562,13 @@ impl Play<'_> {
             return Ok(false);
         };
         let now = Instant::now();
-        let stale = self.games.known.as_ref().is_none_or(|(at, open)| {
-            now.duration_since(*at) >= if open.is_some() { FRESH } else { PAUSE }
-        });
-        if stale {
-            // A client asks again for every letter.
-            let open = self.target.gate.games().await;
-            let open = open.map(|open| self.reachable(open));
-            self.games.known = Some((Instant::now(), open));
+        if !self.games.complete(now) {
+            return Ok(true);
+        }
+        // A client asks again for every letter.
+        let fresh = matches!(&self.games.known, Some((at, Some(_))) if at.elapsed() < FRESH);
+        if !fresh {
+            self.open_games(PAUSE).await;
         }
         let Some((_, Some(open))) = &self.games.known else {
             return Ok(true);
@@ -501,36 +584,43 @@ impl Play<'_> {
         Ok(true)
     }
 
-    fn in_lobby(&self) -> bool {
+    pub(super) fn in_lobby(&self) -> bool {
         self.target
             .server
             .as_ref()
             .is_some_and(|server| server.assignment.backend.lobby)
     }
 
-    /// Ask once in a session, at the first lobby, whether to name the games.
+    /// Runs after every arrival. In a lobby, ask whether to name the games,
+    /// until the session has named some.
     pub(super) fn greet(&mut self) {
+        // Every round asks for itself before the player leaves it.
+        self.games.leave = None;
         if !self.games.greeted
             && self.in_lobby()
+            && self.proxy.answers_players()
             && let Some(edge) = &self.proxy.sanctions
             && let Some(epoch) = self.target.gate.epoch()
         {
             self.games.greeted = true;
-            support::games(edge, self.proxy.switches(), PlayerId(self.id), epoch);
+            games::arrived(edge, self.proxy.switches(), PlayerId(self.id), epoch);
         }
     }
 
     pub(super) async fn name_games(&mut self, open: OpenGames) -> Result<(), ProxyError> {
-        // The player can have gone on while the answer was on its way.
-        if !self.in_lobby() {
-            return Ok(());
-        }
         let open = self.reachable(open);
-        let german = self.german();
-        let line = hint(&open, &mut self.games, german);
-        if line.is_empty() {
+        // The player can have gone on while the answer was on its way. Then,
+        // and without a game to join, the next lobby asks again.
+        if !self.in_lobby() || open.games.is_empty() || open.busy == Some(true) {
+            self.games.greeted = false;
             return Ok(());
         }
+        self.games.greeted = true;
+        let line = hint(
+            &open,
+            &mut self.games,
+            self.client.state.locale().starts_with("de_"),
+        );
         self.client.link.send(limbo::line(&line)?).await
     }
 }
@@ -538,7 +628,7 @@ impl Play<'_> {
 /// What to say about a move that did not start.
 fn refused(error: SwitchError, name: &str, german: bool) -> Option<String> {
     Some(match (error, german) {
-        // The player reads the decision itself, or has moved on.
+        // The player has read the decision itself, or has moved on.
         (SwitchError::Denied | SwitchError::Stale | SwitchError::Offline, _) => return None,
         (SwitchError::Full, false) => format!("{name} is full right now."),
         (SwitchError::Full, true) => format!("{name} ist gerade voll."),
@@ -549,6 +639,9 @@ fn refused(error: SwitchError, name: &str, german: bool) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
+    use atoll_routing::seats::{MatchPlacement, Member, ReservationId};
+    use atoll_types::{Timestamp, players::SessionEpoch};
+
     use super::*;
 
     fn game(key: &str, name: &str, playing: u32) -> OpenGame {
@@ -597,7 +690,7 @@ mod tests {
     fn said(reply: Reply) -> Vec<Piece> {
         match reply {
             Reply::Say(pieces) => pieces,
-            Reply::Join(game) => panic!("joined {}", game.key),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -716,6 +809,7 @@ mod tests {
             ("A\u{202e}\u{200b}B\n\tC", "AB C"),
             ("Trailing §", "Trailing"),
             ("\u{e001}§a", "key"),
+            ("\u{3164}\u{2800}\u{115f}", "key"),
             ("Türme & Drachen 🐉", "Türme & Drachen 🐉"),
         ] {
             assert_eq!(label(name, "key"), plain);
@@ -731,29 +825,107 @@ mod tests {
     }
 
     #[test]
-    fn a_round_ends_only_after_a_second_choice() {
-        let games = open(vec![game("hill", "Hill", 1), game("sky", "Sky", 0)]);
-        let round = Place {
+    fn a_round_says_what_leaving_costs_and_links_to_the_lobby() {
+        let mut games = open(vec![game("hill", "Hill", 1), game("sky", "Sky", 0)]);
+        let place = Place {
             group: Some(games.games[0].group),
             round: true,
+            managed: true,
         };
         let mut desk = Desk::default();
         let start = Instant::now();
-        let mut choose = |asked, after: u64| {
-            let now = start + Duration::from_millis(after);
-            answer(&games, asked, round, &mut desk, now, false)
+        let after = |millis| start + Duration::from_millis(millis);
+        let reply = answer(&games, "hill", place, &mut desk, start, false);
+        assert_eq!(text(&said(reply)), "You are already in Hill.");
+        // An earlier control plane does not say whether the round still runs.
+        for busy in [None, Some(true)] {
+            games.busy = busy;
+            let lines = said(answer(&games, "sky", place, &mut desk, start, false));
+            assert_eq!(
+                text(&lines),
+                "You are in a round. If you leave, it is over for you, and you can join another game when it has ended. [Leave the round]"
+            );
+            assert_eq!(clicks(&lines), ["/lobby"]);
+        }
+        // The question was asked, so the click on the link counts. A double
+        // click does not.
+        assert!(!desk.insists(after(200)));
+        assert!(desk.insists(after(1_000)));
+        // `/lobby` alone asks first, and a click much later asks again.
+        assert!(!desk.insists(after(2_000)));
+        assert!(!desk.insists(after(60_000)));
+        assert!(desk.insists(after(62_000)));
+        // The result is on the screen, and nothing is left to lose.
+        games.busy = Some(false);
+        let reply = answer(&games, "sky", place, &mut desk, start, false);
+        assert_eq!(reply, Reply::Join(games.games[1].clone()));
+        // Nobody tells the control plane about a round of a server's own.
+        let own = Place {
+            managed: false,
+            ..place
         };
-        assert_eq!(text(&said(choose("hill", 0))), "You are already in Hill.");
-        let first = said(choose("sky", 0));
-        assert!(text(&first).starts_with("You are in a round: if you leave,"));
-        assert!(text(&first).ends_with("[Leave the round for Sky]"));
-        assert_eq!(clicks(&first), ["/play sky"]);
-        // A double click on the list, and a click a minute later.
-        assert!(matches!(choose("sky", 200), Reply::Say(_)));
-        assert!(matches!(choose("sky", 60_000), Reply::Say(_)));
-        assert_eq!(choose("sky", 62_000), Reply::Join(games.games[1].clone()));
-        // The next round asks again.
-        assert!(matches!(choose("sky", 63_000), Reply::Say(_)));
+        let reply = answer(&games, "sky", own, &mut desk, start, false);
+        assert_eq!(clicks(&said(reply)), ["/lobby"]);
+    }
+
+    #[test]
+    fn a_round_that_still_runs_moves_nobody() {
+        let games = OpenGames {
+            busy: Some(true),
+            ..open(vec![game("sky", "Sky", 0)])
+        };
+        let mut desk = Desk::default();
+        assert_eq!(ask(&games, "sky", &mut desk, false), Reply::Busy);
+        // Looking is free.
+        assert!(text(&said(ask(&games, "", &mut desk, false))).starts_with("[Sky]"));
+    }
+
+    #[test]
+    fn only_a_place_in_a_round_counts_as_one() {
+        let endpoint = (std::net::Ipv4Addr::LOCALHOST, 25566).into();
+        let lobby = Backend::ready("lobby", 1, endpoint, 5);
+        let own = Backend {
+            exclusive: true,
+            ..lobby.clone()
+        };
+        let mut claim = Claim {
+            placement: None,
+            reservation: ReservationId::generate(),
+            target: lobby.candidate().target(),
+            member: Member {
+                player: PlayerId(uuid::Uuid::nil()),
+                epoch: SessionEpoch::generate(),
+                reference: None,
+            },
+            role: Role::Participant,
+            expires_at: Timestamp::now(),
+        };
+        assert_eq!(Place::of(&lobby, &claim), Place::default());
+        let place = Place::of(&own, &claim);
+        assert!(place.round && !place.managed);
+        claim.placement = Some(MatchPlacement {
+            lease: ReservationId::generate(),
+            slot: Some(1),
+            resets: 0,
+            revision: 1,
+            team: 1,
+            friendly_fire: false,
+        });
+        let place = Place::of(&lobby, &claim);
+        assert!(place.round && place.managed);
+        claim.role = Role::Spectator;
+        assert!(!Place::of(&own, &claim).round);
+    }
+
+    #[test]
+    fn completions_are_answered_at_the_speed_of_a_person() {
+        let mut desk = Desk::default();
+        let start = Instant::now();
+        for _ in 0..TYPED {
+            assert!(desk.complete(start));
+        }
+        assert!(!desk.complete(start + Duration::from_millis(999)));
+        assert!(desk.complete(start + Duration::from_secs(1)));
     }
 
     #[test]
@@ -807,6 +979,12 @@ mod tests {
         assert_eq!(
             text(&hint(&games, &mut desk, true)),
             "Offene Spiele: [A] [B] [c] und 2 weitere, /play"
+        );
+        // Two games of one name are told apart, as in the list.
+        let twins = open(vec![game("one", "Hill", 0), game("two", "hill", 0)]);
+        assert_eq!(
+            text(&hint(&twins, &mut desk, false)),
+            "Open games: [Hill] one [hill] two"
         );
         // Named once, a game may be called closed later.
         let closed = said(ask(&open(vec![]), "a", &mut desk, false));

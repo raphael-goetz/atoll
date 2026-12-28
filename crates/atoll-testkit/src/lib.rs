@@ -265,6 +265,8 @@ pub enum BotEvent {
     SystemMessage(String),
     /// What the server offers to complete a line with.
     Completions(Vec<String>),
+    /// The commands this player can type, as the tree of the packet.
+    Commands(Vec<u8>),
     /// A boss bar appeared with this identifier.
     BossbarAdded(Uuid),
     /// A boss bar with this identifier was hidden or removed.

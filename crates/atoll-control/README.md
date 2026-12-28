@@ -348,7 +348,10 @@ these views without exposing player or session identities. Use
 ```
 
 Set `announce_games` to `false` if a lobby should not tell arriving players
-which games are open. It is `true` by default and does not affect `/play`.
+which games are open. Set `player_commands` to `false` to leave `/play`,
+`/lobby` and `/hub` to the servers. Both are `true` by default, and the stored
+row holds them only when they are `false`. Without the commands, nothing is
+announced either.
 
 Leave `lobby` unset for ordinary policy-selected fallback. Set it to a
 player-counted lobby to publish ready waiting demand even at zero replicas.

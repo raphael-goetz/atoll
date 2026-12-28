@@ -4,6 +4,7 @@
 
 mod authority;
 mod door;
+pub(crate) mod games;
 mod gate;
 pub(crate) mod menus;
 mod muted;

@@ -19,7 +19,7 @@ pub(super) fn PlayLine(game: String) -> Element {
     let (copy, feedback) = use_copy(command.clone());
     rsx! {
         p { class:"ui-page-detail",
-            "or type " code { "{command}" } " in the lobby "
+            "Players can type " code { "{command}" } " in the lobby "
             Button { label:"Copy {command}",icon_only:true,variant:ButtonVariant::Quiet,
                 icon:if feedback() == "Copied" { Glyph::Check } else { Glyph::Copy },on_press:copy }
             span { role:"status","{feedback}" }
@@ -39,7 +39,7 @@ mod tests {
             .filter_map(|tag| tag.split_once('>').map(|(_, text)| text))
             .collect();
         assert!(
-            text.contains("or type /play sky-steps in the lobby"),
+            text.contains("Players can type /play sky-steps in the lobby"),
             "{text}"
         );
         assert!(html.contains("Copy /play sky-steps"), "{html}");

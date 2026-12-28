@@ -2,6 +2,7 @@
 //! Inspection deliberately omits player identities. Never infer a place
 //! in line from the authorized waiting-area directory.
 
+mod lobby;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -28,6 +29,7 @@ use crate::{
     workspace::Session,
 };
 
+pub(crate) use lobby::LobbyHelp;
 use settings::Settings;
 pub(crate) use settings::{GameWaiting, summary};
 

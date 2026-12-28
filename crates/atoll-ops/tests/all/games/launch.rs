@@ -539,6 +539,40 @@ async fn game_get_shows_both_deployments_to_a_network_reader() {
 }
 
 #[tokio::test]
+async fn players_read_a_new_name_only_after_the_next_launch() {
+    let f = Fixture::new().await;
+    f.servers(false).await;
+    f.lobby("dev").await;
+    let key = json!({"key":"hill"});
+    f.change("game.scaffold", capture(json!({}))).await;
+    f.test("hill").await;
+    f.change("game.publish", key.clone()).await;
+    let name = || {
+        let games = f
+            .store
+            .read(|tx| Ok(atoll_ops::games::launched(tx, f.network())?))
+            .unwrap();
+        games.first().map(|game| game.name.clone())
+    };
+    assert_eq!(name(), None);
+    let launch = json!({"key":"hill","replicas":0});
+    f.change(LAUNCH, launch.clone()).await;
+    assert_eq!(name().as_deref(), Some("Hill"));
+    let mut draft = capture(json!({"numbers":{"target":5}}));
+    draft["name"] = json!("Mountain");
+    f.change("game.scaffold", draft).await;
+    assert_eq!(name().as_deref(), Some("Hill"));
+    f.test("hill").await;
+    f.change("game.publish", key).await;
+    assert_eq!(name().as_deref(), Some("Hill"));
+    let plan: Plan =
+        serde_json::from_value(f.call(LAUNCH, Mode::Plan, &launch).await.unwrap()).unwrap();
+    assert_eq!(plan.impact.changes["name"], "Mountain");
+    f.change(LAUNCH, launch).await;
+    assert_eq!(name().as_deref(), Some("Mountain"));
+}
+
+#[tokio::test]
 async fn a_later_launch_and_rollback_reuse_the_route_and_do_not_need_old_timelines() {
     let f = Fixture::new().await;
     f.servers(false).await;

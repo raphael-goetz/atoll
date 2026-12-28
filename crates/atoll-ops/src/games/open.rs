@@ -8,7 +8,7 @@ use atoll_types::{ApiError, GroupId, NetworkId};
 pub struct LaunchedGame {
     /// Key given to `game.scaffold`.
     pub key: String,
-    /// Display name, as somebody typed it.
+    /// Display name of the last launch, as somebody typed it.
     pub name: String,
     /// Its arena group. Whether players can enter is up to its room.
     pub group: GroupId,
@@ -24,7 +24,7 @@ pub fn launched(
         .filter_map(|(key, game)| {
             Some(LaunchedGame {
                 group: game.live?.group_id,
-                name: game.name,
+                name: game.opened_name().to_owned(),
                 key,
             })
         })

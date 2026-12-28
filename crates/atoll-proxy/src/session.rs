@@ -3,6 +3,7 @@
 
 mod chat;
 mod games;
+mod lobby;
 mod rooms;
 mod social;
 
@@ -573,6 +574,11 @@ impl<'a> Session<'a> {
                 Ok(Ok(())) => {}
             }
         }
+        // The end of a round can have taken the player to a lobby already.
+        if request.as_ref().is_some_and(Request::seeks_lobby) && self.play.in_lobby() {
+            Self::report(request, Ok(()));
+            return Ok(());
+        }
         let mut request = match request {
             Some(request) if request.room().is_some() => {
                 return self.join_room(request, started).await;
@@ -829,7 +835,10 @@ impl<'a> Session<'a> {
                 }
                 SwitchError::Denied
             }
-            ProxyError::Denied => SwitchError::Denied,
+            // Nobody has told the player why yet.
+            ProxyError::Denied if !request.as_ref().is_some_and(Request::asked) => {
+                SwitchError::Denied
+            }
             ProxyError::Full => SwitchError::Full,
             _ => SwitchError::Unavailable,
         };
@@ -1547,7 +1556,7 @@ impl Play<'_> {
                     self.client.link.send_batch(ready).await?;
                     return Err(ProxyError::Backend);
                 }
-                Ok(_) => ready.push(match self.with_play(frame.packet()) {
+                Ok(_) => ready.push(match self.with_commands(frame.packet()) {
                     Some(tree) => tree.into(),
                     None => frame,
                 }),
@@ -1666,7 +1675,7 @@ impl Play<'_> {
             return self.client.link.send(limbo::status(&reason)?).await;
         }
         if self
-            .play_command(kind, input.is_some(), *mode, &packet)
+            .player_command(kind, input.is_some(), *mode, &packet)
             .await?
         {
             return Ok(());

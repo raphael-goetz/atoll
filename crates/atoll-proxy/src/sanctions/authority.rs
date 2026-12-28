@@ -42,7 +42,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::{task::spawn_blocking, time::timeout};
+use tokio::{sync::Semaphore, task::spawn_blocking, time::timeout};
 
 use super::{
     door::{Doorway, Entry},
@@ -56,6 +56,9 @@ pub(crate) mod support;
 
 const READ: &str = "moderation.read";
 const UNAVAILABLE: StatusCode = StatusCode::SERVICE_UNAVAILABLE;
+/// Lists of open games worked out at the same time. Any other request for one
+/// is refused at once, so logins always find a free worker.
+const LISTS: usize = 4;
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -183,6 +186,11 @@ pub(super) enum Request {
         /// The player just arrived. Say whether to name the games unasked.
         arrived: bool,
     },
+    /// Whether a round that has not ended still counts on a player.
+    Round {
+        player: PlayerId,
+        epoch: SessionEpoch,
+    },
     Report {
         player: PlayerId,
         epoch: SessionEpoch,
@@ -215,6 +223,7 @@ struct Host {
     relay: Mutex<relay::Relay>,
     relay_wake: tokio::sync::Notify,
     closing: Mutex<Option<(Door, Instant)>>,
+    lists: Arc<Semaphore>,
 }
 
 /// Mount the enforcement feed and proxy session reports at POST /sanctions
@@ -338,9 +347,20 @@ async fn handle(
             page = Some(result.map_err(status)?);
         }
     }
-    spawn_blocking(move || host.respond(principal, proxy, request, page))
-        .await
-        .map_err(|_| UNAVAILABLE)?
+    let place = match request {
+        Request::Games { .. } => {
+            let place = host.lists.clone().try_acquire_owned();
+            Some(place.map_err(|_| StatusCode::TOO_MANY_REQUESTS)?)
+        }
+        _ => None,
+    };
+    spawn_blocking(move || {
+        // The work goes on when the proxy hangs up, and so does its place.
+        let _place = place;
+        host.respond(principal, proxy, request, page)
+    })
+    .await
+    .map_err(|_| UNAVAILABLE)?
 }
 
 // Read the cursor and the head together. A racing update either changes the
@@ -444,6 +464,7 @@ impl Host {
             relay: Mutex::default(),
             relay_wake: tokio::sync::Notify::new(),
             closing: Mutex::default(),
+            lists: Arc::new(Semaphore::new(LISTS)),
         }
     }
 
@@ -734,6 +755,10 @@ impl Host {
             } => {
                 let session = self.session(&principal, proxy, player, epoch)?;
                 encode(self.auth.open_games(&session, arrived).map_err(status)?)?
+            }
+            Request::Round { player, epoch } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                encode(self.auth.in_round(&session).map_err(status)?)?
             }
             Request::Report {
                 player,
@@ -1362,6 +1387,40 @@ mod tests {
         assert_eq!(answer.unwrap().status(), StatusCode::OK);
         assert!(host.sessions.lock().unwrap().is_empty());
         assert_eq!(store.read(|tx| tx.outbox_tail()).unwrap(), tail);
+    }
+
+    #[tokio::test]
+    async fn a_crowd_asking_for_games_leaves_room_for_everybody_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = NetworkId::generate();
+        let mut host = Host::new(Store::open(dir.path()).unwrap(), network, BTreeMap::new());
+        let secret = OperationId::generate().to_string();
+        host.local = Some((
+            InstanceId::generate(),
+            Sha256::digest(secret.as_bytes()).into(),
+        ));
+        let host = Arc::new(host);
+        let mut headers = HeaderMap::new();
+        let bearer = format!("Bearer {secret}");
+        headers.insert(header::AUTHORIZATION, bearer.parse().unwrap());
+        headers.insert("x-atoll-network", network.to_string().parse().unwrap());
+        let ask = async |request| {
+            let answer = handle(State(host.clone()), headers.clone(), Ok(Json(request))).await;
+            answer.map_or_else(|code| code, |answer| answer.status())
+        };
+        let player = PlayerId(Uuid::from_u128(1));
+        let games = || Request::Games {
+            player,
+            epoch: SessionEpoch::generate(),
+            arrived: true,
+        };
+        // As many lists as the control plane works on at a time, all stuck.
+        let stuck = host.lists.clone().acquire_many_owned(LISTS as u32).await;
+        assert_eq!(ask(games()).await, StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(ask(Request::BeginLogin { player }).await, StatusCode::OK);
+        drop(stuck);
+        // This player is not here, but the question reaches the registry.
+        assert_ne!(ask(games()).await, StatusCode::TOO_MANY_REQUESTS);
     }
 
     #[test]

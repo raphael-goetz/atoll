@@ -196,6 +196,10 @@ pub(super) fn Settings(
                         p { "Stops after {seconds} seconds empty." }
                     }
                 }
+                if group.kind.as_deref() == Some("lobby") && allowed(&session,"queue.settings.get")
+                    && allowed(&session,"queue.settings.set") {
+                    crate::queues::LobbyHelp { network,scope:scope(network,&row,None),enabled,on_review }
+                }
             }
         }
     }

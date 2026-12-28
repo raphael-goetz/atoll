@@ -384,6 +384,11 @@ impl<'a> Waiting<'a> {
         self.returning() || self.line == Line::Admission
     }
 
+    /// The player joined at a game's own address and waits for its round.
+    pub(super) fn addressed(&self) -> bool {
+        self.line == Line::Address && self.position.as_ref().is_some_and(|p| p.room)
+    }
+
     pub(super) fn cancelled(&self) -> bool {
         matches!(self.line, Line::Cancelled | Line::CancelledAddress)
     }

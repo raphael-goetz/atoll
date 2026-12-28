@@ -100,6 +100,7 @@ pub struct Authenticator {
     external_verifier: Option<Arc<dyn players::ExternalVerifier>>,
     local_node: Arc<OnceLock<credentials::LocalNode>>,
     clicks: Arc<players::menus::Clicks>,
+    routes: Arc<players::play::Routes>,
     reads: Arc<RecentReads>,
 }
 
@@ -122,6 +123,7 @@ impl Authenticator {
             external_verifier: None,
             local_node: Arc::default(),
             clicks: Arc::default(),
+            routes: Arc::default(),
             reads: Arc::default(),
         }
     }

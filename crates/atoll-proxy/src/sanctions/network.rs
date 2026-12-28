@@ -10,7 +10,7 @@ use std::{
     collections::BTreeSet,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
 };
 
@@ -22,6 +22,7 @@ struct Inner {
     failed: AtomicU64,
     directory: Mutex<(u64, DirectoryPublisher)>,
     counts: Mutex<Counts>,
+    own_commands: AtomicBool,
     closing: Mutex<BTreeSet<Close>>,
 }
 
@@ -82,11 +83,23 @@ impl Proxy {
             failed: AtomicU64::default(),
             directory: Mutex::new((revision, publisher)),
             counts: Mutex::new(initial.counts),
+            own_commands: AtomicBool::new(initial.own_commands),
             closing: Mutex::default(),
         }));
         self.seats.network = Some(network);
         edge.shared_seats = true;
         Ok(self)
+    }
+
+    /// Whether this proxy answers `/play` and `/lobby`. It needs the control
+    /// plane for them, and the network can leave them to its servers.
+    pub(crate) fn answers_players(&self) -> bool {
+        self.sanctions.is_some()
+            && self
+                .seats
+                .network
+                .as_ref()
+                .is_none_or(|network| !network.0.own_commands.load(Ordering::Relaxed))
     }
 
     /// Last verified global aggregate, absent on a standalone listener.
@@ -223,6 +236,9 @@ impl Network {
             slot.0 = revision;
         }
         *self.0.counts.lock().map_err(|_| SeatError::Unavailable)? = survey.counts;
+        self.0
+            .own_commands
+            .store(survey.own_commands, Ordering::Relaxed);
         self.0
             .failed
             .compare_exchange(failures, 0, Ordering::AcqRel, Ordering::Acquire)

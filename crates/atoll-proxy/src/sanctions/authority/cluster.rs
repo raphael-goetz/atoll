@@ -49,13 +49,17 @@ pub struct Counts {
     pub playing: u32,
     /// Subset of the above whose expired lease must be reconciled.
     pub fenced: u32,
+    /// Subset of the above that staff hid, or that observes a player.
+    #[serde(default)]
+    pub concealed: u32,
 }
 impl Counts {
-    /// Unique active accounts across all listeners.
+    /// Unique active accounts across all listeners, without concealed people.
     pub fn total(self) -> u32 {
         self.connecting
             .saturating_add(self.queued)
             .saturating_add(self.playing)
+            .saturating_sub(self.concealed)
     }
 }
 
@@ -71,6 +75,9 @@ pub(crate) struct Survey {
     pub counts: Counts,
     pub managed: bool,
     pub directory: Option<Directory>,
+    /// The servers answer `/play` and `/lobby` themselves.
+    #[serde(default)]
+    pub own_commands: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -168,11 +175,39 @@ struct State {
     handoffs: handoff::Handoffs,
     owners: BTreeMap<PlayerId, Lease>,
     revoked: std::collections::BTreeSet<InstanceId>,
+    aside: Aside,
+}
+
+/// Facts from the store that a survey passes on.
+#[derive(Clone, Copy, Default)]
+struct Aside {
+    concealed: u32,
+    own_commands: bool,
+}
+
+impl Aside {
+    fn read(host: &Host) -> Self {
+        let concealed = host.auth.concealed_players(host.network);
+        let help = host
+            .store
+            .read(|tx| Ok(atoll_control::lobby_help(tx, host.network)?));
+        if concealed.is_err() || help.is_err() {
+            // A survey must not fail because of them. It keeps admission open.
+            tracing::warn!("Concealed players or the queue settings could not be read");
+        }
+        Self {
+            concealed: concealed.unwrap_or_default(),
+            own_commands: help.is_ok_and(|help| !help.commands),
+        }
+    }
 }
 
 impl State {
     fn counts(&self, now: Timestamp) -> Counts {
-        let mut result = Counts::default();
+        let mut result = Counts {
+            concealed: self.aside.concealed,
+            ..Counts::default()
+        };
         for lease in self.owners.values() {
             if lease.until <= now {
                 result.fenced += 1;
@@ -513,9 +548,14 @@ impl Cluster {
         proxy: InstanceId,
         op: Operation,
     ) -> Result<Response, StatusCode> {
+        // Visits every session of the network, so not while others wait.
+        let aside = matches!(op, Operation::Survey { .. }).then(|| Aside::read(host));
         // Match attach's lock order. No socket I/O while either lock is held.
         let sessions = host.sessions.lock().map_err(|_| UNAVAILABLE)?;
         let mut state = self.lock().map_err(|_| UNAVAILABLE)?;
+        if let Some(aside) = aside {
+            state.aside = aside;
+        }
         answer(self.execute(host, &sessions, &mut state, proxy, op))
     }
 
@@ -565,6 +605,7 @@ impl Cluster {
                 result(Survey {
                     counts,
                     managed: seats.is_managed(),
+                    own_commands: state.aside.own_commands,
                     directory: (after != Some(view.revision())).then(|| Directory {
                         revision: view.revision(),
                         policy: view.policy_revision(),

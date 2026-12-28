@@ -107,6 +107,8 @@ pub enum PlayPacket {
     SystemMessage(String),
     /// Replacements offered for a line in the chat field.
     Completions(Vec<String>),
+    /// The commands this player can type, as the tree of the packet.
+    Commands(Vec<u8>),
     /// A boss bar appeared with this identifier.
     BossbarAdded(Uuid),
     /// A boss bar with this identifier was hidden or removed.
@@ -372,6 +374,7 @@ pub fn decode_play(mut input: &[u8]) -> Result<PlayPacket, WireError> {
             let _overlay = input.get_bool().map_err(WireError::codec)?;
             PlayPacket::SystemMessage(text)
         }
+        id::COMMANDS => PlayPacket::Commands(input.to_vec()),
         id::COMMAND_SUGGESTIONS => {
             for _ in ["request", "start", "length"] {
                 read_varint(&mut input)?;

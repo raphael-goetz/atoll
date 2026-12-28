@@ -15,8 +15,10 @@ the update. See [Store versions](../architecture/store-versions.md).
 - **Open changes of your content need a new review.** The message is "This
   submission is from before the upgrade". Change and save the content in Studio,
   then choose **Request review**. Start a promotion or a restore again.
-- **Your own commands `/support` and `/play` stop working.** Atoll answers both
-  itself now. If one of your servers has such a command, rename it.
+- **Your own commands `/support`, `/play`, `/lobby` and `/hub` stop working.**
+  Atoll answers them itself now. If one of your servers has such a command,
+  rename it, or turn off **Players can use /play and /lobby** in the settings of
+  your lobby in Studio.
 - **Players read a line with your open games** when they first come to a lobby,
   and `/play` lists them. [Lead players to your games](lobby.md) says how to
   turn the line off.

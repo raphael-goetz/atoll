@@ -769,6 +769,10 @@ impl Mutation for Scaffold {
                 builds: known.as_ref().map(|k| k.builds.clone()).unwrap_or_default(),
                 servers: known.as_ref().and_then(|k| k.servers),
                 live: known.as_ref().and_then(|k| k.live),
+                live_name: known
+                    .as_ref()
+                    .filter(|k| k.live.is_some())
+                    .map(|k| k.opened_name().to_owned()),
                 published: known.map(|k| k.published).unwrap_or_default(),
             },
         )?;

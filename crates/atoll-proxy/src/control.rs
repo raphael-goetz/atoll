@@ -119,9 +119,24 @@ impl Request {
             Check::Follow => Purpose::Follow,
             Check::PartyMove => Purpose::PartyMove,
             Check::QuickJoin => Purpose::QuickJoin,
+            Check::Fallback => {
+                // The same choice as for a player whose server closed.
+                *route = route.fallback();
+                Purpose::Fallback
+            }
             _ => Purpose::StaffMove,
         };
         action
+    }
+
+    /// Whether this is the player's own `/lobby`.
+    pub(crate) fn seeks_lobby(&self) -> bool {
+        self.action == Check::Fallback
+    }
+
+    /// Whether the player asked for this move and still waits for an answer.
+    pub(crate) fn asked(&self) -> bool {
+        self.room().is_some() || self.seeks_lobby()
     }
 
     /// Whether the player moves only because their server is being replaced.
@@ -398,9 +413,11 @@ impl SwitchHandle {
         }
     }
 
-    /// Name the open games to a player who reached a lobby.
-    pub(crate) fn games(&self, player: PlayerId, open: OpenGames) {
-        if let Some(entry) = self.sessions().active.get(&player.0) {
+    /// Name the open games in this exact session, in a lobby.
+    pub(crate) fn games(&self, player: PlayerId, epoch: SessionEpoch, open: OpenGames) {
+        if let Some(entry) = self.sessions().active.get(&player.0)
+            && entry.identity.is_some_and(|(_, current)| current == epoch)
+        {
             // Not worth a retry. The player still has `/play`.
             let _ = entry.mail.try_send(Mail::Games(open));
         }
@@ -439,6 +456,24 @@ impl SwitchHandle {
             Check::QuickJoin,
             Some(guard),
         )
+    }
+
+    /// Move a player to a lobby, chosen as for one whose server closed. They
+    /// stay where they are if no lobby takes them. The caller must not await
+    /// this either.
+    pub(crate) fn enter_lobby(
+        &self,
+        player: Uuid,
+    ) -> Result<oneshot::Receiver<Result<(), SwitchError>>, SwitchError> {
+        let id = RequestId::generate();
+        self.enqueue(id, player, None, None, Check::Fallback, None)
+    }
+
+    /// Whether the player plays on a server, with no move in progress.
+    pub(crate) fn settled(&self, player: Uuid) -> bool {
+        let sessions = self.sessions();
+        let entry = sessions.active.get(&player);
+        entry.is_some_and(|entry| entry.confirmed && entry.destination.is_some())
     }
 
     /// Request a directed runtime move after authorization. Hidden and absent
@@ -951,6 +986,35 @@ mod tests {
             let _ = directed.reply.send(result);
         });
         assert_eq!(outcome, MoveOutcome::Stale);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn the_way_to_the_lobby_is_that_of_a_closed_server() -> anyhow::Result<()> {
+        let switches = SwitchHandle::default();
+        assert!(matches!(
+            switches.enter_lobby(Uuid::nil()),
+            Err(SwitchError::Offline)
+        ));
+        let mut session = switches.register(&Profile::offline("Visitor"))?;
+        assert!(!switches.settled(session.id));
+        let _answer = switches.enter_lobby(session.id)?;
+        // A second one waits for the first.
+        assert!(matches!(
+            switches.enter_lobby(session.id),
+            Err(SwitchError::Busy)
+        ));
+        let request = session.requests.recv().await.unwrap();
+        assert!(request.asked() && request.room().is_none());
+        let start = RouteRequest {
+            host: "play.example".into(),
+            purpose: Purpose::StaffMove,
+            permissions: vec!["vip".into()],
+            ..RouteRequest::default()
+        };
+        let mut route = start.clone();
+        assert_eq!(request.apply(&mut route), Check::Fallback);
+        assert_eq!(route, start.fallback());
         Ok(())
     }
 

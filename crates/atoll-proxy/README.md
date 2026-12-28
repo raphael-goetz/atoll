@@ -328,6 +328,18 @@ transaction. A banned player would need a linked web session, which no route
 creates yet, so they cannot appeal. See
 [appeals](../../docs/architecture/appeals.md).
 
+### `/play` and `/lobby` in game
+
+The [listener](src/session/games.rs) answers `/play`, `/lobby` and `/hub` while
+a player is on a server, and adds the first two to the command tree of every
+server. It leaves all three alone without a control plane or when the network
+sets `player_commands` to `false`, which arrives with the next survey.
+A session gets 20 of them a minute and 20 completions a second. `/play` moves a
+player as a menu does. [`/lobby`](src/session/lobby.rs) takes the fallback route
+and keeps the old world until a lobby is ready. The authority works on four lists
+of games at a time and refuses more with status 429, so a crowd in the lobby
+cannot hold up logins.
+
 ### Support in game
 
 `/support` runs in the same place, so it also works while muted or confined.

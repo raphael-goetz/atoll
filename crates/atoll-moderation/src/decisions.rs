@@ -722,12 +722,22 @@ pub fn preview(
     network: NetworkId,
     query: PreviewPolicy,
 ) -> Result<PolicyDecision, ApiError> {
-    let terms = feed::restrictions(tx, network, query.context.subject)?;
+    let terms = restrictions(tx, network, query.context.subject)?;
     Ok(policy::evaluate(
         &terms,
         &query.context,
         query.at.unwrap_or_else(Timestamp::now),
     ))
+}
+
+/// What [preview] evaluates for one player, address restrictions on other
+/// players included. Read it once to check several destinations.
+pub fn restrictions(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    subject: PlayerRef,
+) -> Result<Vec<Restriction>, ApiError> {
+    feed::restrictions(tx, network, subject)
 }
 
 /// One explicit directory entry.
