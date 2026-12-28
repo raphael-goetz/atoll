@@ -3,7 +3,8 @@
 At the end, your network runs again from a backup. You need
 
 - the folder with the backups, or a copy of it,
-- the recovery key, `atoll-recovery.key`,
+- the recovery key, such as `atoll-recovery-3fa2c1d0.key`. The commands below
+  call it `atoll-recovery.key`,
 - the same version of Atoll or a newer one.
 
 If your key is in a password manager, paste its one line into a file with that

@@ -14,13 +14,15 @@ Atoll keeps running while it makes a backup, and players can stay.
 1. Sign in as the owner. On **Home**, choose **Set up backups**. You also find
    it under **Settings**, **This installation**.
 2. Enter the full path of the folder on the host, for example
-   `/mnt/backups/atoll`. The folder must be empty. If Atoll runs as a service,
-   [give it access to the folder](installation.md#allow-a-backup-repository)
-   first. Choose **Next**.
-3. Choose **Save the recovery key**. Look for `atoll-recovery.key` in your
-   downloads and move it to a USB stick or another computer. To put the key in
-   a password manager, choose **Copy instead**.
-4. Tick **I can find it again** and choose **Next**.
+   `/mnt/backups/atoll`. Atoll makes the folder if it is missing. The top folder
+   of a disk is rarely empty, so name a new one on it. If Atoll runs as a
+   service, [give it access to the
+   folder](installation.md#allow-a-backup-repository) first. Choose **Next**.
+3. Choose **Save the recovery key**. Look for the file in your downloads, such
+   as `atoll-recovery-3fa2c1d0.key`, and move it to a USB stick or another
+   computer. To put the key in a password manager, choose **Copy instead**.
+4. Tick **I can find it again**, or choose the file under **Check a key file**,
+   which proves that it is the right one. Choose **Next**.
 5. Keep the suggested times or change them. Choose **Review settings**, then
    **Start backups**.
 6. Wait for the first backup. **Settings**, **This installation** then shows
@@ -29,8 +31,14 @@ Atoll keeps running while it makes a backup, and players can stay.
 **Only the recovery key opens your backups. Atoll cannot make it again, and
 nobody can help you without it.** Keep a second copy.
 
-If you go back in the dialog, you get a new key. Keep the file that you saved
-last. Studio forgets the key when you go on or close the dialog.
+**The right key is the one with the mark that Studio shows.** The mark is the
+eight characters in the name of the file. You also see it beside the folder
+under **Settings**, **This installation**. **Recovery key**, **Check a key
+file** there says whether a file opens your backups. The file never leaves your
+browser. Delete files with another mark, unless they belong to older backups.
+
+To go on with a folder that holds backups already, enter it and choose its key
+file. Studio forgets the key when you go on or close the dialog.
 
 **Copy instead** works only over HTTPS or in a browser on the host itself.
 
@@ -83,7 +91,8 @@ With the suggested times you lose about half an hour of building at most, if no
 backup failed.
 
 A backup covers this host only. A machine that you added to the network needs
-[its own backup](../architecture/store-versions.md#before-an-irreversible-upgrade).
+[its own
+backup](../architecture/store-versions.md#before-an-irreversible-upgrade).
 
 [What a generation holds](../architecture/backups.md#what-a-generation-holds)
 has the full list. One saved state is called a generation there.
