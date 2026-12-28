@@ -6,18 +6,18 @@ use std::time::Duration;
 
 use atoll_ops::{
     Context, Preview, PrincipalKind,
-    auth::{Change, ChangePassword},
+    auth::{Change, ChangePassword, ResetPassword},
 };
 use atoll_store::{
     ReadTransaction, Record, Reversibility, Storage, StoreMigration, WriteTransaction, WriteTx,
 };
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Timestamp};
-use serde_json::json;
+use serde_json::{Value, json};
 
-use super::{ACCOUNTS, HANDLES, PASSWORDS, account};
+use super::{ACCOUNTS, HANDLES, PASSWORDS, PreparedPassword, account, may_delegate};
 use crate::{
     Account, AccountState, Authenticator, Service, conflict, credentials, forbidden, global_staff,
-    invalid, password, preview, record_exchange,
+    invalid, password, preview, record_exchange, roles,
 };
 
 const DAYS: u64 = 7;
@@ -197,6 +197,111 @@ impl Change<ChangePassword> for Service {
         let row = account(tx, id)?;
         store(tx, row, &checked.hash, None)?;
         credentials::end_sessions(tx, |owner, other| owner == id && other != session)?;
+        Ok(id)
+    }
+
+    fn target(output: &AccountId) -> String {
+        output.to_string()
+    }
+}
+
+/// Whoever hands out a password can sign in with it. So they need every right
+/// of that person already, as if they had assigned each of the roles.
+fn may_replace(
+    state: &impl ReadTransaction,
+    actor: AccountId,
+    target: &Account,
+) -> Result<(), ApiError> {
+    if actor == target.id {
+        return Err(
+            forbidden().with_guidance("Change your own password with account.password.change.")
+        );
+    }
+    for assignment in &target.assignments {
+        let scope = assignment.scope.as_ref();
+        let role = roles::role_in_scope(state, &assignment.role, scope)?;
+        may_delegate(state, actor, &role, scope).map_err(|error| {
+            if error.code == ErrorCode::Forbidden {
+                error.with_guidance(
+                    "This person may do things that you may not. Ask somebody who holds at least the same rights, such as an owner.",
+                )
+            } else {
+                error
+            }
+        })?;
+    }
+    Ok(())
+}
+
+fn replacement(
+    state: &impl ReadTransaction,
+    actor: AccountId,
+    id: AccountId,
+    password: &str,
+    expected: AccountState,
+) -> Result<(Account, Value), ApiError> {
+    let target = account(state, id)?.value;
+    may_replace(state, actor, &target)?;
+    password::validate(password)?;
+    if target.state != expected {
+        return Err(match target.state {
+            AccountState::Disabled => conflict("This sign-in is disabled"),
+            AccountState::Active => conflict("This sign-in is not disabled")
+                .with_guidance("Give the person a new password with account.password.reset."),
+        });
+    }
+    // A sign-in in between changes only the last login. It must not turn an
+    // open review into a conflict, but another password or role must.
+    let observed = json!({
+        "password": password_version(state, id)?,
+        "state": target.state,
+        "assignments": target.assignments,
+    });
+    Ok((target, observed))
+}
+
+impl Change<ResetPassword> for Service {
+    fn prepare(&self, ctx: &Context, input: &ResetPassword) -> Result<Context, ApiError> {
+        global_staff(ctx)?;
+        Ok(ctx
+            .clone()
+            .with_service(PreparedPassword(password::hash(&input.password)?)))
+    }
+
+    fn preview(
+        &self,
+        ctx: &Context,
+        input: &ResetPassword,
+        state: &impl ReadTransaction,
+    ) -> Result<Preview, ApiError> {
+        let actor = global_staff(ctx)?;
+        let id = input.account_id;
+        let (_, observed) = replacement(state, actor, id, &input.password, AccountState::Active)?;
+        let tokens = credentials::active_tokens(state, id)?;
+        let mut plan = preview(
+            id,
+            observed,
+            json!({"password":"temporary", "works_for_days":DAYS, "ends_sessions":true, "active_tokens":&tokens}),
+        );
+        if !tokens.is_empty() {
+            plan.impact
+                .warnings
+                .push("Tokens that this person made for programs keep working.".into());
+        }
+        Ok(plan)
+    }
+
+    fn apply(
+        &self,
+        ctx: &Context,
+        input: ResetPassword,
+        tx: &mut WriteTx,
+    ) -> Result<AccountId, ApiError> {
+        let id = input.account_id;
+        let row = account(tx, id)?;
+        let until = works_until(Timestamp::now())?;
+        store(tx, row, &ctx.service::<PreparedPassword>()?.0, Some(until))?;
+        credentials::end_sessions(tx, |owner, _| owner == id)?;
         Ok(id)
     }
 

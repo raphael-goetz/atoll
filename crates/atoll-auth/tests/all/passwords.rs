@@ -152,6 +152,165 @@ async fn an_invitation_opens_one_page_until_its_owner_chooses_a_password() {
 }
 
 #[tokio::test]
+async fn an_ended_invitation_signs_nobody_in_and_a_new_password_replaces_it() {
+    let f = Fixture::new();
+    let (id, first) = invite(&f, "helper").await;
+    let open = f.auth.login("helper", &first, "test").unwrap();
+    end_password(&f, id);
+    // Nothing tells an ended invitation from a name that does not exist.
+    assert_eq!(
+        f.auth.login("helper", &first, "one").err().unwrap(),
+        f.auth.login("nobody", &first, "one").err().unwrap()
+    );
+    assert_eq!(code(context(&f, &open)), ErrorCode::Unauthorized);
+
+    let second = secret();
+    let input = json!({"account_id":id, "password":second});
+    let plan = f
+        .plan(&f.owner, "account.password.reset", &input)
+        .await
+        .unwrap();
+    assert!(!json!(plan).to_string().contains(&second));
+    f.change(&f.owner, "account.password.reset", input)
+        .await
+        .unwrap();
+    let session = f.auth.login("helper", &second, "test").unwrap();
+    let ctx = context(&f, &session).unwrap();
+    assert!(f.auth.must_choose_password(&ctx.principal));
+    let trail = f
+        .read("audit.query", json!({"operation":"account.password.reset"}))
+        .await;
+    assert!(!trail.to_string().contains(&second));
+    let rows: Page<AuditRow> = serde_json::from_value(trail).unwrap();
+    assert_eq!(rows.items[0].actor, f.owner.principal.id);
+    assert_eq!(rows.items[0].target, id.to_string());
+}
+
+#[tokio::test]
+async fn a_new_password_ends_sessions_at_once_and_leaves_tokens() {
+    let f = Fixture::new();
+    let (id, password) = f.account("helper").await;
+    assign(&f, id, "admin").await;
+    let ctx = staff(&f.auth, "helper", &password, None);
+    let script = token(&f, &ctx).await;
+    // A change that the old session has planned must not arrive afterwards.
+    let own = choose(&password, &secret());
+    let planned = f.plan(&ctx, "account.password.change", &own).await.unwrap();
+
+    let input = json!({"account_id":id, "password":secret()});
+    let plan = f
+        .plan(&f.owner, "account.password.reset", &input)
+        .await
+        .unwrap();
+    assert_eq!(plan.impact.changes["active_tokens"], json!(["script"]));
+    assert_eq!(plan.impact.warnings.len(), 1);
+    f.change(&f.owner, "account.password.reset", input)
+        .await
+        .unwrap();
+
+    assert!(!ctx.principal.allows("account.list"));
+    assert!(!ctx.principal.allows("auth.password"));
+    let approved = ctx.fresh().with_approval(&planned, &ctx.principal);
+    let late = f
+        .registry
+        .dispatch(
+            &approved,
+            "account.password.change",
+            apply_call(&planned, own),
+        )
+        .await;
+    assert_eq!(code(late), ErrorCode::Unauthorized);
+    assert!(f.auth.login("helper", &password, "test").is_err());
+    f.auth
+        .authenticate(&script, PrincipalKind::Api, None)
+        .unwrap();
+}
+
+#[tokio::test]
+async fn nobody_hands_out_a_password_for_rights_they_do_not_hold() {
+    let f = Fixture::new();
+    let (admin_id, password) = f.account("admin").await;
+    assign(&f, admin_id, "admin").await;
+    let admin = staff(&f.auth, "admin", &password, None);
+    let (moderator, _) = f.account("moderator").await;
+    let network = NetworkId::generate();
+    let scoped = json!({"account_id":moderator, "role":"moderator", "scope":{"network":network}});
+    f.change(&f.owner, "role.assign", scoped).await.unwrap();
+    let (viewer, _) = f.account("viewer").await;
+    assign(&f, viewer, "viewer").await;
+    let owner: AccountId = f.owner.principal.id.parse().unwrap();
+
+    let name = "account.password.reset";
+    let input = |id: AccountId| json!({"account_id":id, "password":secret()});
+    for (who, id) in [
+        ("owner", owner),
+        ("moderator", moderator),
+        ("self", admin_id),
+    ] {
+        let error = f.change(&admin, name, input(id)).await.unwrap_err();
+        assert_eq!(error.code, ErrorCode::Forbidden, "{who}");
+        assert!(error.guidance().is_some(), "{who}");
+    }
+    let own = f.change(&f.owner, name, input(owner)).await;
+    assert_eq!(code(own), ErrorCode::Forbidden);
+    f.change(&admin, name, input(viewer)).await.unwrap();
+    f.change(&f.owner, name, input(admin_id)).await.unwrap();
+
+    // The person gets more rights while the review is open.
+    let (rising, _) = f.account("rising").await;
+    let (second, password) = f.account("second").await;
+    assign(&f, second, "admin").await;
+    let second = staff(&f.auth, "second", &password, None);
+    let change = input(rising);
+    let plan = f.plan(&second, name, &change).await.unwrap();
+    assign(&f, rising, "owner").await;
+    let approved = second.fresh().with_approval(&plan, &second.principal);
+    let late = f
+        .registry
+        .dispatch(&approved, name, apply_call(&plan, change))
+        .await;
+    assert_eq!(code(late), ErrorCode::Forbidden);
+
+    // No token carries this, whatever its maker may do.
+    let script = token(&f, &f.owner).await;
+    let api = f.auth.context(
+        f.auth
+            .authenticate(&script, PrincipalKind::Api, None)
+            .unwrap(),
+    );
+    for name in [name, "account.password.change"] {
+        assert!(!f.registry.mcp_allowed(name), "{name}");
+        let refused = f.plan(&api, name, &json!({})).await;
+        assert_eq!(code(refused), ErrorCode::Forbidden, "{name}");
+    }
+}
+
+#[tokio::test]
+async fn of_two_new_passwords_at_once_only_the_first_counts() {
+    let f = Fixture::new();
+    let (id, _) = f.account("helper").await;
+    let (first, second) = (secret(), secret());
+    let name = "account.password.reset";
+    let input = |password: &str| json!({"account_id":id, "password":password});
+    let one = f.plan(&f.owner, name, &input(&first)).await.unwrap();
+    let two = f.plan(&f.owner, name, &input(&second)).await.unwrap();
+    let apply = async |plan, input| {
+        let ctx = f.owner.fresh().with_approval(plan, &f.owner.principal);
+        let call = apply_call(plan, input);
+        // The answer gets lost, so the same request arrives twice.
+        let done = f.registry.dispatch(&ctx, name, call.clone()).await;
+        let again = f.registry.dispatch(&ctx, name, call).await;
+        assert_eq!(done.is_ok(), again.is_ok());
+        done
+    };
+    apply(&one, input(&first)).await.unwrap();
+    // Whoever got the first text can use it. The second person is told.
+    let late = apply(&two, input(&second)).await;
+    assert_eq!(code(late), ErrorCode::Conflict);
+    f.auth.login("helper", &first, "test").unwrap();
+}
+
+#[tokio::test]
 async fn a_repeated_change_after_a_lost_answer_succeeds_and_guessing_is_limited() {
     let f = Fixture::new();
     let (_, password) = f.account("helper").await;

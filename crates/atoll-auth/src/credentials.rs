@@ -977,6 +977,31 @@ pub(super) fn end_sessions(
     end(tx, |c| c.delegation.is_none() && selected(c.issuer, c.id))
 }
 
+/// The names of this account's tokens that still work, oldest first.
+pub(super) fn active_tokens(
+    tx: &impl ReadTransaction,
+    issuer: AccountId,
+) -> Result<Vec<String>, ApiError> {
+    let now = Timestamp::now();
+    let mut active = Vec::new();
+    for id in tx
+        .get(INVENTORY, &issuer)?
+        .map(|r| r.value)
+        .unwrap_or_default()
+    {
+        let Some(row) = tx.get(CREDENTIALS, &id)? else {
+            continue;
+        };
+        if row.value.revoked_at.is_none()
+            && row.value.expires_at > now
+            && let Some(delegation) = row.value.delegation
+        {
+            active.push(delegation.label);
+        }
+    }
+    Ok(active)
+}
+
 /// The caller's own signed-in session. Work that outlives its session and
 /// delegated credentials have none.
 pub(super) fn live_session(
