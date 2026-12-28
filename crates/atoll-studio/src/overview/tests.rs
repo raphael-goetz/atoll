@@ -219,6 +219,7 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
     let items = steps::checklist(&facts, &page, network).unwrap();
     let html = dioxus::ssr::render_element(rsx! { Setup { items } });
     assert!(html.contains("Copy address") && html.contains("Only from this computer"));
+    page.lobby_visited = true;
     facts.games = Some(parse(
         json!([{"key":"race","name":"Race","published":true}]),
     ));
