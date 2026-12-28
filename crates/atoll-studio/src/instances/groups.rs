@@ -5,7 +5,7 @@ use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Timestamp};
 use atoll_ui::{
     Alert, AlertTone, Button, ButtonVariant, Choice, Glyph, Modal, ModalKind, NumberField,
     ReadState, Scope, Select, ShellNavigation, format_number,
-    page::{PageHead, StateText, Trouble, Waiting},
+    page::{PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
@@ -14,7 +14,7 @@ use super::{
     GroupInfo, Proposal, Replica,
     create::AddServers,
     failure,
-    summary::{GroupRow, Titles, ticks},
+    summary::{GroupRow, Square, Titles, ordinary, ticks},
 };
 use crate::{
     Route,
@@ -310,7 +310,11 @@ pub(crate) fn GroupsPanel(
         .iter()
         .any(|row| row.speed().is_some_and(|rate| rate <= 19_000));
     let show_count = data.iter().any(|row| row.running() != 1);
+    // Ordinary states are the square beside the name. A column of words
+    // stands only while one of the servers has something to say.
+    let show_state = data.iter().any(|row| !ordinary(row.state().0));
     let visible = |column| match column {
+        1 => show_state,
         3 => show_speed,
         4 => show_count,
         _ => true,
@@ -336,7 +340,7 @@ pub(crate) fn GroupsPanel(
             table { class: "servers-table servers-directory", aria_label: "Servers",
                 thead { tr {
                     for (index, label) in ["Name", "State", "Players", "Speed", "Running"].into_iter().enumerate().filter(|(index,_)|visible(*index)) {
-                        th { scope: "col",
+                        th { scope: "col", class: if index > 1 { "servers-number" },
                             aria_sort: if column != index { "none" } else if reverse { "descending" } else { "ascending" },
                             button { r#type: "button", onclick: move |_| sort_by(sorting,index), "{label}" }
                         }
@@ -344,7 +348,7 @@ pub(crate) fn GroupsPanel(
                 } }
                 tbody {
                     for row in order {
-                        {server_row(network, row, show_speed, show_count)}
+                        {server_row(network, row, show_state, show_speed, show_count)}
                     }
                 }
             }
@@ -352,24 +356,32 @@ pub(crate) fn GroupsPanel(
     }
 }
 
-fn server_row(network: NetworkId, row: &GroupRow, show_speed: bool, show_count: bool) -> Element {
+fn server_row(
+    network: NetworkId,
+    row: &GroupRow,
+    show_state: bool,
+    show_speed: bool,
+    show_count: bool,
+) -> Element {
     let (mood, text) = row.state();
+    let quiet = ordinary(mood);
     let running = row.running();
     let speed = row.speed();
     rsx! {
         tr { key: "{row.group.id}",
             th { scope: "row",
+                Square { mood, text, spoken: !quiet }
                 ServerLink { label: row.group.name.clone(), href: Route::group(Some(network), row.group.id).to_string() }
             }
-            td { StateText { mood, text } }
-            td { "data-label": "Players", "{row.occupancy()}" }
+            if show_state { td { class: "servers-state", if !quiet { "{text}" } } }
+            td { class: "servers-number", "data-label": "Players", "{row.occupancy()}" }
             if show_speed {
-                td { "data-label": "Speed",
+                td { class: "servers-number", "data-label": "Speed",
                     if let Some(rate) = speed.filter(|rate| *rate <= 19_000) { "{ticks(rate)} of 20 ticks" }
                 }
             }
             if show_count {
-                td { "data-label": "Running",
+                td { class: "servers-number", "data-label": "Running",
                     if running == row.desired { "{running}" } else { "{running} of {row.desired}" }
                 }
             }

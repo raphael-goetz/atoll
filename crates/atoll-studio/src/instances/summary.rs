@@ -3,6 +3,7 @@
 use atoll_client::Client;
 use atoll_types::{ApiError, Timestamp};
 use atoll_ui::{Status, format_number, page::Mood};
+use dioxus::prelude::*;
 
 use super::{GroupInfo, Replica};
 use crate::{
@@ -232,6 +233,29 @@ impl Replica {
                 phase("preparing")
             }
             _ => phase("starting"),
+        }
+    }
+}
+
+/// Nothing to say in words: it runs, and at full speed.
+pub(super) fn ordinary(mood: Mood) -> bool {
+    mood == Mood::Good
+}
+
+/// A coloured square. Its meaning shows on hover and stands beside it for
+/// screen readers, unless `spoken` words nearby already say it.
+#[component]
+pub(super) fn Square(mood: Mood, text: String, #[props(default)] spoken: bool) -> Element {
+    let tone = match mood {
+        Mood::Good => "good",
+        Mood::Attention => "attention",
+        Mood::Bad => "bad",
+        Mood::Idle => "idle",
+    };
+    rsx! {
+        span { class:"servers-square", title:text.clone(),
+            span { class:"ui-state-text", "data-mood":tone, aria_hidden:"true" }
+            if !spoken { span { class:"ui-sr-only", "{text}" } }
         }
     }
 }

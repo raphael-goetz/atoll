@@ -567,12 +567,14 @@ fn one_server_row_excludes_old_stops_and_keeps_unknown_counts_unknown() {
     ] {
         assert!(ready.contains(cue), "{cue} in {ready}");
     }
-    assert!(!ready.contains("Stopped"));
+    assert!(!ready.contains("Stopped") && !ready.contains(">State<"));
     assert!(!ready.contains("Smooth") && !ready.contains("Speed"));
     let mut single = data.clone();
     single.replicas.truncate(1);
     let ordinary = html(ReadState::Ready(vec![single]));
+    // One of the two copies is missing, so the state needs its words.
     assert_eq!(ordinary.matches("scope=\"col\"").count(), 3);
+    assert!(ordinary.contains(">State<") && ordinary.contains("Missing a report"));
     data.replicas[0]
         .base
         .runtime

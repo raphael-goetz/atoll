@@ -30,7 +30,10 @@ r#"
 .servers-table :is(td,th):first-child { padding-left:0 }
 .servers-table :is(td,th):last-child { text-align:right; padding-right:.75rem }
 .servers-table tr>:nth-child(3),.servers-copies tr>:nth-child(4) { text-align:right }
-.servers-directory tr>:first-child { width:24% }
+.servers-directory tr>:first-child { width:40% }
+.servers-directory .servers-number { text-align:right }
+.servers-square { position:relative; z-index:1; margin-inline-end:.5625rem }
+.servers-kind { margin-inline-start:.25rem; font-size:.8125rem; color:var(--muted) }
 .servers-table thead th { height:2.5rem; border-color:var(--border); color:var(--muted); font:400 .8125rem/1.45 var(--font-body) }
 .servers-table thead button { min-height:2rem; background:transparent; color:inherit; border:0; font:inherit; cursor:pointer; padding:0 }
 .servers-table thead button:hover,.servers-name:hover { text-decoration:underline; color:var(--accent) }
@@ -104,6 +107,8 @@ r#"
   .servers-table tbody td:nth-child(2) { grid-column:1 / -1; grid-row:2 }
   .servers-table tbody td:nth-child(3) { grid-column:2; grid-row:1; text-align:right }
   .servers-table tbody td:last-child { text-align:right }
+  .servers-directory tbody .servers-number:nth-child(2) { grid-column:2; grid-row:1 }
+  .servers-directory tbody .servers-number:nth-child(2) ~ .servers-number { grid-column:1/-1; grid-row:auto; text-align:left }
   .servers-table:is(.queue-places,.queue-games) tbody td:last-child { grid-column:1/-1; text-align:left }
   .servers-table td[data-label]:not(:empty)::before { content:attr(data-label); display:block; color:var(--muted); font-size:.8125rem }
   .servers-table tbody td:empty { display:none }
