@@ -22,7 +22,8 @@ or connect programs to it.
 | Connect Discord | [Get notifications](guide/notifications.md) and [link accounts](guide/discord.md) |
 | Give a player their data or erase it | [Answer a privacy request](guide/privacy-requests.md) |
 | See when people play | [See when people play](guide/trends.md) |
-| Keep a copy, or update Atoll | [Upgrades and backups](guide/upgrades.md) |
+| Keep a copy of my network | [Set up backups](guide/backups.md) and [restore one](guide/restore.md) |
+| Update or restart Atoll | [Update Atoll](guide/upgrades.md) and [restart](guide/restart.md) |
 | Find out why something fails | [Troubleshooting](guide/troubleshooting.md) |
 
 | To work on Atoll or with its API | Read |
