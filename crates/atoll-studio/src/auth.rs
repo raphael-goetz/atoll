@@ -9,8 +9,9 @@ use atoll_ui::{
 };
 use dioxus::prelude::*;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
-use crate::{Palette, workspace::Workspace};
+use crate::{Palette, integrations::settings::InstallationClient, passwords, workspace::Workspace};
 
 /// The current session's handle is held only in memory.
 #[derive(Clone, Default, PartialEq)]
@@ -52,12 +53,17 @@ pub(super) async fn exchange(
     client
         .apply::<serde::de::IgnoredAny>(operation, &input, plan.plan_id, None)
         .await?;
+    tell_other_tabs();
+    Ok(())
+}
+
+/// The other tabs of this browser share the session and have to look at it
+/// again. A notification carries no identity or credential.
+pub(super) fn tell_other_tabs() {
     #[cfg(target_arch = "wasm32")]
     if let Some(channel) = consume_context::<Option<web_sys::BroadcastChannel>>() {
-        // A notification carries no identity or credential.
         let _ = channel.post_message(&web_sys::wasm_bindgen::JsValue::NULL);
     }
-    Ok(())
 }
 
 fn discovery_failure(code: ErrorCode) -> (&'static str, &'static str) {
@@ -96,15 +102,24 @@ pub(super) fn Gate(
     let mut access = use_signal(ReadState::<()>::default);
     let mut reason = use_signal(|| None::<ErrorCode>);
     let mut notice = use_signal(|| None::<String>);
+    let InstallationClient(own) = use_context();
+    // The host answers nothing else until this person chose a password.
+    let mut choose = use_signal(|| false);
+    // What was typed at sign-in a moment ago, so that nobody types it twice.
+    let mut typed = use_signal(|| Zeroizing::new(String::new()));
     let mut restore = use_future(move || async move {
         let mut delay = 1_000;
         loop {
             match client().discover_session().await {
-                Ok((items, handle)) => {
-                    if handle.is_some() {
-                        account.set(SignedIn(handle));
+                Ok(session) => {
+                    if session.handle.is_some() {
+                        account.set(SignedIn(session.handle));
                     }
-                    catalog.set(items);
+                    if !session.choose_password {
+                        typed.set(Zeroizing::new(String::new()));
+                    }
+                    choose.set(session.choose_password);
+                    catalog.set(session.operations);
                     access.set(ReadState::Ready(()));
                 }
                 Err(error) if error.code == ErrorCode::Unauthorized => {
@@ -145,8 +160,9 @@ pub(super) fn Gate(
             }
         },
         ReadState::Empty => rsx! {
-            SignIn { client, notice: notice(), on_success: move |name| {
+            SignIn { client, notice: notice(), on_success: move |(name, password)| {
                 account.set(SignedIn(Some(name)));
+                typed.set(password);
                 notice.set(Some("Studio couldn’t restore this session. Allow same-origin cookies and sign in again.".into()));
                 access.set(ReadState::Loading);
                 restore.restart();
@@ -163,6 +179,22 @@ pub(super) fn Gate(
                     } } }
                 }
             }
+        },
+        ReadState::Ready(()) | ReadState::Stale { .. } if choose() => rsx! {
+            passwords::Choose { client: own, handle: account().0, typed: typed.peek().clone(),
+                on_done: move |_| {
+                    typed.set(Zeroizing::new(String::new()));
+                    notice.set(None);
+                    access.set(ReadState::Loading);
+                    restore.restart();
+                },
+                on_expired: move |_| {
+                    typed.set(Zeroizing::new(String::new()));
+                    account.set(SignedIn::default());
+                    catalog.write().clear();
+                    notice.set(None);
+                    access.set(ReadState::Empty);
+                } }
         },
         ReadState::Ready(()) | ReadState::Stale { .. } => rsx! {
             Workspace { client, installation, network, catalog, on_expired: move |_| {
@@ -190,7 +222,7 @@ fn correction(code: ErrorCode) -> &'static str {
 fn SignIn(
     client: Signal<Client>,
     notice: Option<String>,
-    on_success: EventHandler<String>,
+    on_success: EventHandler<(String, Zeroizing<String>)>,
 ) -> Element {
     let mut handle = use_signal(String::new);
     let mut password = use_signal(String::new);
@@ -217,8 +249,9 @@ fn SignIn(
         state.set(WriteState::Pending { request_id });
         let code = factor();
         let name = handle().trim().to_owned();
+        let typed = Zeroizing::new(password());
         let input = json!({
-            "handle": name, "password": password(),
+            "handle": name, "password": typed.as_str(),
             "second_factor": (!code.is_empty()).then_some(code),
         });
         spawn(async move {
@@ -229,7 +262,7 @@ fn SignIn(
             match result {
                 Ok(()) => {
                     state.set(WriteState::Succeeded);
-                    on_success.call(name);
+                    on_success.call((name, typed));
                 }
                 Err(error) => state.set(WriteState::Failed {
                     message: correction(error.code).into(),
@@ -266,6 +299,12 @@ fn SignIn(
                     Button { label: "Sign in", icon: Glyph::ArrowRight, variant: ButtonVariant::Primary,
                         size: ControlSize::Large, full_width: true,
                         submit: true, pending: pending.then(|| "Signing in".to_string()), on_press: |_| {} }
+                    details { class: "ui-disclosure",
+                        summary { "I forgot my password" }
+                        p { "Ask somebody who runs this network for a new one. If that is you, run "
+                            code { "atoll auth reset-password" } " on the machine." }
+                        p { "A password from an invitation works for 7 days." }
+                    }
                     Divider { decorative: true }
                     aside { class: "studio-setup", aria_labelledby: "setup-heading",
                         h2 { class: "ui-data-heading", id: "setup-heading", "First time here?" }
@@ -310,6 +349,9 @@ mod tests {
         assert!(html.contains("autocomplete=\"current-password\""));
         assert!(html.contains("type=\"submit\""));
         assert_eq!(html.matches("<form").count(), 1);
+        assert!(html.contains("<summary>I forgot my password</summary>"));
+        assert!(html.contains("Ask somebody who runs this network for a new one."));
+        assert!(html.contains("atoll auth reset-password"));
         assert!(!html.contains("account.create"));
         assert_eq!(
             correction(ErrorCode::Unauthorized),

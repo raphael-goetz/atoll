@@ -51,7 +51,7 @@ async fn accounts(owner: &Client) -> Vec<Value> {
         .output
 }
 
-async fn account(owner: &Client, handle: &str) -> Option<Value> {
+pub(super) async fn account(owner: &Client, handle: &str) -> Option<Value> {
     accounts(owner)
         .await
         .into_iter()
@@ -83,13 +83,14 @@ async fn review(client: &Client, network: NetworkId, name: &str) -> VirtualDom {
 }
 
 /// The password in the text that was copied.
-fn copied() -> (String, String) {
+pub(super) fn copied() -> (String, String) {
     let taken = fixture::TAKEN.take();
     let [(to, text)] = taken.as_slice() else {
         panic!("expected one copied invitation");
     };
     assert_eq!(to, "clipboard");
-    let password = text.rsplit_once("Password: ").unwrap().1.to_owned();
+    let password = text.rsplit_once("Password: ").unwrap().1;
+    let password = password.lines().next().unwrap().to_owned();
     (text.clone(), password)
 }
 
@@ -99,7 +100,7 @@ fn signs_in(store: &Store, handle: &str, password: &str) -> bool {
         .is_ok()
 }
 
-async fn team() -> (
+pub(super) async fn team() -> (
     tempfile::TempDir,
     Store,
     Client,
@@ -146,6 +147,11 @@ async fn an_invitation_creates_the_sign_in_with_its_role_and_shows_the_password_
     let (text, password) = copied();
     assert!(text.contains("Studio: http") && text.contains("Sign-in name: lena.weiss"));
     assert!(html.contains(&password));
+    assert!(
+        text.contains(
+            "\nYou choose your own password when you first sign in. This one works until "
+        )
+    );
     assert!(signs_in(&store, "lena.weiss", &password));
     assert_eq!(
         account(&owner, "lena.weiss").await.unwrap()["assignments"],
@@ -157,11 +163,8 @@ async fn an_invitation_creates_the_sign_in_with_its_role_and_shows_the_password_
     })
     .await;
     assert!(!html.contains(&password) && !html.contains("No rights yet"));
-    assert_eq!(
-        html.matches("Never signed in.").count(),
-        0,
-        "Lena has signed in"
-    );
+    // Lena signed in, but has not chosen a password yet.
+    assert!(html.contains("Has a new password that works until "));
     server.abort();
 }
 
@@ -200,10 +203,9 @@ async fn a_taken_name_and_a_role_beyond_ones_own_rights_create_nothing() {
         json!({"account_id":admin,"role":"admin"}),
     )
     .await;
-    let token = Authenticator::new(store.clone())
-        .login("admin", &password, "fixture")
-        .unwrap()
-        .token;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("admin", &password).unwrap();
+    let token = auth.login("admin", &password, "fixture").unwrap().token;
     let admin = Client::new(&base).unwrap().cookie(token);
     let mut dom = mount(&admin, &format!("/settings/team?network={network}"));
     settle(&mut dom, "the team", |html| {
@@ -311,7 +313,7 @@ async fn somebody_without_rights_stands_in_the_list_with_a_button() {
     .await;
     assert_eq!(
         dioxus::ssr::render(&dom)
-            .matches("Never signed in.")
+            .matches("Invited, the password works until ")
             .count(),
         1
     );
@@ -570,7 +572,7 @@ async fn no_way_out_loses_the_password_without_asking_once() {
     assert!(html.contains("You haven’t copied the invitation.") && html.contains("invitation"));
     press(&mut dom, "Done");
     settle(&mut dom, "the closed dialog", |html| {
-        !html.contains("Give them this") && html.contains("Never signed in.")
+        !html.contains("Give them this") && html.contains("Invited, the password works until ")
     })
     .await;
     assert!(fixture::TAKEN.take().is_empty());

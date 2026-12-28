@@ -47,6 +47,7 @@ pub const STORE_MIGRATIONS: &[StoreMigration] = &[
     migrations::ERASURE_REPLAY,
     migrations::UNRESOLVED_CASES,
     players::visits::FILL,
+    accounts::passwords::FENCE,
 ];
 
 /// The installation catalog with control-plane and identity operations.
@@ -370,6 +371,7 @@ mod tests {
                 "privacy.erasure-replay",
                 "moderation.unresolved-cases-v1",
                 "players.recent-visits-v1",
+                "auth.temporary-passwords-v1",
             ]
         );
     }

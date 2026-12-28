@@ -84,14 +84,40 @@ pub(super) fn run(args: &ArgMatches) -> Result<Value, ApiError> {
         .get_one::<String>("handle")
         .ok_or_else(|| invalid("Missing owner handle"))?;
     let display = args.get_one::<String>("display-name").unwrap_or(handle);
-    let password = read_password()?;
+    let password = read_password("Owner password: ")?;
     let auth = Authenticator::new(open_store(args)?);
     let id = auth.bootstrap(handle, display, &password)?;
     Ok(json!({ "account_id": id }))
 }
 
-fn read_password() -> Result<String, ApiError> {
-    let password = secret("Owner password: ")?;
+/// Somebody who may open the data directory needs no other proof. It is the
+/// way back in when nobody is left who could hand out a new password.
+pub(super) fn reset_command() -> Command {
+    Command::new("reset-password")
+        .about("Choose a new password on this machine, while the control process is stopped")
+        .after_help("Stop Atoll first. Enter the password twice at the hidden prompt, or pipe one line on stdin. Every open sign-in of this person ends. Tokens for programs keep working.")
+        .arg(arg!(<NAME> "Sign-in name, such as owner"))
+        .arg(data_dir())
+}
+
+pub(super) fn reset(args: &ArgMatches) -> Result<Value, ApiError> {
+    let name = args
+        .get_one::<String>("NAME")
+        .ok_or_else(|| invalid("Name the person who signs in"))?;
+    // A mistyped directory must not become a new, empty installation.
+    if !directory(args)?.join(atoll_store::DATABASE).is_file() {
+        return Err(invalid(
+            "There is no Atoll installation in this directory. Name it with --data-dir",
+        ));
+    }
+    let auth = Authenticator::new(open_store(args)?);
+    auth.check_reset(name)?;
+    let id = auth.reset_password(name, &read_password("New password: ")?)?;
+    Ok(json!({ "account_id": id, "next": "Start Atoll again and sign in with the new password." }))
+}
+
+fn read_password(label: &str) -> Result<String, ApiError> {
+    let password = secret(label)?;
     if io::stdin().is_terminal() && password != secret("Confirm password: ")? {
         return Err(invalid("Password confirmation did not match"));
     }

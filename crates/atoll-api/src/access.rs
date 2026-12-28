@@ -9,7 +9,7 @@ use std::{
 
 use atoll_ops::{
     Context, Principal, PrincipalKind,
-    auth::{Contract, Login},
+    auth::{ChangePassword, Contract, Login, Logout},
     control::{NODE_ARTIFACT, NODE_ASSIGNMENTS, NODE_ENROLL, NODE_HEARTBEAT, NODE_REPORT},
 };
 use atoll_types::{ApiError, ErrorCode, OperationId, Scope, TokenId};
@@ -315,6 +315,25 @@ impl Attempt {
     }
 }
 
+/// A session that began with a temporary password reaches nothing else. The
+/// registry refuses every other operation as well. This also covers routes
+/// that ask for no capability of their own, and says what to do.
+fn may_choose_password(method: &Method, path: &str) -> bool {
+    if method == Method::GET {
+        return matches!(path, "/v1/session/csrf" | "/v1/operations");
+    }
+    method == Method::POST
+        && path
+            .strip_prefix("/v1/operations/")
+            .is_some_and(|name| [ChangePassword::NAME, Logout::NAME].contains(&name))
+}
+
+fn choose_password() -> ApiError {
+    ApiError::new(ErrorCode::Forbidden, "Choose your own password first").with_guidance(
+        "Somebody else made the password you signed in with. Open Studio and choose your own, or use account.password.change.",
+    )
+}
+
 async fn authenticate(
     api: &Api,
     request: &mut Request,
@@ -456,7 +475,18 @@ pub(super) async fn guard(
         let mut ctx = authenticate(&api, &mut request, trace, &mut attempt).await?;
         ctx.request_id = trace;
         attempt = Attempt::Identified(ctx.principal.clone());
+        // The limits come first, so that a refused session cannot read on and on.
         let _permit = api.quotas.enter(&ctx.principal, peer(&request), &api)?;
+        if !may_choose_password(request.method(), request.uri().path()) {
+            let (auth, principal) = (api.auth.clone(), ctx.principal.clone());
+            let choosing =
+                tokio::task::spawn_blocking(move || auth.must_choose_password(&principal))
+                    .await
+                    .map_err(|_| internal())?;
+            if choosing {
+                return Err(choose_password());
+            }
+        }
         if !passive(&api, &request) {
             note_use(&api, &ctx.principal).await?;
         }

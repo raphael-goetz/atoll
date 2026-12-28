@@ -130,6 +130,7 @@ impl Host {
         )
         .await
         .unwrap();
+        self.auth.reset_password(handle, &password).unwrap();
         self.auth.login(handle, &password, "fixture").unwrap()
     }
 

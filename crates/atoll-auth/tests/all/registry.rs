@@ -11,15 +11,20 @@ use atoll_store::Store;
 use atoll_types::{AccountId, ApiError, ErrorCode, OperationId, Page};
 use serde_json::{Value, json};
 
-struct Fixture {
-    store: Store,
-    auth: Authenticator,
-    registry: Registry,
-    owner: Context,
+pub(super) struct Fixture {
+    pub(super) store: Store,
+    pub(super) auth: Authenticator,
+    pub(super) registry: Registry,
+    pub(super) owner: Context,
     _dir: tempfile::TempDir,
 }
 
-fn staff(auth: &Authenticator, handle: &str, password: &str, scope: Option<Scope>) -> Context {
+pub(super) fn staff(
+    auth: &Authenticator,
+    handle: &str,
+    password: &str,
+    scope: Option<Scope>,
+) -> Context {
     let session = auth.login(handle, password, "test").unwrap();
     let principal = auth
         .authenticate(&session.token, PrincipalKind::Staff, scope)
@@ -27,7 +32,7 @@ fn staff(auth: &Authenticator, handle: &str, password: &str, scope: Option<Scope
     auth.context(principal)
 }
 
-fn apply_call(plan: &Plan, input: Value) -> Call {
+pub(super) fn apply_call(plan: &Plan, input: Value) -> Call {
     Call {
         input,
         mode: Mode::Apply,
@@ -36,7 +41,7 @@ fn apply_call(plan: &Plan, input: Value) -> Call {
 }
 
 impl Fixture {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path()).unwrap();
         let auth = Authenticator::new(store.clone());
@@ -51,7 +56,12 @@ impl Fixture {
         }
     }
 
-    async fn plan(&self, ctx: &Context, name: &str, input: &Value) -> Result<Plan, ApiError> {
+    pub(super) async fn plan(
+        &self,
+        ctx: &Context,
+        name: &str,
+        input: &Value,
+    ) -> Result<Plan, ApiError> {
         let call = Call {
             input: input.clone(),
             mode: Mode::Plan,
@@ -61,7 +71,12 @@ impl Fixture {
         Ok(serde_json::from_value(result).unwrap())
     }
 
-    async fn change(&self, ctx: &Context, name: &str, input: Value) -> Result<Value, ApiError> {
+    pub(super) async fn change(
+        &self,
+        ctx: &Context,
+        name: &str,
+        input: Value,
+    ) -> Result<Value, ApiError> {
         let plan = self.plan(ctx, name, &input).await?;
         let approved = ctx.fresh().with_approval(&plan, &ctx.principal);
         self.registry
@@ -69,17 +84,19 @@ impl Fixture {
             .await
     }
 
-    async fn account(&self, handle: &str) -> (AccountId, String) {
+    pub(super) async fn account(&self, handle: &str) -> (AccountId, String) {
         let password = OperationId::generate().to_string();
         let input = json!({"handle": handle, "display_name": "Staff", "password": password});
         let result = self
             .change(&self.owner, "account.create", input)
             .await
             .unwrap();
+        // The person has already chosen their own password.
+        self.auth.reset_password(handle, &password).unwrap();
         (serde_json::from_value(result).unwrap(), password)
     }
 
-    async fn read(&self, name: &str, input: Value) -> Value {
+    pub(super) async fn read(&self, name: &str, input: Value) -> Value {
         self.registry
             .dispatch(
                 &self.owner.fresh(),

@@ -718,6 +718,7 @@ async fn revoked_role_ends_an_idle_stream_and_prevents_replay() {
         .await;
     let mut role = json!({"role":"developer","account_id":account});
     host.approved("role.assign", role.clone()).await;
+    host.auth.reset_password("editor", &password).unwrap();
     let session = host.auth.login("editor", &password, "fixture").unwrap();
     let client = Client::new(&host.url).unwrap().cookie(session.token);
     let mut stream = client.events(Increment::NAME, 0).await.unwrap();
@@ -806,6 +807,97 @@ async fn pages_require_the_same_credential_query_and_revision() {
             .code,
         ErrorCode::Conflict
     );
+}
+
+#[tokio::test]
+async fn a_temporary_password_reaches_only_the_choice_of_another_one() {
+    let host = Host::new(Limits::default()).await;
+    let first = OperationId::generate().to_string();
+    let account = host
+        .approved(
+            "account.create",
+            json!({"handle":"helper", "display_name":"Helper", "password":first}),
+        )
+        .await;
+    host.approved(
+        "role.assign",
+        json!({"account_id":account, "role":"developer"}),
+    )
+    .await;
+    let session = host.auth.login("helper", &first, "fixture").unwrap().token;
+    let cookie = format!("atoll_session={session}");
+    let get = |path: &str| {
+        host.http
+            .get(format!("{}{path}", host.url))
+            .header("cookie", &cookie)
+            .header("x-atoll-include-handle", "1")
+            .send()
+    };
+    let catalog = get("/v1/operations").await.unwrap();
+    assert_eq!(catalog.headers()["x-atoll-choose-password"], "1");
+    let proof = get("/v1/session/csrf")
+        .await
+        .unwrap()
+        .json::<CsrfToken>()
+        .await
+        .unwrap()
+        .csrf;
+    let post = |path: String, body: Value| {
+        host.http
+            .post(format!("{}{path}", host.url))
+            .header("cookie", &cookie)
+            .header("origin", &host.url)
+            .header("x-atoll-csrf", &proof)
+            .json(&body)
+            .send()
+    };
+    let subscribe = json!({"operation":Increment::NAME});
+    for response in [
+        get("/v1/openapi.json").await.unwrap(),
+        get("/v1/anything").await.unwrap(),
+        post("/v1/uploads?kind=asset".into(), json!({}))
+            .await
+            .unwrap(),
+        post("/v1/events/ticket".into(), subscribe).await.unwrap(),
+        post(
+            format!("/v1/operations/{}", Increment::NAME),
+            json!({"mode":"plan","input":{"amount":1}}),
+        )
+        .await
+        .unwrap(),
+    ] {
+        let url = response.url().path().to_owned();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{url}");
+        let error = response.json::<ApiError>().await.unwrap();
+        assert_eq!(error.message, "Choose your own password first", "{url}");
+    }
+
+    let helper = Client::new(&host.url).unwrap().cookie(&session);
+    let own = OperationId::generate().to_string();
+    let input = json!({"current_password":first, "new_password":own});
+    let name = "account.password.change";
+    let plan = helper.plan(name, &input).await.unwrap();
+    helper
+        .clone()
+        .confirm(&plan.digest)
+        .apply::<Value>(name, &input, plan.plan_id, None)
+        .await
+        .unwrap();
+    let catalog = get("/v1/operations").await.unwrap();
+    assert!(!catalog.headers().contains_key("x-atoll-choose-password"));
+    let mut stream = helper.events(Increment::NAME, 0).await.unwrap();
+    increment(&host.owner).await;
+    timeout(WAIT, stream.recv()).await.unwrap().unwrap();
+
+    // A new password from somebody else ends even an open live connection.
+    host.approved(
+        "account.password.reset",
+        json!({"account_id":account, "password":OperationId::generate().to_string()}),
+    )
+    .await;
+    assert!(timeout(WAIT, stream.recv()).await.unwrap().is_err());
+    let error = helper.discover_page(None).await.unwrap_err();
+    assert_eq!(error.code, ErrorCode::Unauthorized);
 }
 
 #[tokio::test]
@@ -1082,6 +1174,7 @@ async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() 
     let password = OperationId::generate().to_string();
     let account = json!({"handle":"operator","display_name":"Operator","password":password});
     let account = host.approved("account.create", account).await;
+    host.auth.reset_password("operator", &password).unwrap();
     let session = host.auth.login("operator", &password, "fixture").unwrap();
     let operator = Client::new(&host.url).unwrap().cookie(&session.token);
     operator.discover_page(None).await.unwrap();

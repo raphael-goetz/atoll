@@ -11,6 +11,8 @@ from an operation. `--json` turns both into machine-readable output. Set
 | `--listen-api requires a loopback address` | Studio, the API and MCP are local in all-in-one mode. | Reach them through an SSH tunnel, or run `atoll api serve` with TLS for remote access. |
 | `--offline-dev requires a loopback Java listener` | Offline mode skips account checks. | Use it only for local tests, without `--listen-public` on another address. |
 | `Press Ctrl-C to set up the first owner` | The data directory has no owner account yet. | Stop Atoll, run `atoll auth bootstrap` with the same `--data-dir`, then start it again. |
+| Nobody can sign in, or a password no longer works | It was forgotten, or it came from an invitation and its 7 days are over. | See [I forgot my password](#i-forgot-my-password). |
+| `Choose your own password first` | You signed in with a password that somebody else made. | Open Studio, sign in and choose your own. Then run `atoll auth login` again. |
 | `You are not signed in to …` | No session is saved for this host, or it has ended. | Run `atoll auth login`. A session ends after 30 minutes without use or 12 hours in total. |
 | `Staff approval required` | The change needs a staff member to confirm its exact plan. | Follow the next step in the message. Staff can use `atoll ops call <operation> --review`; `atoll ops call plan.list` shows plans that wait for them. |
 | `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped, or it uses another data directory. | Pass the same `--data-dir` as `atoll up`. |
@@ -25,6 +27,30 @@ from an operation. `--json` turns both into machine-readable output. Set
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
 | "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
 | A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
+
+## I forgot my password
+
+Ask somebody who runs the network. They open **Settings → Team**, choose
+**New password** in the menu next to your name and send you the text. That
+password works for 7 days, and you choose your own when you sign in. They need
+every right that you have. Only an owner can do this for an owner.
+
+If you run the network yourself, choose a new password on the machine. Stop
+Atoll first, because only one process can open its data:
+
+```sh
+./atoll auth reset-password owner
+```
+
+Use your own sign-in name if it is not `owner`, and the same `--data-dir` as
+`atoll up`. The command asks for the new password twice and shows nothing
+while you type. It signs you out everywhere. Then start Atoll again.
+
+Whoever can open the data directory can do this. Keep other people on the
+machine out of it.
+
+To change a password that you still know, open the button with your initial in
+Studio and choose **Change password**.
 
 ## Masked chat
 
