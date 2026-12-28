@@ -552,7 +552,7 @@ reviewer's `plan.approve`. The turn operations are not listed on MCP.
    `kraken.schema.install_interactions` installs `atoll.menu`, `atoll.npc`
    and `atoll.hologram` with the default action catalog. **Install built-in
    types** under **Content** in Studio installs both sets and all other types.
-3. Open **Tern settings** under Network, choose the provider, enter the base
+3. Open **Settings**, then **Tern**, choose the provider, enter the base
    address and model (and for a remote provider the key and a cost budget
    above zero), save, review the effects and apply, then press **Test connection**.
 4. Open **Tern** in the header, choose Draft, the kind and the environment,
