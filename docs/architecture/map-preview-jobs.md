@@ -113,8 +113,9 @@ non-world roots in the callback to
 on conflict while a render is running. This prevents a sweep from deleting
 an older object reused by a pending build. The callback retains every
 published report, its tiles and both thumbnails, including earlier builds of
-the same revision. There is currently no automatic expiry for published
-builds. Abandoned checkpoints and unreferenced artifacts can be reclaimed
+the same revision. For each map, the maintenance run keeps the pictures of
+every revision that is still named somewhere and of the 20 newest earlier
+ones, and forgets the rest. The next sweep of the pool reclaims their bytes. Abandoned checkpoints and unreferenced artifacts can be reclaimed
 after the store's grace period.
 
 The [offline operations test](../../crates/atoll-ops/tests/all/maps.rs) exercises

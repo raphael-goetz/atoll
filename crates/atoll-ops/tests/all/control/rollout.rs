@@ -696,11 +696,14 @@ async fn checkpoint_drained(host: &Host, node: &FakeNode) {
     }
 }
 
+const UPGRADE: &[atoll_store::StoreMigration] = &[
+    atoll_ops::migrations::UNVERIFIED_DISCORD,
+    atoll_ops::migrations::WORLD_RECOVERY,
+];
+
 fn previous_controller_refuses_store(host: &Host) {
-    let plan = atoll_ops::STORE_MIGRATIONS;
-    let previous = &plan[..1];
     assert!(matches!(
-        host.store.run_migrations(previous),
+        host.store.run_migrations(&UPGRADE[..1]),
         Err(atoll_store::Error::UnknownMigration(id)) if id == "control.world-recovery-v1"
     ));
 }
@@ -710,9 +713,7 @@ async fn a_later_compatible_rollout_does_not_reopen_an_incompatible_world_format
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
     let op = host.operator();
-    host.store
-        .run_migrations(atoll_ops::STORE_MIGRATIONS)
-        .unwrap();
+    host.store.run_migrations(UPGRADE).unwrap();
     let (f, initial) = writable_group(&host, 1).await;
     let mut current = initial;
     serve(&host, &f.node, &f.group, 100_000, None).await;
@@ -1089,9 +1090,7 @@ async fn a_writer_stays_online_until_its_node_and_secrets_are_ready() {
 async fn upgrade_writer(migration: &str) {
     let dir = TempDir::new().unwrap();
     let host = Host::open(&dir);
-    host.store
-        .run_migrations(atoll_ops::STORE_MIGRATIONS)
-        .unwrap();
+    host.store.run_migrations(UPGRADE).unwrap();
     let (f, from) = writable_group(&host, 1).await;
     let op = host.operator();
     let group = f.group.clone();

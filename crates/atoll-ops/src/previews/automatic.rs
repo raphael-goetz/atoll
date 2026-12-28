@@ -2,6 +2,8 @@
 //! Only the candidate scan is speculative. Admission, the job lease and the
 //! revision marker live in the same store as the normal render operation.
 
+use std::collections::HashMap;
+
 use atoll_control::{Boundary, ListInstances, ListNetworks, Query};
 use atoll_types::Timestamp;
 use atoll_world::chunk::ChunkKind;
@@ -15,8 +17,9 @@ mod tests;
 pub(crate) const SYSTEM: &str = "system:map-preview";
 const MAX_CHUNKS: usize = 1_024;
 type Target = (String, MapId, BlobId);
-// Keep the last attempt even after job history is pruned. These identifiers
-// do not pin any blobs. A deliberate manual retry may replace a terminal job.
+// Keep the last attempt even after job history is pruned, as long as the map
+// revision has a picture. These identifiers do not pin any blobs. A deliberate
+// manual retry may replace a terminal job.
 const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
 
 struct Automatic;
@@ -131,13 +134,14 @@ pub(super) fn busy(tx: &impl ReadTransaction) -> Result<bool, ApiError> {
     Ok(false)
 }
 
-fn candidate(store: &Store, large: &mut HashSet<BlobId>) -> Result<Option<Target>, ApiError> {
+// Skip maps that are too large or cannot be read until their next revision.
+fn candidate(store: &Store, skipped: &mut HashSet<BlobId>) -> Result<Option<Target>, ApiError> {
     let targets = store.read(|tx| {
         let mut targets = Vec::new();
         if jobs::unfinished(tx, SYSTEM, Render::NAME, Timestamp::now())? == 0 {
             MapStore::visit_main_heads(tx, |scope, map, revision| {
                 let key = (scope, map, revision);
-                if !large.contains(&revision)
+                if !skipped.contains(&revision)
                     && tx.get(BUILDS, &key)?.is_none()
                     && tx.get(ATTEMPTS, &key)?.is_none()
                 {
@@ -157,16 +161,97 @@ fn candidate(store: &Store, large: &mut HashSet<BlobId>) -> Result<Option<Target
     for key in targets {
         match small(&maps, key.2) {
             Ok(true) => return Ok(Some(key)),
-            Ok(false) => {
-                if large.len() >= 4096 {
-                    large.clear();
-                }
-                large.insert(key.2);
-            }
-            Err(error) => tracing::warn!(code = %error.code, "Cannot count map chunks"),
+            Ok(false) => {}
+            // Another try reads the same bytes, so one warning says it all.
+            Err(error) => tracing::warn!(
+                code = %error.code,
+                map = %key.1,
+                "Cannot read a map, so it gets no preview"
+            ),
         }
+        if skipped.len() >= 4096 {
+            skipped.clear();
+        }
+        skipped.insert(key.2);
     }
     Ok(None)
+}
+
+/// Pictures of earlier states that stay readable for each map.
+const SUPERSEDED: usize = 20;
+
+/// Forget the pictures of old map states. Every edit of a map leaves one, even
+/// a new name. The shared sweep reclaims their bytes, see [mark_render_roots].
+pub(super) fn maintain(store: &Store, _: Timestamp) -> Result<(), ApiError> {
+    // A damaged world must not stop the other maintenance tasks.
+    let result = store.read(|tx| Ok(superseded(store, tx)?)).and_then(|old| {
+        if old.is_empty() {
+            return Ok(());
+        }
+        store.write(|tx| {
+            // A map can have gone back to one of these states since.
+            let mut dropped = HashSet::new();
+            for key in superseded(store, tx)? {
+                if let Some(builds) = tx.get(BUILDS, &key)? {
+                    dropped.extend(builds.value);
+                    tx.delete(BUILDS, &key, None)?;
+                }
+                tx.delete(ATTEMPTS, &key, None)?;
+            }
+            tx.visit(BUILDS, |_, row| {
+                for report in &row.value {
+                    dropped.remove(report);
+                }
+                Ok(())
+            })?;
+            if let Some(row) = tx.get(ROOTS, &())? {
+                let mut roots = row.value;
+                roots.retain(|report| !dropped.contains(report));
+                tx.put(ROOTS, &(), &roots, Some(row.version))?;
+            }
+            Ok(())
+        })
+    });
+    if let Err(error) = result {
+        let error = ApiError::from(error);
+        tracing::warn!(code = %error.code, "Could not clean up old map previews");
+    }
+    Ok(())
+}
+
+fn superseded(store: &Store, tx: &impl ReadTransaction) -> Result<Vec<Target>, ApiError> {
+    let mut rows: HashMap<Target, Option<jobs::JobId>> = HashMap::new();
+    tx.visit(BUILDS, |key, _| {
+        rows.insert(key, None);
+        Ok(())
+    })?;
+    tx.visit(ATTEMPTS, |key, row| {
+        rows.insert(key, Some(row.value));
+        Ok(())
+    })?;
+    // Job IDs are in the order of their creation. A picture without one is
+    // older than all of them.
+    let mut maps: HashMap<(String, MapId), Vec<_>> = HashMap::new();
+    for ((scope, map, revision), job) in rows {
+        maps.entry((scope, map)).or_default().push((job, revision));
+    }
+    maps.retain(|_, states| states.len() > SUPERSEDED);
+    if maps.is_empty() {
+        return Ok(Vec::new());
+    }
+    let named = MapStore::new(store.clone()).named_revisions(tx)?;
+    let mut old = Vec::new();
+    for ((scope, map), mut states) in maps {
+        states.retain(|(_, revision)| !named.contains(revision));
+        states.sort_by_key(|(job, _)| std::cmp::Reverse(*job));
+        for (job, revision) in states.into_iter().skip(SUPERSEDED) {
+            if job.map_or(Ok(false), |job| active(tx, job))? {
+                continue;
+            }
+            old.push((scope.clone(), map, revision));
+        }
+    }
+    Ok(old)
 }
 
 impl Registry {
@@ -196,18 +281,18 @@ impl Registry {
     async fn queue_preview(
         &self,
         store: &Store,
-        large: &mut HashSet<BlobId>,
+        skipped: &mut HashSet<BlobId>,
     ) -> Result<Option<JobRef>, ApiError> {
         if self.render_service.pressure.load(Ordering::Acquire) {
             return Ok(None);
         }
         let source = store.clone();
-        let mut cache = std::mem::take(large);
+        let mut cache = std::mem::take(skipped);
         let (target, cache) =
             tokio::task::spawn_blocking(move || (candidate(&source, &mut cache), cache))
                 .await
                 .map_err(|_| unavailable())?;
-        *large = cache;
+        *skipped = cache;
         let Some((scope, map, revision)) = target? else {
             return Ok(None);
         };
@@ -249,9 +334,9 @@ impl Registry {
         if !self.workers.contains_key(Render::NAME) {
             return Ok(());
         }
-        let mut large = HashSet::new();
+        let mut skipped = HashSet::new();
         loop {
-            let delay = match self.queue_preview(&store, &mut large).await {
+            let delay = match self.queue_preview(&store, &mut skipped).await {
                 Ok(Some(_)) => 2,
                 Ok(None) => 10,
                 Err(error) => {

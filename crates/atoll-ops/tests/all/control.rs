@@ -857,7 +857,15 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         assert_eq!(result["local_only"], true);
     }
     // Where this machine is in its own network is no business of a reader.
-    for bind in ["10.0.0.5:25566", "169.254.1.1:25566", "[fd00::5]:25566"] {
+    for bind in [
+        "10.0.0.5:25566",
+        "169.254.1.1:25566",
+        "100.64.0.9:25566",
+        "100.127.255.1:25566",
+        "[fd00::5]:25566",
+        "[fe80::5]:25566",
+        "[::ffff:192.168.0.5]:25566",
+    ] {
         let reader = with_proxy(f.network, bind);
         let result = reader.read(join, json!({})).await;
         assert!(result["address"].is_null());
@@ -877,8 +885,10 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         let result = Client { registry, ctx }.read(join, json!({})).await;
         assert_eq!(result["address"], bind);
     }
-    let public = with_proxy(f.network, "203.0.113.7:25565");
-    assert_eq!(public.read(join, json!({})).await["address"], "203.0.113.7");
+    for address in ["203.0.113.7", "100.63.0.1", "100.128.0.1"] {
+        let public = with_proxy(f.network, &format!("{address}:25565"));
+        assert_eq!(public.read(join, json!({})).await["address"], address);
+    }
     for other in [
         scoped("network.read"),
         with_proxy(NetworkId::generate(), "127.0.0.1:23456"),
@@ -968,6 +978,36 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
     let closed = local.read(join, json!({})).await;
     assert_eq!(closed["port"], 23456);
     assert!(closed["address"].is_null() && closed["hosts"][0]["address"].is_null());
+}
+
+#[tokio::test]
+async fn a_rule_that_names_the_lobby_itself_is_the_way_into_the_network() {
+    let dir = tempfile::tempdir().unwrap();
+    let host = Host::open(&dir);
+    let f = Fixture::create(&host).await;
+    let op = host.operator();
+    op.change(
+        "routing.policy.publish",
+        json!({
+            "network_id": f.network, "expected_revision":0,
+            "policy": {"rules":[
+                {"name":"lobby","when":{"host":"play.example.invalid"},
+                    "group":f.group["group_id"]},
+                {"name":"default"}
+            ]}
+        }),
+    )
+    .await;
+    let mut reader = Principal::new("reader", ["network.read"]);
+    reader.scope = format!("network:{}", f.network);
+    let mut reader = host.client(reader);
+    reader.ctx = reader.ctx.with_service(control::JavaListener {
+        network: f.network,
+        address: "0.0.0.0:25565".parse().unwrap(),
+    });
+    let result = reader.read("network.join", json!({})).await;
+    assert_eq!(result["address"], "play.example.invalid");
+    assert_eq!(result["local_only"], false);
 }
 
 #[tokio::test]

@@ -713,6 +713,19 @@ impl MapStore {
         Ok(())
     }
 
+    /// Revisions that a branch, an upload, a release, a retention entry or a
+    /// running instance names. Earlier states of a map are not among them.
+    pub fn named_revisions(&self, tx: &impl ReadTransaction) -> Result<HashSet<BlobId>> {
+        let mut named: HashSet<_> = catalog::roots(self, tx, &mut HashSet::new())?
+            .into_iter()
+            .collect();
+        named.extend(crate::allocation::roots(tx)?);
+        if let Some(pins) = tx.get(PINS, &())? {
+            named.extend(pins.value.into_values().flat_map(BTreeMap::into_values));
+        }
+        Ok(named)
+    }
+
     /// Mark every world object, including history, for a coordinated store GC.
     /// Fails closed if a retained manifest or index cannot be traversed.
     fn mark(&self, tx: &impl ReadTransaction, live: &mut HashSet<BlobId>) -> Result<()> {

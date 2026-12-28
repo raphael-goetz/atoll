@@ -330,3 +330,64 @@ async fn an_ordinary_job_overtakes_an_earlier_preview() {
         .unwrap();
     assert!(foreground);
 }
+
+#[test]
+fn a_map_that_cannot_be_read_is_skipped_until_its_next_revision() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let key = world(&store, "local", 1);
+    store.blobs().gc(&HashSet::new(), Duration::ZERO).unwrap();
+    // The same content would bring the lost bytes back.
+    let healthy = world(&store, "other", 2);
+    let mut cache = HashSet::new();
+    assert_eq!(candidate(&store, &mut cache).unwrap(), Some(healthy));
+    assert!(cache.contains(&key.2));
+}
+
+#[test]
+fn maintenance_forgets_the_pictures_of_old_states_and_keeps_the_current_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let registry = host();
+    let (scope, map, head) = world(&store, "local", 1);
+    let state = |index: usize| BlobId::digest(format!("state {index}").as_bytes());
+    let report = |index: usize| BlobId::digest(format!("report {index}").as_bytes());
+    let shared = BlobId::digest(b"shared report");
+    let total = SUPERSEDED + 5;
+    store
+        .write(|tx| {
+            let mut roots = vec![shared];
+            // The current state is the oldest picture. It stays all the same.
+            tx.put(BUILDS, &(scope.clone(), map, head), &vec![shared], None)?;
+            for index in 1..=total {
+                let key = (scope.clone(), map, state(index));
+                let job = jobs::JobId::from_ulid((index as u128).into());
+                tx.put(ATTEMPTS, &key, &job, None)?;
+                tx.put(BUILDS, &key, &vec![report(index), shared], None)?;
+                roots.push(report(index));
+            }
+            tx.put(ROOTS, &(), &roots, None)?;
+            Ok(())
+        })
+        .unwrap();
+    for _ in 0..2 {
+        registry.run_maintenance(&store, Timestamp::now()).unwrap();
+        store
+            .read(|tx| {
+                let kept = |revision| tx.get(BUILDS, &(scope.clone(), map, revision));
+                assert!(kept(head)?.is_some());
+                let roots = tx.get(ROOTS, &())?.unwrap().value;
+                assert_eq!(roots.len(), SUPERSEDED + 1);
+                assert!(roots.contains(&shared));
+                for index in 1..=total {
+                    let stays = index > total - SUPERSEDED;
+                    let key = (scope.clone(), map, state(index));
+                    assert_eq!(kept(state(index))?.is_some(), stays);
+                    assert_eq!(tx.get(ATTEMPTS, &key)?.is_some(), stays);
+                    assert_eq!(roots.contains(&report(index)), stays);
+                }
+                Ok(())
+            })
+            .unwrap();
+    }
+}

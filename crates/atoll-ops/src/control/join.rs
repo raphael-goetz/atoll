@@ -8,7 +8,7 @@ use std::{
 };
 
 use atoll_control::{
-    Boundary, GetRoutingPolicy, Query, RoutingPublication,
+    Boundary, GetRoutingPolicy, GroupKind, ListGroups, Query, RoutingPublication,
     queues::{GetQueueSettings, QueuePolicy},
 };
 use atoll_routing::{Purpose, RouteRequest, Selection};
@@ -106,13 +106,19 @@ impl ReadOperation for Join {
         let store = ctx.service::<WriteServices>()?.store.clone();
         let manages = ctx.principal.allows(MANAGE);
         tokio::task::spawn_blocking(move || {
-            let (routes, queues) = store.read(|tx| {
+            let (routes, queues, groups) = store.read(|tx| {
                 Ok((
                     GetRoutingPolicy { network_id }.query(tx, scope)?,
                     GetQueueSettings { network_id }.query(tx, scope)?,
+                    ListGroups { network_id }.query(tx, scope)?,
                 ))
             })?;
-            addresses(listener, routes, queues.policy, manages)
+            let lobbies = groups
+                .into_iter()
+                .filter(|listed| listed.group.kind == GroupKind::Lobby)
+                .map(|listed| listed.group.id)
+                .collect();
+            addresses(listener, routes, queues.policy, &lobbies, manages)
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Could not read join addresses"))?
@@ -144,6 +150,7 @@ fn addresses(
     listener: Option<SocketAddr>,
     routes: RoutingPublication,
     queues: QueuePolicy,
+    lobbies: &BTreeSet<GroupId>,
     manages: bool,
 ) -> Result<JoinAddresses, ApiError> {
     let policy = routes.compile()?;
@@ -223,7 +230,8 @@ fn addresses(
     };
     if let Some(mut addr) = listener {
         // The owner put the rules in order, so their first public name counts.
-        // Without a selection a rule prefers lobbies, unless it names a game.
+        // Without a selection a rule prefers lobbies, unless it names another
+        // server than one of them.
         let lobby = || {
             rules.iter().find_map(|rule| {
                 let name = rule.when.host.as_deref()?.trim_end_matches('.');
@@ -234,7 +242,9 @@ fn addresses(
                 let lobby = match host.selection {
                     Selection::Lobby => true,
                     Selection::Auto => {
-                        !host.room && host.group_id.is_none() && host.instance.is_none()
+                        !host.room
+                            && host.instance.is_none()
+                            && host.group_id.is_none_or(|group| lobbies.contains(&group))
                     }
                     Selection::Game | Selection::Deny => false,
                 };

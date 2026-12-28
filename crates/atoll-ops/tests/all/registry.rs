@@ -494,3 +494,33 @@ fn rejects_missing_metadata_misclassified_reads_and_ambiguous_names() {
         Err(RegistrationError::WrongRisk("a_b.c"))
     );
 }
+
+/// Checks single rows of an output that has none.
+struct Rowless;
+
+impl Operation for Rowless {
+    type Input = Value;
+    type Output = Value;
+    const NAME: &'static str = "test.rowless";
+    const SUMMARY: &'static str = "Test";
+    const DESCRIPTION: &'static str = "Test registration";
+    const RISK: Risk = Risk::Read;
+    const CAPABILITY: &'static str = "system.read";
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Rowless {
+    const CHECKS_ROWS: bool = true;
+
+    async fn execute(&self, _: &Context, input: Value) -> Result<Value, ApiError> {
+        Ok(input)
+    }
+}
+
+#[test]
+fn a_check_of_rows_needs_a_list_to_take_them_from() {
+    assert_eq!(
+        Registry::new().register_read(Rowless),
+        Err(RegistrationError::NoRows("test.rowless"))
+    );
+}

@@ -181,7 +181,7 @@ fn closed(tx: &impl ReadTransaction, network: NetworkId) -> Result<Closed, ApiEr
     let mut resolution = Vec::new();
     cases::visit(tx, network, |case| {
         if case.status != Status::Resolved {
-            return;
+            return Ok(());
         }
         totals.resolved += 1;
         let closing = case
@@ -199,6 +199,7 @@ fn closed(tx: &impl ReadTransaction, network: NetworkId) -> Result<Closed, ApiEr
                 Resolution::Sanctioned(_) => totals.sanctioned += 1,
             }
         }
+        Ok(())
     })?;
     totals.median_resolution_seconds = median(resolution);
     Ok(totals)

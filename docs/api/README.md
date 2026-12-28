@@ -235,7 +235,10 @@ changed result requires a fresh query. A reference grants no read access.
 The default JSON limit is 256 KiB. Signed-in browser sessions share 1,200
 requests per minute across their tabs. Tokens and other callers retain 240
 per subject. Both budgets refill continuously and share the limit of 16
-concurrent requests or streams per subject. Use `session_requests_per_minute`
+concurrent requests or streams per subject. A caller without a credential is
+counted by address, an IPv6 network of 64 bits as one, and all of them together
+have ten times the budget of one. A refused request does not count as a use of
+its token. Use `session_requests_per_minute`
 for browser sessions and `requests_per_minute` for the other callers.
 Discovery and top-level lists default to 100 items per page. A discovery
 page also ends before the next descriptor would take it over 512 KiB of

@@ -23,6 +23,8 @@ use crate::{
 };
 
 const IDLE: Duration = Duration::from_secs(30 * 60);
+/// Everybody shares one writer, so a request does not note its use each time.
+const USE_NOTED: Duration = Duration::from_secs(60);
 const ABSOLUTE: Duration = Duration::from_secs(12 * 60 * 60);
 const CREDENTIALS: Table<TokenId, Credential> = Table::new("auth.credentials", 1);
 const BY_HASH: Table<[u8; 32], TokenId> = Table::new("auth.by_hash", 1);
@@ -354,6 +356,13 @@ impl Credential {
         Ok(())
     }
 
+    /// Whether the stored use is so old that this one has to be written.
+    fn use_due(&self, now: Timestamp) -> bool {
+        self.last_used
+            .and_then(|last| now.duration_since(last))
+            .is_none_or(|age| age >= USE_NOTED)
+    }
+
     fn info(self) -> Option<TokenInfo> {
         let d = self.delegation?;
         Some(TokenInfo {
@@ -567,13 +576,14 @@ impl Authenticator {
         kind: PrincipalKind,
         scope: Option<Scope>,
     ) -> Result<Principal, ApiError> {
-        self.snapshot(credential, kind, scope)
+        self.snapshot(credential, kind, scope, false)
             .map_err(|error| self.failure("auth.authenticate", OperationId::generate(), error))
     }
 
     /// Authenticate a management request and correlate an early credential
     /// failure with the response trace. Remote agents require an exact scope.
     /// Snapshot reads do not refresh credential usage or session deadlines.
+    /// A host with request limits checks those first, then [Self::note_use].
     pub fn authenticate_request(
         &self,
         credential: &str,
@@ -585,7 +595,7 @@ impl Authenticator {
         let result = if kind == PrincipalKind::Agent && scope.is_none() {
             Err(denied())
         } else if snapshot {
-            self.snapshot(credential, kind, scope)
+            self.snapshot(credential, kind, scope, kind == PrincipalKind::Agent)
         } else {
             self.authenticate_for(credential, kind, scope, kind == PrincipalKind::Agent)
         };
@@ -601,14 +611,21 @@ impl Authenticator {
         credential: &str,
         kind: PrincipalKind,
         scope: Option<Scope>,
+        mcp: bool,
     ) -> Result<Principal, ApiError> {
         validate_scope(scope.as_ref())?;
+        if kind == PrincipalKind::Node
+            && let Some(local) = self.local_node.get()
+            && bool::from(local.verifier.ct_eq(&verifier(credential)))
+        {
+            return local.principal(scope.as_ref());
+        }
         self.store
             .read(|tx| {
                 let row = resolve(tx, credential, kind)?;
                 Ok(row
                     .value
-                    .principal(&self.store, tx, scope, Timestamp::now(), false)?)
+                    .principal(&self.store, tx, scope, Timestamp::now(), mcp)?)
             })
             .map_err(Into::into)
     }
@@ -620,22 +637,37 @@ impl Authenticator {
         scope: Option<Scope>,
         mcp: bool,
     ) -> Result<Principal, ApiError> {
-        validate_scope(scope.as_ref())?;
-        if kind == PrincipalKind::Node
-            && let Some(local) = self.local_node.get()
-            && bool::from(local.verifier.ct_eq(&verifier(credential)))
-        {
-            return local.principal(scope.as_ref());
+        let principal = self.snapshot(credential, kind, scope, mcp)?;
+        self.note_use(&principal)?;
+        Ok(principal)
+    }
+
+    /// Note that a credential was used, which also keeps its session alive.
+    /// Call this once a request passed its limits. It writes at most once a
+    /// minute for each credential, and nothing for one that has ended since.
+    pub fn note_use(&self, principal: &Principal) -> Result<(), ApiError> {
+        let Some(id) = principal.credential() else {
+            return Ok(());
+        };
+        let due = |row: &Credential, now| {
+            row.revoked_at.is_none() && row.expires_at > now && row.use_due(now)
+        };
+        if !self.store.read(|tx| {
+            let row = tx.get(CREDENTIALS, &id)?;
+            Ok(row.is_some_and(|row| due(&row.value, Timestamp::now())))
+        })? {
+            return Ok(());
         }
         self.store
             .write(|tx| {
-                let mut row = resolve(tx, credential, kind)?;
                 let now = Timestamp::now();
-                let principal = row.value.principal(&self.store, tx, scope, now, mcp)?;
-                row.value.touch(now)?;
-                let c = row.value;
-                tx.put(CREDENTIALS, &c.id, &c, Some(row.version))?;
-                Ok(principal)
+                if let Some(mut row) = tx.get(CREDENTIALS, &id)?
+                    && due(&row.value, now)
+                {
+                    row.value.touch(now)?;
+                    tx.put(CREDENTIALS, &id, &row.value, Some(row.version))?;
+                }
+                Ok(())
             })
             .map_err(Into::into)
     }
@@ -1190,6 +1222,53 @@ mod tests {
                 .unwrap()
                 .allows(NODE_ASSIGNMENTS)
         );
+    }
+
+    #[test]
+    fn a_use_is_written_once_a_minute_and_never_for_an_unknown_token() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let auth = Authenticator::new(store.clone());
+        let password = OperationId::generate().to_string();
+        auth.bootstrap("owner", "Owner", &password).unwrap();
+        let login = auth.login("owner", &password, "fixture").unwrap();
+        let version = || {
+            let row = store.read(|tx| tx.get(CREDENTIALS, &login.id));
+            row.unwrap().unwrap().version
+        };
+        let authenticate = |token: &str| auth.authenticate(token, PrincipalKind::Staff, None);
+        let issued = version();
+        let principal = authenticate(&login.token).unwrap();
+        assert_eq!(version(), issued + 1);
+        for _ in 0..3 {
+            authenticate(&login.token).unwrap();
+        }
+        assert_eq!(version(), issued + 1);
+        // A minute later the next use counts again and keeps the session alive.
+        let long_ago = Timestamp::now().checked_sub(USE_NOTED).unwrap();
+        store
+            .write(|tx| {
+                let mut row = tx.get(CREDENTIALS, &login.id)?.unwrap().value;
+                row.touch(long_ago)?;
+                tx.put(CREDENTIALS, &login.id, &row, None)
+            })
+            .unwrap();
+        auth.note_use(&principal).unwrap();
+        assert_eq!(version(), issued + 3);
+
+        // While somebody else holds the writer, an invented token is refused.
+        let invented = format!(
+            "{}{}",
+            prefix(PrincipalKind::Staff).unwrap(),
+            "0".repeat(64)
+        );
+        store
+            .write(|_| {
+                let refused = auth.snapshot(&invented, PrincipalKind::Staff, None, false);
+                assert_eq!(refused.err().unwrap().code, ErrorCode::Unauthorized);
+                Ok(())
+            })
+            .unwrap();
     }
 
     #[test]

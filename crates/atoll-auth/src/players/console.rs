@@ -30,8 +30,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    LIVE, PROFILES, REFERENCES, STAFF_LINKS, Subject, links, operations::network, random, resolve,
-    sessions, with_current_session,
+    LIVE, PROFILES, REFERENCES, STAFF_LINKS, Subject, links, missing,
+    operations::{self, network},
+    random, resolve, sessions, with_current_session,
 };
 use crate::{
     Authenticator, Service, conflict, credentials::privacy::StaffSession, denied, forbidden,
@@ -95,6 +96,10 @@ struct DirectoryQuery {
 struct DirectoryEntry {
     reference: PlayerRef,
     name: String,
+    /// Somebody else has this name now. The person gets their new one when
+    /// they connect again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    former_name: bool,
     /// Current game server.
     server: InstanceId,
     online_since: Timestamp,
@@ -199,6 +204,7 @@ fn list(
         players.push(DirectoryEntry {
             reference: profile.reference,
             name: profile.profile.name,
+            former_name: profile.former_name,
             server: route.backend,
             online_since: session.started_at,
             actions: if observe {
@@ -339,6 +345,11 @@ fn start_checks(
         return Err(conflict("Stop the current observation first"));
     }
     let target = resolve(tx, subject.network, input.target.reference)?;
+    if atoll_social::concealed(tx, subject.network, input.target.reference)?
+        && !operations::finds(ctx)
+    {
+        return Err(missing());
+    }
     if sessions::current(tx, target, input.target.epoch)?.destination != input.target.destination {
         return Err(conflict("Player session or destination changed"));
     }

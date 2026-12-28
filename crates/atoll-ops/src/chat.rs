@@ -7,7 +7,10 @@ use atoll_chat::{
     filter::CompiledFilter,
     privacy,
 };
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::Arc,
+};
 
 use atoll_store::{ReadTransaction, Storage, WriteTx};
 use atoll_types::{
@@ -25,7 +28,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Context, Impact, Mutation, Operation, Preview, PrincipalKind, ReadOperation, RegistrationError,
-    Registry, Risk, WriteServices, context::needs_network, encode,
+    Registry, Risk, WriteServices, context::needs_network, encode, social,
 };
 
 fn denied() -> ApiError {
@@ -416,9 +419,55 @@ query!(
     Evidence,
     |ctx, network, input| {
         staff(&ctx)?;
-        history(&ctx, network)?.public(network, input.id, Timestamp::now())
-    }
+        let mut evidence = history(&ctx, network)?.public(network, input.id, Timestamp::now())?;
+        // The count of deliveries and every sealed copy stay complete.
+        if !social::acts(&ctx) {
+            let store = &ctx.service::<WriteServices>()?.store;
+            let hidden = store.read(|tx| Ok(hidden(tx, network, &evidence)?))?;
+            for shown in &mut evidence.dispatch.displayed {
+                shown.recipients.retain(|player| !hidden.contains(player));
+            }
+        }
+        Ok(evidence)
+    },
+    recipients_check
 );
+
+fn hidden(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    evidence: &Evidence,
+) -> Result<BTreeSet<PlayerRef>, ApiError> {
+    let mut hidden = BTreeSet::new();
+    for player in evidence
+        .dispatch
+        .displayed
+        .iter()
+        .flat_map(|shown| &shown.recipients)
+    {
+        if atoll_social::concealed(tx, network, *player)? {
+            hidden.insert(*player);
+        }
+    }
+    Ok(hidden)
+}
+
+/// Refuse an answer if somebody in it was hidden after it was read.
+fn recipients_check(evidence: &Evidence) -> crate::ReadCheck {
+    let evidence = evidence.clone();
+    Arc::new(move |ctx, tx| {
+        let acts = social::ACTING
+            .iter()
+            .any(|grant| ctx.principal.allows_in(grant, tx));
+        if acts || hidden(tx, network(ctx)?, &evidence)?.is_empty() {
+            return Ok(());
+        }
+        Err(ApiError::new(
+            ErrorCode::Conflict,
+            "A recipient was hidden meanwhile. Read the message again.",
+        ))
+    })
+}
 
 query!(
     Investigate,

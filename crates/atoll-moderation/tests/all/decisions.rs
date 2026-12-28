@@ -157,6 +157,52 @@ fn address_authority_is_required_for_both_parties_and_preserves_staff_protection
 }
 
 #[test]
+fn a_role_shortens_a_ban_that_is_older_than_its_limit() -> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    let subject = PlayerRef::generate();
+    let [issuer, reviewer] = std::array::from_fn(|_| AccountId::generate());
+    let policy = NetworkPolicy {
+        staff: [issuer, reviewer]
+            .map(|id| (id, RoleLimits::network(2, 60)))
+            .into(),
+        bindings: Default::default(),
+    };
+    store.write(|tx| Ok(configure(tx, network, &policy, 0)?))?;
+    let decide = |by, at, change: Change<'_>| {
+        let confirmation = Confirmation {
+            requester: by,
+            reviewer: by,
+            permanent: true,
+        };
+        store
+            .write(|tx| Ok(commit(tx, network, confirmation, change, at)?))
+            .map_err(ApiError::from)
+    };
+    let mut endless = ban(subject, now);
+    endless.expires_at = None;
+    let first = decide(issuer, now, Change::Issue(&endless))?;
+    // Much later than any length this role may set.
+    let later = after(now, 5_000);
+    let shorten = |seconds| Reduce {
+        subject,
+        id: first.id,
+        expected_revision: 1,
+        expires_at: after(later, seconds),
+        reason: "Review".into(),
+    };
+    let long = decide(reviewer, later, Change::Reduce(&shorten(61)));
+    rejected(long, ErrorCode::Forbidden);
+    assert_eq!(
+        decide(reviewer, later, Change::Reduce(&shorten(60)))?.revision,
+        2
+    );
+    Ok(())
+}
+
+#[test]
 fn independent_review_preserves_overlapping_terms_and_original_history() -> atoll_store::Result<()>
 {
     let dir = tempfile::tempdir()?;
