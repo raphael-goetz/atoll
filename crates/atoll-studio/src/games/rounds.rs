@@ -410,10 +410,10 @@ pub(super) fn Rounds(
     rsx! {
         section { class:"games-section",id:"game-rounds",tabindex:-1,
             div { class:"games-split",
-                h2 { if dev() { "Private rounds" } else if full { "All rounds" } else { "Last rounds" } }
+                h2 { if dev() { "Rounds in your private copy" } else if full { "All rounds" } else { "Last rounds" } }
                 div { class:"ui-row",
                     if full {
-                        Button { label:if dev() { "Show player rounds" } else { "Show private rounds" },
+                        Button { label:if dev() { "Show player rounds" } else { "Show rounds in your private copy" },
                             variant:ButtonVariant::Quiet, on_press:move |_| dev.toggle() }
                     }
                     if can_expand || full {
@@ -430,10 +430,10 @@ pub(super) fn Rounds(
                     let lengths = rows.iter().take(shown).any(|r| r.record.duration().is_some());
                     rsx! {
                         if rows.is_empty() {
-                            p { class:"games-note", if dev() { "No one has played a private copy yet." }
+                            p { class:"games-note", if dev() { "No one has played your private copy yet." }
                                 else { "No player rounds yet. Bot tests stay private." } }
                         } else {
-                            if dev() { p { class:"games-note", "Private rounds don’t count toward personal bests." } }
+                            if dev() { p { class:"games-note", "These rounds don’t count toward personal bests." } }
                             div { class:"games-results", tabindex:0, role:"region", aria_label:"Round results",
                                 table {
                                     thead { tr {

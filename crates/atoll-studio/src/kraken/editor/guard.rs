@@ -30,10 +30,11 @@ impl Guard {
     }
 
     pub(crate) fn open(mut self, route: Route) {
-        if self.router.current::<Route>() == route {
+        let current = self.router.current::<Route>();
+        if current == route {
             return;
         }
-        if *self.dirty.peek() {
+        if *self.dirty.peek() && !same_game(&current, &route) {
             self.target.set(Some(route));
         } else {
             self.router.push(route);
@@ -55,7 +56,18 @@ impl Guard {
     }
 }
 
-pub(super) fn use_edits(dirty: bool) -> Guard {
+/// The tabs of a game share its unsaved rules.
+fn same_game(from: &Route, to: &Route) -> bool {
+    matches!(
+        (from, to),
+        (
+            Route::Game { network, game_key, .. },
+            Route::Game { network: other, game_key: key, .. },
+        ) if network == other && game_key == key
+    )
+}
+
+pub(crate) fn use_edits(dirty: bool) -> Guard {
     let mut guard = use_context::<Guard>();
     use_drop(move || {
         guard.dirty.set(false);
@@ -93,7 +105,7 @@ pub(super) fn use_edits(dirty: bool) -> Guard {
 }
 
 #[component]
-pub(super) fn LeavePrompt(
+pub(crate) fn LeavePrompt(
     pending: bool,
     can_save: bool,
     action: String,
@@ -117,5 +129,20 @@ pub(super) fn LeavePrompt(
             if pending { p { role:"status", "Waiting for your changes to save…" } }
             else { p { "Leaving this page discards your unsaved edits. Cancel to keep editing." } }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_tabs_of_one_game_share_their_edits() {
+        let route = |path: &str| path.parse::<Route>().unwrap();
+        let rules = route("/games/hill?tab=rules");
+        assert!(same_game(&rules, &route("/games/hill?tab=versions")));
+        assert!(!same_game(&rules, &route("/games/harbor?tab=rules")));
+        assert!(!same_game(&rules, &route("/games")));
+        assert!(!same_game(&route("/games"), &route("/games")));
     }
 }

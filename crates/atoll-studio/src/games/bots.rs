@@ -32,16 +32,20 @@ async fn tests(client: &Client) -> Result<Vec<Job>, ApiError> {
     Ok(jobs)
 }
 
-/// The unfinished test, if there is exactly one. Jobs do not name their game.
+/// The unfinished tests. Jobs do not name their game.
+pub(super) async fn unfinished(client: &Client) -> Result<Vec<Value>, ApiError> {
+    let jobs = tests(client).await?.into_iter();
+    Ok(jobs
+        .filter(|job| !job.finished())
+        .map(|job| json!({"job_id":job.job_id}))
+        .collect())
+}
+
+/// The unfinished test, if there is exactly one.
 pub(super) async fn running(client: &Client) -> Result<Option<Value>, ApiError> {
-    let mut open = tests(client)
-        .await?
-        .into_iter()
-        .filter(|job| !job.finished());
-    Ok(match (open.next(), open.next()) {
-        (Some(job), None) => Some(json!({"job_id":job.job_id})),
-        _ => None,
-    })
+    let mut open = unfinished(client).await?;
+    let only = open.pop();
+    Ok(only.filter(|_| open.is_empty()))
 }
 
 /// The same version in the same condition gives the same identity, and the
@@ -77,7 +81,7 @@ fn identity(network: Option<NetworkId>, game: &Game, broken: Option<&str>) -> Op
 }
 
 /// Start the planned test. `None` means that the same version is already
-/// being tested, and [`running`] or a new report shows how that goes.
+/// being tested, and [`unfinished`] or a new report shows how that goes.
 pub(super) async fn start(
     client: &Client,
     network: Option<NetworkId>,

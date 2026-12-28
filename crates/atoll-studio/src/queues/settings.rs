@@ -3,9 +3,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use atoll_client::Client;
 use atoll_types::{GroupId, NetworkId};
 use atoll_ui::{
-    Button, ButtonVariant, Choice, NumberField, Scope, Select, format_quantity, page::SidePanel,
+    Button, ButtonVariant, Choice, NumberField, Scope, Select, TextField, format_quantity,
+    page::SidePanel,
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -13,7 +15,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Route,
-    instances::{ChangeDialog, Proposal},
+    instances::{ChangeDialog, Proposal, read},
     workspace::Session,
 };
 
@@ -187,7 +189,9 @@ impl Draft {
         };
         next.minimum = number(&self.minimum, "Players needed", 1, previous.limit())?;
         next.capacity = number(&self.capacity, "Places", 1, previous.limit())?;
-        next.countdown_seconds = number(&self.countdown, "Countdown", 0, 3600)?;
+        next.countdown_seconds = crate::games::seconds(&self.countdown)
+            .filter(|seconds| *seconds <= 3600)
+            .ok_or("Choose a wait from 0 s to 60 min, like 45 s.")?;
         if next.minimum > next.capacity {
             return Err("Choose at least as many places as players needed.".into());
         }
@@ -262,6 +266,110 @@ fn Fields(rule: Rule, edit: bool, disabled: bool, on_review: EventHandler<Rule>)
     }
 }
 
+/// Players needed and the wait of an open game, on the page with its rules.
+/// The places belong to the version of the game, so this only shows what they
+/// mean for the start.
+#[component]
+pub(crate) fn GameWaiting(network: NetworkId, group: GroupId, name: String, edit: bool) -> Element {
+    let session = use_context::<Session>();
+    let client = session.client;
+    let mut loaded = use_resource(move || async move {
+        let input = json!({"network_id":network});
+        read::<Settings>(&client(), "queue.settings.get", &input).await
+    });
+    let mut draft = use_signal(|| None::<Draft>);
+    let mut review = use_signal(|| None::<Proposal>);
+    let status = loaded.read();
+    let settings = match &*status {
+        None => return rsx! { p { class: "games-note", role: "status", "Loading the wait" } },
+        Some(Err(error)) => {
+            return rsx! {
+                p { role: "alert", "Couldn’t load how long players wait. {crate::instances::failure(error)}" }
+                Button { label: "Try again", on_press: move |_| loaded.restart() }
+            };
+        }
+        Some(Ok(settings)) => settings,
+    };
+    let Some(rule) = settings.room(group).cloned() else {
+        return rsx! {};
+    };
+    let shown = Draft {
+        countdown: crate::games::clock(rule.countdown_seconds),
+        ..Draft::from(&rule)
+    };
+    let view = draft().unwrap_or_else(|| shown.clone());
+    let next = view.change(&rule);
+    let unchanged = next.as_ref().is_ok_and(|value| value == &rule);
+    let ready = session.connected() && !unchanged && next.is_ok();
+    let proposal = next
+        .clone()
+        .ok()
+        .and_then(|next| settings.proposal(network, name.clone(), next, session.scope()));
+    let (fewer, wait) = (view.clone(), view.clone());
+    rsx! {
+        div { class: "games-fields",
+            NumberField { id: "game-wait-minimum", label: "Players needed", value: view.minimum.clone(),
+                min: 1, max: rule.capacity as i32, read_only: !edit, required: true,
+                on_edit: move |minimum| draft.set(Some(Draft { minimum, ..fewer.clone() })) }
+            TextField { id: "game-wait-time", label: "Wait for more players", value: view.countdown.clone(),
+                read_only: !edit, required: true,
+                on_edit: move |countdown| draft.set(Some(Draft { countdown, ..wait.clone() })) }
+        }
+        p { role: "status",
+            match &next {
+                Ok(rule) => rsx! { "{rule.example()}" },
+                Err(error) => rsx! { "{error}" },
+            }
+        }
+        if edit && !unchanged {
+            div { class: "ui-row",
+                Button { id: "game-wait-save", label: "Save the wait", disabled: !ready,
+                    on_press: move |_| review.set(proposal.clone()) }
+                span { class: "games-note", "New rounds use it at once." }
+            }
+        }
+        if let Some(proposal) = review() {
+            ChangeDialog { client, proposal, connected: session.connected() && edit,
+                on_applied: move |_| { draft.set(None); loaded.restart(); },
+                on_close: move |_| review.set(None) }
+        }
+    }
+}
+
+/// The game behind an open room.
+#[derive(Clone, PartialEq, Deserialize)]
+struct Game {
+    key: String,
+    name: String,
+    live: Option<Open>,
+}
+
+#[derive(Clone, PartialEq, Deserialize)]
+struct Open {
+    group_id: GroupId,
+}
+
+/// The games that hold these numbers in their rules. Only the page of a game
+/// knows its servers. Without access to games every room keeps its form.
+async fn games(client: &Client) -> BTreeMap<GroupId, Game> {
+    #[derive(Deserialize)]
+    struct Key {
+        key: String,
+    }
+    let keys = crate::control::list::<Key>(client, "game.list", json!({})).await;
+    let keys = keys.unwrap_or_default();
+    let details = keys.iter().map(|game| async move {
+        let input = json!({"key":game.key});
+        read::<Game>(client, "game.get", &input).await.ok()
+    });
+    futures_util::future::join_all(details)
+        .await
+        .into_iter()
+        .flatten()
+        .filter_map(|game| Some((game.live.as_ref()?.group_id, game)))
+        .collect()
+}
+
 #[component]
 pub(super) fn Panel(
     network: NetworkId,
@@ -277,9 +385,28 @@ pub(super) fn Panel(
     let original = use_signal(|| settings.clone());
     let mut selected = use_signal(|| 0_usize);
     let mut review = use_signal(|| None::<Proposal>);
+    let client = session.client;
+    let games = use_resource(move || async move { games(&client()).await });
     let base = original.read();
     let changed = base.revision != settings.revision;
-    let rooms = &base.policy.rooms;
+    let known = games.read();
+    let Some(games) = &*known else {
+        return rsx! {
+            SidePanel { title: "Rules for waiting", on_close,
+                p { role: "status", "Loading the games" }
+            }
+        };
+    };
+    let (played, rooms): (Vec<_>, Vec<_>) = base
+        .policy
+        .rooms
+        .iter()
+        .partition(|rule| games.contains_key(&rule.group));
+    let played: Vec<_> = played
+        .into_iter()
+        .filter_map(|rule| Some((games.get(&rule.group)?, rule.example())))
+        .collect();
+    let empty = played.is_empty() && rooms.is_empty();
     let blocked = changed || stale || !session.connected();
     rsx! {
         SidePanel { title: "Rules for waiting", on_close,
@@ -287,7 +414,17 @@ pub(super) fn Panel(
                 if changed {
                     p { role: "alert", "Someone changed the settings. Close this panel and open it again to see the new numbers." }
                 }
-                if let Some(rule) = rooms.get(selected()) {
+                if !played.is_empty() {
+                    p { "Each game keeps these numbers in its rules." }
+                }
+                for (game, example) in played {
+                    div { key: "{game.key}",
+                        Button { label: game.name.clone(), variant: ButtonVariant::Link, shell_link: true,
+                            href: crate::games::game_route(Some(network), &game.key, "rules").to_string() }
+                        p { class: "ui-caption", "{example}" }
+                    }
+                }
+                if let Some(&rule) = rooms.get(selected()) {
                     if rooms.len() > 1 {
                         Select { id: "queue-game", label: "Game", value: selected().to_string(),
                             options: rooms.iter().enumerate().map(|(i, r)| Choice::new(i.to_string(), r.name(&names))).collect(),
@@ -310,7 +447,7 @@ pub(super) fn Panel(
                                 }
                             } }
                     }
-                } else {
+                } else if empty {
                     p { "Open a game to players to set up its waiting room." }
                     Button { label: "Go to Games", variant: ButtonVariant::Link, shell_link: true,
                         href: Route::games(Some(network), None).to_string() }
@@ -403,7 +540,9 @@ mod tests {
         draft.capacity = "10".into();
         draft.countdown = "4".into();
         assert!(draft.change(&rule).is_err());
-        draft.countdown = "25".into();
+        draft.countdown = "2 h".into();
+        assert!(draft.change(&rule).is_err());
+        draft.countdown = "0 min 25 s".into();
         let next = draft.change(&rule).unwrap();
         assert_eq!(next.shorten_at, 8);
         assert_eq!(next.matchmaking.as_ref().unwrap().revision, 5);

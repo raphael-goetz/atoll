@@ -325,6 +325,8 @@ fn choose(dom: &mut VirtualDom, label: &str) {
 }
 
 const RUNS: &str = "game-values-numbers-runs";
+const PLACES: &str = "game-values-players";
+const REWARD: &str = "game-values-rewards-win";
 const UPDATE: &str = "game-update-start";
 const YES: &str = "game-update-confirm";
 
@@ -380,6 +382,31 @@ async fn one_dialog_takes_a_changed_rule_to_the_players() {
     assert!(stage.players_have_it().await);
     assert_eq!(stage.published().await, 2);
     assert_eq!(stage.rounds(), before + 1);
+}
+
+#[tokio::test]
+async fn an_update_goes_on_while_nobody_looks_at_the_tab() {
+    static HIDDEN: AtomicBool = AtomicBool::new(false);
+    let stage = Stage::open().await;
+    change(&stage.owner, "game.scaffold", rules(3)).await;
+    let tab = stage
+        .session
+        .clone()
+        .pause_reads_while(|| HIDDEN.load(Ordering::SeqCst));
+    let mut dom = stage.page(&tab, "overview");
+    ask(&mut dom, UPDATE).await;
+    HIDDEN.store(true, Ordering::SeqCst);
+    interact(&mut dom, YES, None);
+    timeout(Duration::from_secs(90), async {
+        while !stage.players_have_it().await || stage.published().await != 2 {
+            tokio::select! {
+                () = dom.wait_for_work() => dom.render_immediate(&mut NoOpMutations),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
 }
 
 #[tokio::test]
@@ -458,28 +485,468 @@ async fn a_change_by_somebody_else_stops_before_publishing() {
 }
 
 #[tokio::test]
-async fn a_missing_right_hands_over_without_a_second_test() {
+async fn rules_that_are_back_at_the_published_ones_still_arrive() {
     let stage = Stage::open().await;
     change(&stage.owner, "game.scaffold", rules(3)).await;
+    change(&stage.owner, "game.scaffold", rules(2)).await;
+    assert!(!stage.game().await["draft_id"].is_null());
+    let mut dom = stage.page(&stage.session, "overview");
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    // The game is the one that players have, so its version stays.
+    reach(&mut dom, "version 1", |html| {
+        html.contains("Players have version 1")
+    })
+    .await;
+    assert!(stage.players_have_it().await && stage.game().await["draft_id"].is_null());
+}
+
+#[tokio::test]
+async fn a_cancelled_bot_test_is_no_connection_problem() {
+    let stage = Stage::open().await;
+    change(&stage.owner, "game.scaffold", rules(3)).await;
+    stage.bots.hold.store(true, Ordering::SeqCst);
+    let mut dom = stage.page(&stage.session, "overview");
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    reach(&mut dom, "the bots", |html| {
+        html.contains("Bots are playing · 50%")
+    })
+    .await;
+    change(&stage.owner, "job.cancel", stage.test_job().await).await;
+    reach(&mut dom, "the reason", |html| {
+        html.contains("The bot test ended without a result. Nothing changed for players.")
+    })
+    .await;
+    assert_eq!(stage.published().await, 1);
+}
+
+#[tokio::test]
+async fn stop_ends_the_bot_test_and_leaves_the_players_alone() {
+    let stage = Stage::open().await;
+    stage.bots.hold.store(true, Ordering::SeqCst);
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    reach(&mut dom, "the bots", |html| {
+        html.contains("Bots are playing · 50%")
+    })
+    .await;
+    interact(&mut dom, "game-update-stop", None);
+    let html = reach(&mut dom, "the end", |html| {
+        html.contains("You stopped this. Nothing changed for players, and the rules stay saved.")
+    })
+    .await;
+    assert!(tag(&html, "game-update-stop").is_none());
+    let job = stage.test_job().await;
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let now = stage.owner.read::<Value>("job.get", &job).await.unwrap();
+            if now.output["state"] == "cancelled" {
+                break;
+            }
+            tokio::select! {
+                () = dom.wait_for_work() => dom.render_immediate(&mut NoOpMutations),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    assert_eq!(stage.published().await, 1);
+    // The next click starts from the saved rules.
+    stage.bots.hold.store(false, Ordering::SeqCst);
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    reach(&mut dom, "version 2", |html| {
+        html.contains("Players have version 2")
+    })
+    .await;
+}
+
+/// The bots play until `meanwhile` is done. The chain must not undo it.
+async fn undone(stage: &Stage, meanwhile: impl AsyncFnOnce(&Client)) -> String {
+    change(&stage.owner, "game.scaffold", rules(4)).await;
+    stage.bots.hold.store(true, Ordering::SeqCst);
+    let mut dom = stage.page(&stage.session, "overview");
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    reach(&mut dom, "the bots", |html| {
+        html.contains("Bots are playing · 50%")
+    })
+    .await;
+    meanwhile(&stage.owner).await;
+    stage.bots.hold.store(false, Ordering::SeqCst);
+    reach(&mut dom, "the stop", |html| {
+        html.contains("id=\"game-stopped\"")
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_game_closed_while_the_bots_play_stays_closed() {
+    let stage = Stage::open().await;
+    change(&stage.owner, "game.scaffold", rules(3)).await;
+    stage.bots.hold.store(true, Ordering::SeqCst);
+    let mut dom = stage.page(&stage.session, "overview");
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    reach(&mut dom, "the bots", |html| {
+        html.contains("Bots are playing · 50%")
+    })
+    .await;
+    // The page of the update itself still offers to close the game.
+    choose(&mut dom, "Close for players");
+    reach(&mut dom, "the closing dialog", |html| {
+        html.contains("No new players can join.")
+    })
+    .await;
+    press(&mut dom, "Close for players");
+    timeout(Duration::from_secs(30), async {
+        while !stage.game().await["live"]["host"].is_null() {
+            tokio::select! {
+                () = dom.wait_for_work() => dom.render_immediate(&mut NoOpMutations),
+                () = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+    })
+    .await
+    .unwrap();
+    stage.bots.hold.store(false, Ordering::SeqCst);
+    let html = reach(&mut dom, "the stop", |html| {
+        html.contains("id=\"game-stopped\"")
+    })
+    .await;
+    assert!(
+        html.contains("Someone closed this game or opened another version while the update ran. Version 2 is published, but players don’t have it."),
+        "{:?}",
+        words(&html)
+    );
+    let game = stage.game().await;
+    assert!(game["live"]["host"].is_null() && !stage.players_have_it().await);
+}
+
+#[tokio::test]
+async fn a_game_taken_back_while_the_bots_play_stays_there() {
+    let stage = Stage::open().await;
+    let first = stage.game().await["release_id"].clone();
+    change(&stage.owner, "game.scaffold", rules(3)).await;
+    change(&stage.owner, "game.test", json!({"key":KEY})).await;
+    stage.passed().await;
+    change(&stage.owner, "game.publish", json!({"key":KEY})).await;
+    change(&stage.owner, "game.launch", json!({"key":KEY})).await;
+    let html = undone(&stage, async |owner| {
+        change(owner, "game.launch", json!({"key":KEY,"release":first})).await;
+    })
+    .await;
+    assert!(
+        html.contains("Version 3 is published, but players don’t have it."),
+        "{:?}",
+        words(&html)
+    );
+    assert_eq!(stage.game().await["live"]["release_id"], first);
+}
+
+impl Stage {
+    /// The newest bot test.
+    async fn test_job(&self) -> Value {
+        let jobs = self.owner.read::<Value>("job.list", &json!({})).await;
+        let jobs = jobs.unwrap().output;
+        let tests = |job: &&Value| job["operation"] == "game.test";
+        let job = jobs.as_array().unwrap().iter().find(tests).unwrap();
+        json!({"job_id":job["job_id"]})
+    }
+
+    async fn queue(&self) -> Value {
+        self.owner
+            .read::<Value>("queue.settings.get", &json!({"network_id":self.network}))
+            .await
+            .unwrap()
+            .output
+    }
+
+    async fn set_queue(&self, settings: Value) {
+        change(
+            &self.owner,
+            "queue.settings.set",
+            json!({"network_id":self.network,"expected_revision":settings["revision"],
+                "policy":settings["policy"]}),
+        )
+        .await;
+    }
+
+    /// Somebody in the waiting area who chose this game.
+    async fn join_the_line(&self) {
+        use atoll_auth::players::Subject;
+        use atoll_control::{admission::Authority, queues::Entrance};
+        use atoll_routing::seats::Member;
+        use atoll_types::{
+            InstanceId,
+            players::{Destination, Profile},
+        };
+
+        let auth = Authenticator::new(self.store.clone());
+        let raw: u128 = OperationId::generate().into_ulid().into();
+        let player = format!("{raw:032x}").parse().unwrap();
+        let proxy = InstanceId::generate();
+        let session = auth
+            .player_login(
+                Subject {
+                    network: self.network,
+                    player,
+                },
+                Profile {
+                    name: "Early".into(),
+                    skin: None,
+                },
+                Destination {
+                    proxy,
+                    backend: proxy,
+                    world: "atoll:holding".into(),
+                },
+            )
+            .unwrap();
+        let subject = auth.player_context(&session).unwrap().principal.id;
+        let member = Member {
+            player,
+            reference: Some(subject.parse().unwrap()),
+            epoch: session.session().epoch,
+        };
+        let group = self.game().await["live"]["group_id"].clone();
+        let group = serde_json::from_value(group).unwrap();
+        Authority::managed(self.store.clone(), self.network)
+            .enqueue_at(member, &Entrance::Menu { group }, &[], Default::default())
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn the_dialog_names_changes_that_no_rule_shows() {
+    let stage = Stage::open().await;
+    let written = change(&stage.owner, "game.scaffold", rules(3)).await;
+    let id = |key: &str| {
+        let entries = written["entries"].as_array().unwrap();
+        let entry = entries.iter().find(|entry| entry["key"] == key);
+        entry.unwrap_or_else(|| panic!("{key}: {entries:?}"))["id"].clone()
+    };
+    let draft = json!({"draft_id":written["draft_id"]});
+    let draft = stage
+        .owner
+        .read::<Value>("kraken.draft.get", &draft)
+        .await
+        .unwrap()
+        .output;
+    change(
+        &stage.owner,
+        "kraken.draft.patch",
+        json!({"draft_id":written["draft_id"],"expected":draft["edit_version"],
+            "id":id("games:sky-steps/game"),"edits":[{"path":"/events","value":["fireworks"]}]}),
+    )
+    .await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, REWARD)).await;
+    // Only what somebody changed has a line.
+    let html = ask(&mut dom, UPDATE).await;
+    for line in ["Runs per player: 2 → 3", "Other settings"] {
+        assert!(html.contains(line), "{line}: {:?}", words(&html));
+    }
+    for line in ["The game’s program", "Map</li>", "Light</li>", "(removed)"] {
+        assert!(!html.contains(line), "{line}: {:?}", words(&html));
+    }
+    press(&mut dom, "Cancel");
+    interact(&mut dom, REWARD, Some("25"));
+    let html = ask(&mut dom, UPDATE).await;
+    for line in [
+        "Tokens for a win: 10 → 25",
+        "This replaces changes made in Content: Other settings.",
+    ] {
+        assert!(html.contains(line), "{line}: {:?}", words(&html));
+    }
+}
+
+#[tokio::test]
+async fn an_update_gets_through_to_people_in_line_and_keeps_their_room() {
+    let stage = Stage::open().await;
+    let mut settings = stage.queue().await;
+    settings["policy"]["rooms"][0]["minimum"] = json!(3);
+    settings["policy"]["rooms"][0]["countdown_seconds"] = json!(30);
+    stage.set_queue(settings).await;
+    let room = stage.queue().await;
+    stage.join_the_line().await;
+
+    change(&stage.owner, "game.scaffold", rules(3)).await;
+    let mut dom = stage.page(&stage.session, "overview");
+    let html = ask(&mut dom, UPDATE).await;
+    assert!(!html.contains("nobody is in line"));
+    interact(&mut dom, YES, None);
+    reach(&mut dom, "version 2", |html| {
+        html.contains("Players have version 2")
+    })
+    .await;
+    assert!(stage.players_have_it().await);
+    assert_eq!(stage.queue().await, room);
+
+    // Other places make another room. The dialog says what that needs.
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, PLACES)).await;
+    interact(&mut dom, PLACES, Some("6"));
+    let html = ask(&mut dom, UPDATE).await;
+    assert!(
+        html.contains("it can only open while nobody is in line."),
+        "{:?}",
+        words(&html)
+    );
+}
+
+#[tokio::test]
+async fn a_question_on_the_way_says_that_its_yes_opens_the_version() {
+    let stage = Stage::open().await;
+    let owner = &stage.owner;
+    // Send a draft on its way to a release of its own.
+    let publish = async |draft: &Value| {
+        let input = json!({"draft_id":draft});
+        let current = owner
+            .read::<Value>("kraken.draft.get", &input)
+            .await
+            .unwrap()
+            .output;
+        let input = json!({"draft_id":draft,"expected":current["edit_version"]});
+        let sent = change(owner, "kraken.review.request", input).await;
+        let input = json!({"draft_id":draft,"candidate":sent["candidate"]});
+        change(owner, "kraken.release.publish", input).await;
+    };
+    let create = json!({"environment":"dev","name":"Greeting"});
+    let draft = change(owner, "kraken.draft.create", create.clone()).await["draft_id"].clone();
+    let greeting = change(
+        owner,
+        "kraken.draft.add",
+        json!({"draft_id":draft,"expected":0,"key":"hub:greeting","schema":"atoll.message",
+        "version":1,"payload":{
+            "locales":{"network_default":"en","required":["en"]},"placeholders":{},
+            "text":{"translations":{"en":"Welcome"},"packaged":"Welcome"}
+        }}),
+    )
+    .await["entry_id"]
+        .clone();
+    publish(&draft).await;
+
+    // The game starts to use the text, and then somebody publishes a new one.
+    let written = change(owner, "game.scaffold", rules(3)).await;
+    let game = written["entries"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["key"] == "games:sky-steps/game")
+        .unwrap();
+    let input = json!({"draft_id":written["draft_id"]});
+    let current = owner
+        .read::<Value>("kraken.draft.get", &input)
+        .await
+        .unwrap()
+        .output;
+    change(
+        owner,
+        "kraken.draft.patch",
+        json!({"draft_id":written["draft_id"],"expected":current["edit_version"],"id":game["id"],
+            "edits":[{"path":"/dependencies","value":[{"id":greeting,"kind":"message"}]}]}),
+    )
+    .await;
+    let draft = change(owner, "kraken.draft.create", create).await["draft_id"].clone();
+    change(
+        owner,
+        "kraken.draft.patch",
+        json!({"draft_id":draft,"expected":0,"id":greeting,
+            "edits":[{"path":"/text/packaged","value":"Welcome aboard"}]}),
+    )
+    .await;
+    publish(&draft).await;
+
+    let mut dom = stage.page(&stage.session, "overview");
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    let html = reach(&mut dom, "the question", |html| {
+        html.contains("The draft uses hub:greeting")
+    })
+    .await;
+    assert!(
+        html.contains("Publish this version and open it to players."),
+        "{:?}",
+        words(&html)
+    );
+    assert!(!html.contains("is a separate step"));
+    assert!(!stage.game().await["draft_id"].is_null());
+    press(&mut dom, "Publish and open");
+    reach(&mut dom, "version 4", |html| {
+        html.contains("Players have version 4")
+    })
+    .await;
+    assert!(stage.players_have_it().await);
+}
+
+#[tokio::test]
+async fn a_missing_right_hands_over_through_a_review_without_a_second_test() {
+    let stage = Stage::open().await;
     let before = stage.rounds();
-    let member = member(
+    // Somebody who makes games but does not publish.
+    change(
+        &stage.session,
+        "role.create",
+        json!({"name":"maker","capabilities":[
+            "content.read","content.write","cms.write","maps.read","maps.write","maps.release",
+            "network.read","network.write","jobs.read","jobs.cancel"
+        ]}),
+    )
+    .await;
+    let maker = member(
         &stage.session,
         &stage.store,
         &stage.base,
         stage.network,
-        "developer",
+        "maker",
     )
     .await;
-    let mut dom = stage.page(&member, "overview");
+    let scoped = maker.clone().with_scope(Scope::Network(stage.network));
+    let written = change(&scoped, "game.scaffold", rules(3)).await;
+
+    // Nobody else can publish the draft. The owner learns that before the
+    // bots play for nothing.
+    let mut dom = stage.page(&stage.session, "overview");
+    reach(&mut dom, UPDATE, |html| ready(html, UPDATE)).await;
+    interact(&mut dom, UPDATE, None);
+    let html = reach(&mut dom, "the author", |html| {
+        html.contains("These changes were saved by maker.")
+    })
+    .await;
+    assert!(html.contains("Only maker can go on, or send them for review in Content."));
+    assert!(tag(&html, "game-update-review").is_some() && tag(&html, YES).is_none());
+    assert_eq!(stage.rounds(), before);
+
+    let mut dom = stage.page(&maker, "overview");
     let html = ask(&mut dom, UPDATE).await;
-    assert!(html.contains("You can’t publish content. This stops after the bot test"));
+    assert!(html.contains("Send this version for review in Content after the bot test"));
     interact(&mut dom, YES, None);
     reach(&mut dom, "who goes on", |html| {
-        html.contains("Ask someone who may publish content to go on from here.")
+        html.contains("This version is ready. Send it for review in Content, then someone who may publish can go on from here.")
     })
     .await;
     assert_eq!(stage.published().await, 1);
     assert_eq!(stage.rounds(), before + 1);
+    let draft = json!({"draft_id":written["draft_id"]});
+    let version = scoped
+        .read::<Value>("kraken.draft.get", &draft)
+        .await
+        .unwrap()
+        .output["edit_version"]
+        .clone();
+    let sent = change(
+        &scoped,
+        "kraken.review.request",
+        json!({"draft_id":written["draft_id"],"expected":version}),
+    )
+    .await;
+    assert_eq!(sent["status"], "approved", "this network asks no reviewer");
 
     // The owner goes on from the version that already passed.
     let mut dom = stage.page(&stage.session, "overview");
@@ -511,9 +978,10 @@ async fn a_new_game_is_saved_and_tested_without_questions_and_opened_with_one() 
     .await;
     assert!(html.contains("Not open yet, needs a test"));
     interact(&mut dom, "game-test", None);
+    // The real job worker can take the test before the page looks at it.
     reach(&mut dom, "the started test", |html| {
         quiet(html);
-        html.contains("Waiting for a test server")
+        html.contains("Waiting for a test server") || html.contains("Bots are playing")
     })
     .await;
     // A page only looks at the job again after a browser timer.
@@ -524,7 +992,7 @@ async fn a_new_game_is_saved_and_tested_without_questions_and_opened_with_one() 
     assert_eq!(stage.rounds(), 1);
 
     let html = ask(&mut dom, "game-open").await;
-    assert!(html.contains("Players can join at play-sky-steps.localhost."));
+    assert!(html.contains("/play sky-steps or at play-sky-steps.localhost."));
     assert!(html.contains("players per round."));
     interact(&mut dom, YES, None);
     // No server starts here, so the last step stays on its way.
@@ -541,6 +1009,135 @@ async fn a_new_game_is_saved_and_tested_without_questions_and_opened_with_one() 
     .await
     .unwrap();
     assert_eq!(stage.published().await, 1);
+}
+
+#[tokio::test]
+async fn an_update_that_was_left_behind_leaves_a_note() {
+    let stage = Stage::open().await;
+    change(&stage.owner, "game.scaffold", rules(3)).await;
+    stage.bots.hold.store(true, Ordering::SeqCst);
+    let mut dom = stage.page(&stage.session, "overview");
+    ask(&mut dom, UPDATE).await;
+    interact(&mut dom, YES, None);
+    reach(&mut dom, "the bots", |html| {
+        html.contains("Bots are playing · 50%")
+    })
+    .await;
+    drop(dom);
+    let note = "Sky Steps: The update stopped when you left. Look how far it came.";
+    let mut dom = stage.page(&stage.session, "overview");
+    reach(&mut dom, "the note", |html| html.contains(note)).await;
+    drop(dom);
+    // Once is enough.
+    let mut dom = stage.page(&stage.session, "overview");
+    let html = reach(&mut dom, "the page", |html| {
+        tag(html, "game-more-trigger").is_some()
+    })
+    .await;
+    assert!(!html.contains(note));
+}
+
+#[tokio::test]
+async fn the_rules_hold_the_players_needed_and_the_wait() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    let html = reach(&mut dom, "the wait", |html| ready(html, "game-wait-time")).await;
+    let first = html.find("Before a round starts").unwrap();
+    assert!(first < html.find("game-wait-minimum").unwrap());
+    assert!(html.contains("A round starts with"));
+    assert!(tag(&html, "game-wait-save").is_none());
+    interact(&mut dom, "game-wait-minimum", Some("3"));
+    interact(&mut dom, "game-wait-time", Some("1 min 15 s"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("A round starts with 3 players after 75 seconds"));
+    // These numbers are no part of a version, so no update is waiting.
+    assert!(html.contains("New rounds use it at once.") && tag(&html, UPDATE).is_none());
+    interact(&mut dom, "game-wait-save", None);
+    reach(&mut dom, "the plan", |html| {
+        html.contains("Save settings for Sky Steps") && html.contains("Players joining")
+    })
+    .await;
+    press(&mut dom, "Save settings for Sky Steps");
+    reach(&mut dom, "the saved wait", |html| {
+        tag(html, "game-wait-save").is_none()
+            && html.contains("A round starts with 3 players after 75 seconds")
+            && !html.contains("Players joining")
+    })
+    .await;
+    let room = stage.queue().await["policy"]["rooms"][0].clone();
+    assert_eq!(room["minimum"], 3);
+    assert_eq!(room["countdown_seconds"], 75);
+    assert_eq!(stage.published().await, 1);
+    // Servers leads there instead of a second form.
+    let path = Route::queues(Some(stage.network)).to_string();
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(stage.session.clone());
+    dom.rebuild_in_place();
+    reach(&mut dom, "the servers", |html| {
+        html.contains("Nobody is waiting.") && ready(html, "servers-more-trigger")
+    })
+    .await;
+    interact(&mut dom, "servers-more-trigger", None);
+    interact(&mut dom, "servers-more-menu-item-0", None);
+    let html = reach(&mut dom, "the game", |html| {
+        html.contains("Each game keeps these numbers in its rules.")
+    })
+    .await;
+    assert!(html.contains("href=\"/games/sky-steps") && html.contains("tab=rules"));
+    assert!(tag(&html, "queue-minimum").is_none());
+}
+
+#[tokio::test]
+async fn a_new_name_needs_no_visit_to_the_rules() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "overview");
+    reach(&mut dom, "the page", |html| {
+        tag(html, "game-more-trigger").is_some()
+    })
+    .await;
+    choose(&mut dom, "Rename");
+    interact(&mut dom, "game-name", Some(" "));
+    assert!(!ready(&dioxus::ssr::render(&dom), "game-rename-save"));
+    interact(&mut dom, "game-name", Some("Cloud Steps"));
+    reach(&mut dom, "the button", |html| {
+        ready(html, "game-rename-save")
+    })
+    .await;
+    interact(&mut dom, "game-rename-save", None);
+    let html = reach(&mut dom, "the new name", |html| {
+        html.contains(">Cloud Steps</h1>")
+    })
+    .await;
+    assert!(tag(&html, "game-rename-save").is_none());
+    let game = stage.game().await;
+    assert_eq!(game["name"], "Cloud Steps");
+    // Players keep the version and see no difference.
+    assert!(game["draft_id"].is_null() && stage.players_have_it().await);
+}
+
+#[tokio::test]
+async fn unsaved_rules_ask_before_they_are_left_behind() {
+    let stage = Stage::open().await;
+    let mut dom = stage.page(&stage.session, "rules");
+    reach(&mut dom, "the rules", |html| ready(html, RUNS)).await;
+    interact(&mut dom, RUNS, Some("3"));
+    reach(&mut dom, "the save bar", |html| {
+        html.contains("Unsaved changes")
+    })
+    .await;
+    choose(&mut dom, "View server");
+    reach(&mut dom, "the question", |html| {
+        html.contains("Leave without saving?")
+    })
+    .await;
+    press(&mut dom, "Cancel");
+    let html = reach(&mut dom, "the rules again", |html| {
+        !html.contains("Leave without saving?")
+    })
+    .await;
+    assert!(tag(&html, RUNS).unwrap().contains("value=\"3\""));
 }
 
 #[tokio::test]
@@ -568,4 +1165,23 @@ async fn a_wrong_number_has_one_message_and_a_way_back_to_it() {
     interact(&mut dom, RUNS, Some("3"));
     let html = reach(&mut dom, "the button", |html| ready(html, UPDATE)).await;
     assert!(!html.contains("needs a look") && !html.contains("Choose 1 to 10"));
+    // The dialog shows the rules of the click. Typing waits for it.
+    interact(&mut dom, UPDATE, None);
+    let html = dioxus::ssr::render(&dom);
+    assert!(tag(&html, RUNS).unwrap().contains("readonly=true"));
+    reach(&mut dom, "the dialog", |html| ready(html, YES)).await;
+    // The tokens for a win have a limit that only the server knows.
+    press(&mut dom, "Cancel");
+    interact(&mut dom, REWARD, Some("0"));
+    interact(&mut dom, UPDATE, None);
+    let html = reach(&mut dom, "the refused reward", |html| {
+        html.contains("1 rule needs a look")
+    })
+    .await;
+    assert!(
+        tag(&html, YES).is_none()
+            && tag(&html, REWARD)
+                .unwrap()
+                .contains("aria-invalid=\"true\"")
+    );
 }

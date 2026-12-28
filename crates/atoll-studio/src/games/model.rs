@@ -63,6 +63,9 @@ pub(super) struct Game {
     pub component: String,
     pub pushed: bool,
     pub draft_id: Option<String>,
+    /// Whether this person wrote the draft with this session.
+    #[serde(default)]
+    pub draft_own: Option<bool>,
     pub problems: Vec<Problem>,
     pub candidate: Option<Value>,
     pub reports: Vec<Report>,
@@ -216,7 +219,7 @@ impl Game {
                 && live.release_id.as_deref() == Some(release)
                 && !matches!(
                     live.state.as_str(),
-                    "rolling_out" | "rolling_back" | "halted" | "starting" | "failed"
+                    "rolling_out" | "rolling_back" | "halted" | "starting" | "failed" | "stopped"
                 )
         })
     }

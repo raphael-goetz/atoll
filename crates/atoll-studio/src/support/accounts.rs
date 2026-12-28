@@ -1,5 +1,6 @@
 //! Staff account names require installation-wide access. Keep the network
 //! client for every moderation action, including assignment.
+use atoll_client::Client;
 use atoll_ui::{Choice, Select, TextField};
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -21,6 +22,20 @@ impl Account {
             format!("{} (@{})", self.display_name, self.handle)
         }
     }
+}
+
+/// How a sentence calls this account, if the caller may know it. The client
+/// must not be limited to a network.
+pub(crate) async fn called(client: &Client, id: &str) -> Option<String> {
+    let rows: Vec<Account> = crate::control::list(client, "account.list", json!({}))
+        .await
+        .ok()?;
+    let account = rows.into_iter().find(|account| account.id == id)?;
+    Some(if account.display_name.is_empty() {
+        account.handle
+    } else {
+        account.display_name
+    })
 }
 
 pub(crate) fn name(accounts: &[Account], id: &str) -> String {

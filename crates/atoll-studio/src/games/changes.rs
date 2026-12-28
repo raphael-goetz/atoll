@@ -1,7 +1,7 @@
 //! What players would get that they do not have yet. The entries of the
 //! release they play are compared with the draft, never with the saved form
 //! alone, because Content can change the same entries.
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode};
@@ -25,6 +25,9 @@ pub(super) struct Draft {
     pub id: String,
     pub version: u64,
     pub status: Value,
+    pub author: String,
+    /// A program saved it with a token that the author issued.
+    pub token: bool,
 }
 
 impl Draft {
@@ -34,7 +37,13 @@ impl Draft {
             id: id.into(),
             version: draft["edit_version"].as_u64().unwrap_or_default(),
             status: draft["status"].clone(),
+            author: draft["author"].as_str().unwrap_or_default().into(),
+            token: !draft["agent"].is_null(),
         })
+    }
+
+    pub(super) fn approved(&self) -> bool {
+        self.status == "approved"
     }
 }
 
@@ -89,9 +98,11 @@ pub(super) struct Extra {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct Changes {
-    /// Old and new values, then names of changed kits, items and the map.
+    /// Old and new values, then names of everything else that differs.
     pub lines: Vec<String>,
     pub extras: Vec<Extra>,
+    /// The waiting room gets other places, or its rounds another seed.
+    pub room: bool,
     /// Changes made in Content that saving the open form would replace.
     pub replaced: Vec<String>,
 }
@@ -175,6 +186,7 @@ async fn name(
     reads: &mut usize,
 ) -> Result<String, ApiError> {
     if let Some(row) = row
+        && !row.id.is_empty()
         && *reads < NAMED
     {
         *reads += 1;
@@ -243,64 +255,111 @@ fn counted(template: &Template, form: &Form) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Rules first, as "Runs per player: 2 → 3". A value that only the open form
-/// has wins over the saved entry.
-fn rule_lines(
-    template: &Template,
-    before: &Value,
-    after: &Value,
-    saved: &Form,
-    form: &Form,
-) -> Vec<String> {
-    let mut lines = Vec::new();
-    for (path, label) in counted(template, form) {
-        let old = setting(before, &path);
-        let edited = form.text(&path) != saved.text(&path);
-        let new = if edited {
-            form.number(&path)
-        } else {
-            setting(after, &path)
-        };
-        if !old.is_null() && !new.is_null() && old != new {
-            lines.push(format!(
-                "{label}: {} → {}",
-                rules::shown(&path, &old),
-                rules::shown(&path, &new)
-            ));
-        }
-    }
-    lines
+/// A rule with another value than the one players have.
+struct Rule {
+    path: String,
+    label: String,
+    old: Value,
+    new: Value,
 }
 
-/// Everything else that only the open form has.
-fn unsaved_lines(saved: &Form, form: &Form) -> Vec<String> {
-    let mut lines = Vec::new();
-    if form.name.trim() != saved.name {
-        lines.push(format!("Name: {} → {}", saved.name, form.name.trim()));
+impl Rule {
+    /// As "Runs per player: 2 → 3".
+    fn line(&self) -> String {
+        format!(
+            "{}: {} → {}",
+            self.label,
+            rules::shown(&self.path, &self.old),
+            rules::shown(&self.path, &self.new)
+        )
     }
-    if form.dynamic_light() != saved.dynamic_light() {
-        lines.push("Light".into());
+
+    fn places(&self) -> bool {
+        self.path == "/values/players" || self.path.starts_with("/values/teams/")
     }
-    for (path, value) in form.values["rewards"].as_object().into_iter().flatten() {
-        let field = format!("/values/rewards/{path}");
-        if saved.text(&field) != form.text(&field) && !value.is_null() {
-            lines.push(format!(
-                "Tokens for a {path}: {} → {}",
-                saved.text(&field),
-                form.text(&field)
-            ));
+}
+
+/// The switch for the light of the map in the settings of a game entry.
+const LIGHT: &str = "dynamic_light";
+
+/// What differs between two entries of a game.
+struct Difference {
+    rules: Vec<Rule>,
+    light: bool,
+    program: bool,
+    /// Something that has no field in the rules, or fewer players needed.
+    other: bool,
+}
+
+impl Difference {
+    fn of(template: &Template, form: &Form, old: &Value, new: &Value) -> Self {
+        let paths = counted(template, form);
+        let rest = |entry: &Value, places: bool, program: bool| {
+            let mut rest = entry.clone();
+            if let Some(fields) = rest.as_object_mut() {
+                // The map has a line of its own, and a new program brings its
+                // own description of the settings.
+                fields.remove("map");
+                fields.remove("component");
+                if program {
+                    fields.remove("settings_schema");
+                }
+                // The smallest number of players follows the places.
+                if places {
+                    fields.remove("players");
+                    fields.remove("teams");
+                }
+            }
+            if let Some(settings) = rest["settings"].as_object_mut() {
+                settings.remove(LIGHT);
+                for (path, _) in &paths {
+                    if let Some(name) = path.strip_prefix("/values/numbers/") {
+                        settings.remove(name);
+                    }
+                }
+            }
+            rest
+        };
+        let rules: Vec<_> = paths
+            .iter()
+            .filter_map(|(path, label)| {
+                let (old, new) = (setting(old, path), setting(new, path));
+                (!old.is_null() && !new.is_null() && old != new).then(|| Rule {
+                    path: path.clone(),
+                    label: label.clone(),
+                    old,
+                    new,
+                })
+            })
+            .collect();
+        let program = old["component"] != new["component"];
+        // The players needed can also follow another rule.
+        let follows = !rules.is_empty();
+        Self {
+            light: (old["settings"][LIGHT] == true) != (new["settings"][LIGHT] == true),
+            other: rest(old, follows, program) != rest(new, follows, program),
+            program,
+            rules,
         }
     }
-    for (team, kit) in form.values["kits"].as_object().into_iter().flatten() {
-        if saved.values["kits"][team] != *kit {
-            lines.push(part_name(&format!("kit/{team}")));
+
+    fn lines(&self) -> Vec<String> {
+        let mut lines: Vec<_> = self.rules.iter().map(Rule::line).collect();
+        for (differs, name) in [
+            (self.light, "Light"),
+            (self.other, "Other settings"),
+            (self.program, "The game’s program"),
+        ] {
+            if differs {
+                lines.push(name.into());
+            }
         }
+        lines
     }
-    // The seed can redraw the map, and markers are part of it.
-    if form.values["markers"] != saved.values["markers"] || form.seed != saved.seed {
-        lines.push("Map".into());
+
+    fn places(&self) -> bool {
+        self.rules.iter().any(Rule::places)
     }
-    lines
 }
 
 /// The words for a part of a game. Items have a name of their own.
@@ -312,26 +371,61 @@ fn part_name(part: &str) -> String {
     }
 }
 
-fn unique(lines: Vec<String>) -> Vec<String> {
-    let mut seen = BTreeSet::new();
-    lines
+/// Two items can have the same name.
+fn numbered(lines: Vec<String>) -> Vec<String> {
+    let mut counts = Vec::<(String, usize)>::new();
+    for line in lines {
+        match counts.iter_mut().find(|(other, _)| *other == line) {
+            Some((_, count)) => *count += 1,
+            None => counts.push((line, 1)),
+        }
+    }
+    counts
         .into_iter()
-        .filter(|line| {
-            seen.insert(
-                line.split_once(": ")
-                    .map_or(line.clone(), |(l, _)| l.into()),
-            )
+        .map(|(line, count)| match count {
+            1 => line,
+            n => format!("{n} × {line}"),
         })
         .collect()
 }
 
-/// Compare what players have with what they would get. `form` holds rules
-/// that are not saved yet.
+/// The world behind a map entry. A new map release alone changes nothing that
+/// players could see.
+async fn world(client: &Client, row: Option<&Row>) -> Result<Value, ApiError> {
+    Ok(match row {
+        Some(row) => payload(client, row).await?["manifest"].clone(),
+        None => Value::Null,
+    })
+}
+
+/// What a changed reward pays, if the amount differs.
+async fn reward(
+    client: &Client,
+    name: &str,
+    before: Option<&Row>,
+    after: &Row,
+    form: &Form,
+) -> Result<Option<String>, ApiError> {
+    let Some(before) = before else {
+        return Ok(None);
+    };
+    let old = payload(client, before).await?["grants"][0]["amount"].clone();
+    let new = if after.id.is_empty() {
+        form.number(&format!("/values/rewards/{name}"))
+    } else {
+        payload(client, after).await?["grants"][0]["amount"].clone()
+    };
+    Ok((old.is_number() && new.is_number() && old != new)
+        .then(|| format!("Tokens for a {name}: {old} → {new}")))
+}
+
+/// Compare what players have with what they would get. `unsaved` holds rules
+/// that are not saved yet, with the server's plan for saving them.
 pub(super) async fn load(
     client: &Client,
     game: &Game,
     template: &Template,
-    form: Option<&Form>,
+    unsaved: Option<(&Form, &Value)>,
 ) -> Result<Changes, ApiError> {
     let saved = game.form();
     let live = game.live.as_ref().and_then(|live| live.release_id.as_ref());
@@ -354,12 +448,12 @@ pub(super) async fn load(
         changes.extras = named(client, others).await?;
     }
     let own = prefix(&game.key);
-    let entry = format!("{own}game");
+    let (entry, map) = (format!("{own}game"), format!("{own}map"));
     let old = match before.get(&entry) {
         Some(row) => payload(client, row).await?,
         None => Value::Null,
     };
-    let new = match after.get(&entry) {
+    let mut new = match after.get(&entry) {
         Some(row)
             if before
                 .get(&entry)
@@ -370,32 +464,99 @@ pub(super) async fn load(
         Some(row) => payload(client, row).await?,
         None => Value::Null,
     };
-    let edited = form.unwrap_or(&saved);
-    if !old.is_null() {
-        changes.lines = rule_lines(template, &old, &new, &saved, edited);
+    let mut form = &saved;
+    if let Some((edited, plan)) = unsaved {
+        changes.replaced = overwritten(client, game, template, &saved, &after, &new).await?;
+        write(&mut after, plan, &prefix(&game.key));
+        new = plan["entry"].clone();
+        form = edited;
+        if form.seed != saved.seed {
+            changes
+                .lines
+                .push(format!("Seed: {} → {}", saved.seed, form.seed));
+            changes.room = true;
+        }
     }
-    if form.is_some() {
-        changes.lines.extend(unsaved_lines(&saved, edited));
+    if old.is_null() {
+        return Ok(changes);
     }
-    if !before.is_empty() {
-        let mut reads = 0;
-        for (key, row) in &after {
-            if *key == entry || before.get(key).is_some_and(|old| old.digest == row.digest) {
-                continue;
-            }
+    let difference = Difference::of(template, form, &old, &new);
+    changes.room |= difference.places() || old["players"]["min"] != new["players"]["min"];
+    changes.lines.extend(difference.lines());
+    let mut reads = 0;
+    let mut parts = Vec::new();
+    for (key, row) in &after {
+        let had = before.get(key);
+        if *key == entry || *key == map || had.is_some_and(|old| old.digest == row.digest) {
+            continue;
+        }
+        let part = key.strip_prefix(&own).unwrap_or(key);
+        parts.push(if part.starts_with("item/") {
+            name(client, key, Some(row), &mut reads).await?
+        } else if let Some(kind) = part.strip_prefix("reward/")
+            && let Some(line) = reward(client, kind, had, row, form).await?
+        {
+            line
+        } else {
+            part_name(part)
+        });
+    }
+    for (key, row) in &before {
+        if !after.contains_key(key) {
             let part = key.strip_prefix(&own).unwrap_or(key);
-            changes.lines.push(if part.starts_with("item/") {
+            let name = if part.starts_with("item/") {
                 name(client, key, Some(row), &mut reads).await?
             } else {
                 part_name(part)
-            });
+            };
+            parts.push(format!("{name} (removed)"));
         }
     }
-    changes.lines = unique(std::mem::take(&mut changes.lines));
-    if form.is_some() {
-        changes.replaced = overwritten(client, game, template, &saved, &after, &new).await?;
+    let same_map =
+        before.get(&map).map(|row| &row.digest) == after.get(&map).map(|row| &row.digest);
+    if unsaved.is_some() || !same_map {
+        let now = match unsaved {
+            Some((_, plan)) => plan["manifest"]["world"].clone(),
+            None => world(client, after.get(&map)).await?,
+        };
+        if world(client, before.get(&map)).await? != now {
+            parts.push("Map".into());
+        }
     }
+    changes.lines.extend(numbered(parts));
     Ok(changes)
+}
+
+/// The entries of the game that saving would write. Bundled entries that
+/// somebody changed stay, and the plan says so.
+fn write(rows: &mut Rows, plan: &Value, own: &str) {
+    for (key, entry) in plan["manifest"]["entries"]
+        .as_object()
+        .into_iter()
+        .flatten()
+    {
+        let Some(digest) = entry["digest"].as_str() else {
+            continue;
+        };
+        if !key.starts_with(own)
+            || !plan["retained_entries"][key].is_null()
+            || rows.get(key).is_some_and(|row| row.digest == digest)
+        {
+            continue;
+        }
+        rows.insert(
+            key.clone(),
+            Row {
+                id: String::new(),
+                key: key.clone(),
+                revision: 0,
+                digest: digest.into(),
+                tombstone: false,
+                // Without an ID there is nothing to read yet.
+                draft: None,
+            },
+        );
+    }
 }
 
 /// The same check for saving alone, which needs no comparison with players.
@@ -453,29 +614,21 @@ fn by_hand(
     entry: &Value,
 ) -> Vec<String> {
     let own = prefix(&game.key);
+    // A game without its entry has lost all of them, and nobody changed one.
+    if entry.is_null() {
+        return Vec::new();
+    }
     let written = &plan["manifest"]["entries"];
-    let mut names: Vec<_> = counted(template, saved)
-        .into_iter()
-        .filter(|(path, _)| {
-            let now = setting(entry, path);
-            !now.is_null() && now != saved.number(path)
-        })
-        .map(|(_, label)| label)
+    let difference = Difference::of(template, saved, entry, &plan["entry"]);
+    let mut names: Vec<_> = difference
+        .rules
+        .iter()
+        .map(|rule| rule.label.clone())
         .collect();
-    // A template starts without these. Only Content can add them.
-    for (field, label) in [
-        ("events", "Events"),
-        ("loot_tables", "Loot tables"),
-        ("models", "Models"),
-    ] {
-        let filled = match &entry[field] {
-            Value::Array(rows) => !rows.is_empty(),
-            Value::Object(rows) => !rows.is_empty(),
-            _ => false,
-        };
-        if filled {
-            names.push(label.into());
-        }
+    // Another program came with an update of Atoll, and so may the rest.
+    let ours = !difference.program;
+    if ours && difference.other {
+        names.push("Other settings".into());
     }
     let world = game.candidate.as_ref().map(|c| &c["world"]);
     if world.is_some_and(|world| !world.is_null() && *world != plan["manifest"]["world"]) {
@@ -493,7 +646,13 @@ fn by_hand(
             names.push(part_name(part));
         }
     }
-    unique(names)
+    let written = written.as_object().into_iter().flatten();
+    for (key, _) in written.filter(|(key, _)| ours && !rows.contains_key(*key)) {
+        if let Some(part) = key.strip_prefix(&own) {
+            names.push(format!("{} (removed)", part_name(part)));
+        }
+    }
+    numbered(names)
 }
 
 #[cfg(test)]
@@ -529,49 +688,89 @@ mod tests {
 
     #[test]
     fn rules_show_the_value_players_have_and_the_one_they_get() {
-        let mut game = game();
-        game.values["numbers"] = json!({"target":3,"countdown":200,"weapon":0});
-        let saved = game.form();
-        let lines = |form: &Form| rule_lines(&template(), &entry(2, 4), &entry(3, 4), &saved, form);
-        assert_eq!(lines(&saved), ["Points to win: 2 → 3"]);
-        let mut form = saved.clone();
-        form.set("/values/numbers/target", "5".into());
-        form.set("/values/numbers/countdown", "0 min 20 s".into());
-        form.set("/values/numbers/weapon", "1".into());
-        form.set("/values/teams/red", "6".into());
+        let form = game().form();
+        let compare = |new: &Value| Difference::of(&template(), &form, &entry(2, 4), new);
+        let same = compare(&entry(2, 4));
+        assert!(same.lines().is_empty() && !same.places());
+        let one = compare(&entry(3, 4));
+        assert_eq!(one.lines(), ["Points to win: 2 → 3"]);
+        assert!(!one.places());
+        let mut new = entry(5, 6);
+        new["settings"]["countdown"] = json!(400);
+        new["settings"]["weapon"] = json!(1);
+        let all = compare(&new);
+        assert!(all.places());
         assert_eq!(
-            lines(&form),
+            all.lines(),
             [
                 "Places on the red team: 4 → 6",
-                "Countdown: 0 min 10 s → 0 min 20 s",
+                "Countdown: 10 s → 20 s",
                 "Points to win: 2 → 5",
                 "Ghost weapon: Sword → Axe",
             ]
         );
-        // Going back to the value that players have is no change.
-        form = saved.clone();
-        form.set("/values/numbers/target", "2".into());
-        assert!(lines(&form).is_empty());
     }
 
     #[test]
-    fn unsaved_kits_rewards_and_markers_have_names() {
-        let saved = game().form();
-        let mut form = saved.clone();
-        form.set("/values/kits/red/0/quantity", "2".into());
-        form.set("/values/rewards/win", "15".into());
-        form.set("/values/markers/red/at/0", "3".into());
-        form.name = "Hill at Dawn".into();
+    fn what_has_no_field_in_the_rules_is_named_too() {
+        let form = game().form();
+        let lines = |change: fn(&mut Value)| {
+            let mut new = entry(2, 4);
+            change(&mut new);
+            Difference::of(&template(), &form, &entry(2, 4), &new).lines()
+        };
         assert_eq!(
-            unsaved_lines(&saved, &form),
-            [
-                "Name: Hill → Hill at Dawn",
-                "Tokens for a win: 10 → 15",
-                "Red kit",
-                "Map"
-            ]
+            lines(|new| {
+                new["component"] = json!("newer");
+                new["settings_schema"] = json!({"more":{}});
+            }),
+            ["The game’s program"]
         );
-        assert!(unsaved_lines(&saved, &saved).is_empty());
+        assert_eq!(
+            lines(|new| new["settings"]["dynamic_light"] = json!(true)),
+            ["Light"]
+        );
+        let others: [fn(&mut Value); 4] = [
+            |new| new["phases"] = json!({"play":[]}),
+            |new| new["events"] = json!([{"at":1}]),
+            |new| new["settings"]["secret_rule"] = json!(4),
+            |new| new["players"]["min"] = json!(1),
+        ];
+        for change in others {
+            assert_eq!(lines(change), ["Other settings"]);
+        }
+        // The map has a line of its own.
+        assert!(lines(|new| new["map"] = json!({"revision":2})).is_empty());
+    }
+
+    #[test]
+    fn two_items_of_the_same_name_stay_two() {
+        let lines = ["Red kit", "Coin", "Coin"].map(str::to_owned);
+        assert_eq!(numbered(lines.into()), ["Red kit", "2 × Coin"]);
+    }
+
+    #[test]
+    fn unsaved_rules_count_as_the_entries_they_would_write() {
+        let mut rows: Rows = [
+            row("games:hill/kit/red", "kit"),
+            row("games:hill/map", "map"),
+        ]
+        .into();
+        write(
+            &mut rows,
+            &json!({
+                "manifest":{"entries":{
+                    "games:hill/kit/red":{"digest":"more bread"},
+                    "games:hill/sound/creak":{"digest":"creak"},
+                    "games:shared/coin":{"digest":"coin"}
+                }},
+                "retained_entries":{"games:hill/sound/creak":"louder"}
+            }),
+            "games:hill/",
+        );
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows["games:hill/kit/red"].digest, "more bread");
+        assert_eq!(rows["games:hill/map"].digest, "map");
     }
 
     #[test]
@@ -579,7 +778,8 @@ mod tests {
         let mut game = game();
         game.values["numbers"] = json!({"target":3,"countdown":200,"weapon":0});
         let saved = game.form();
-        let plan = json!({
+        let mut plan = json!({
+            "entry":entry(3, 4),
             "manifest":{"world":"first","entries":{
                 "games:hill/game":{"digest":"never compared"},
                 "games:hill/kit/red":{"digest":"kit"},
@@ -596,16 +796,23 @@ mod tests {
             row("games:hill/sound/creak", "louder"),
         ]
         .into();
-        let check = |game: &Game, rows: &Rows, entry: &Value| {
-            by_hand(game, &template(), &saved, &plan, rows, entry)
+        let check = |game: &Game, plan: &Value, rows: &Rows, entry: &Value| {
+            by_hand(game, &template(), &saved, plan, rows, entry)
         };
-        assert!(check(&game, &rows, &entry(3, 4)).is_empty());
-        assert_eq!(check(&game, &rows, &entry(9, 4)), ["Points to win"]);
+        assert!(check(&game, &plan, &rows, &entry(3, 4)).is_empty());
+        assert_eq!(check(&game, &plan, &rows, &entry(9, 4)), ["Points to win"]);
         rows.extend([row("games:hill/kit/red", "other")]);
         let mut changed = entry(3, 4);
         changed["events"] = json!([{"at":1}]);
         game.candidate = Some(json!({"world":"built by hand"}));
-        assert_eq!(check(&game, &rows, &changed), ["Events", "Map", "Red kit"]);
+        rows.remove("games:hill/item/bread");
+        assert_eq!(
+            check(&game, &plan, &rows, &changed),
+            ["Other settings", "Map", "Red kit", "Bread (removed)"]
+        );
+        // After an update of Atoll the rest differs without anybody's hand.
+        plan["entry"]["component"] = json!("newer");
+        assert_eq!(check(&game, &plan, &rows, &changed), ["Map", "Red kit"]);
     }
 
     #[test]

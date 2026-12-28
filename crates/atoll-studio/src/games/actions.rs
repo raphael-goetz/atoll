@@ -13,6 +13,7 @@ use super::{
     changes,
     form::{self, Problem, Template},
     model::Game,
+    play,
     publication::{Publication, WHOLE_DRAFT},
     read_message,
 };
@@ -72,7 +73,7 @@ impl Change {
             Self::Publish => "Publish",
             Self::Launch { .. } => "Open to players",
             Self::Close { .. } => "Close for players",
-            Self::Deploy => "Start a private copy",
+            Self::Deploy => "Try it yourself",
             Self::Rollback(_) => "Use this build",
         }
     }
@@ -101,8 +102,8 @@ impl Change {
             Self::Publish => "Version published.",
             Self::Launch { .. } => "The waiting room is open.",
             Self::Close { .. } => "Closed for players. No one was disconnected.",
-            Self::Deploy => "Starting the private copy. Its address will be under Versions.",
-            Self::Rollback(_) => "Switching the private copy to the chosen build.",
+            Self::Deploy => "Starting your private copy. Its address will be under Versions.",
+            Self::Rollback(_) => "Switching your private copy to the chosen build.",
         }
     }
 }
@@ -119,6 +120,17 @@ struct Review {
     replaced: Vec<String>,
 }
 
+/// The command works for everybody. A name below `localhost` never leaves
+/// the computer that somebody types it on.
+pub(super) fn way_in(key: &str, host: &str) -> String {
+    let sentence = play::sentence(key, host);
+    if host.ends_with(".localhost") {
+        format!("{sentence} The address only works on this computer.")
+    } else {
+        sentence
+    }
+}
+
 pub(super) fn launch_sentences(changes: &Value, selected: bool) -> Vec<String> {
     let room = &changes["room"];
     let version = if selected {
@@ -126,11 +138,12 @@ pub(super) fn launch_sentences(changes: &Value, selected: bool) -> Vec<String> {
     } else {
         "the latest published version"
     };
+    let mut open = format!("Open {version} to players.");
+    if let (Some(key), Some(host)) = (changes["game"].as_str(), room["host"].as_str()) {
+        open = format!("{open} {}", way_in(key, host));
+    }
     let mut lines = vec![
-        room["host"].as_str().map_or_else(
-            || format!("Open {version} to players."),
-            |host| format!("Open {version} using the waiting room named {host}."),
-        ),
+        open,
         format!(
             "Players needed to start: {}. Places per round: {}.",
             room["minimum"], room["capacity"]
@@ -189,7 +202,7 @@ impl Review {
                 }
                 lines
             }
-            Change::Test => vec!["Bots will play in a private copy for a few minutes. Their scores and rewards won’t count.".into()],
+            Change::Test => vec!["Bots will play on a server of their own for a few minutes. Their scores and rewards won’t count.".into()],
             Change::Publish => self.publication.as_ref().map(Publication::sentences).unwrap_or_default(),
             Change::Launch {release,..} => launch_sentences(changes, release.is_some()),
             Change::Close {host,..} => vec![
@@ -199,16 +212,16 @@ impl Review {
             ],
             Change::Deploy => {
                 let mut lines = vec![if changes["component"]["before"].is_null() {
-                    "Start a separate copy for your team.".into()
+                    "Start your private copy. Only your team should get its address.".into()
                 } else {
-                    "Replace the build on your team’s private server.".into()
+                    "Replace the build of your private copy.".into()
                 }, "These rounds stay separate from player results and pay no rewards.".into()];
                 if let Some(host) = changes["add_room"]["host"].as_str() {
-                    lines.push(format!("The private room will be named {host}. Its join address will appear in Versions."));
+                    lines.push(format!("Its address will be {host}. You find it under Versions."));
                 }
                 lines
             }
-            Change::Rollback(n) => vec![format!("Use build {n} for the private copy. This won’t change the version open to players.")],
+            Change::Rollback(n) => vec![format!("Use build {n} for your private copy. This won’t change the version open to players.")],
         }
     }
 }
@@ -434,11 +447,12 @@ pub(super) struct Actions {
 
 impl Actions {
     pub(super) fn busy(self) -> bool {
-        (self.stale)()
-            || (self.running)()
-            || self.pending.read().is_some()
-            || self.reviewing()
-            || self.job.read().is_some()
+        self.occupied() || (self.running)() || self.job.read().is_some()
+    }
+
+    /// Another answer is on its way. Closing the game waits for nothing else.
+    pub(super) fn occupied(self) -> bool {
+        (self.stale)() || self.pending.read().is_some() || self.reviewing()
     }
 
     pub(super) fn reviewing(self) -> bool {
@@ -462,6 +476,13 @@ impl Actions {
         self.error.set(None);
         self.notice.set(None);
         self.problems.set(vec![]);
+    }
+
+    /// A new name is saved together with the rules.
+    pub(super) fn rename_blocked(mut self) {
+        self.error.set(Some(conflict(
+            "Repair the rules of this game first. Then give it a new name.",
+        )));
     }
 
     pub(super) fn failed(mut self, session: Session, error: ApiError) {
@@ -533,11 +554,11 @@ pub(super) fn use_changes(key: String) -> Actions {
         move || chains.active(&key)
     });
     let start = use_callback(move |change: Change| {
+        let playing = *running.peek() || job.peek().is_some();
         if *stale.peek()
-            || *running.peek()
             || pending.peek().is_some()
             || review.peek().is_some()
-            || job.peek().is_some()
+            || (playing && !matches!(change, Change::Close { .. }))
         {
             return;
         }
@@ -615,6 +636,7 @@ pub(super) fn TestProgress(game_key: String) -> Element {
         let destination = Route::games(session.network, Some(game_key.clone()));
         let here = route == destination;
         async move {
+            let mut misses = 0;
             while let Some(receipt) = (actions.job)() {
                 live::wait_until_visible().await;
                 if !allowed(session, "job.get") {
@@ -626,10 +648,12 @@ pub(super) fn TestProgress(game_key: String) -> Element {
                 }
                 match read::<bots::Job>(&(session.client)(), "job.get", &receipt).await {
                     Ok(job) if job.state == "queued" => {
-                        text.set("Waiting for a test server".into())
+                        misses = 0;
+                        text.set("Waiting for a test server".into());
                     }
                     Ok(job) if job.state == "running" => {
-                        text.set(format!("Bots are playing · {}%", job.progress))
+                        misses = 0;
+                        text.set(format!("Bots are playing · {}%", job.progress));
                     }
                     Ok(job) => {
                         actions.job.set(None);
@@ -651,6 +675,7 @@ pub(super) fn TestProgress(game_key: String) -> Element {
                         }
                         return;
                     }
+                    Err(error) if error.retryable && misses < super::chain::MISSES => misses += 1,
                     Err(error) => {
                         paused.set(true);
                         actions.failed(session, error);
@@ -882,6 +907,7 @@ mod tests {
             "Hill",
             "play-hill.localhost",
             "Players reach it with /play hill or at play-hill.localhost.",
+            "The address only works on this computer.",
             "selected published version",
             "grants no service secrets",
             "Needs a free port.",
@@ -907,6 +933,14 @@ mod tests {
         let denied = render(true, false, false);
         assert!(denied.contains("no longer have permission") && denied.contains("disabled"));
         assert!(denied.contains("Technical details") && denied.contains("previous_release"));
+    }
+
+    #[test]
+    fn a_name_that_others_can_look_up_is_not_called_local() {
+        assert_eq!(
+            way_in("hill", "hill.example.net"),
+            "Players reach it with /play hill or at hill.example.net."
+        );
     }
 
     #[test]

@@ -13,7 +13,7 @@ use serde_json::json;
 use super::{
     actions::{Actions, Change, Confirmation, Feedback, TestProgress},
     allowed,
-    chain::{Goal, PUBLISH, missing, use_viewing},
+    chain::{Goal, Hands, PUBLISH, missing, use_viewing},
     form::{self, Problem, Template},
     game_route,
     model::{Counts, Game},
@@ -218,6 +218,8 @@ fn GamePage(
     }
     crate::actions::use_actions(commands);
     let dirty = edit.read().dirty();
+    // A running update has the edits and keeps them on every page.
+    crate::kraken::use_edits(dirty && !running);
     let (mood, text) = if dirty && game.host().is_some() && game.draft_id.is_none() {
         unsaved(&game, counts)
     } else {
@@ -229,7 +231,7 @@ fn GamePage(
     let note = (!progress && !text.contains(" · "))
         .then(|| version_note(&game, &versions))
         .flatten();
-    let summary = headline(run.as_ref(), arrived).unwrap_or_else(|| {
+    let summary = headline(run.as_ref(), arrived, &game, Some(chains)).unwrap_or_else(|| {
         rsx! {
             StateText { mood,text }
             if let Some(note) = note { span { class:"games-version-note"," · {note}" } }
@@ -238,7 +240,7 @@ fn GamePage(
     let next = main_button(&game, versions.in_review, dirty);
     // The head says how far the update is. Its button comes back afterwards.
     let main = if running { Main::Nothing } else { next };
-    let buttons = rsx! { GameActions { game:game.clone(), editable:template.is_some(),
+    let buttons = rsx! { GameActions { game:game.clone(), template:template.clone(),
     history:versions.clone(), dirty, room, main, marks, dialog,
     outdated:dirty && edit.read().outdated(&game), on_look:look } };
     rsx! {
@@ -255,6 +257,7 @@ fn GamePage(
         }
         Stopped { game:game.clone(),chains }
         UpdateDialog { chains,dialog }
+        crate::kraken::LeavePrompt { pending:false,can_save:false,action:"",on_save:|()| {} }
         PageTabs { label:"Game",current,tabs:available }
         if !progress && actions.job.read().is_some() {
             TestProgress { game_key:game.key.clone() }
@@ -268,7 +271,7 @@ fn GamePage(
         }
         match tab.as_str() {
             "rules" => rsx! {
-                if let Some(template)=template { Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update } }
+                if let Some(template)=template { Rules { edit, template, latest:game.clone(), marks, open:next==Main::Update, checking:dialog.checking() } }
             },
             "versions" => rsx! { Versions { game:game.clone(),history,ready_since:counts.ready_since } },
             _ => rsx! { Overview { game:game.clone(),focus_map,show_all,refresh } },
@@ -293,8 +296,7 @@ fn Overview(game: Game, focus_map: bool, show_all: bool, refresh: Signal<u64>) -
             aside { class:"games-entry",
                 GameMap { game:game.clone(),focus_map }
                 if let Some(live)=game.live.as_ref().filter(|room| room.host.is_some()) {
-                    super::GameAddress { group:live.group_id,private:false }
-                    super::play::PlayLine { game:game.key.clone() }
+                    super::WaysIn { game:game.key.clone(),group:live.group_id }
                 }
             }
         }
@@ -400,7 +402,7 @@ impl Room {
 fn GameActions(
     game: Game,
     history: History,
-    editable: bool,
+    template: Option<Template>,
     dirty: bool,
     /// Somebody else saved the game while its rules are being edited here.
     outdated: bool,
@@ -413,7 +415,9 @@ fn GameActions(
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
     let nav = use_navigator();
+    let shell = use_context::<atoll_ui::ShellNavigation>();
     let disabled = actions.busy();
+    let editable = template.is_some();
     let can_test = editable && allowed(session, "game.test");
     let can_launch = allowed(session, "game.launch") && game.needs_opening() && !switching(&game);
     let draft = game.draft_id.is_some();
@@ -447,10 +451,13 @@ fn GameActions(
         && allowed(session, "queue.settings.get")
         && allowed(session, "queue.settings.set")
     {
-        items.push(
-            MenuItem::new("close", "Close for players").disabled(disabled || switching(&game)),
-        );
+        items.push(MenuItem::new("close", "Close for players").disabled(actions.occupied()));
     }
+    if template.is_some() && allowed(session, "game.scaffold") {
+        // A name is saved with the rules, so unsaved ones come first.
+        items.push(MenuItem::new("rename", "Rename").disabled(disabled || dirty));
+    }
+    let mut renaming = use_signal(|| false);
     let waits = marks.count() > 0;
     let pending = dialog.pending();
     let versions = game_route(session.network, &game.key, "versions");
@@ -480,19 +487,23 @@ fn GameActions(
                 _ => rsx! {},
             }
         }
+        if renaming() && let Some(template) = template {
+            super::rename::RenameDialog { game:game.clone(),template,open:renaming }
+        }
         if !items.is_empty() {
             ContextMenu { id:"game-more",label:"More actions",icon:atoll_ui::Glyph::More,subject:game.name.clone(),items,
                 on_select:move |value:String| match value.as_str() {
                     "close" => if let Some(live) = &game.live && let Some(host) = &live.host {
                         actions.start.call(Change::Close {group:live.group_id,host:host.clone()});
                     },
+                    "rename" => renaming.set(true),
                     "test" => actions.start.call(Change::Test),
                     "publish" => actions.start.call(Change::Publish),
                     "try" => actions.start.call(Change::Deploy),
                     "open" => actions.start.call(Change::Launch {release:None, minimum:None}),
                     "versions" => { nav.push(versions.clone()); }
                     "server" => if let Some(live)=&game.live {
-                        nav.push(Route::group(session.network,live.group_id));
+                        shell.0.call(Route::group(session.network,live.group_id).to_string());
                     },
                     _ => {}
                 }
@@ -521,6 +532,13 @@ fn Stations(
     let moving = switching(&game);
     let first = steps(&game, false).first().copied();
     let stuck = first.filter(|operation| !allowed(session, operation));
+    let hands = if history.approved {
+        Hands::Approved
+    } else if game.draft_own == Some(false) {
+        Hands::Foreign
+    } else {
+        Hands::Own
+    };
     // The head says what the update does. The bar only shows where it is.
     let done = |station: usize, usual: bool| running.map_or(usual, |now| station < now);
     let here = |station: usize| running == Some(station);
@@ -577,12 +595,12 @@ fn Stations(
             }
         }
         if editable && running.is_none() && matches!(main,Main::Test|Main::Open|Main::Update) {
-            if let Some(operation)=stuck { p { class:"games-note", "{missing(operation)}" } }
+            if let Some(operation)=stuck { p { class:"games-note", "{missing(operation,hands)}" } }
         }
     }
 }
 
-fn content(network: Option<NetworkId>, game: &Game, issue: Option<&Problem>) -> Route {
+pub(super) fn content(network: Option<NetworkId>, game: &Game, issue: Option<&Problem>) -> Route {
     let entry = issue.and_then(|problem| {
         game.entries
             .iter()

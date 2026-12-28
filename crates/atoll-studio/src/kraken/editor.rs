@@ -24,8 +24,8 @@ use serde_json::{Value, json};
 use super::{Cms, View, explorer::Start, review::Preview};
 pub(super) use designer::Designer;
 use fields::{Body, Definition, Form, Node};
-pub(crate) use guard::{Guard, use_guard};
-use guard::{LeavePrompt, use_edits};
+pub(crate) use guard::{Guard, LeavePrompt, use_edits, use_guard};
+
 use merge::{Conflict, Merge};
 use undo::Handoff;
 

@@ -32,11 +32,16 @@ impl Unit {
         let minutes = ticks / 1200;
         let seconds = ticks % 1200 / 20;
         let fraction = (ticks % 20) * 5;
-        if fraction == 0 {
-            format!("{minutes} min {seconds} s")
+        let seconds = if fraction == 0 {
+            seconds.to_string()
         } else {
             let time = format!("{seconds}.{fraction:02}");
-            format!("{minutes} min {} s", time.trim_end_matches('0'))
+            time.trim_end_matches('0').to_owned()
+        };
+        match (minutes, seconds.as_str()) {
+            (0, _) => format!("{seconds} s"),
+            (_, "0") => format!("{minutes} min"),
+            _ => format!("{minutes} min {seconds} s"),
         }
     }
 
@@ -104,14 +109,14 @@ mod tests {
     #[test]
     fn the_four_templates_keep_their_declared_units_and_fractions() {
         for (name, stored, shown) in [
-            ("time_limit", 12000, "10 min 0 s"),
-            ("countdown", 60, "0 min 3 s"),
-            ("interval", 10, "0 min 0.5 s"),
-            ("progress", 0, "0 min 0 s"),
-            ("hunt_minutes", 6, "6 min 0 s"),
+            ("time_limit", 12000, "10 min"),
+            ("countdown", 60, "3 s"),
+            ("interval", 10, "0.5 s"),
+            ("progress", 0, "0 s"),
+            ("hunt_minutes", 6, "6 min"),
             ("hide_seconds", 75, "1 min 15 s"),
-            ("runner_cooldown", 10, "0 min 10 s"),
-            ("heartbeat_fast_ticks", 9, "0 min 0.45 s"),
+            ("runner_cooldown", 10, "10 s"),
+            ("heartbeat_fast_ticks", 9, "0.45 s"),
         ] {
             let unit = Unit::at(&format!("/values/numbers/{name}")).unwrap();
             assert_eq!(unit.display(stored), shown);

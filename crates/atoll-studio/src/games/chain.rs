@@ -8,7 +8,7 @@
 use std::collections::BTreeMap;
 
 use atoll_client::Client;
-use atoll_types::{ApiError, ErrorCode, Plan};
+use atoll_types::{ApiError, ErrorCode, NetworkId, Plan};
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
@@ -25,6 +25,7 @@ use crate::{confirm, instances::read, workspace::Session};
 pub(super) const SAVE: &str = "game.scaffold";
 pub(super) const PUBLISH: &str = "game.publish";
 pub(super) const LAUNCH: &str = "game.launch";
+const CANCEL: &str = "job.cancel";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Goal {
@@ -50,6 +51,8 @@ pub(super) struct Order {
     pub minimum: Option<u32>,
     /// The address the dialog promised.
     pub host: Option<String>,
+    /// The address and the version that players had when the dialog opened.
+    live: (Option<String>, Option<String>),
     /// The one question that a person answered with yes.
     approved: Option<Question>,
 }
@@ -70,8 +73,22 @@ impl Order {
             draft,
             minimum: None,
             host: None,
+            live: (
+                game.host().map(str::to_owned),
+                game.live.as_ref().and_then(|live| live.release_id.clone()),
+            ),
             approved: None,
         }
+    }
+
+    /// Whether the open game still is the one of the dialog. Somebody may
+    /// have closed it or gone back to an earlier version for a good reason.
+    fn undoes(&self, changes: &Value, release: &str) -> bool {
+        let (host, version) = &self.live;
+        let players = changes["previous_release"].as_str();
+        self.goal == Goal::Update
+            && (changes["previous_room"]["host"].as_str() != host.as_deref()
+                || (players != version.as_deref() && players != Some(release)))
     }
 
     /// Whether the game still is the one that the dialog showed.
@@ -108,13 +125,24 @@ pub(super) enum Stop {
     Problem(Box<Report>),
     /// Somebody changed the game in the meantime.
     Changed,
+    /// Somebody closed the game or opened another version in the meantime.
+    /// With the number of the version that players now do not get.
+    Undone(Option<u64>),
+    /// The person who started it took it back while the bots played.
+    Halted,
+    /// The rules are saved, but no bot can play the game as it is.
+    Repair,
+    /// The bot test ended without a result, with the reason if it has one.
+    NoResult(Option<String>),
     /// The version waits for a reviewer.
     Sent,
     /// Somebody else has to take this step.
-    Missing(&'static str),
+    Missing(&'static str, Hands),
     Ask(Box<Question>),
     /// The new version did not start and players keep the one before.
     NotStarted,
+    /// Somebody stopped the servers of the game, so nobody can play.
+    Off,
     Failed(ApiError),
 }
 
@@ -179,10 +207,25 @@ impl Stop {
             Self::Changed => {
                 "Someone changed this game while the update ran. Nothing more was done. Check the changes and start again.".into()
             }
+            Self::Undone(number) => {
+                let version = number
+                    .map_or_else(|| "The new version".to_owned(), |n| format!("Version {n}"));
+                format!("Someone closed this game or opened another version while the update ran. {version} is published, but players don’t have it.")
+            }
+            Self::Halted => {
+                "You stopped this. Nothing changed for players, and the rules stay saved.".into()
+            }
+            Self::Repair => {
+                "The rules are saved, but the game has a problem and needs repair first. Overview lists what is wrong. Nothing changed for players.".into()
+            }
+            Self::NoResult(reason) => {
+                let reason = reason.as_deref().unwrap_or("Try again.");
+                format!("The bot test ended without a result. Nothing changed for players. {reason}")
+            }
             Self::Sent => {
                 "Sent for review. A reviewer needs to approve this version in Content.".into()
             }
-            Self::Missing(operation) => missing(operation).into(),
+            Self::Missing(operation, hands) => missing(operation, *hands).into(),
             Self::Ask(_) => "One thing needs your answer before this goes on.".into(),
             Self::NotStarted if goal == Goal::Open => {
                 "The server didn’t start, so players can’t join yet. Check the server and try again.".into()
@@ -190,17 +233,39 @@ impl Stop {
             Self::NotStarted => {
                 "The new version didn’t start. Players keep the version they have.".into()
             }
+            Self::Off => {
+                "This version is published, but the game’s server is stopped, so nobody can play. Start it under View server.".into()
+            }
             Self::Failed(error) => super::read_message(error),
         }
     }
 }
 
+/// In whose hands the draft is. Only its author can publish it or send it
+/// for review. After the approval everybody with the right can publish it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum Hands {
+    Own,
+    Foreign,
+    Approved,
+}
+
 /// Who has to go on when a right is missing.
-pub(super) fn missing(operation: &str) -> &'static str {
+pub(super) fn missing(operation: &str, hands: Hands) -> &'static str {
     match operation {
         SAVE => "You can’t save rules. Ask someone who may change games.",
         TEST => "You can’t start a bot test. Ask someone who may change content.",
-        PUBLISH => "This version is ready. Ask someone who may publish content to go on from here.",
+        PUBLISH => match hands {
+            Hands::Own => {
+                "This version is ready. Send it for review in Content, then someone who may publish can go on from here."
+            }
+            Hands::Foreign => {
+                "This version is ready. Whoever saved it can go on, or send it for review in Content."
+            }
+            Hands::Approved => {
+                "This version is approved. Ask someone who may publish to go on from here."
+            }
+        },
         _ => "This version is published. Ask someone who may manage servers to open it to players.",
     }
 }
@@ -212,6 +277,39 @@ pub(super) struct Run {
     /// How often the chain saved the open form.
     pub saves: u32,
     order: Order,
+    task: Option<Task>,
+    /// The bot test that this run started itself.
+    job: Option<Value>,
+}
+
+impl Run {
+    /// Until publishing starts, nothing has to be finished first.
+    pub(super) fn can_stop(&self) -> bool {
+        self.step.station() == 1
+    }
+
+    pub(super) fn release(&self) -> Option<&str> {
+        self.order.release.as_deref()
+    }
+
+    /// Whether somebody has done since then what this run could not.
+    pub(super) fn overtaken(&self, game: &Game) -> bool {
+        let Step::Stopped(stop) = &self.step else {
+            return false;
+        };
+        let delivered = game.draft_id.is_none()
+            && game
+                .release_id
+                .as_ref()
+                .is_some_and(|release| game.serves(release));
+        // Rules that were never saved are still only in the form.
+        self.order.save.is_none()
+            && match stop {
+                Stop::Ask(_) => false,
+                Stop::Problem(_) => delivered || game.releasable,
+                _ => delivered,
+            }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -220,6 +318,59 @@ pub(crate) struct Chains {
     /// The game on screen shows its own progress. Others leave a message.
     viewing: Signal<Option<String>>,
     start: Callback<Order>,
+    halt: Callback<String>,
+}
+
+/// An update that ended because its frame went away.
+struct Left {
+    network: Option<NetworkId>,
+    account: Option<String>,
+    key: String,
+    name: String,
+}
+
+thread_local! {
+    /// Outlives the frame. Only the same account in the same network reads it.
+    static LEFT: std::cell::RefCell<Vec<Left>> = const { std::cell::RefCell::new(vec![]) };
+}
+
+/// Tell about updates that were left behind, and remember the ones that this
+/// frame leaves behind.
+fn use_left(runs: Signal<BTreeMap<String, Run>>) {
+    let session = use_context::<Session>();
+    let feedback = use_context::<crate::actions::Feedback>();
+    let signed_in = use_context::<Signal<crate::auth::SignedIn>>();
+    let account = use_hook(|| {
+        let account = signed_in.peek().0.clone();
+        let mine: Vec<_> = LEFT.with_borrow_mut(|left| {
+            left.extract_if(.., |left| {
+                left.network == session.network && left.account == account
+            })
+            .collect()
+        });
+        for Left { key, name, .. } in mine {
+            feedback.attention(
+                format!("{name}: The update stopped when you left. Look how far it came."),
+                game_route(session.network, &key, "overview"),
+            );
+        }
+        account
+    });
+    use_drop(move || {
+        let Ok(runs) = runs.try_peek() else {
+            return;
+        };
+        LEFT.with_borrow_mut(|left| {
+            for (key, run) in runs.iter().filter(|(_, run)| run.step.active()) {
+                left.push(Left {
+                    network: session.network,
+                    account: account.clone(),
+                    key: key.clone(),
+                    name: run.order.name.clone(),
+                });
+            }
+        });
+    });
 }
 
 /// The frame of the workspace provides the chains and keeps them running.
@@ -227,6 +378,7 @@ pub(crate) fn provide() {
     let session = use_context::<Session>();
     let feedback = use_context::<crate::actions::Feedback>();
     let mut runs = use_signal(BTreeMap::<String, Run>::new);
+    use_left(runs);
     let viewing = use_signal(|| None);
     let start = use_callback(move |order: Order| {
         let key = order.key.clone();
@@ -242,11 +394,15 @@ pub(crate) fn provide() {
                 step: Step::Checking,
                 saves,
                 order: order.clone(),
+                task: None,
+                job: None,
             },
         );
-        spawn(async move {
+        let running = key.clone();
+        let task = spawn(async move {
             let mut worker = Worker {
-                client: (session.client).peek().clone(),
+                // Pages rest while their tab is hidden. An update goes on.
+                client: (session.client).peek().clone().pause_reads_while(|| false),
                 session,
                 runs,
                 order,
@@ -276,11 +432,39 @@ pub(crate) fn provide() {
                 run.order = worker.order;
             }
         });
+        if let Some(run) = runs.write().get_mut(&running) {
+            run.task = Some(task);
+        }
+    });
+    let halt = use_callback(move |key: String| {
+        let mut all = runs.write();
+        let Some(run) = all.get_mut(&key).filter(|run| run.can_stop()) else {
+            return;
+        };
+        if let Some(task) = run.task.take() {
+            task.cancel();
+        }
+        run.step = Step::Stopped(Stop::Halted);
+        // The bots only play rules that are saved.
+        run.order.save = None;
+        // Bots that play on change nothing for players, so a refusal here
+        // needs no words.
+        if let Some(job) = run.job.take().filter(|_| allowed(session, CANCEL)) {
+            let client = (session.client).peek().clone();
+            spawn(async move {
+                if let Ok(plan) = client.plan(CANCEL, &job).await {
+                    let _ = client
+                        .apply::<Value>(CANCEL, &job, plan.plan_id, None)
+                        .await;
+                }
+            });
+        }
     });
     use_context_provider(|| Chains {
         runs,
         viewing,
         start,
+        halt,
     });
 }
 
@@ -298,6 +482,11 @@ impl Chains {
 
     pub(super) fn start(self, order: Order) {
         self.start.call(order);
+    }
+
+    /// Take the update back while the bots play.
+    pub(super) fn stop(self, key: &str) {
+        self.halt.call(key.to_owned());
     }
 
     /// Yes to the one question of a stopped chain.
@@ -356,7 +545,7 @@ pub(super) fn use_viewing(key: &str) -> Chains {
 /// again from the new state before giving up.
 const CONFLICTS: u8 = 4;
 /// Lost answers in a row while the chain only watches.
-const MISSES: u8 = 4;
+pub(super) const MISSES: u8 = 4;
 
 struct Worker {
     client: Client,
@@ -436,7 +625,7 @@ impl Worker {
                 Next::Launch(release) => self.launch(&release).await,
                 Next::Wait(release) => {
                     self.step(Step::Starting);
-                    match self.arrive(&release).await {
+                    match self.arrive(&release, false).await {
                         // Another version was on its way. This one is next.
                         Err(Stop::NotStarted) => Ok(()),
                         other => other,
@@ -464,7 +653,13 @@ impl Worker {
         input: Value,
     ) -> Result<(Value, Plan, bool), Stop> {
         if !allowed(self.session, operation) {
-            return Err(Stop::Missing(operation));
+            let approved = self.order.draft.as_ref().is_some_and(Draft::approved);
+            let hands = if approved {
+                Hands::Approved
+            } else {
+                Hands::Own
+            };
+            return Err(Stop::Missing(operation, hands));
         }
         if let Some(yes) = self
             .order
@@ -490,10 +685,20 @@ impl Worker {
         if seen {
             client = client.confirm(&plan.digest);
         }
-        Ok(client
-            .apply::<Value>(operation, input, plan.plan_id, None)
-            .await?
-            .output)
+        // The host may have done the step although its answer got lost. It
+        // carries out a plan once and answers the second time from its receipt.
+        let mut misses = 0;
+        loop {
+            let answer = client
+                .apply::<Value>(operation, input, plan.plan_id, None)
+                .await;
+            match answer {
+                Ok(answer) => return Ok(answer.output),
+                Err(error) if error.retryable && misses < MISSES => misses += 1,
+                Err(error) => return Err(error),
+            }
+            pause(1_500).await;
+        }
     }
 
     async fn save(&mut self) -> Result<(), Stop> {
@@ -531,6 +736,9 @@ impl Worker {
         // The draft must be the one before plus exactly what was just written.
         let (game, after) = self.look().await?;
         let has = changes::pins(&self.client, after.as_ref()).await?;
+        if game.candidate.is_none() {
+            return Err(Stop::Repair);
+        }
         let ours = matches_manifest(&game, &written)
             && only_wrote(had, &has, &written)
             && before
@@ -550,11 +758,7 @@ impl Worker {
 
     async fn test(&mut self, game: &Game) -> Result<(), Stop> {
         if self.tested {
-            let reason = game
-                .blocked_by
-                .clone()
-                .unwrap_or_else(|| "The test stopped before it could finish. Try again.".into());
-            return Err(ApiError::new(ErrorCode::Unavailable, reason).into());
+            return Err(Stop::NoResult(game.blocked_by.clone()));
         }
         self.step(Step::Waiting);
         let (input, plan, seen) = self.plan(TEST, self.input()).await?;
@@ -575,11 +779,17 @@ impl Worker {
             client = client.confirm(&plan.digest);
         }
         let known = game.reports.first().map(|report| report.id.clone());
-        let job = match bots::start(&client, self.session.network, game, &plan).await? {
-            Some(job) => Some(job),
-            None => bots::running(&self.client).await?,
+        let jobs = match bots::start(&client, self.session.network, game, &plan).await? {
+            Some(job) => {
+                if let Some(run) = self.runs.write().get_mut(&self.order.key) {
+                    run.job = Some(job.clone());
+                }
+                vec![job]
+            }
+            // One of these is the test of this version.
+            None => bots::unfinished(&self.client).await?,
         };
-        let followed = self.follow(job, known).await;
+        let followed = self.follow(jobs, known).await;
         self.tested = true;
         // A test of a version that is gone can also end with an error.
         let (game, draft) = self.look().await?;
@@ -593,16 +803,15 @@ impl Worker {
 
     /// Watch the test until it ends or a new report shows that somebody
     /// else's test of the same version was faster.
-    async fn follow(&mut self, job: Option<Value>, known: Option<String>) -> Result<(), Stop> {
+    async fn follow(&mut self, mut jobs: Vec<Value>, known: Option<String>) -> Result<(), Stop> {
         let mut misses = 0;
         let mut round = 0_u32;
         loop {
-            let seen = self.watch(job.as_ref(), known.as_ref(), round).await;
-            match seen {
+            match self.watch(&mut jobs, known.as_ref(), round).await {
                 Ok(true) => return Ok(()),
                 Ok(false) => misses = 0,
-                Err(error) if error.retryable && misses < MISSES => misses += 1,
-                Err(error) => return Err(error.into()),
+                Err(Stop::Failed(error)) if error.retryable && misses < MISSES => misses += 1,
+                Err(stop) => return Err(stop),
             }
             round = round.wrapping_add(1);
             pause(1_500).await;
@@ -611,30 +820,34 @@ impl Worker {
 
     async fn watch(
         &mut self,
-        job: Option<&Value>,
+        jobs: &mut Vec<Value>,
         known: Option<&String>,
         round: u32,
-    ) -> Result<bool, ApiError> {
-        if let Some(receipt) = job {
+    ) -> Result<bool, Stop> {
+        let only = jobs.len() == 1;
+        let mut open = Vec::new();
+        for receipt in jobs.iter() {
             let job: bots::Job = read(&self.client, "job.get", receipt).await?;
-            match job.state.as_str() {
-                "queued" => self.step(Step::Waiting),
-                "running" => self.step(Step::Playing(Some(job.progress))),
-                "committed" => return Ok(true),
-                _ => {
-                    return Err(job.diagnostic.unwrap_or_else(|| {
-                        ApiError::new(
-                            ErrorCode::Internal,
-                            "The test stopped before it could finish. Try again.",
-                        )
-                    }));
-                }
+            if !job.finished() {
+                open.push(receipt.clone());
+                self.step(match job.state.as_str() {
+                    "queued" if only => Step::Waiting,
+                    _ => Step::Playing(only.then_some(job.progress)),
+                });
+            } else if only && job.state != "committed" {
+                return Err(match job.diagnostic {
+                    Some(error) if error.code == ErrorCode::Unauthorized => error.into(),
+                    error => Stop::NoResult(
+                        error
+                            .filter(|error| error.code != ErrorCode::Internal)
+                            .map(|error| error.message),
+                    ),
+                });
             }
-        } else {
-            self.step(Step::Playing(None));
-            if bots::running(&self.client).await?.is_none() {
-                return Ok(true);
-            }
+        }
+        *jobs = open;
+        if jobs.is_empty() {
+            return Ok(true);
         }
         if round % 3 != 2 {
             return Ok(false);
@@ -675,23 +888,28 @@ impl Worker {
         if !seen {
             let publication = Publication::load(&self.client, &self.order.key, changes).await?;
             if publication.review || confirm::asks(PUBLISH, &plan) {
+                let (action, lines) = publication.on_the_way();
                 return Err(Stop::Ask(Box::new(Question {
                     operation: PUBLISH,
                     input,
                     plan,
-                    action: publication.action(),
-                    lines: publication.sentences(),
+                    action,
+                    lines,
                 })));
             }
         }
         let output = self.apply(PUBLISH, &input, &plan, seen).await?;
-        match output["release_id"].as_str() {
-            Some(release) => {
-                self.order.release = Some(release.into());
-                Ok(())
-            }
-            None => Err(Stop::Sent),
-        }
+        let Some(release) = output["release_id"].as_str() else {
+            return Err(Stop::Sent);
+        };
+        // The host keeps the earlier release of a game that did not change.
+        let (game, draft) = self.look().await?;
+        let same = draft.is_none() && game.candidate == self.order.candidate;
+        self.order.release = game
+            .release_id
+            .filter(|_| same)
+            .or_else(|| Some(release.into()));
+        Ok(())
     }
 
     async fn launch(&mut self, release: &str) -> Result<(), Stop> {
@@ -700,16 +918,11 @@ impl Worker {
         if let Some(minimum) = self.order.minimum {
             input["room"] = json!({"minimum":minimum});
         }
-        let (mut input, mut plan, seen) = self.plan(LAUNCH, input).await?;
+        let (input, plan, seen) = self.plan(LAUNCH, input).await?;
+        if self.order.undoes(&plan.impact.changes, release) {
+            return Err(Stop::Undone(self.number().await));
+        }
         if !seen {
-            // A launch without room settings goes back to the defaults of the
-            // game. Keep what somebody chose for the room.
-            if self.order.minimum.is_none()
-                && let Some(room) = kept_room(&plan.impact.changes)
-            {
-                input["room"] = room;
-                plan = self.client.plan(LAUNCH, &input).await?;
-            }
             let changes = &plan.impact.changes;
             let elsewhere = self
                 .order
@@ -731,11 +944,12 @@ impl Worker {
             }
         }
         self.apply(LAUNCH, &input, &plan, seen).await?;
-        self.arrive(release).await
+        self.arrive(release, true).await
     }
 
-    /// Wait until new rounds use this version.
-    async fn arrive(&self, release: &str) -> Result<(), Stop> {
+    /// Wait until new rounds use this version. A game that was open and has
+    /// no address any more was closed in the meantime.
+    async fn arrive(&self, release: &str, open: bool) -> Result<(), Stop> {
         let mut misses = 0;
         let mut round = 0_u32;
         loop {
@@ -744,6 +958,16 @@ impl Worker {
                     misses = 0;
                     if game.serves(release) {
                         return Ok(());
+                    }
+                    if open && game.host().is_none() {
+                        return Err(Stop::Undone(self.number().await));
+                    }
+                    if game
+                        .live
+                        .as_ref()
+                        .is_some_and(|live| live.state == "stopped")
+                    {
+                        return Err(Stop::Off);
                     }
                     if !game.starting(release) {
                         return Err(Stop::NotStarted);
@@ -765,21 +989,6 @@ impl Worker {
             .ok()?;
         release["generation"].as_u64()
     }
-}
-
-/// Room settings that a new version should keep, if they differ from its own.
-fn kept_room(changes: &Value) -> Option<Value> {
-    let (before, now) = (&changes["previous_room"], &changes["room"]);
-    let minimum = before["minimum"].as_u64()?;
-    let countdown = before["countdown_seconds"].as_u64()?;
-    if now["minimum"] == minimum && now["countdown_seconds"] == countdown {
-        return None;
-    }
-    // The default minimum is the least that the game can start with.
-    let least = now["minimum"].as_u64()?;
-    let most = now["capacity"].as_u64()?;
-    let minimum = minimum.min(most).max(least);
-    Some(json!({"minimum":minimum,"countdown_seconds":countdown}))
 }
 
 fn matches_manifest(game: &Game, written: &Value) -> bool {
@@ -816,6 +1025,8 @@ mod tests {
             id: "draft".into(),
             version,
             status: json!("editing"),
+            author: "account".into(),
+            token: false,
         }
     }
 
@@ -864,6 +1075,74 @@ mod tests {
         assert_eq!(next(&game, six.as_ref()), Next::Wait("six".into()));
         game.live.as_mut().unwrap().state = "halted".into();
         assert!(!game.serves("six") && !game.starting("six"));
+        // Nobody can play on a server that somebody stopped.
+        game.live.as_mut().unwrap().state = "stopped".into();
+        assert!(!game.serves("six") && !game.starting("six"));
+        game.live.as_mut().unwrap().state = "waiting".into();
+        assert!(game.serves("six"));
+    }
+
+    #[test]
+    fn a_game_that_somebody_closed_or_took_back_is_not_opened_again() {
+        let order = Order::new(Goal::Update, &open("five", "five"), None);
+        let mut changes = json!({
+            "previous_room":{"host":"hill.localhost"},"previous_release":"five"
+        });
+        assert!(!order.undoes(&changes, "six"));
+        // Another tab was faster with this very version.
+        changes["previous_release"] = json!("six");
+        assert!(!order.undoes(&changes, "six"));
+        changes["previous_release"] = json!("four");
+        assert!(order.undoes(&changes, "six"));
+        changes = json!({"previous_room":null,"previous_release":"five"});
+        assert!(order.undoes(&changes, "six"));
+        let first = Order::new(Goal::Open, &game(), None);
+        assert!(!first.undoes(&changes, "six"));
+        assert_eq!(
+            Stop::Undone(Some(6)).words(Goal::Update),
+            "Someone closed this game or opened another version while the update ran. Version 6 is published, but players don’t have it."
+        );
+    }
+
+    #[test]
+    fn the_version_of_the_players_leaves_the_head_with_another_one() {
+        let mut game = open("six", "six");
+        let run = Run {
+            goal: Goal::Update,
+            step: Step::Done(Some(6)),
+            saves: 0,
+            order: Order::new(Goal::Update, &game, None),
+            task: None,
+            job: None,
+        };
+        let shown = |game: &Game| {
+            crate::games::update::headline(Some(&run), true, game, None)
+                .map(dioxus::ssr::render_element)
+                .is_some_and(|html| html.contains("Players have version 6"))
+        };
+        assert!(shown(&game) && !shown(&open("seven", "seven")));
+        game.live.as_mut().unwrap().state = "failed".into();
+        assert!(!shown(&game));
+    }
+
+    #[test]
+    fn a_stop_goes_away_when_somebody_finished_the_job() {
+        let mut game = open("five", "five");
+        game.draft_id = Some("draft".into());
+        let mut run = Run {
+            goal: Goal::Update,
+            step: Step::Stopped(Stop::NotStarted),
+            saves: 0,
+            order: Order::new(Goal::Update, &game, Some(draft(3))),
+            task: None,
+            job: None,
+        };
+        assert!(!run.overtaken(&game));
+        assert!(!run.overtaken(&open("five", "six")));
+        assert!(run.overtaken(&open("six", "six")));
+        // The form still has rules that nobody saved.
+        run.order.save = Some((json!({}), Box::new(game.clone())));
+        assert!(!run.overtaken(&open("six", "six")));
     }
 
     #[test]
@@ -885,21 +1164,16 @@ mod tests {
     }
 
     #[test]
-    fn a_new_version_keeps_the_room_that_somebody_set_up() {
-        let mut changes = json!({
-            "previous_room":{"minimum":4,"countdown_seconds":10},
-            "room":{"minimum":1,"capacity":8,"countdown_seconds":2}
-        });
+    fn a_test_without_a_result_says_why() {
         assert_eq!(
-            kept_room(&changes),
-            Some(json!({"minimum":4,"countdown_seconds":10}))
+            Stop::NoResult(None).words(Goal::Update),
+            "The bot test ended without a result. Nothing changed for players. Try again."
         );
-        changes["room"]["capacity"] = json!(3);
-        assert_eq!(kept_room(&changes).unwrap()["minimum"], 3);
-        changes["previous_room"] = json!({"minimum":1,"countdown_seconds":2});
-        assert_eq!(kept_room(&changes), None);
-        changes["previous_room"] = Value::Null;
-        assert_eq!(kept_room(&changes), None);
+        let full = Stop::NoResult(Some("The test server is full.".into()));
+        assert!(
+            full.words(Goal::Update)
+                .ends_with("The test server is full.")
+        );
     }
 
     #[test]
@@ -910,8 +1184,12 @@ mod tests {
         assert_eq!(update(Step::Starting), "Starting the new version");
         assert_eq!(update(Step::Done(Some(6))), "Players have version 6");
         assert_eq!(Step::Starting.words(Goal::Open), "Opening to players");
-        for operation in [SAVE, TEST, PUBLISH, LAUNCH] {
-            assert!(missing(operation).contains("Ask someone who may"));
+        for operation in [SAVE, TEST, LAUNCH] {
+            assert!(missing(operation, Hands::Own).contains("Ask someone who may"));
         }
+        // Only the author can hand a draft over, and only through a review.
+        assert!(missing(PUBLISH, Hands::Own).contains("Send it for review in Content"));
+        assert!(missing(PUBLISH, Hands::Foreign).contains("Whoever saved it"));
+        assert!(missing(PUBLISH, Hands::Approved).contains("Ask someone who may"));
     }
 }

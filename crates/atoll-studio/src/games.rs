@@ -10,10 +10,14 @@ mod form;
 mod model;
 mod new;
 mod picture;
+// The game page names the command before the address, so its line for the
+// other order waits for a caller.
+#[allow(dead_code)]
 mod play;
 mod population;
 mod publication;
 mod refresh;
+mod rename;
 mod rounds;
 mod rules;
 mod story;
@@ -26,7 +30,7 @@ mod tests;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, OperationDescriptor};
 use atoll_ui::{
     Button, ButtonVariant, EmptyKind, EmptyState, Glyph,
-    page::{Mood, PageHead, StateText, ThingCard, Trouble, Waiting},
+    page::{CopyField, Mood, PageHead, StateText, ThingCard, Trouble, Waiting},
 };
 use dioxus::prelude::*;
 use serde_json::json;
@@ -53,6 +57,16 @@ pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
         .all(|name| catalog.iter().any(|op| op.name == *name))
 }
 
+/// Seconds as the pages of a game show them, like "1 min 15 s".
+pub(super) fn clock(seconds: u32) -> String {
+    duration::Unit::Seconds.display(seconds.into())
+}
+
+pub(super) fn seconds(text: &str) -> Option<u32> {
+    let seconds = duration::Unit::Seconds.parse(text).ok()?;
+    seconds.try_into().ok()
+}
+
 fn allowed(session: Session, name: &str) -> bool {
     session.catalog.read().iter().any(|op| op.name == name)
 }
@@ -76,34 +90,35 @@ fn join_field(join: Option<&live::JoinAddress>, group: GroupId, private: bool) -
     let Some(address) = host.address.as_deref().filter(|a| !a.is_empty()) else {
         return rsx! {};
     };
-    // A listener can itself be local, and a private copy cannot accept lobby
-    // transfers. Only describe a lobby when the proxy advertises one.
-    let public = |route: &live::Host| {
-        !route.local_only
-            && route.selection != "deny"
-            && route.address.as_ref().is_some_and(|a| !a.is_empty())
+    let hint = reach(address, host.local_only).map(str::to_owned);
+    let label = if private {
+        "Address of your private copy"
+    } else {
+        "Straight into this game"
     };
-    let through_lobby = !private
-        && host.room
-        && host.local_only
-        && join
-            .hosts
-            .iter()
-            .any(|route| public(route) && route.selection == "lobby")
-        && !join
-            .hosts
-            .iter()
-            .any(|route| public(route) && route.group_id == Some(group));
-    let hint = host.local_only.then(|| {
-        if through_lobby {
-            "Only from this computer. Everybody else comes in through the lobby.".to_string()
-        } else {
-            "Only from this computer.".to_string()
-        }
-    });
     rsx! {
-        atoll_ui::page::CopyField { label:if private { "Test address" } else { "Players join at" },
-            value:address.to_string(),compact:false,hint }
+        CopyField { label,value:address.to_string(),compact:!private,hint }
+    }
+}
+
+/// Who can use an address. A public one may still be behind a firewall, so
+/// nothing is promised about it.
+fn reach(address: &str, local_only: bool) -> Option<&'static str> {
+    if local_only {
+        return Some("Only from this computer.");
+    }
+    let host = address.rsplit_once(':').map_or(address, |(host, _)| host);
+    host.parse::<std::net::Ipv4Addr>()
+        .is_ok_and(|ip| ip.is_private())
+        .then_some("Only from your own network.")
+}
+
+/// The command works from every address of the network, so it comes first.
+#[component]
+fn WaysIn(game: String, group: GroupId) -> Element {
+    rsx! {
+        CopyField { label:"Players type this in the lobby",value:"/play {game}",compact:false }
+        GameAddress { group,private:false }
     }
 }
 
@@ -119,7 +134,7 @@ impl Route {
     }
 }
 
-fn game_route(id: Option<NetworkId>, key: &str, tab: &str) -> Route {
+pub(super) fn game_route(id: Option<NetworkId>, key: &str, tab: &str) -> Route {
     let Ok(game_key) = key.parse() else {
         return Route::games(id, None);
     };
@@ -186,6 +201,11 @@ fn use_minute(refresh: Signal<u64>) -> Memo<u64> {
 }
 
 fn read_message(error: &ApiError) -> String {
+    // Kraken refuses the draft of another author with these words. A missing
+    // right would have hidden the button.
+    if error.code == ErrorCode::Forbidden && error.message == "Kraken access denied" {
+        return "These changes were saved by somebody else. They have to go on, or send them for review in Content.".into();
+    }
     if error.code == ErrorCode::Conflict {
         match error.message.as_str() {
             "Drain outstanding queue tickets before changing destinations" => {
@@ -198,7 +218,7 @@ fn read_message(error: &ApiError) -> String {
                 return "This version needs a passing test on the current Atoll server. Check the game in Overview before opening it.".into();
             }
             "The newest test did not start exactly this build" => {
-                return "Test this version with bots before starting a private copy.".into();
+                return "Test this version with bots before you try it yourself.".into();
             }
             _ => {}
         }

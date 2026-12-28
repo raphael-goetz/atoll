@@ -336,7 +336,11 @@ fn Sections(
     more: bool,
     writable: bool,
     marks: Marks,
+    /// The game on the server, for the numbers that no version holds.
+    latest: Game,
 ) -> Element {
+    let session = use_context::<Session>();
+    let live = latest.live.as_ref().filter(|live| live.host.is_some());
     let draft = edit.read();
     let saved = draft.base.form();
     let defaults = Form::new(Some(&template));
@@ -357,6 +361,19 @@ fn Sections(
                         Rule { key:"{field.path}", field:field.clone(),edit,writable,marks,
                             saved:saved.text(&field.path),default:defaults.text(&field.path) }
                     }
+                }
+                if section.title == form::BEFORE {
+                    if let Some(live) = live {
+                        if let Some(network) = session.network && allowed(session, "queue.settings.get") {
+                            crate::queues::GameWaiting { key:"{live.group_id}/{live.revision}",
+                                network,group:live.group_id,name:latest.name.clone(),
+                                edit:allowed(session, "queue.settings.set") }
+                        }
+                    } else {
+                        p { class:"games-note", "You choose the players needed when you open the game." }
+                    }
+                } else if section.title == "How long" && let Some(longest) = draft.form.longest() {
+                    p { class:"games-note", "{longest}" }
                 }
                 if writable {
                     if let Some(list) = section.list {
@@ -383,10 +400,11 @@ pub(super) fn Rules(
     marks: Marks,
     /// The head of an open game has the blue button.
     open: bool,
+    checking: bool,
 ) -> Element {
     let session = use_context::<Session>();
     let actions = use_context::<Actions>();
-    let writable = allowed(session, "game.scaffold") && !actions.busy();
+    let writable = allowed(session, "game.scaffold") && !actions.busy() && !checking;
     let current = edit();
     let saved = current.base.form();
     let fractional = template.fractional_times(&saved);
@@ -414,7 +432,6 @@ pub(super) fn Rules(
         .iter()
         .filter(|issue| {
             !folded(&issue.path)
-                && issue.path != "/name"
                 && !parts(&current.form, &template, false)
                     .iter()
                     .flat_map(|group| &group.fields)
@@ -458,7 +475,7 @@ pub(super) fn Rules(
             for message in loose {
                 p { role:"alert", class:"games-error", "{message}" }
             }
-            Sections { edit, template:template.clone(), more:false, writable, marks }
+            Sections { edit, template:template.clone(), more:false, writable, marks, latest:latest.clone() }
             for show_more in [show_more] {
               Details { key:"{show_more}", label:"More rules", open:show_more,
                 remember:(!show_more).then_some("games.rules"),
@@ -479,22 +496,11 @@ pub(super) fn Rules(
                                 on_select:move |value:String| edit.write().form.set_dynamic_light(value=="map") }
                         }
                     }
-                    Sections { edit,template:template.clone(),more:true,writable,marks }
+                    Sections { edit,template:template.clone(),more:true,writable,marks,latest:latest.clone() }
                 }
               }
             }
-            section { class:"games-section",
-                h2 { "Name" }
-                div { class:"games-fields",
-                    Setting { field_id:"game-name", changed:current.form.name!=saved.name, custom:current.form.name!=template.title,
-                        writable,on_reset:{ let title=template.title.clone(); move |_| edit.write().form.name=title.clone() },
-                        TextField { id:"game-name", label:"Game name", required:true, read_only:!writable, value:current.form.name.clone(),
-                            hint:"Default is {template.title}", error:marks.error("/name"),
-                            on_validate:move |_| marks.left("/name"),
-                            on_edit:move |value| { marks.edited("/name"); edit.write().form.name=value; } }
-                    }
-                }
-            }
+
             if changed {
                 div { class:"games-save",role:"group", aria_label:"Unsaved rules",
                     p { if newer { "Someone changed the saved game. Discard your edits to see the new rules." }
