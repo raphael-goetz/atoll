@@ -2,7 +2,10 @@
 //! The host supplies identity checks so social records never need UUIDs,
 //! login proofs or a second copy of the account directory.
 
-use std::marker::PhantomData;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    marker::PhantomData,
+};
 
 use atoll_social::{self as domain, Change};
 use atoll_store::{ReadTransaction, Snapshot, Storage, WriteTx};
@@ -77,6 +80,16 @@ pub trait PlayerReferences: Send + Sync + 'static {
     /// erased: their names can no longer be looked for. Never show the result.
     fn names(&self, network: NetworkId, player: PlayerRef)
     -> Result<Option<Vec<String>>, ApiError>;
+
+    /// Which of these people staff have hidden. Each is a Minecraft UUID or a
+    /// current name. A host without a directory hides nobody.
+    fn concealed(
+        &self,
+        _network: NetworkId,
+        _people: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, atoll_control::ConcealedPlayer>, ApiError> {
+        Ok(BTreeMap::new())
+    }
 }
 
 fn denied() -> ApiError {

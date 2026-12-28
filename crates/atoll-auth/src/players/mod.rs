@@ -52,6 +52,8 @@ pub mod privacy;
 mod sessions;
 pub(crate) mod visits;
 
+use std::collections::{BTreeMap, BTreeSet};
+
 use atoll_ops::{
     Context, Mode, Principal, PrincipalKind, Risk,
     audit::{AuditMetadata, AuditRequest, AuditRow, Outcome},
@@ -97,7 +99,7 @@ struct PlayerRecord {
     history: IdentityHistory,
     /// First visits belong to this player, across restarts and replicas.
     #[serde(default, skip_serializing_if = "std::collections::BTreeSet::is_empty")]
-    arrival_scenes: std::collections::BTreeSet<atoll_types::ContentId>,
+    arrival_scenes: BTreeSet<atoll_types::ContentId>,
     /// An erased player came back under the reference a restriction had held.
     /// Older text may use names that this record no longer has.
     #[serde(default)]
@@ -206,6 +208,35 @@ impl atoll_ops::social::PlayerReferences for crate::Authenticator {
             Ok(profile
                 .filter(|row| !row.value.resumed)
                 .map(|row| row.value.names()))
+        })?)
+    }
+
+    fn concealed(
+        &self,
+        network: NetworkId,
+        people: &BTreeSet<String>,
+    ) -> Result<BTreeMap<String, atoll_control::ConcealedPlayer>, ApiError> {
+        Ok(self.store.read(|tx| {
+            let mut hidden = BTreeMap::new();
+            for person in people {
+                let player = match person.parse() {
+                    Ok(player) => Some(player),
+                    Err(_) => tx
+                        .get(NAMES, &(network, person.to_ascii_lowercase()))?
+                        .map(|row| row.value),
+                };
+                let Some(player) = player else { continue };
+                if let Some(row) = tx.get(PROFILES, &Subject { network, player })?
+                    && !row.value.visible(tx, network)?
+                {
+                    let names = row.value.names();
+                    hidden.insert(
+                        person.clone(),
+                        atoll_control::ConcealedPlayer { player, names },
+                    );
+                }
+            }
+            Ok(hidden)
         })?)
     }
 }
