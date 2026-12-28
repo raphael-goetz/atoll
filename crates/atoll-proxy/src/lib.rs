@@ -63,7 +63,7 @@ pub use directory::{
 use metrics::Metrics;
 use routing::Assignment;
 use seats::Seats;
-use session::Session;
+use session::{Arrival, Session};
 use transport::{Link, Phase, Side};
 
 /// Proxy setup and connection failures. Peer-facing errors are deliberately generic.
@@ -353,6 +353,7 @@ impl Proxy {
 
     async fn connection(&self, socket: TcpStream, ip: IpAddr) -> Result<(), ProxyError> {
         let started = Instant::now();
+        let arrived = socket.local_addr()?.ip();
         let client = Link::new(socket, Side::Client, &self.metrics.client)?;
         let limit = Duration::from_millis(self.config.login_timeout_ms);
         // Waiting for the end of an old session moves this deadline.
@@ -369,7 +370,11 @@ impl Proxy {
                 );
             }
         };
-        let login = within(&deadline, self.login(client, ip, &deadline, &named)).await;
+        let login = within(
+            &deadline,
+            self.login(client, (ip, arrived), &deadline, &named),
+        )
+        .await;
         if matches!(
             login,
             Err(ProxyError::Timeout) | Ok(Err(ProxyError::Timeout))
@@ -405,7 +410,7 @@ impl Proxy {
     async fn login<'a>(
         &'a self,
         mut client: Link,
-        ip: IpAddr,
+        (ip, arrived): (IpAddr, IpAddr),
         deadline: &watch::Sender<Instant>,
         named: &AtomicBool,
     ) -> Result<Option<impl Future<Output = Result<Session<'a>, ProxyError>>>, ProxyError> {
@@ -418,12 +423,20 @@ impl Proxy {
                     .cluster_counts()
                     .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total);
                 edge::status_request(&packet)?;
+                let closed = match &self.sanctions {
+                    Some(edge) => edge.closed().await,
+                    None => false,
+                };
                 // Content never decides whether there is an answer.
-                let response = match self.content_status(online) {
+                let response = match self.content_status(closed, online) {
                     Some(answer) => answer.to_vec(),
                     None => edge::status_response(
                         &packet,
-                        &self.config.motd,
+                        &if closed {
+                            content::closed_motd(&self.config.motd)
+                        } else {
+                            self.config.motd.clone()
+                        },
                         online,
                         self.config.max_players,
                     )?,
@@ -441,6 +454,11 @@ impl Proxy {
                 return Err(ProxyError::Version);
             }
         }
+        // Before a transfer replaces the name: this one led the player here.
+        let packs = self
+            .packs
+            .as_ref()
+            .map(|packs| packs.base_for(&host, arrived));
 
         let profile = match self.authenticate(&mut client).await {
             Ok(profile) => profile,
@@ -534,10 +552,9 @@ impl Proxy {
             self,
             client,
             profile,
-            ip,
+            Arrival { ip, host, packs },
             registration,
             target,
-            host,
         )))
     }
 

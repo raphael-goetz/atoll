@@ -1,7 +1,11 @@
 //! Verified connection facts stay with the socket. Each candidate gets a
 //! separate gate so preparing a move cannot change the active route.
 
-use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    sync::Arc,
+};
 
 use atoll_moderation::{edge::EdgeDecision, policy};
 use atoll_types::{
@@ -19,6 +23,8 @@ use tokio::{
 use super::{
     Edge, Failure, Request,
     authority::support::Shown,
+    door::{self, Entry},
+    muted,
     replica::Shared,
     support::{self, Answer, Desk},
 };
@@ -129,7 +135,7 @@ impl Edge {
             if let Some(cookie) = cookie {
                 shared
                     .remote
-                    .request::<(Binding, String)>(Request::Migrate {
+                    .request::<Entry<(Binding, String)>>(Request::Migrate {
                         attempt,
                         player,
                         name: profile.name.clone(),
@@ -137,7 +143,7 @@ impl Edge {
                         cookie: cookie.0,
                     })
                     .await
-                    .map(|(binding, host)| (binding, Some(host)))
+                    .map(|entry| entry.map(|(binding, host)| (binding, Some(host))))
             } else {
                 let login = || Request::Login {
                     attempt,
@@ -146,18 +152,36 @@ impl Edge {
                     name: profile.name.clone(),
                     addresses: addresses.clone(),
                 };
-                let answer = shared.remote.request::<Binding>(login()).await;
-                let answer = match answer {
-                    Err(Failure::Unavailable) => shared.remote.request::<Binding>(login()).await,
+                let ask = || shared.remote.request::<Entry<Binding>>(login());
+                let answer = match ask().await {
+                    Err(Failure::Unavailable) => ask().await,
                     other => other,
                 };
-                answer.map(|binding| (binding, None))
+                answer.map(|entry| entry.map(|binding| (binding, None)))
             }
         } else {
             Err(Failure::Unavailable)
         };
         let ((subject, epoch, holding), host) = match result {
-            Ok(binding) if opening.pending == Some(binding.0.1) => binding,
+            Ok(Entry::Admitted(binding)) if opening.pending == Some(binding.0.1) => binding,
+            Ok(Entry::Refused { known, door, proxy }) => {
+                drop(opening);
+                let locale = previous.map(|(_, _, locale)| locale).unwrap_or_default();
+                let mut context =
+                    CheckContext::new(known.unwrap_or_else(PlayerRef::generate), Check::Login);
+                context.addresses = addresses;
+                context.server = Some(proxy);
+                context.group = Some(GroupId::from_ulid(proxy.into_ulid()));
+                let german = door::is_german(&locale);
+                context.locale = locale;
+                // Whoever is banned reads that, invited or not.
+                return Err(match verify(shared, &context).await {
+                    Ok(()) | Err(ProxyError::Unverified) => {
+                        ProxyError::Restricted(door::text(&door, german, Timestamp::now()))
+                    }
+                    Err(error) => error,
+                });
+            }
             _ => {
                 drop(opening);
                 if let Some((subject, holding, locale)) = previous {
@@ -294,6 +318,7 @@ impl Identity {
         let mut changes = self.shared.events.subscribe();
         let cache = self.shared.local.clone();
         async move {
+            let mut announced = BTreeSet::new();
             loop {
                 let mut context = current.borrow_and_update().clone();
                 let epoch = context.epoch;
@@ -301,13 +326,21 @@ impl Identity {
                 // not a reason. The destination's own check decides on that.
                 let placed = context.server.is_some();
                 context.check = Check::Live;
+                let german = door::is_german(&context.locale);
                 let local = cache.clone();
-                let (decision, issued) = spawn_blocking(move || {
+                let (decision, issued, home, mutes) = spawn_blocking(move || {
                     let mut local = local.blocking_lock();
+                    let now = Timestamp::now();
                     let decision = local
                         .cache
-                        .check(&context, Timestamp::now())
+                        .check(&context, now)
                         .map_err(|_| ProxyError::Cache)?;
+                    let mutes: Vec<_> = local
+                        .cache
+                        .mutes(&context, now)
+                        .into_iter()
+                        .map(|mute| (mute.id, muted::started(&mute, now, german)))
+                        .collect();
                     let issued = decision
                         .policy
                         .effects
@@ -315,7 +348,10 @@ impl Identity {
                         .filter(|e| e.blocks)
                         .filter_map(|e| local.decisions.get(&e.id).copied())
                         .max();
-                    Ok::<_, ProxyError>((decision, issued))
+                    let home = epoch
+                        .filter(|epoch| local.home.contains(epoch))
+                        .and(local.door.clone());
+                    Ok::<_, ProxyError>((decision, issued, home, mutes))
                 })
                 .await
                 .map_err(|_| ProxyError::Cache)??;
@@ -331,11 +367,24 @@ impl Identity {
                 if current.borrow().epoch == epoch && ended {
                     return Ok((reason(&decision), issued));
                 }
+                if current.borrow().epoch == epoch
+                    && let Some(door) = home
+                {
+                    return Ok((door::text(&door, german, Timestamp::now()), None));
+                }
                 for effect in decision.policy.effects {
                     if effect.kind == SanctionKind::Warn {
                         warnings
                             .try_send(effect.message)
                             .map_err(|_| ProxyError::Limit)?;
+                    }
+                }
+                // The language is known once a server has the player. A full
+                // queue is no reason to end the session, the answer to the
+                // next attempt says the same.
+                for (id, line) in mutes {
+                    if placed && announced.insert(id) && warnings.try_send(line).is_err() {
+                        tracing::debug!("Mute notice dropped");
                     }
                 }
                 tokio::select! {
@@ -585,6 +634,16 @@ impl Gate {
         ))
     }
 
+    /// Why this player cannot write in a channel, if a mute of their own is
+    /// the reason. Everything else keeps the neutral answer.
+    pub(crate) async fn muted(&self, channel: &str) -> Option<String> {
+        let context = &self.0.as_ref()?.context;
+        let now = Timestamp::now();
+        let local = self.0.as_ref()?.shared.local.lock().await;
+        let german = context.locale.starts_with("de_");
+        muted::refused(&local.cache.mutes(context, now), channel, now, german)
+    }
+
     /// Ask for one authorized audience using the live sender epoch.
     pub(crate) async fn chat_audience(
         &self,
@@ -778,15 +837,32 @@ impl Gate {
         let mut context = route.context.clone();
         context.check = action;
         context.locale = locale.to_owned();
-        let decision = route
-            .shared
-            .local
-            .lock()
-            .await
+        let now = Timestamp::now();
+        let mut local = route.shared.local.lock().await;
+        let decision = local
             .cache
-            .check(&context, Timestamp::now())
+            .check(&context, now)
             .map_err(|_| ProxyError::Cache)?;
-        Ok((!decision.policy.allowed).then(|| reason(&decision)))
+        if decision.policy.allowed {
+            return Ok(None);
+        }
+        // Only mutes stand in the way, so say where and for how long.
+        let blocking = || decision.policy.effects.iter().filter(|e| e.blocks);
+        if let Check::Chat { channel }
+        | Check::Command {
+            channel: Some(channel),
+        } = &context.check
+            && blocking().all(|e| matches!(e.kind, SanctionKind::Mute { .. }))
+            && let Some(line) = muted::refused(
+                &local.cache.mutes(&context, now),
+                channel,
+                now,
+                locale.starts_with("de_"),
+            )
+        {
+            return Ok(Some(line));
+        }
+        Ok(Some(reason(&decision)))
     }
 }
 

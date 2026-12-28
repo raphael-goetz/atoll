@@ -87,6 +87,7 @@ async fn moderator(
     )
     .await
     .unwrap();
+    auth.reset_password(handle, &password).unwrap();
     let session = auth.login(handle, &password, "fixture").unwrap();
     auth.context(
         auth.authenticate(&session.token, PrincipalKind::Staff, Some(scope.clone()))

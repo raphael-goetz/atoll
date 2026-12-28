@@ -7,7 +7,7 @@ mod search;
 mod status;
 
 use atoll_client::Client;
-use atoll_types::{ErrorCode, NetworkId, OperationDescriptor};
+use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, access::Access};
 use atoll_ui::{
     ASSISTANT_NAME, AlertTone, Banner, Button, ButtonVariant, Command, CommandIntent, Destination,
     Glyph, Modal, Popover, ReadState, Scope, Sheet, ShellNavigation, StudioFrame, WriteState,
@@ -21,10 +21,17 @@ use crate::{
     networks,
 };
 
-/// The join address and its local-only restriction are one network-scoped
-/// answer. Either can change while the other stays the same.
+/// One network-scoped answer about the way in. Any part can change while the
+/// others stay the same.
 #[derive(Clone, Default, PartialEq)]
-pub(crate) struct JoinAddress(pub Option<String>, pub bool);
+pub(crate) struct JoinAddress {
+    pub address: Option<String>,
+    /// The address works only on the machine that runs Atoll.
+    pub local_only: bool,
+    pub access: Access,
+    /// This person may let other computers in.
+    pub shares: bool,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct Session {
@@ -227,6 +234,7 @@ fn ScopedWorkspace(
         Route::Machines { .. } => "Machines",
         Route::Settings { .. } => "Settings",
         Route::AppearanceSettings { .. } => "Appearance",
+        Route::JoiningSettings { .. } => "Joining",
         Route::TeamSettings { .. } => "Team and rights",
         Route::NetworkSettings { .. } => "Networks",
         Route::Players { .. } => "Online players",
@@ -274,7 +282,9 @@ fn ScopedWorkspace(
         ),
     ]);
     crate::actions::provide_feedback();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     crate::games::provide_updates();
+    crate::integrations::settings::joining::provide();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
@@ -301,6 +311,8 @@ fn ScopedWorkspace(
             | Route::Instance { .. }
     );
     let mut shortcuts = use_signal(|| false);
+    let mut changing_password = use_signal(|| false);
+    let crate::integrations::settings::InstallationClient(own) = use_context();
     let account = use_context::<Signal<auth::SignedIn>>();
     let handle = account().0;
     // Never guess a letter. Until the name is known, show a person.
@@ -344,7 +356,9 @@ fn ScopedWorkspace(
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
-            home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1,
+            home: Route::overview(selected).to_string(), address: address.read().address.clone(), local_only: address.read().local_only,
+            door: crate::integrations::settings::door(address.read().access),
+            share: address.read().shares.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),
@@ -363,7 +377,11 @@ fn ScopedWorkspace(
                 }
                 Popover { id: "studio-account", label: "Account", title: "Account",
                     icon: initial.is_empty().then_some(Glyph::Person), compact_label: initial,
-                    if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
+                    if let Some(handle) = &handle {
+                        p { "Signed in as " strong { "{handle}" } }
+                        Button { label: "Change password", id: "studio-change-password", variant: ButtonVariant::Quiet,
+                            on_press: move |_| changing_password.set(true) }
+                    }
                     div { class: "ui-row", "Theme" Palette {} }
                     atoll_ui::Switch { id: "studio-show-technical", label: "Show technical details",
                         checked: show_details, on_toggle: move |value| details.set(value) }
@@ -383,11 +401,21 @@ fn ScopedWorkspace(
         if changes_open() {
             RecentChanges { read, on_dismiss: move |_| changes_open.set(false) }
         }
-        if let Some(value) = address().0.filter(|s| !s.trim().is_empty()) {
+        if let Some(value) = address.read().address.clone().filter(|s| !s.trim().is_empty()) {
             search::CopyAddress { value }
         }
         if let Some(person) = player() && crate::staff::directory_available(&catalog.read()) {
             search::OnlinePlayer { player: person, on_close: move |_| player.set(None) }
+        }
+        if changing_password() {
+            crate::passwords::ChangeOwn { client: own, handle: handle.clone(), on_expired,
+                on_close: move |_| changing_password.set(false),
+                on_done: move |_| {
+                    changing_password.set(false);
+                    if let Some(feedback) = feedback {
+                        feedback.here("Your password has changed. You are signed out everywhere else.");
+                    }
+                } }
         }
         if shortcuts() {
             Modal { id: "studio-keys", title: "Keyboard shortcuts", on_dismiss: move |_| shortcuts.set(false),

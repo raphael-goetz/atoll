@@ -20,6 +20,7 @@ mod map_picture;
 mod maps;
 mod networks;
 mod overview;
+mod passwords;
 mod player;
 mod players_board;
 mod queues;
@@ -42,7 +43,7 @@ use dioxus::prelude::*;
 use insights::Insights;
 use integrations::{
     IntegrationSettings,
-    settings::{AppearanceSettings, NetworkSettings, Settings, TeamSettings},
+    settings::{AppearanceSettings, JoiningSettings, NetworkSettings, Settings, TeamSettings},
 };
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
@@ -134,10 +135,16 @@ enum Route {
     Settings { network: Option<String> },
     #[route("/settings/appearance?:network")]
     AppearanceSettings { network: Option<String> },
+    #[route("/settings/joining?:network")]
+    JoiningSettings { network: Option<String> },
     #[route("/settings/team?:network")]
     TeamSettings { network: Option<String> },
-    #[route("/settings/networks?:network")]
-    NetworkSettings { network: Option<String> },
+    // `open=backups` leads straight into setting up backups.
+    #[route("/settings/networks?:network&:open")]
+    NetworkSettings {
+        network: Option<String>,
+        open: Option<String>,
+    },
     #[route("/settings/tern?:network")]
     TernSettings { network: Option<String> },
     #[route("/settings/integrations?:network")]
@@ -216,8 +223,9 @@ impl Route {
             | Self::Reports { network }
             | Self::Settings { network }
             | Self::AppearanceSettings { network }
+            | Self::JoiningSettings { network }
             | Self::TeamSettings { network }
-            | Self::NetworkSettings { network }
+            | Self::NetworkSettings { network, .. }
             | Self::Players { network }
             | Self::Chat { network }
             | Self::Support { network, .. }
@@ -274,11 +282,15 @@ impl Route {
             Self::AppearanceSettings { .. } => Self::AppearanceSettings {
                 network: id.map(|id| id.to_string()),
             },
+            Self::JoiningSettings { .. } => Self::JoiningSettings {
+                network: id.map(|id| id.to_string()),
+            },
             Self::TeamSettings { .. } => Self::TeamSettings {
                 network: id.map(|id| id.to_string()),
             },
             Self::NetworkSettings { .. } => Self::NetworkSettings {
                 network: id.map(|id| id.to_string()),
+                open: None,
             },
             Self::Players { .. } => Self::players(id),
             Self::Chat { .. } => Self::chat(id),
@@ -501,6 +513,7 @@ mod tests {
             "/reports",
             "/settings",
             "/settings/appearance",
+            "/settings/joining",
             "/settings/team",
             "/settings/networks",
             "/settings/tern",

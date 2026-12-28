@@ -41,6 +41,28 @@ item's name or model while somebody holds it. Keep the same base material
 and cooldown group. Do not build a custom item on a bundle, because the
 contents are not kept.
 
+## Name and picture in the server list
+
+In Studio, open **Settings**, then **Joining**. The page draws your network
+the way the server list of the game shows it now. Choose **Change** (or **Add
+a name and a picture** the first time), type a name and a second line, and
+choose any PNG. Studio cuts it to a square and scales it to 64 × 64 pixels.
+**Show it to players** checks the change, publishes it to `dev` and waits
+until the proxy shows it. Unpublished work in other drafts stays where it is.
+
+- Languages, colours, the maintenance text, the refresh time and the shown
+  number of places stay as they are. Lines with colours, languages or live
+  values such as `<online:int>` can only be edited in Content. You can still
+  change the picture.
+- If the network has only an `atoll.motd` entry, the first change here creates
+  an `atoll.server_list` entry with its lines. The old entry stays published,
+  but the proxy no longer shows it.
+- Without the right to publish, or if `dev` requires approvals, the button
+  says **Ask for approval** and the result links to the review.
+- Lobbies take the change in play. The very first publication of a network
+  starts its lobby again, and servers with a map or a match are replaced as
+  for any other release. The page says so before you press the button.
+
 ## What players see during a live update
 
 Update the control plane, nodes and game servers together.

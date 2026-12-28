@@ -4,6 +4,8 @@
 mod appeals;
 #[path = "sanctions/chat.rs"]
 mod chat;
+#[path = "sanctions/door.rs"]
+mod door;
 #[path = "sanctions/relay.rs"]
 mod relay;
 #[path = "sanctions/support.rs"]
@@ -592,17 +594,19 @@ async fn warnings_and_kicks_follow_the_session_epoch() -> Result {
             .ok_or("missing reconnect")?;
         assert_eq!(same, player);
         assert_ne!(current, epoch);
+        // A kick for the old session is refused and changes nothing.
+        let old = decision(player, 2, SanctionKind::Kick { epoch }, "Old session");
+        let error = control
+            .issue(old)
+            .await
+            .err()
+            .ok_or("a kick for an old session was accepted")?;
+        assert!(
+            error.to_string().contains("has a new connection"),
+            "{error}"
+        );
         control
-            .issue(decision(
-                player,
-                2,
-                SanctionKind::Kick { epoch },
-                "Old session",
-            ))
-            .await?;
-        // A later marker proves the live receiver processed the old kick.
-        control
-            .issue(decision(player, 3, SanctionKind::Warn, "Current session"))
+            .issue(decision(player, 2, SanctionKind::Warn, "Current session"))
             .await?;
         next.wait_for(
             |event| {
@@ -642,12 +646,15 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
             .issue(decision(speaker, 0, direct, "Private chat muted"))
             .await?;
         edge.synced(1).await?;
+        let private = "You can’t write in private chat: Private chat muted";
+        // Once by itself, then for every attempt.
+        notice(&mut bot, private).await?;
         for alias in ["msg", "tell", "w", "minecraft:tell", "reply", "r"] {
             bot.command(&format!("/{alias} Listener forbidden")).await?;
-            notice(&mut bot, "Private chat muted").await?;
+            notice(&mut bot, private).await?;
         }
         bot.chat("/w Listener forbidden").await?;
-        notice(&mut bot, "Private chat muted").await?;
+        notice(&mut bot, private).await?;
         chat_echo(&mut bot, "public still works").await?;
 
         // Keep a known banned profile in the cache while the authority is down.
@@ -687,7 +694,15 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
         notice(&mut bot, "Unable to verify access").await?;
         for alias in ["trade", "pc", "clan chat"] {
             bot.command(&format!("/{alias} forbidden")).await?;
-            notice(&mut bot, "Chat suspended").await?;
+            let place = if alias == "trade" {
+                "the channel “game:trade”"
+            } else if alias == "pc" {
+                "party chat"
+            } else {
+                "clan chat"
+            };
+            let line = format!("You can’t write in {place} for 1 minute: Chat suspended");
+            notice(&mut bot, &line).await?;
         }
         timeout(WAIT, async {
             while edge.progress.status() != Status::Stale {
@@ -697,7 +712,11 @@ async fn muted_routes_cannot_dispatch_and_expire_locally_during_an_outage() -> R
         .await?;
         edge.rejected("Newcomer", "Unable to verify access").await;
         bot.chat("forbidden").await?;
-        notice(&mut bot, "Chat suspended").await?;
+        notice(
+            &mut bot,
+            "You can’t write in public chat for 1 minute: Chat suspended",
+        )
+        .await?;
         sleep(expiry.duration_since(Timestamp::now()).unwrap_or_default()).await;
         bot.chat("delivery restored").await?;
         // Inspect every message until the successful delivery, including

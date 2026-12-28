@@ -122,6 +122,7 @@ async fn scoped_agent_can_change_production_only_after_staff_approves_each_exact
         json!({"account_id":reviewer_id,"role":"owner","scope":scope}),
     )
     .await;
+    auth.reset_password("reviewer", &password).unwrap();
     let reviewer = staff(&auth, "reviewer", &password, Some(scope.clone()));
 
     let grants = ["network.scale", "network.read"];

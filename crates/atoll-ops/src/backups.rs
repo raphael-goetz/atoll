@@ -14,6 +14,7 @@
 //! repository, the recipient and retention, and requests pruning.
 
 mod binding;
+mod place;
 
 use binding::Target;
 use std::{
@@ -346,6 +347,46 @@ fn backup_error(error: &BackupError) -> ApiError {
     }
 }
 
+/// `ErrorKind::FilesystemLoop` is not stable yet.
+const LOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
+
+/// Why a folder cannot hold the backups, for the person who chose it.
+/// `details.reason` is `other_key` when it holds backups of another key.
+fn refused(error: &BackupError) -> ApiError {
+    use std::io::ErrorKind;
+    let message = match error {
+        BackupError::NotEmpty => {
+            "This folder is not empty. Choose a new folder inside it, for example by adding /atoll to the path"
+        }
+        BackupError::RecipientMismatch => {
+            "This folder holds backups that another recovery key opens. Choose another folder, or use that key"
+        }
+        BackupError::RepositoryMismatch | BackupError::Json(_) => {
+            "This folder holds backups that Atoll cannot continue. Choose another folder"
+        }
+        BackupError::Io(e) => match e.kind() {
+            ErrorKind::PermissionDenied => {
+                "The user that runs Atoll may not write there. Allow it, or choose another folder"
+            }
+            ErrorKind::ReadOnlyFilesystem => {
+                "Atoll can only read there. Allow it to write there, or choose another folder"
+            }
+            kind if matches!(kind, ErrorKind::NotADirectory | ErrorKind::InvalidInput)
+                || e.raw_os_error() == Some(LOOP) =>
+            {
+                "This path leads through a file or a link. Enter the full path of a real folder"
+            }
+            _ => return backup_error(error),
+        },
+        _ => return backup_error(error),
+    };
+    let mut refused = invalid("/repository", message);
+    if matches!(error, BackupError::RecipientMismatch) {
+        refused.details["reason"] = "other_key".into();
+    }
+    refused
+}
+
 fn store(ctx: &Context) -> Result<Store, ApiError> {
     Ok(ctx.service::<WriteServices>()?.store.clone())
 }
@@ -422,6 +463,9 @@ struct StatusOutput {
     suspended: bool,
     /// Empty when the policy is met.
     unsatisfied: Vec<String>,
+    /// A place for the first backups, or for new ones after a restore. Needs
+    /// backups.manage.
+    suggested_folder: Option<place::Suggestion>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -449,7 +493,7 @@ read_op!(
     Status,
     "backup.status",
     "Show backup settings, the latest results and unmet backup policy",
-    "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit.",
+    "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit. While no repository is in use, backups.manage also shows a folder on this machine that would do, preferably on another disk. Nothing is created.",
     Empty,
     StatusOutput
 );
@@ -511,8 +555,17 @@ fn unrestorable(inventory: &Inventory, state: &BackupState, expiry: Option<Expir
 }
 
 impl ReadOperation for Status {
+    fn read_grants(output: &StatusOutput) -> &'static [&'static str] {
+        if output.suggested_folder.is_some() {
+            &["backups.manage"]
+        } else {
+            &[]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, _: Empty) -> Result<StatusOutput, ApiError> {
         let store = store(ctx)?;
+        let manages = ctx.principal.allows("backups.manage");
         blocking(move || {
             let now = now();
             let (config, target, state, expiring, suspended) = store.read(|tx| {
@@ -548,8 +601,12 @@ impl ReadOperation for Status {
             if let Some(inventory) = &inventory {
                 unsatisfied.extend(unrestorable(inventory, &state, expiring));
             }
+            let suggested_folder = (manages && (config.is_none() || suspended))
+                .then(|| place::suggest(store.data_dir()))
+                .flatten();
             Ok(StatusOutput {
                 unsatisfied,
+                suggested_folder,
                 suspended,
                 pending: !suspended && (state.requested || state.prune_requested),
                 config,
@@ -728,11 +785,18 @@ impl Staged {
             Err(BackupError::NotARepository) if missing => Err(not_mounted(repository)),
             // Applying a first configuration of this path creates it.
             Err(BackupError::NotARepository) => Repository::check_empty(Path::new(repository))
+                .and_then(|()| Repository::check_writable(Path::new(repository)))
                 .map(|()| Inventory::default())
-                .map_err(|e| backup_error(&e)),
+                .map_err(|e| refused(&e)),
             repo => repo
-                .and_then(|repo| repo.inventory())
-                .map_err(|e| backup_error(&e)),
+                .and_then(|repo| {
+                    // Settings of a folder already in use may still change.
+                    if current.is_none() || moved {
+                        Repository::check_writable(Path::new(repository))?;
+                    }
+                    repo.inventory()
+                })
+                .map_err(|e| refused(&e)),
         };
         Self {
             path: repository.into(),
@@ -766,9 +830,12 @@ fn same_directory(a: &str, b: &str) -> bool {
 }
 
 fn not_mounted(repository: &str) -> ApiError {
-    unavailable(format!(
-        "The configured directory {repository} holds no backup repository. Check that its disk or network share is mounted, then plan again. To start a new repository, configure another path"
-    ))
+    invalid(
+        "/repository",
+        &format!(
+            "The configured directory {repository} holds no backup repository. Check that its disk or network share is mounted, then plan again. To start a new repository, configure another path"
+        ),
+    )
 }
 
 /// Whether `input` deletes nothing that the configuration in force would not,
@@ -813,9 +880,10 @@ fn with_staged<T>(
         && let Some(target) = binding::current(state)?
         && staged.id.as_ref() != Some(&target.id)
     {
-        return Err(unavailable(
-            "The configured repository has changed. Check its mount",
-        ));
+        // A folder that opens but belongs to another key has its own reason.
+        return Err(staged.inventory.as_ref().err().cloned().unwrap_or_else(|| {
+            unavailable("The configured repository has changed. Check its mount")
+        }));
     }
     run(staged)
 }
@@ -849,7 +917,7 @@ fn in_words(retention: &Retention) -> String {
         ""
     };
     format!(
-        "Retention from now on: the newest generation of each of the latest {} hours, {} days and {} weeks, {limit}{default}",
+        "From now on Atoll keeps the newest backup of each of the latest {} hours, {} days and {} weeks, {limit}{default}",
         retention.hourly, retention.daily, retention.weekly
     )
 }
@@ -869,13 +937,13 @@ impl Mutation for Configure {
         let current = state.get(CONFIG, &())?;
         let target = binding::current(state)?;
         let mut warnings =
-            vec!["Keep the recovery key offline. Without it no backup can be restored".to_owned()];
+            vec!["Keep the recovery key away from this host, on a USB stick or in a password manager. Without it no backup can be restored".to_owned()];
         if current
             .as_ref()
             .is_some_and(|row| row.value.recipient != input.recipient)
         {
             warnings.push(
-                "A new recipient needs a new, empty repository; existing generations stay readable only with the old recovery key".into(),
+                "A new recovery key needs a new, empty folder. The backups made so far open only with the old key, so keep that one too".into(),
             );
         }
         let unchanged = same_policy(current.as_ref().map(|row| &row.value), input);
@@ -972,7 +1040,7 @@ impl Mutation for Configure {
 
     fn committed(&self, ctx: &Context) {
         // The schedule also retries this after an interruption.
-        if let Err(error) = store(ctx).and_then(|store| binding::activate(&store)) {
+        if let Err(error) = store(ctx).and_then(|store| set_up(&store)) {
             tracing::warn!(code = ?error.code, "backup repository setup pending");
         }
     }
@@ -1031,6 +1099,31 @@ impl Mutation for Configure {
         tx.put(STATUS, &(), &state, None)?;
         Ok(input)
     }
+}
+
+/// Finish a committed setup and keep the reason when that fails, so that the
+/// status names it. The scheduler calls this every few seconds: write a
+/// repeated reason only once.
+fn set_up(store: &Store) -> Result<(), ApiError> {
+    let result = binding::activate(store);
+    if let Err(error) = &result {
+        store.write(|tx| {
+            let mut state = tx.get(STATUS, &())?.map(|r| r.value).unwrap_or_default();
+            if state
+                .last_failure
+                .as_ref()
+                .is_none_or(|known| known.message != error.message)
+            {
+                state.last_failure = Some(Failure {
+                    at: now(),
+                    message: error.message.clone(),
+                });
+                tx.put(STATUS, &(), &state, None)?;
+            }
+            Ok(())
+        })?;
+    }
+    result
 }
 
 /// The request is queued; follow it with backup.status.
@@ -1412,7 +1505,7 @@ pub fn tick(store: &Store, now: u64) -> Result<bool, ApiError> {
     if store.read(|tx| Ok(binding::suspended(tx)? || tx.get(CONFIG, &())?.is_none()))? {
         return Ok(false);
     }
-    binding::activate(store)?;
+    set_up(store)?;
     let Some((config, target, mut state)) = store.read(|tx| {
         if tx.get(CONFIG, &())?.is_none() {
             return Ok(None);

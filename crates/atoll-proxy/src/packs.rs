@@ -4,6 +4,7 @@
 use std::{
     collections::{HashSet, VecDeque},
     future::pending,
+    net::IpAddr,
     pin::Pin,
     sync::{Arc, Mutex},
     time::Duration,
@@ -39,6 +40,10 @@ pub struct PackConfig {
     scope: String,
     base: PublicBaseUrl,
     recent: Mutex<VecDeque<CatalogEntry>>,
+    /// Port of a pack listener on this machine that other computers reach. Each
+    /// player then downloads from the host name they typed to join instead of
+    /// from the shared public URL.
+    pub player_port: Option<u16>,
     /// Pack that one trusted lobby group offers instead of the pack of the
     /// release its servers advertise. Changes neither routing nor content.
     pub lobby_pack: Option<(GroupId, ReleaseId)>,
@@ -69,12 +74,22 @@ impl PackConfig {
             scope: scope.into(),
             base,
             recent: Mutex::default(),
+            player_port: None,
             lobby_pack: None,
             prompt: None,
             packless: None,
             timeout: Duration::from_secs(20),
             observe: None,
         }
+    }
+
+    /// The download address of one connection. The name comes from a stranger,
+    /// so the result stays with that connection and is never cached here.
+    pub(crate) fn base_for(&self, typed: &str, arrived: IpAddr) -> PublicBaseUrl {
+        self.player_port.map_or_else(
+            || self.base.clone(),
+            |port| PublicBaseUrl::for_player(typed, arrived, port),
+        )
     }
 
     fn pin(&self, backend: &crate::Backend) -> Result<Option<ReleaseId>, ProxyError> {
@@ -93,7 +108,11 @@ impl PackConfig {
     }
 
     // None means that the release has no pack to offer.
-    async fn lookup(self: &Arc<Self>, release: ReleaseId) -> Result<Option<Delivery>, ProxyError> {
+    async fn lookup(
+        self: &Arc<Self>,
+        release: ReleaseId,
+        base: &PublicBaseUrl,
+    ) -> Result<Option<Delivery>, ProxyError> {
         let entry = {
             let mut recent = self
                 .recent
@@ -132,7 +151,7 @@ impl PackConfig {
                 .map_err(|_| ProxyError::PackUnavailable)
             })
             .await?;
-        Ok(published.as_ref().map(|pack| pack.delivery(&self.base)))
+        Ok(published.as_ref().map(|pack| pack.delivery(base)))
     }
 }
 
@@ -180,6 +199,7 @@ impl Proxy {
 
 pub(super) struct Viewer {
     config: Arc<PackConfig>,
+    base: PublicBaseUrl,
     player: Uuid,
     start: Instant,
     session: PackSession,
@@ -219,9 +239,15 @@ pub(super) enum Wake {
 }
 
 impl Viewer {
-    pub(super) fn new(proxy: &Proxy, player: Uuid) -> Option<Box<Self>> {
+    pub(super) fn new(
+        proxy: &Proxy,
+        player: Uuid,
+        base: Option<PublicBaseUrl>,
+    ) -> Option<Box<Self>> {
+        let config = proxy.packs.clone()?;
         Some(Box::new(Self {
-            config: proxy.packs.clone()?,
+            base: base.unwrap_or_else(|| config.base.clone()),
+            config,
             player,
             start: Instant::now(),
             session: PackSession::new(Uuid::new_v4()),
@@ -545,7 +571,7 @@ impl Client {
         viewer.lookup = None;
         let delivery = match viewer.config.pin(&server.assignment.backend)? {
             Some(pin) => {
-                let delivery = viewer.config.lookup(pin).await?;
+                let delivery = viewer.config.lookup(pin, &viewer.base).await?;
                 // The client has left its old world, so bridge a short pause.
                 if !server.settled().await {
                     return Err(ProxyError::Backend);
@@ -644,12 +670,13 @@ impl Client {
         }
         let config = viewer.config.clone();
         let pin = config.pin(next).map_err(|_| ProxyError::PackHeld)?;
+        let base = viewer.base.clone();
         let deadline = Instant::now() + config.timeout;
         viewer.lookup = Some(LiveLookup {
             destination: next.clone(),
             result: Box::pin(async move {
                 let Some(pin) = pin else { return Ok(None) };
-                tokio::time::timeout_at(deadline, config.lookup(pin))
+                tokio::time::timeout_at(deadline, config.lookup(pin, &base))
                     .await
                     .map_err(|_| ProxyError::PackUnavailable)?
             }),

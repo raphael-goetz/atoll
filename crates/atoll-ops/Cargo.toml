@@ -32,6 +32,7 @@ schemars = { workspace = true, features = ["uuid1"] }
 serde.workspace = true
 serde_json.workspace = true
 serde_path_to_error.workspace = true
+sysinfo = { workspace = true, features = ["disk"] }
 tempfile.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "sync", "time"] }

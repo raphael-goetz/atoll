@@ -6047,7 +6047,7 @@
                 ]
               },
               "changes": {
-                "description": "Only committed changes, without the reads between them. Reports that\nnodes and servers send on their own are left out.",
+                "description": "Only committed changes, without the reads between them. What the\ninstallation does on its own all day is left out, such as heartbeats,\nlogins and finished jobs.",
                 "type": [
                   "boolean",
                   "null"
@@ -6694,7 +6694,7 @@
             ]
           },
           "changes": {
-            "description": "Only committed changes, without the reads between them. Reports that\nnodes and servers send on their own are left out.",
+            "description": "Only committed changes, without the reads between them. What the\ninstallation does on its own all day is left out, such as heartbeats,\nlogins and finished jobs.",
             "type": [
               "boolean",
               "null"
@@ -7740,6 +7740,31 @@
               "max_bytes"
             ],
             "type": "object"
+          },
+          "Suggestion": {
+            "description": "A folder that does not exist yet, or is empty.",
+            "properties": {
+              "free_bytes": {
+                "description": "Free space there in bytes.",
+                "format": "uint64",
+                "minimum": 0,
+                "type": "integer"
+              },
+              "other_disk": {
+                "description": "The folder survives a broken data disk.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Full path on the host, outside the data folder.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "free_bytes",
+              "other_disk"
+            ],
+            "type": "object"
           }
         },
         "description": "Settings, the latest results and every unmet backup policy.",
@@ -7820,6 +7845,17 @@
               "null"
             ]
           },
+          "suggested_folder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/backup.status.Output/$defs/Suggestion"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "A place for the first backups, or for new ones after a restore. Needs\nbackups.manage."
+          },
           "suspended": {
             "description": "Writing, pruning and erasure expiry wait for reattachment after restore.",
             "type": "boolean"
@@ -7843,7 +7879,8 @@
           "last_prune",
           "pending",
           "suspended",
-          "unsatisfied"
+          "unsatisfied",
+          "suggested_folder"
         ],
         "title": "StatusOutput",
         "type": "object"
@@ -17741,6 +17778,12 @@
             "additionalProperties": false,
             "description": "A stored round result.",
             "properties": {
+              "concealed": {
+                "description": "People of this round whom the reader may not see. Only in an answer,\nnever in the store.",
+                "format": "uint32",
+                "minimum": 0,
+                "type": "integer"
+              },
               "development": {
                 "description": "Played on a development server and excluded from released game bests.",
                 "type": "boolean"
@@ -71945,6 +71988,253 @@
         "title": "SupportSummary",
         "type": "object"
       },
+      "network.access.get.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "network.access.get.Output": {
+        "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.access.get` and `network.access.set`.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.access.get.Output/$defs/Access",
+            "description": "Who may join right now."
+          },
+          "accounts_checked": {
+            "description": "Whether the proxy on this host checks accounts with Mojang. If `false`,\nanybody can use any name, and names prove nothing. Absent if this host\nruns no proxy for the network.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "guests": {
+            "description": "Number of invited people, also while the setting does not ask for them.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "The owner's own sentence for refused people.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopens_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.get.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a closed network opens again by itself."
+          },
+          "reopens_for": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.get.Output/$defs/Access"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom it lets in then."
+          }
+        },
+        "required": [
+          "access",
+          "reopens_at",
+          "reopens_for",
+          "message",
+          "guests",
+          "accounts_checked"
+        ],
+        "title": "AccessView",
+        "type": "object"
+      },
+      "network.access.set.Input": {
+        "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "additionalProperties": false,
+        "description": "Request of `network.access.set`.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.access.set.Input/$defs/Access",
+            "description": "Who may join from now on."
+          },
+          "message": {
+            "description": "A sentence of your own that refused people read, as plain text. Not\nwith `everyone`.",
+            "maxLength": 120,
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopens_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.set.Input/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Only with `team`: the network then opens again by itself, for the\npeople it let in before. Omit it to stay closed until the next change."
+          },
+          "send_home": {
+            "default": false,
+            "description": "Also send home who is online and could not join again. Otherwise they\nstay until they leave.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "access"
+        ],
+        "title": "SetAccess",
+        "type": "object"
+      },
+      "network.access.set.Output": {
+        "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.access.get` and `network.access.set`.",
+        "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.access.set.Output/$defs/Access",
+            "description": "Who may join right now."
+          },
+          "accounts_checked": {
+            "description": "Whether the proxy on this host checks accounts with Mojang. If `false`,\nanybody can use any name, and names prove nothing. Absent if this host\nruns no proxy for the network.",
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "guests": {
+            "description": "Number of invited people, also while the setting does not ask for them.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "message": {
+            "description": "The owner's own sentence for refused people.",
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reopens_at": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.set.Output/$defs/Timestamp"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "When a closed network opens again by itself."
+          },
+          "reopens_for": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.access.set.Output/$defs/Access"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Whom it lets in then."
+          }
+        },
+        "required": [
+          "access",
+          "reopens_at",
+          "reopens_for",
+          "message",
+          "guests",
+          "accounts_checked"
+        ],
+        "title": "AccessView",
+        "type": "object"
+      },
       "network.create.Input": {
         "$defs": {
           "Resources": {
@@ -72056,6 +72346,184 @@
         "title": "Network",
         "type": "object"
       },
+      "network.guest.add.Input": {
+        "additionalProperties": false,
+        "description": "Request of `network.guest.add`.",
+        "properties": {
+          "names": {
+            "description": "Minecraft names. Upper and lower case do not matter.",
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 100,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": [
+          "names"
+        ],
+        "title": "AddGuests",
+        "type": "object"
+      },
+      "network.guest.add.Output": {
+        "description": "What one change did to the list. The names stay out of it: the answer is\nkept for a repeated request.",
+        "properties": {
+          "added": {
+            "description": "People who are invited now and were not before.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "already": {
+            "description": "Names that were on the list already, or twice in the request.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guests": {
+            "description": "Number of invited people after the change.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removed": {
+            "description": "People who are not invited any more.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "already",
+          "removed",
+          "guests"
+        ],
+        "title": "GuestReceipt",
+        "type": "object"
+      },
+      "network.guest.list.Input": {
+        "additionalProperties": false,
+        "title": "Empty",
+        "type": "object"
+      },
+      "network.guest.list.Output": {
+        "$defs": {
+          "Guest": {
+            "description": "One invited person.",
+            "properties": {
+              "invited_at": {
+                "$ref": "#/components/schemas/network.guest.list.Output/$defs/Timestamp",
+                "description": "Time of the invitation."
+              },
+              "joined_at": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/network.guest.list.Output/$defs/Timestamp"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Start of the last visit. Absent for somebody who never joined."
+              },
+              "name": {
+                "description": "Current Minecraft name, or the invited one as long as nobody joined.",
+                "type": "string"
+              },
+              "online": {
+                "description": "Whether the person is here now.",
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "invited_at",
+              "joined_at",
+              "online"
+            ],
+            "type": "object"
+          },
+          "Timestamp": {
+            "description": "An instant serialized as an RFC 3339 string in UTC, for example\n`2026-01-02T03:04:05.123Z`. Inputs may carry an explicit offset.\nFractional seconds retain up to nanosecond precision.",
+            "format": "date-time",
+            "type": "string"
+          }
+        },
+        "description": "Answer of `network.guest.list`, ordered by name.",
+        "properties": {
+          "guests": {
+            "description": "Everybody who is invited.",
+            "items": {
+              "$ref": "#/components/schemas/network.guest.list.Output/$defs/Guest"
+            },
+            "type": "array"
+          },
+          "visits_shown": {
+            "description": "Whether you may see who has joined. That needs `players.read`. If\n`false`, `joined_at` and `online` say nothing.",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "guests",
+          "visits_shown"
+        ],
+        "title": "Guests",
+        "type": "object"
+      },
+      "network.guest.remove.Input": {
+        "additionalProperties": false,
+        "description": "Request of `network.guest.remove`.",
+        "properties": {
+          "name": {
+            "description": "The name as `network.guest.list` shows it.",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name"
+        ],
+        "title": "RemoveGuest",
+        "type": "object"
+      },
+      "network.guest.remove.Output": {
+        "description": "What one change did to the list. The names stay out of it: the answer is\nkept for a repeated request.",
+        "properties": {
+          "added": {
+            "description": "People who are invited now and were not before.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "already": {
+            "description": "Names that were on the list already, or twice in the request.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "guests": {
+            "description": "Number of invited people after the change.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          },
+          "removed": {
+            "description": "People who are not invited any more.",
+            "format": "uint32",
+            "minimum": 0,
+            "type": "integer"
+          }
+        },
+        "required": [
+          "added",
+          "already",
+          "removed",
+          "guests"
+        ],
+        "title": "GuestReceipt",
+        "type": "object"
+      },
       "network.join.Input": {
         "additionalProperties": false,
         "title": "JoinInput",
@@ -72063,9 +72531,65 @@
       },
       "network.join.Output": {
         "$defs": {
+          "Access": {
+            "description": "The people a network lets in.",
+            "oneOf": [
+              {
+                "const": "everyone",
+                "description": "Everybody who is not banned.",
+                "type": "string"
+              },
+              {
+                "const": "invited",
+                "description": "The invited people and the team.",
+                "type": "string"
+              },
+              {
+                "const": "team",
+                "description": "The team alone: people whose Minecraft account is linked to a Studio\naccount with a role in the network.",
+                "type": "string"
+              }
+            ]
+          },
           "GroupId": {
             "pattern": "^grp_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
             "type": "string"
+          },
+          "JoinFriends": {
+            "properties": {
+              "addresses": {
+                "description": "Addresses of this machine in its home network, ready to type.",
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "close_command": {
+                "description": "Command that keeps it to this computer.",
+                "type": "string"
+              },
+              "open_command": {
+                "description": "Command that starts this installation open to other computers.",
+                "type": "string"
+              },
+              "ports": {
+                "description": "TCP ports that a router has to forward for players from elsewhere:\nJava first, then the resource packs.",
+                "items": {
+                  "format": "uint16",
+                  "maximum": 65535,
+                  "minimum": 0,
+                  "type": "integer"
+                },
+                "type": "array"
+              }
+            },
+            "required": [
+              "addresses",
+              "ports",
+              "open_command",
+              "close_command"
+            ],
+            "type": "object"
           },
           "JoinHost": {
             "properties": {
@@ -72149,12 +72673,27 @@
           }
         },
         "properties": {
+          "access": {
+            "$ref": "#/components/schemas/network.join.Output/$defs/Access",
+            "description": "Who may join right now. The address works for nobody else."
+          },
           "address": {
             "description": "Address to type in Java Multiplayer, absent without a known proxy.",
             "type": [
               "string",
               "null"
             ]
+          },
+          "friends": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/network.join.Output/$defs/JoinFriends"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "How players on other computers get in. Needs network.write."
           },
           "hosts": {
             "description": "Exact virtual hosts, including the games' waiting rooms.",
@@ -72165,6 +72704,10 @@
           },
           "local_only": {
             "description": "The displayed address works only on the machine running Atoll.",
+            "type": "boolean"
+          },
+          "open": {
+            "description": "The listener accepts players from other computers.",
             "type": "boolean"
           },
           "port": {
@@ -72182,7 +72725,10 @@
           "address",
           "port",
           "local_only",
-          "hosts"
+          "open",
+          "friends",
+          "hosts",
+          "access"
         ],
         "title": "JoinAddresses",
         "type": "object"
@@ -81265,6 +81811,10 @@
                 },
                 "type": "array"
               },
+              "former_name": {
+                "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
+                "type": "boolean"
+              },
               "name": {
                 "type": "string"
               },
@@ -81617,7 +82167,7 @@
             ]
           },
           "prefix": {
-            "description": "Case-insensitive beginning of the current Minecraft name.",
+            "description": "Case-insensitive beginning of the current Minecraft name, or of one\nthat went to somebody else since the last visit.",
             "maxLength": 16,
             "type": [
               "string",
@@ -81657,6 +82207,10 @@
                   }
                 ],
                 "description": "Start of the earliest retained visit. Needs `players.sessions`."
+              },
+              "former_name": {
+                "description": "Somebody else has this name now. The person gets their new one when\nthey connect again.",
+                "type": "boolean"
               },
               "last_seen": {
                 "anyOf": [
@@ -81748,18 +82302,65 @@
         "properties": {
           "name": {
             "type": "string"
+          },
+          "session": {
+            "default": false,
+            "description": "Also return the live session, which a kick needs. The answer is then an\nobject.",
+            "type": "boolean"
           }
         },
         "required": [
           "name"
         ],
-        "title": "ByName",
+        "title": "LookupInput",
         "type": "object"
       },
       "player.lookup.Output": {
-        "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
-        "title": "PlayerRef",
-        "type": "string"
+        "$defs": {
+          "Actionable": {
+            "description": "A person whom the caller may act on.",
+            "properties": {
+              "reference": {
+                "$ref": "#/components/schemas/player.lookup.Output/$defs/PlayerRef"
+              },
+              "session": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/player.lookup.Output/$defs/SessionEpoch"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Epoch of the live session, or `null` while the player is away."
+              }
+            },
+            "required": [
+              "reference",
+              "session"
+            ],
+            "type": "object"
+          },
+          "PlayerRef": {
+            "pattern": "^pref_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          },
+          "SessionEpoch": {
+            "pattern": "^epoch_[0-7][0-9A-HJKMNP-TV-Z]{25}$",
+            "type": "string"
+          }
+        },
+        "anyOf": [
+          {
+            "$ref": "#/components/schemas/player.lookup.Output/$defs/PlayerRef",
+            "description": "The reference alone."
+          },
+          {
+            "$ref": "#/components/schemas/player.lookup.Output/$defs/Actionable",
+            "description": "The answer to a request with `session`."
+          }
+        ],
+        "title": "Found"
       },
       "player.resolve.Input": {
         "$defs": {
@@ -82043,10 +82644,11 @@
             "type": "string"
           }
         },
+        "description": "Retained sessions of one person.",
         "items": {
           "$ref": "#/components/schemas/player.sessions.Output/$defs/Session"
         },
-        "title": "Array_of_Session",
+        "title": "History",
         "type": "array"
       },
       "player.summary.Input": {
@@ -87635,7 +88237,7 @@
             "description": "Owning moderation case."
           },
           "duration_seconds": {
-            "description": "Length in seconds, counted from the confirmation. Null means without an\nend. A warning or a kick needs none.",
+            "description": "Length in seconds, counted from the confirmation. Null means without an\nend. More than ten years count as no end and need the same grant. A\nwarning or a kick needs none.",
             "format": "uint64",
             "minimum": 0,
             "type": [
@@ -93171,11 +93773,42 @@
         "type": "object"
       },
       "system.info.Output": {
+        "$defs": {
+          "DataFolder": {
+            "description": "The data folder this installation really uses.",
+            "properties": {
+              "default": {
+                "description": "Commands find this folder without `--data-dir`.",
+                "type": "boolean"
+              },
+              "path": {
+                "description": "Full path on the host.",
+                "type": "string"
+              }
+            },
+            "required": [
+              "path",
+              "default"
+            ],
+            "type": "object"
+          }
+        },
         "description": "Build and runtime information for this control process.",
         "properties": {
           "build": {
             "description": "Build target and assertion profile, without host-specific identifiers.",
             "type": "string"
+          },
+          "data_folder": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/system.info.Output/$defs/DataFolder"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "description": "Where this installation keeps its data. Needs network.write or\nbackups.manage."
           },
           "operation_count": {
             "description": "Number of operation definitions visible to this caller.",
@@ -93198,7 +93831,8 @@
           "version",
           "build",
           "uptime_seconds",
-          "operation_count"
+          "operation_count",
+          "data_folder"
         ],
         "title": "SystemInfoOutput",
         "type": "object"
@@ -101133,7 +101767,7 @@
     },
     "/v1/operations/backup.status": {
       "post": {
-        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit.",
+        "description": "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit. While no repository is in use, backups.manage also shows a folder on this machine that would do, preferably on another disk. Nothing is created.",
         "operationId": "backup.status",
         "parameters": [
           {
@@ -106133,7 +106767,7 @@
     },
     "/v1/operations/game.results.best": {
       "post": {
-        "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results",
+        "description": "Each player's best round total of one game statistic, such as a fastest run time, from durable round results. Hidden people are left out, unless you hold a grant to act on people.",
         "operationId": "game.results.best",
         "parameters": [
           {
@@ -106219,7 +106853,7 @@
     },
     "/v1/operations/game.results.list": {
       "post": {
-        "description": "List durable game round results, winners, placements and statistic changes, newest first",
+        "description": "List durable game round results, winners, placements and statistic changes, newest first. Hidden people are left out and counted in concealed, unless you hold a grant to act on people.",
         "operationId": "game.results.list",
         "parameters": [
           {
@@ -123607,6 +124241,222 @@
         "x-version": 1
       }
     },
+    "/v1/operations/network.access.get": {
+      "post": {
+        "description": "Shows whether everyone, only invited people or only the team may join, when a closed network opens again, your own sentence for refused people and the number of invited people. If accounts_checked is false, the proxy does not check accounts, and names prove nothing.",
+        "operationId": "network.access.get",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.access.get.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.access.get.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Show who may join this network",
+        "x-capability": "network.read",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.access.set": {
+      "post": {
+        "description": "everyone lets in everybody who is not banned. invited lets in the people of network.guest.list and the team. team lets in only people whose Minecraft account is linked to a Studio account with a role in this network, until reopens_at if you set it. The plan says how many people who are online now could not join again and whether you could. They stay until they leave, unless send_home is true. People who are hidden from the player list are not counted. A ban is stronger than every setting.",
+        "operationId": "network.access.set",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.access.set.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.access.set.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Choose who may join this network",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/network.create": {
       "post": {
         "description": "Create a network and set its process budget",
@@ -123740,9 +124590,358 @@
         "x-version": 1
       }
     },
+    "/v1/operations/network.guest.add": {
+      "post": {
+        "description": "Adds up to 100 names. The list decides who joins while network.access.set says invited. A name belongs to the account that first joins with it, or at once to a player this network knows. After that a new name changes nothing for that person, and nobody else gets in with the old one. A network has at most 1000 invited people.",
+        "operationId": "network.guest.add",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.guest.add.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.guest.add.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Invite people by their Minecraft names",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.guest.list": {
+      "post": {
+        "description": "Lists every invitation by name. With players.read it also says when each person last joined, as player.list does. A person whom player.list does not show looks as if they never joined.",
+        "operationId": "network.guest.list",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "properties": {
+                      "input": {
+                        "$ref": "#/components/schemas/network.guest.list.Input"
+                      }
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "$ref": "#/components/schemas/network.guest.list.Output"
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "List the people who are invited to this network",
+        "x-capability": "network.write",
+        "x-idempotent": true,
+        "x-risk": "read",
+        "x-supports-plan": false,
+        "x-version": 1
+      }
+    },
+    "/v1/operations/network.guest.remove": {
+      "post": {
+        "description": "Takes the name as network.guest.list shows it to you. Somebody who is online stays until they leave.",
+        "operationId": "network.guest.remove",
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/Origin"
+          },
+          {
+            "$ref": "#/components/parameters/Scope"
+          },
+          {
+            "$ref": "#/components/parameters/Confirmation"
+          },
+          {
+            "$ref": "#/components/parameters/ApprovalToken"
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "allOf": [
+                  {
+                    "$ref": "#/components/schemas/CallRequest"
+                  },
+                  {
+                    "else": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "if": {
+                      "properties": {
+                        "mode": {
+                          "const": "apply"
+                        }
+                      },
+                      "required": [
+                        "mode"
+                      ]
+                    },
+                    "properties": {
+                      "cursor": {
+                        "type": "null"
+                      },
+                      "input": {
+                        "$ref": "#/components/schemas/network.guest.remove.Input"
+                      }
+                    },
+                    "required": [
+                      "input"
+                    ],
+                    "then": {
+                      "properties": {
+                        "plan_id": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "plan_id"
+                      ]
+                    },
+                    "type": "object"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/CallResponse"
+                    },
+                    {
+                      "properties": {
+                        "output": {
+                          "anyOf": [
+                            {
+                              "$ref": "#/components/schemas/Impact"
+                            },
+                            {
+                              "$ref": "#/components/schemas/Plan"
+                            },
+                            {
+                              "$ref": "#/components/schemas/network.guest.remove.Output"
+                            }
+                          ],
+                          "description": "dry_run returns Impact, plan returns Plan and apply returns the operation output."
+                        }
+                      },
+                      "type": "object"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "x-trace-id": {
+                "$ref": "#/components/headers/TraceId"
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Failure"
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          },
+          {
+            "csrf": [],
+            "session": []
+          }
+        ],
+        "summary": "Take back the invitation of one person",
+        "x-capability": "network.write",
+        "x-idempotent": false,
+        "x-risk": "write",
+        "x-supports-plan": true,
+        "x-version": 1
+      }
+    },
     "/v1/operations/network.join": {
       "post": {
-        "description": "Show the local Java proxy address, port and exact host names for games and other routes. Addresses are absent when this host runs no proxy for the selected network. A listener on a private address of this machine shows it only with network.write, everybody else gets the port. DNS and free places are not checked.",
+        "description": "Show the local Java proxy address, port and exact host names for games and other routes, and who may join. Addresses are absent when this host runs no proxy for the selected network. With network.write it also shows the addresses of this machine in its home network, and the commands that let other computers join or keep them out. Everybody else gets only the port of a listener on a private address. DNS and free places are not checked.",
         "operationId": "network.join",
         "parameters": [
           {
@@ -127874,7 +129073,7 @@
     },
     "/v1/operations/player.list": {
       "post": {
-        "description": "Find players by current name prefix or by reference in this network. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.",
+        "description": "Find players by name prefix or by reference in this network. former_name marks somebody whose name belongs to another player now. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.",
         "operationId": "player.list",
         "parameters": [
           {
@@ -127957,7 +129156,7 @@
     },
     "/v1/operations/player.lookup": {
       "post": {
-        "description": "Find an opaque network reference by the exact current name. A concealed person is found only with moderation.sanction, players.identity, players.links or social.moderate.",
+        "description": "Find an opaque network reference by the exact current name. With session it also returns the live session of the player, for a kick. That needs moderation.sanction, players.identity, players.links or social.moderate. A concealed person is found only with one of these or with privacy.export or privacy.erase.",
         "operationId": "player.lookup",
         "parameters": [
           {
@@ -134366,7 +135565,7 @@
     },
     "/v1/operations/system.info": {
       "post": {
-        "description": "Return the version, build target, uptime and number of registered operations.",
+        "description": "Return the version, build target, uptime and number of registered operations. With network.write or backups.manage it also names the data folder on the host.",
         "operationId": "system.info",
         "parameters": [
           {

@@ -37,6 +37,7 @@ pub(crate) fn export(
         "state": account.state,
         "created_at": account.created_at,
         "last_login": account.last_login,
+        "password_expires_at": account.password_expires_at,
         "sessions": Sessions.export(tx, id, now)?,
     })))
 }

@@ -24,9 +24,10 @@ use serde_json::{Value, json};
 use super::{Cms, View, explorer::Start, review::Preview};
 pub(super) use designer::Designer;
 use fields::{Body, Definition, Form, Node};
-pub(crate) use guard::{Guard, use_guard};
-use guard::{LeavePrompt, use_edits};
+use guard::LeavePrompt;
+pub(crate) use guard::{Guard, use_edits, use_guard};
 use merge::{Conflict, Merge};
+pub(crate) use picture::register;
 use undo::Handoff;
 
 pub(super) fn use_undo_handoff() {

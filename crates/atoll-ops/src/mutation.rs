@@ -99,11 +99,46 @@ pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
 
 pub(super) fn resolved_target(name: &str, output: &Value) -> Option<String> {
     let reference = match name {
-        "player.lookup" => output,
+        "player.lookup" => output.get("reference").unwrap_or(output),
         "player.resolve" => output.get("reference")?,
+        // A full name as the beginning finds one person, like player.lookup.
+        "player.list" => match output.get("items")?.as_array()?.as_slice() {
+            [person] => person.get("reference")?,
+            _ => return None,
+        },
         _ => return None,
     };
     reference_target(reference)
+}
+
+/// What makes a read the same read as an earlier one: its whole input, with
+/// the continuation. Another page, search text, file or filter is another read.
+/// None is never the same read as any other.
+pub(super) fn repeated_input(name: &str, input: &Value) -> Option<blake3::Hash> {
+    // Each hands over a file for good, so who took one and how often counts.
+    if matches!(name, "privacy.download" | "audit.export") {
+        return None;
+    }
+    let mut input = input.clone();
+    // An open page moves these on by itself.
+    if let Some(fields) = input.as_object_mut() {
+        match name {
+            crate::chat::STREAM => {
+                fields.remove("after");
+            }
+            crate::instances::LOGS => {
+                if let Some(filter) = fields.get_mut("filter").and_then(Value::as_object_mut) {
+                    filter.remove("after");
+                }
+            }
+            // The key stands for the coordinates of a tile.
+            "tiles.get" => {
+                fields.remove("key");
+            }
+            _ => {}
+        }
+    }
+    Some(blake3::hash(&serde_json::to_vec(&input).ok()?))
 }
 
 fn reference_target(value: &Value) -> Option<String> {
@@ -116,6 +151,10 @@ fn reference_target(value: &Value) -> Option<String> {
 pub trait Mutation: Operation {
     /// Protect low-entropy inputs against offline guessing from plan fingerprints.
     const SENSITIVE_INPUT: bool = false;
+    /// Key the fingerprint of the request as for a sensitive input. Set it when
+    /// the input names people who may still be unknown here, so a stored plan
+    /// cannot confirm a guess. The operation stays open to every surface.
+    const KEYED_FINGERPRINT: bool = Self::SENSITIVE_INPUT;
     /// Never persist a bearer secret in the retry receipt.
     const ONE_TIME_OUTPUT: bool = false;
     /// Require a staff confirmation even for non-production changes.
@@ -274,15 +313,15 @@ const REPEATED_READ: Duration = Duration::from_secs(300);
 /// Bound on remembered reads. Above it, a repeated read writes a row again.
 const REMEMBERED_READS: usize = 8192;
 
-/// Reads that are on record already, by credential, operation, scope and
-/// subject. An open page repeats the same reads all day, and a row for each of
-/// them would bury every other row. The host shares one between its requests.
+/// Reads that are on record already, by credential, operation, scope, subject
+/// and input. An open page repeats the same reads all day, and a row for each
+/// of them would bury every other row. The host shares one between its requests.
 /// It starts empty, so the first read after a restart is recorded again.
 #[derive(Default)]
 pub struct RecentReads(Mutex<HashMap<blake3::Hash, Instant>>);
 
 impl RecentReads {
-    fn key(row: &AuditRow) -> Option<blake3::Hash> {
+    fn key(row: &AuditRow, input: &blake3::Hash) -> Option<blake3::Hash> {
         let delegation = row.delegation.as_ref()?;
         let bytes = serde_json::to_vec(&(
             &row.actor,
@@ -291,6 +330,7 @@ impl RecentReads {
             &row.operation,
             &row.scope,
             &row.target,
+            input.as_bytes(),
         ))
         .ok()?;
         Some(blake3::hash(&bytes))
@@ -410,7 +450,7 @@ impl WriteServices {
             .recent
             .clone()
             .filter(|_| repeatable)
-            .and_then(|recent| Some((RecentReads::key(&row)?, recent)));
+            .and_then(|recent| Some((RecentReads::key(&row, &access.repeat?)?, recent)));
         let store = self.store.clone();
         let audit = self.audit.clone();
         let ctx = ctx.clone();
@@ -581,7 +621,8 @@ pub(crate) fn prune_receipts(tx: &mut WriteTx, cutoff: Timestamp) -> Result<usiz
     Ok(keys.len())
 }
 
-pub(crate) const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
+/// Takes actor references out of the events of private operations.
+pub const PRIVATE_AUDIENCES: atoll_store::StoreMigration = atoll_store::StoreMigration {
     id: "privacy.private-event-audiences",
     summary: "Move private event audiences to expiring receipts and remove copied moderation text",
     reversibility: atoll_store::Reversibility::RequiresRestore,
@@ -763,7 +804,7 @@ pub(super) fn run<O: Mutation>(op: &O, ctx: &Context, call: Call, input: O::Inpu
             O::HUMAN_CONFIRMATION,
             O::normalized_input(&input, &call.input)?,
         ),
-        O::SENSITIVE_INPUT,
+        O::KEYED_FINGERPRINT,
     )?;
 
     if let Some(plan_id) = call.plan_id {
@@ -1048,6 +1089,45 @@ mod recent_reads {
     use super::*;
 
     #[test]
+    fn only_what_moves_on_by_itself_is_the_same_read() {
+        let same = |name, one, other| repeated_input(name, &one) == repeated_input(name, &other);
+        let id = "server";
+        assert!(same(
+            "chat.stream",
+            json!({"after":1, "channel":"global"}),
+            json!({"after":9, "channel":"global"}),
+        ));
+        assert!(!same(
+            "chat.stream",
+            json!({"after":1, "channel":"global"}),
+            json!({"after":1, "channel":"party"}),
+        ));
+        assert!(same(
+            "instance.logs",
+            json!({"instance_id":id, "filter":{"after":{"stdout":1,"stderr":0}}}),
+            json!({"instance_id":id, "filter":{"after":{"stdout":7,"stderr":0}}}),
+        ));
+        assert!(!same(
+            "instance.logs",
+            json!({"instance_id":id, "filter":{"contains":"join"}}),
+            json!({"instance_id":id, "filter":{"contains":"chat"}}),
+        ));
+        assert!(same(
+            "tiles.get",
+            json!({"map":"lobby", "key":"a"}),
+            json!({"map":"lobby", "key":"b"}),
+        ));
+        assert!(!same(
+            "instance.files.read",
+            json!({"instance_id":id, "path":"plugins/one"}),
+            json!({"instance_id":id, "path":"plugins/two"}),
+        ));
+        for name in ["privacy.download", "audit.export"] {
+            assert!(repeated_input(name, &json!({})).is_none());
+        }
+    }
+
+    #[test]
     fn remembered_reads_expire_and_stay_bounded() {
         let reads = RecentReads::default();
         let start = Instant::now();
@@ -1072,7 +1152,7 @@ mod private_events {
     use atoll_types::{AppealId, moderation::SanctionId};
 
     use super::*;
-    use crate::{Principal, STORE_MIGRATIONS};
+    use crate::Principal;
 
     #[tokio::test]
     async fn moving_audiences_preserves_order_and_never_opens_private_replay() {
@@ -1114,8 +1194,8 @@ mod private_events {
                 Ok(before)
             })
             .unwrap();
-        db.run_migrations(STORE_MIGRATIONS).unwrap();
-        assert!(db.run_migrations(STORE_MIGRATIONS).unwrap().is_empty());
+        db.run_migrations(&[PRIVATE_AUDIENCES]).unwrap();
+        assert!(db.run_migrations(&[PRIVATE_AUDIENCES]).unwrap().is_empty());
         let mut stream = db.subscribe_from(before);
         let migrated = stream.recv().await.unwrap().unwrap();
         assert_eq!(migrated.seq, before + 1);

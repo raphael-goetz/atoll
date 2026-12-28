@@ -245,9 +245,11 @@ fn valid_segment(segment: &str) -> bool {
 }
 
 pub(super) fn valid_grant(grant: &str) -> bool {
-    // Login and logout describe a credential state, never a role.
-    !matches!(grant, "auth.login" | "auth.logout")
-        && grant.len() <= 128
+    // These describe a credential state, never a role.
+    !matches!(
+        grant,
+        "auth.login" | "auth.logout" | "auth.password" | crate::credentials::CHOOSE_PASSWORD
+    ) && grant.len() <= 128
         && grant.contains('.')
         && grant.split('.').all(valid_segment)
 }
@@ -378,6 +380,10 @@ mod tests {
             "credential state of the sign-out exchange, never a role grant (valid_grant refuses it)",
         ),
         (
+            "auth.password",
+            "every signed-in session may change its own password, never a role grant (valid_grant refuses it)",
+        ),
+        (
             "social.read",
             "player-facing: issued to linked player sessions by players::links, not to staff",
         ),
@@ -479,6 +485,8 @@ mod tests {
             for bad in [
                 "auth.login",
                 "auth.logout",
+                "auth.password",
+                "auth.choose_password",
                 "network.*",
                 "maps",
                 "maps..read",

@@ -41,7 +41,8 @@ pub struct NetworkSettings {
     /// Stable logical route name to registered destination.
     #[schemars(extend("maxProperties" = 256))]
     pub routes: BTreeMap<String, GroupId>,
-    /// Optional access restriction and localized announcement.
+    /// Kept for older content. Nothing enforces it. Use `network.access.set`
+    /// to close a network.
     pub maintenance: Option<Maintenance>,
     /// Time-limited activities by stable logical name.
     #[serde(default)]

@@ -11,7 +11,10 @@ use serde::Deserialize;
 use crate::{
     console,
     instances::read,
-    integrations::settings::kept::{RefreshNotice, use_kept},
+    integrations::settings::{
+        host::DataFolder,
+        kept::{RefreshNotice, use_kept},
+    },
     workspace::Session,
 };
 
@@ -21,6 +24,8 @@ struct Info {
     build: String,
     uptime_seconds: u64,
     operation_count: usize,
+    #[serde(default)]
+    data_folder: Option<DataFolder>,
 }
 
 #[component]
@@ -121,7 +126,13 @@ fn InstallationMetrics(info: Info, operations: Option<String>) -> Element {
             dt { "Updates" }
             dd { "Make a backup first. The steps are in the guide “Upgrades”." }
             dt { "Data folder" }
-            dd { code { "~/.atoll/control" } " unless the startup command sets " code { "--data-dir" } "." }
+            dd {
+                if let Some(folder) = &info.data_folder {
+                    code { "{folder.path}" }
+                } else {
+                    code { "~/.atoll/control" } " unless the startup command sets " code { "--data-dir" } "."
+                }
+            }
         }
         Details {label:"Technical details",
             p { "Build " code { "{info.build}" } }
@@ -168,6 +179,7 @@ mod tests {
             build: "test".into(),
             uptime_seconds: 1,
             operation_count: 3,
+            data_folder: None,
         };
         let html =
             dioxus::ssr::render_element(rsx! { InstallationMetrics { info, operations: note } });

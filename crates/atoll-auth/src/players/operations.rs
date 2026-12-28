@@ -2,23 +2,22 @@
 //! Use separate read grants so the registry rechecks the exact permission
 //! for the returned view once more in the audit transaction.
 
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
-};
+use std::sync::Arc;
 
+pub(super) use atoll_ops::scan::Open;
 use atoll_ops::{
     Context, Operation, PrincipalKind, ReadCheck, ReadOperation, RegistrationError, Registry, Risk,
+    social::ACTING,
 };
 use atoll_store::{ReadTransaction, Snapshot, Storage};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, PlayerId, Timestamp,
-    players::{Identity, IdentityHistory, PlayerRef, Session},
+    players::{Identity, IdentityHistory, PlayerRef, Session, SessionEpoch},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{LINKS, NAMES, PROFILES, Subject, links, list, missing, resolve, sessions};
+use super::{LINKS, LIVE, NAMES, PROFILES, Subject, links, list, missing, resolve, sessions};
 use crate::{Service, forbidden};
 
 pub(super) fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
@@ -43,12 +42,6 @@ fn read_subject(
         .ok_or_else(missing)?
         .value;
     Ok(Subject { network, player })
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct ByName {
-    name: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -95,105 +88,162 @@ macro_rules! query {
     };
 }
 
-/// Set while somebody waits for the answer. Dropping the request does not stop
-/// a blocking worker, so a longer read asks here between its rows.
-pub(super) struct Open(Arc<AtomicBool>);
-
-struct Waiting(Arc<AtomicBool>);
-
-impl Drop for Waiting {
-    fn drop(&mut self) {
-        self.0.store(false, Ordering::Relaxed);
-    }
-}
-
-impl Open {
-    #[cfg(test)]
-    pub(super) fn new(open: bool) -> Self {
-        Self(Arc::new(AtomicBool::new(open)))
-    }
-
-    pub(super) fn check(&self) -> Result<(), ApiError> {
-        if self.0.load(Ordering::Relaxed) {
-            Ok(())
-        } else {
-            Err(ApiError::new(
-                ErrorCode::Unavailable,
-                "Nobody waits for this answer any more",
-            ))
-        }
-    }
-}
-
 /// Run a read over many rows on a blocking worker. It ends with its request.
 pub(super) async fn scan<T: Send + 'static>(
     ctx: &Context,
     read: impl FnOnce(&Snapshot, &Open) -> Result<T, ApiError> + Send + 'static,
 ) -> Result<T, ApiError> {
-    let store = ctx.service::<Service>()?.0.store.clone();
-    let open = Arc::new(AtomicBool::new(true));
-    let _waiting = Waiting(open.clone());
-    let open = Open(open);
-    tokio::task::spawn_blocking(move || {
-        store
-            .read(|tx| Ok(read(tx, &open)?))
-            .map_err(ApiError::from)
-    })
-    .await
-    .map_err(|_| ApiError::new(ErrorCode::Internal, "Player worker stopped"))?
+    atoll_ops::scan::scan(ctx.service::<Service>()?.0.store.clone(), read).await
 }
 
-/// Each of these lets staff act on a person, so its holder also finds a
-/// concealed one by the exact name. For everybody else that name is unknown.
-const ACTING: [&str; 4] = [
-    "moderation.sanction",
-    "players.identity",
-    "players.links",
-    "social.moderate",
-];
+/// Besides those who may act on a person, whoever answers what is stored about
+/// them finds a concealed one by the exact name. For everybody else that name
+/// is unknown.
+const FINDING: [&str; 2] = ["privacy.export", "privacy.erase"];
+
+/// Whether this caller may know that a concealed person exists.
+pub(super) fn finds(ctx: &Context) -> bool {
+    ACTING
+        .iter()
+        .chain(&FINDING)
+        .any(|grant| ctx.principal.allows(grant))
+}
+
+/// The same in the transaction that releases an answer. A concealed person and
+/// one who never existed look the same.
+fn found_check(reference: PlayerRef, live: bool) -> ReadCheck {
+    Arc::new(move |ctx, tx| {
+        let network = network(ctx)?;
+        let allowed = |grant: &&str| ctx.principal.allows_in(grant, tx);
+        resolve(tx, network, reference)?;
+        if atoll_social::concealed(tx, network, reference)?
+            && !ACTING.iter().chain(&FINDING).any(allowed)
+        {
+            return Err(missing());
+        }
+        if live && !ACTING.iter().any(allowed) {
+            return Err(forbidden());
+        }
+        Ok(())
+    })
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct LookupInput {
+    name: String,
+    /// Also return the live session, which a kick needs. The answer is then an
+    /// object.
+    #[serde(default)]
+    session: bool,
+}
+
+/// A person whom the caller may act on.
+#[derive(Serialize, JsonSchema)]
+struct Actionable {
+    reference: PlayerRef,
+    /// Epoch of the live session, or `null` while the player is away.
+    session: Option<SessionEpoch>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum Found {
+    /// The reference alone.
+    Reference(PlayerRef),
+    /// The answer to a request with `session`.
+    Actionable(Actionable),
+}
 
 struct Lookup;
 
 impl Operation for Lookup {
-    type Input = ByName;
-    type Output = PlayerRef;
+    type Input = LookupInput;
+    type Output = Found;
     const NAME: &'static str = "player.lookup";
     const SUMMARY: &'static str = "Find an opaque network reference by current name";
-    const DESCRIPTION: &'static str = "Find an opaque network reference by the exact current name. A concealed person is found only with moderation.sanction, players.identity, players.links or social.moderate.";
+    const DESCRIPTION: &'static str = "Find an opaque network reference by the exact current name. With session it also returns the live session of the player, for a kick. That needs moderation.sanction, players.identity, players.links or social.moderate. A concealed person is found only with one of these or with privacy.export or privacy.erase.";
     const CAPABILITY: &'static str = "players.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for Lookup {
-    async fn execute(&self, ctx: &Context, input: ByName) -> Result<PlayerRef, ApiError> {
+    async fn execute(&self, ctx: &Context, input: LookupInput) -> Result<Found, ApiError> {
         let network = network(ctx)?;
-        let acting = ACTING.iter().any(|grant| ctx.principal.allows(grant));
+        if input.session && !ACTING.iter().any(|grant| ctx.principal.allows(grant)) {
+            return Err(forbidden());
+        }
+        let finds = finds(ctx);
         scan(ctx, move |tx, _| {
             let subject = read_subject(tx, network, input.name)?;
             let profile = tx.get(PROFILES, &subject)?.ok_or_else(missing)?.value;
-            if !acting && !profile.visible(tx, network)? {
+            if !finds && !profile.visible(tx, network)? {
                 return Err(missing());
             }
-            Ok(profile.reference)
+            let reference = profile.reference;
+            if !input.session {
+                return Ok(Found::Reference(reference));
+            }
+            let live = tx.get(LIVE, &subject)?;
+            Ok(Found::Actionable(Actionable {
+                reference,
+                session: live.map(|row| row.value.session.epoch),
+            }))
         })
         .await
     }
 
-    fn read_check(output: &PlayerRef) -> Option<ReadCheck> {
-        let reference = *output;
-        Some(Arc::new(move |ctx, tx| {
-            let network = network(ctx)?;
-            resolve(tx, network, reference)?;
-            if atoll_social::concealed(tx, network, reference)?
-                && !ACTING
-                    .iter()
-                    .any(|grant| ctx.principal.allows_in(grant, tx))
-            {
+    fn read_check(output: &Found) -> Option<ReadCheck> {
+        Some(match output {
+            Found::Reference(reference) => found_check(*reference, false),
+            Found::Actionable(found) => found_check(found.reference, true),
+        })
+    }
+}
+
+/// Retained sessions of one person.
+#[derive(Serialize, JsonSchema)]
+#[serde(transparent)]
+struct History {
+    sessions: Vec<Session>,
+    #[serde(skip)]
+    reference: PlayerRef,
+}
+
+struct Sessions;
+
+impl Operation for Sessions {
+    type Input = ByReference;
+    type Output = History;
+    const NAME: &'static str = "player.sessions";
+    const SUMMARY: &'static str = "Read retained session epochs and last confirmed locations";
+    const DESCRIPTION: &'static str = Self::SUMMARY;
+    const CAPABILITY: &'static str = "players.sessions";
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Sessions {
+    async fn execute(&self, ctx: &Context, input: ByReference) -> Result<History, ApiError> {
+        let network = network(ctx)?;
+        let finds = finds(ctx);
+        let reference = input.reference;
+        scan(ctx, move |tx, _| {
+            let subject = resolve(tx, network, reference)?;
+            if !finds && atoll_social::concealed(tx, network, reference)? {
                 return Err(missing());
             }
-            Ok(())
-        }))
+            Ok(History {
+                sessions: sessions::history(tx, subject)?,
+                reference,
+            })
+        })
+        .await
+    }
+
+    fn read_check(output: &History) -> Option<ReadCheck> {
+        Some(found_check(output.reference, false))
     }
 }
 
@@ -222,7 +272,7 @@ query!(
 );
 
 query!(
-    History,
+    Names,
     "player.history",
     "players.identity",
     "Read the name and skin validity intervals for a reference",
@@ -233,17 +283,6 @@ query!(
             .ok_or_else(missing)?
             .value
             .history)
-    }
-);
-
-query!(
-    Sessions,
-    "player.sessions",
-    "players.sessions",
-    "Read retained session epochs and last confirmed locations",
-    |tx, network, input: ByReference| -> Vec<Session> {
-        let subject = resolve(tx, network, input.reference)?;
-        sessions::history(tx, subject)
     }
 );
 
@@ -294,7 +333,7 @@ pub(crate) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
     registry.register_read(Summary)?;
     registry.register_read(Lookup)?;
     registry.register_read(Resolve)?;
-    registry.register_read(History)?;
+    registry.register_read(Names)?;
     registry.register_read(Sessions)?;
     links::register(registry)
 }

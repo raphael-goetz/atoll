@@ -23,7 +23,7 @@ use serde_json::json;
 
 use crate::{Route, workspace::Session};
 pub(super) use api::collect;
-pub(super) use editor::use_guard;
+pub(super) use editor::{register, use_edits, use_guard};
 use names::{kind_name, title};
 use picture::Picture;
 
@@ -217,6 +217,35 @@ impl View {
 impl Route {
     pub(super) fn kraken(id: Option<NetworkId>) -> Self {
         View::Explorer.route(id, "dev")
+    }
+
+    /// The editor of one published entry.
+    pub(super) fn content_entry(
+        network: Option<NetworkId>,
+        environment: &str,
+        schema: &str,
+        version: u32,
+        id: &str,
+    ) -> Self {
+        View::Entry {
+            schema: schema.into(),
+            version,
+            id: id.into(),
+            draft: String::new(),
+        }
+        .route(network, environment)
+    }
+
+    /// The page where a proposed change is approved and published.
+    pub(super) fn content_review(
+        network: Option<NetworkId>,
+        environment: &str,
+        draft: &str,
+    ) -> Self {
+        View::Review {
+            draft: draft.into(),
+        }
+        .route(network, environment)
     }
 
     pub(super) fn new_item(network: NetworkId, version: u32) -> Self {

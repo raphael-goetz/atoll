@@ -63,7 +63,9 @@ fn parent(material: &str) -> &'static str {
     }
 }
 
-async fn register(
+/// Store a file under a path of the asset library, once. The same file under
+/// the same path is found again and not sent twice.
+pub(crate) async fn register(
     client: &Client,
     path: &str,
     name: &str,

@@ -471,6 +471,11 @@ impl Registry {
                 .checked_add(days(1))
                 .ok_or_else(unavailable)?;
             tx.put(super::retention::REVIEW_UNTIL, &(), &review_until, None)?;
+            // The backup may hold a session that ended since, for example
+            // because its owner changed a password that somebody else knew.
+            if tx.get(REVIEW_PENDING, &())?.is_some() {
+                crate::credentials::end_sessions(tx, |_, _| true)?;
+            }
             tx.delete(REVIEW_PENDING, &(), None)?;
             tx.delete(CLEANUP, &(), None)
         })?;

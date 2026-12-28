@@ -9,7 +9,7 @@ use std::{
     path::{Component, Path},
 };
 
-use rustix::fs::{AtFlags, Dir, Mode, OFlags, mkdirat, openat, renameat, unlinkat};
+use rustix::fs::{Access, AtFlags, Dir, Mode, OFlags, mkdirat, openat, renameat, unlinkat};
 
 use super::{BackupError, encode_hex};
 
@@ -23,6 +23,31 @@ pub(in crate::backup) fn open_dir(path: &Path, create: bool) -> io::Result<File>
         }
     }
     Ok(parent)
+}
+
+/// Whether this process may create entries below `path`, or first `path`
+/// itself. Only asks the system for its rights and creates nothing.
+pub(super) fn check_writable(path: &Path) -> io::Result<()> {
+    let mut folder = File::open(if path.is_absolute() { "/" } else { "." })?;
+    for component in path.components() {
+        match component {
+            Component::CurDir | Component::RootDir => {}
+            Component::Normal(name) => match child(&folder, name, false) {
+                Ok(next) => folder = next,
+                Err(error) if error.kind() == ErrorKind::NotFound => break,
+                Err(error) => return Err(error),
+            },
+            _ => return Err(io::Error::from(ErrorKind::InvalidInput)),
+        }
+    }
+    // The effective user counts, as for the writes that follow.
+    let access = Access::WRITE_OK | Access::EXEC_OK;
+    Ok(rustix::fs::accessat(
+        &folder,
+        ".",
+        access,
+        AtFlags::EACCESS,
+    )?)
 }
 
 pub(super) fn child(parent: &File, name: impl AsRef<OsStr>, create: bool) -> io::Result<File> {

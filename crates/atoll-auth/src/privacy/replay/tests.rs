@@ -666,6 +666,30 @@ fn even_an_empty_replay_starts_one_durable_review_period() {
 }
 
 #[test]
+fn a_restored_backup_revives_no_staff_session() {
+    let root = tempfile::tempdir().unwrap();
+    let store = Store::open(root.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let password = atoll_types::OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &password).unwrap();
+    let session = auth.login("owner", &password, "test").unwrap();
+    let signed_in = || auth.authenticate(&session.token, atoll_ops::PrincipalKind::Staff, None);
+    let registry = Registry::default();
+    registry.replay(&store).unwrap();
+    signed_in().unwrap();
+    store
+        .write(|tx| tx.put(REVIEW_PENDING, &(), &(), None))
+        .unwrap();
+    registry.replay(&store).unwrap();
+    assert!(signed_in().is_err());
+    // The password is the one of the backup, and later starts end nothing.
+    let session = auth.login("owner", &password, "test").unwrap();
+    registry.replay(&store).unwrap();
+    auth.authenticate(&session.token, atoll_ops::PrincipalKind::Staff, None)
+        .unwrap();
+}
+
+#[test]
 fn a_demoted_owner_predating_the_player_is_erased_but_the_bootstrap_owner_is_protected() {
     let root = tempfile::tempdir().unwrap();
     let source = Store::open(root.path().join("source")).unwrap();
@@ -683,6 +707,7 @@ fn a_demoted_owner_predating_the_player_is_erased_but_the_bootstrap_owner_is_pro
             role: "owner".into(),
             scope: None,
         }],
+        password_expires_at: None,
     };
     source
         .write(|tx| {

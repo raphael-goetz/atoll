@@ -19,6 +19,52 @@ On the all-in-one host, a backup and the part of a rollout that prepares
 or replaces a world wait for each other. This keeps the saved template and
 world format together. Players on other servers can keep playing.
 
+### Set up backups in Studio
+
+1. Sign in as the owner. On **Home**, choose **Set up backups**. The same
+   dialog opens under **Settings → This installation**.
+2. Enter the full path of a folder on the host, for example
+   `/mnt/backups/atoll`. Use another disk than the one with the data folder.
+   Atoll makes the folder if it is missing, but the user that runs Atoll must
+   be allowed to write there. Without such a disk, `$HOME/.atoll/backups`
+   works for a host that you start yourself. Under systemd, [allow writes to
+   it](installation.md#allow-a-backup-repository) first. If Atoll refuses a
+   folder, Studio says why. The top folder of a disk is rarely empty, so make
+   a new one on it.
+3. Choose **Save the recovery key** and move the file from your downloads to
+   a USB stick or another computer. Its name holds the mark of the key, for
+   example `atoll-recovery-3fa2c1d0.key`. **Copy instead** puts the key on the
+   clipboard for a password manager. The clipboard needs HTTPS or Studio on
+   the host itself. Tick **I can find it again**, or choose the file under
+   **Check a key file**, which proves that it is the right one.
+4. Keep the suggested schedule or change it, then choose **Review settings**
+   and **Start backups**. Home stops warning after the first backup.
+
+**Only the recovery key opens your backups. Atoll can’t make it again.**
+Your browser makes it and sends the host only the public half, the recipient.
+Studio forgets the secret half when you go on or close the dialog. If you
+don't trust the host that far, run `atoll backup keygen` on another computer
+and enter only the recipient under **More options**.
+
+**The key that counts is the one whose mark Studio shows.** The mark is the
+first eight characters of the public half. It stands in the name of the file,
+in the review and beside the folder under **Settings → This installation**.
+There, **Recovery key → Check a key file** also tells whether a file opens
+these backups. The file never leaves your browser. Keep two copies of that key
+and delete files with another mark, unless they belong to older backups.
+
+If you change the settings later or reconnect after a restore, the same key
+stays in use. A new key needs a new, empty folder. To go on with a folder that
+holds backups already, enter it and choose its key file. **More options** in
+the second step also takes the recipient of a key that you made in a terminal.
+
+To restore, put the key file on the host. If it is in a password manager,
+paste its one line into a file. Then follow [Restore](#restore).
+
+### Set up backups in a terminal
+
+Use this on a server without a browser.
+
 1. Choose a private, writable folder on removable media. Substitute its path
    for `/media/offline` throughout this guide. Create the recovery key once.
 
@@ -88,7 +134,7 @@ world format together. Players on other servers can keep playing.
    | State | What to do |
    | --- | --- |
    | Backups are not configured or are disabled | Configure or enable them |
-   | The latest run failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
+   | The latest run or the setup failed, or no backup has completed yet | Read the message. Atoll tries again at the next interval |
    | The newest backup is older than twice the interval | Look for a failed run or a stopped host |
    | Retained generations exceed the storage limit | Keep fewer generations or raise `max_bytes` |
    | Atoll could not check one or more generations | Preserve the manifests. Check the mount, permissions and referenced objects. Verify a separate recovery copy with its key. Cleanup and privacy erasure may be delayed |
@@ -392,6 +438,12 @@ with `privacy.retention.change`. The first privacy sweep can run at the
 deadline. Restarting Atoll does not extend it.
 
 ### Credentials after a restore
+
+The first start after a restore signs everybody out of Studio. Passwords are
+those of the backup: one that was changed or replaced since then works again
+as it was. If somebody else may know such an old password, choose a new one
+before you open the network, and disable sign-ins that were disabled since
+the backup. A password from an invitation ends on its original day.
 
 A backup from before a credential rotation restores the old bearer. It
 works again if the delegation is still valid. A later revocation can also
@@ -708,6 +760,7 @@ afterwards.
 | `privacy.private-event-audiences` | `requires_restore` | Removes actor identifiers from private events. Replay requires the original live receipt. Case and appeal retries no longer keep a second copy of the conversation. |
 | `privacy.erasure-replay` | `requires_restore` | Prevents older hosts from opening a store that needs erasure replay and review. Restore records this marker before publishing the directory, also for a backup from before the upgrade. |
 | `moderation.unresolved-cases-v1` | `rollback` | Adds open and claimed cases that have not changed for a long time to the index that the case list reads. |
+| `auth.temporary-passwords-v1` | `requires_restore` | Records which passwords somebody else made, and when they end. The previous version would treat them as permanent. Existing passwords stay as they are. |
 | `players.recent-visits-v1` | `requires_restore` | Records the last visit of each player once, in batches, for the player list. The previous version would not keep these records up to date. |
 
 Upgrade game nodes before they submit delayed results. A node now stamps

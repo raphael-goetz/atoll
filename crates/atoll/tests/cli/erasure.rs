@@ -89,6 +89,7 @@ async fn linked_player(
         json!({"account_id":id, "role":"viewer"}),
     )
     .await?;
+    auth.reset_password("sample", &password)?;
     let user = auth.login("sample", &password, "fixture")?;
     let game = auth.player_login(
         Subject {

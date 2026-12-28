@@ -10,7 +10,8 @@ use atoll_types::{
 };
 
 use super::{
-    LIVE, LiveSession, PENDING, SESSIONS, Subject, operations::network, record, resolve, upsert,
+    Arrival, LIVE, LiveSession, PENDING, SESSIONS, Subject, door, operations::network, record,
+    resolve, upsert,
 };
 use crate::{Authenticator, conflict, invalid};
 
@@ -252,21 +253,30 @@ impl Authenticator {
         profile: Profile,
         destination: Destination,
     ) -> Result<PlayerSession, ApiError> {
-        self.player_login_attempt(subject, profile, destination, LoginAttempt::issue())
+        self.player_login_attempt(
+            subject,
+            profile,
+            destination,
+            LoginAttempt::issue(),
+            Arrival::New,
+        )
     }
 
     /// Commit the login under its reserved epoch. A delayed request cannot
-    /// mint a second session from an ID supplied by the listener.
+    /// mint a second session from an ID supplied by the listener. Somebody whom
+    /// the network does not let in is refused before anything is stored.
     pub fn player_login_attempt(
         &self,
         subject: Subject,
         profile: Profile,
         destination: Destination,
         attempt: LoginAttempt,
+        arrival: Arrival,
     ) -> Result<PlayerSession, ApiError> {
         self.store
             .write(|tx| {
                 let now = Timestamp::now();
+                door::admit(tx, subject, &profile.name, arrival, now)?;
                 upsert(tx, subject, profile, now)?;
                 let previous = tx.get(LIVE, &subject)?.map(|row| row.value.session);
                 let server = destination.backend;
@@ -389,6 +399,7 @@ impl Authenticator {
                 super::insights::transition(tx, subject, Some(&active), None, end)?;
                 archive(tx, subject, active, end)?;
                 tx.delete(LIVE, &subject, None)?;
+                door::left(tx, subject)?;
                 super::visits::closed(tx, subject, end)?;
                 social(tx, subject, SessionEvent::Disconnected { epoch }, now)?;
                 super::console::disconnected(tx, subject)?;

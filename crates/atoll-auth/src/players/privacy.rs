@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use super::console::{STAFF_CODES, withdraw_offer};
 pub(crate) use super::links::verify_request;
 use super::{
-    DISCORD_CODES, EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES,
-    RECENT, REFERENCES, SESSIONS, STAFF_LINKS, Subject, VISITS,
+    DISCORD_CODES, EXTERNAL, FORMER, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES,
+    PROFILES, RECENT, REFERENCES, SESSIONS, STAFF_LINKS, Subject, VISITS,
 };
 use crate::{conflict, invalid};
 
@@ -139,9 +139,11 @@ impl Default for PrivacyRegistry {
     fn default() -> Self {
         Self {
             // Observations are keyed by the player reference, which the
-            // profile source removes. They have to go first.
+            // profile source removes, and an invitation can still be keyed by
+            // the name in it. They have to go first.
             sources: vec![
                 observations(),
+                super::door::privacy(),
                 profiles(),
                 sessions(),
                 links(),
@@ -476,7 +478,7 @@ fn observations() -> PrivacySource {
 fn profiles() -> PrivacySource {
     PrivacySource {
         table: PROFILES.name,
-        related: &[NAMES.name, REFERENCES.name],
+        related: &[NAMES.name, FORMER.name, REFERENCES.name],
         discover: |tx, subject| Ok(tx.get(PROFILES, &subject)?.is_some()),
         export: |tx, subject, cutoff, _| {
             Ok(tx.get(PROFILES, &subject)?.map(|mut row| {
@@ -501,6 +503,8 @@ fn profiles() -> PrivacySource {
         erase: |tx, subject| {
             if let Some(row) = tx.get(PROFILES, &subject)? {
                 let name = row.value.profile.name.to_ascii_lowercase();
+                let former = super::former_key(subject, &name);
+                erase_index(tx, FORMER, former, subject.player)?;
                 erase_index(tx, NAMES, (subject.network, name), subject.player)?;
                 erase_index(
                     tx,
@@ -743,14 +747,14 @@ mod tests {
 
     use atoll_store::{Storage, Store};
     use atoll_types::{
-        InstanceId, NetworkId,
+        InstanceId, NetworkId, OperationId,
         players::{AccountLink, Destination, ExternalAccount, LinkId, Profile},
     };
 
     use super::*;
     use crate::{
         Authenticator,
-        players::{Pending, upsert},
+        players::{GUESTS, Pending, upsert},
     };
 
     #[test]
@@ -983,8 +987,16 @@ mod tests {
         );
         observation.step(observe::Signal::Stop, now);
         assert!(observation.closed());
+        let invited = |name: &str| {
+            let row = json!({"id": OperationId::generate(), "name": name, "invited_at": now});
+            serde_json::from_value::<super::super::door::Invitation>(row).unwrap()
+        };
         let reference = store
             .write(|tx| {
+                for (person, name) in [(subject, "Next"), (other, "First")] {
+                    let key = (person.network, person.player);
+                    tx.put(GUESTS, &key, &invited(name), Some(0))?;
+                }
                 upsert(tx, other, profile("First"), now)?;
                 upsert(tx, elsewhere, profile("Next"), now)?;
                 tx.put(LINKS, &subject, &vec![link.clone()], Some(0))?;
@@ -1087,6 +1099,7 @@ mod tests {
                 assert!(tx.get(REFERENCES, &(subject.network, reference))?.is_none());
                 assert!(tx.get(NAMES, &(subject.network, "next".into()))?.is_none());
                 assert!(tx.get(EXTERNAL, &external_key)?.is_none());
+                assert!(tx.get(GUESTS, &(other.network, other.player))?.is_some());
                 assert_eq!(
                     tx.get(NAMES, &(subject.network, "first".into()))?
                         .unwrap()

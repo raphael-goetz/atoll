@@ -30,6 +30,11 @@ Live players page subscribes to `player.directory` on the event socket and
 reloads on each event, so a join, a move or a leave appears without a
 manual reload. Pausing keeps the list and counts missed changes.
 
+A host started with `atoll up` writes down regularly that its proxy is alive.
+After a crash or a power cut, the open sessions end at that moment and not at the
+next start. An installation with separate proxies does not have this: a session
+of a lost proxy ends when that proxy is retired.
+
 Each row action is bound to the exact session it showed: the player, the
 session epoch and the destination. Studio reviews that scope before
 confirming. If the player moved or logged in again, the epoch no longer

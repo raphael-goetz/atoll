@@ -7,16 +7,18 @@ use std::{
     io::{self, Write},
     net::{Ipv4Addr, Ipv6Addr, SocketAddr},
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use atoll_control::Instance;
 use atoll_node::Orphan;
+use atoll_ops::control::Friends;
 use atoll_types::{ApiError, ErrorCode};
 use clap::ArgMatches;
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
-use super::{bootstrap, seed::Seed, unavailable};
+use super::{bootstrap, doors::Doors, seed::Seed, unavailable};
 
 const FILE: &str = "up.json";
 
@@ -38,7 +40,10 @@ pub(crate) fn status(args: &ArgMatches) -> Result<Value, ApiError> {
 
 pub(super) struct Status {
     pub(super) api: SocketAddr,
-    pub(super) public: SocketAddr,
+    doors: Doors,
+    friends: Arc<Friends>,
+    /// Who signs in to Studio, once somebody can.
+    pub(super) owner: Option<String>,
     data: PathBuf,
     custom_dir: bool,
     json: bool,
@@ -51,12 +56,15 @@ impl Status {
     pub(super) fn new(
         args: &ArgMatches,
         api: SocketAddr,
-        public: SocketAddr,
+        doors: Doors,
+        friends: Arc<Friends>,
     ) -> Result<Self, ApiError> {
         Ok(Self {
             api,
-            public,
-            data: bootstrap::directory(args)?,
+            doors,
+            friends,
+            owner: None,
+            data: bootstrap::absolute(args)?,
             custom_dir: args.contains_id("data-dir"),
             json: args.get_flag("json"),
             offline: args.get_flag("offline-dev"),
@@ -89,7 +97,7 @@ impl Status {
         let value = json!({
             "api": self.api, "studio": format!("http://{}/", self.api),
             "mcp": format!("http://{}/v1/mcp", self.api),
-            "public": self.public, "online_mode": !self.offline,
+            "public": self.doors.java, "packs": self.doors.packs, "online_mode": !self.offline,
             "control_pid": std::process::id(), "node_pid": node_pid,
             "network_id": seed.network_id, "group_id": seed.group_id, "node_id": seed.node_id,
             "routing_revision": routing_revision,
@@ -141,7 +149,7 @@ impl Status {
         err.flush().map_err(failed)
     }
 
-    pub(super) fn announce(&self, seed: &Seed) -> Result<(), ApiError> {
+    pub(super) fn announce(&self) -> Result<(), ApiError> {
         let Some((_, value)) = &self.published else {
             return Err(unavailable("Missing local status"));
         };
@@ -150,51 +158,72 @@ impl Status {
         if self.json {
             writeln!(out, "{value}").map_err(failed)?;
         } else {
-            writeln!(
-                out,
-                "Atoll is ready. The local node, proxy and limbo are running."
-            )
-            .map_err(failed)?;
-            if !seed.owner_exists {
-                writeln!(out, "Press Ctrl-C to set up the first owner. Run the following command and enter a password, then repeat your original up command.").map_err(failed)?;
-                if self.custom_dir {
-                    // Shell-quote the operator's directory, including spaces and apostrophes.
-                    let path = self.data.to_string_lossy().replace('\'', "'\\''");
-                    writeln!(out, "  atoll auth bootstrap --data-dir '{path}'").map_err(failed)?;
-                } else {
-                    writeln!(out, "  atoll auth bootstrap").map_err(failed)?;
-                }
-            }
-            writeln!(
-                out,
-                "Open Studio at http://{}/ and sign in. MCP is at http://{}/v1/mcp.",
-                self.api, self.api
-            )
-            .map_err(failed)?;
-            let mut java = self.public;
-            if java.ip().is_unspecified() {
-                java.set_ip(if java.is_ipv4() {
-                    Ipv4Addr::LOCALHOST.into()
-                } else {
-                    Ipv6Addr::LOCALHOST.into()
-                });
-            }
-            writeln!(
-                out,
-                "Connect with Minecraft Java {} at {}.",
-                atoll_wire::GAME_VERSION,
-                java
-            )
-            .map_err(failed)?;
-            if self.offline {
-                writeln!(
-                    out,
-                    "Offline development mode is active. Player identities are unverified."
-                )
-                .map_err(failed)?;
-            }
+            write!(out, "{}", self.ready()).map_err(failed)?;
         }
         out.flush().map_err(failed)
+    }
+}
+
+impl Status {
+    /// What a person needs after the start, in the order they need it.
+    fn ready(&self) -> String {
+        let mut java = self.doors.java;
+        let wide = java.ip().is_unspecified();
+        if wide {
+            java.set_ip(if java.is_ipv4() {
+                Ipv4Addr::LOCALHOST.into()
+            } else {
+                Ipv6Addr::LOCALHOST.into()
+            });
+        }
+        let sign_in = self
+            .owner
+            .as_ref()
+            .map(|name| format!(", sign in as {name}"))
+            .unwrap_or_default();
+        let version = atoll_wire::GAME_VERSION;
+        let mut text = format!(
+            "Atoll is ready.\n\n  Studio     http://{}/{sign_in}\n",
+            self.api
+        );
+        if self.doors.java.ip().is_loopback() {
+            text += &format!("  Minecraft  {java}, with Java Edition {version}\n\n");
+        } else {
+            text += &format!("  Minecraft  Java Edition {version}\n");
+            if wide {
+                text += &format!("             {java} on this computer\n");
+            }
+            for address in self.friends.addresses(self.doors.java) {
+                text += &format!("             {address} in your home network\n");
+            }
+            let mut ports = self.doors.java.port().to_string();
+            let mut name = "port";
+            if let Some(packs) = self.doors.packs {
+                ports += &format!(" and {}", packs.port());
+                name = "ports";
+            }
+            text += &format!(
+                "\nFriends elsewhere: forward the TCP {name} {ports} to this computer in your router. They then join at the public address of this connection.\nStrangers can find an open server. Studio > Settings > Joining decides who comes in.\nStudio stays on this computer only.\n\n"
+            );
+        }
+        if self.owner.is_none() {
+            let folder = if self.custom_dir {
+                format!(
+                    " --data-dir {}",
+                    bootstrap::quoted(&self.data.to_string_lossy())
+                )
+            } else {
+                String::new()
+            };
+            text += &format!(
+                "Nobody can sign in to Studio yet. Stop Atoll, because only one program can use its data folder at a time, and run\n  atoll auth bootstrap{folder}\n\n"
+            );
+        }
+        if self.offline {
+            text += "Accounts are not checked (--offline-dev). Anybody on this computer can join under any name.\n\n";
+        }
+        text += "Press Ctrl-C to stop.\n";
+        text
     }
 }
 
@@ -214,12 +243,11 @@ fn describe(orphan: &Orphan, instances: &[Instance]) -> (Value, String, String) 
         orphan.instance, orphan.generation
     );
     let Some(pid) = orphan.pid else {
-        // Shell-quote the operator's directory, including spaces and apostrophes.
-        let path = orphan.directory.to_string_lossy().replace('\'', "'\\''");
+        let path = bootstrap::quoted(&orphan.directory.to_string_lossy());
         return (
             record,
             format!("An unidentified process still runs for {lifetime}."),
-            format!("Find it with `lsof +D '{path}'` and stop it."),
+            format!("Find it with `lsof +D {path}` and stop it."),
         );
     };
     if orphan.suspended {
@@ -260,4 +288,81 @@ fn publish(data: &Path, value: &Value) -> io::Result<File> {
     serde_json::to_writer(&mut temporary, value)?;
     temporary.as_file().try_lock()?;
     Ok(temporary.persist(data.join(FILE))?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn text(line: &[&str], owner: Option<&str>) -> String {
+        // The switch for every command comes from the program itself.
+        let args = super::super::command()
+            .arg(clap::arg!(--json))
+            .try_get_matches_from(["up"].iter().chain(line))
+            .unwrap();
+        let friends = Friends {
+            home: || vec!["192.168.1.20".parse().unwrap()],
+            pack_port: None,
+            open: String::new(),
+            close: String::new(),
+        };
+        let mut status = Status::new(
+            &args,
+            "127.0.0.1:8080".parse().unwrap(),
+            Doors::from_args(&args).unwrap(),
+            Arc::new(friends),
+        )
+        .unwrap();
+        status.owner = owner.map(str::to_owned);
+        status.ready()
+    }
+
+    #[test]
+    fn the_start_ends_with_the_three_things_a_person_needs() {
+        let local = text(&[], Some("owner"));
+        let places: Vec<_> = [
+            "http://127.0.0.1:8080/, sign in as owner",
+            "127.0.0.1:25565, with Java Edition",
+            "Press Ctrl-C to stop",
+        ]
+        .iter()
+        .map(|part| {
+            local
+                .find(part)
+                .unwrap_or_else(|| panic!("{part} in {local}"))
+        })
+        .collect();
+        assert!(places.is_sorted());
+        for word in ["node", "proxy", "limbo", "MCP", "router", "bootstrap"] {
+            assert!(!local.contains(word), "{word} in {local}");
+        }
+    }
+
+    #[test]
+    fn friends_are_told_where_to_join_and_what_to_forward() {
+        let open = text(&["--friends"], Some("owner"));
+        for part in [
+            "192.168.1.20 in your home network",
+            "TCP ports 25565 and 8081 to this computer in your router",
+            "Strangers can find an open server",
+            "Studio stays on this computer only",
+        ] {
+            assert!(open.contains(part), "{part} in {open}");
+        }
+        let elsewhere = text(
+            &["--friends", "--pack-base-url", "https://packs.example.org"],
+            Some("owner"),
+        );
+        assert!(elsewhere.contains("TCP port 25565 to this"), "{elsewhere}");
+    }
+
+    #[test]
+    fn without_an_owner_there_is_one_command_to_run() {
+        let text = text(&["--data-dir", "/my games/atoll"], None);
+        assert!(
+            text.contains("\n  atoll auth bootstrap --data-dir '/my games/atoll'\n"),
+            "{text}"
+        );
+        assert!(!text.contains("sign in as"));
+    }
 }

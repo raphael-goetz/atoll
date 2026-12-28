@@ -130,7 +130,12 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
                     "ce-appearance",
                     "ce-mob",
                     "insights-group",
+                    "joining-who-option-everyone",
+                    "joining-who-option-invited",
+                    "joining-who-option-team",
                     "studio-show-technical",
+                    "recovery-found",
+                    "invite-where",
                 ]
                 .contains(&id)
             {
@@ -331,7 +336,7 @@ pub(crate) async fn serve_raw(
     open(
         &client,
         "/operations/player.lookup",
-        &["Sign in", "auth bootstrap"],
+        &["Sign in", "First time here?"],
     )
     .await;
     (client.cookie(token.clone()), server, base, token)
@@ -358,10 +363,9 @@ pub(crate) async fn member(
         json!({"account_id":account,"scope":{"network":network},"role":role}),
     )
     .await;
-    let token = Authenticator::new(store.clone())
-        .login(role, &password, "fixture")
-        .unwrap()
-        .token;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password(role, &password).unwrap();
+    let token = auth.login(role, &password, "fixture").unwrap().token;
     Client::new(base).unwrap().cookie(token)
 }
 
