@@ -6,9 +6,16 @@ role **Support** in the network. There is nothing to set up.
 
 ## Let somebody answer players
 
+You need the role **Owner**. An **Administrator** sees the role in the list, but
+cannot give it.
+
 1. Open **Settings**, then **Team**.
 2. In the menu of their row, choose **Manage access**.
-3. Choose **Support** and your network, then **Give role**.
+3. Choose **Support**. Under **Where**, choose **All networks** if you have only
+   one. Then choose **Give role**.
+
+If Studio asks this person for a network, see [Your role is for one
+network](moderation.md#your-role-is-for-one-network).
 
 | Role | Can do |
 | --- | --- |
@@ -37,8 +44,11 @@ join the next time.
 **More actions** has the rest:
 
 - **Release** lets a colleague take the conversation.
-- **Hand over** gives it to one person. You need their account ID, and the role
-  **Moderator**, **Administrator** or **Owner**.
+- **Hand over** gives it to one person. You need the role **Moderator**,
+  **Administrator** or **Owner**. As **Owner** or **Administrator** you choose a
+  name. A **Moderator** needs the account ID, which an administrator finds with
+  `account.list` in the **Developer console**.
+- **Wait for the player** and **Wait for staff** say whose turn it is.
 - **Escalate** asks somebody with more rights.
 - **Close** ends it without a solution.
 
@@ -76,8 +86,9 @@ answer.
 - You cannot block one player from support.
 - Banned players cannot reach support.
 - Players get no message when you solve or close their conversation.
-- Messages are deleted after 30 days and ended conversations after 180. You can
-  [change both](privacy-requests.md#choose-how-long-atoll-keeps-records).
+- Messages are deleted after 30 days, notes after 90 and ended conversations
+  after 180, as are open ones in which nothing happens. You can [change
+  this](privacy-requests.md#choose-how-long-atoll-keeps-records).
 
 [Support conversations](../architecture/support.md) has the states, the
 operations for programs and what happens after a crash.
