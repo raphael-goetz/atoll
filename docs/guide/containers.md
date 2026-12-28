@@ -16,10 +16,11 @@ yet, so you build one.
    cd packaging/container
    ```
 
-3. Name your archive.
+3. Write the name of your archive into the file `.env`. Compose reads it each
+   time.
 
    ```sh
-   export ATOLL_ARCHIVE=atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz
+   echo 'ATOLL_ARCHIVE=atoll-0.0.0-x86_64-unknown-linux-gnu.tar.gz' > .env
    ```
 
 4. Create the owner account. The command builds the image first, then asks for
@@ -35,7 +36,8 @@ yet, so you build one.
    docker compose up --build -d
    ```
 
-6. Read what it reports. It is ready when you see `Atoll is ready`.
+6. Read what it reports. It is ready when you see `Atoll is ready`. Press Ctrl-C
+   to stop reading. Atoll keeps running.
 
    ```sh
    docker compose logs -f atoll
@@ -45,14 +47,32 @@ yet, so you build one.
    the server.
 8. [Open Studio](installation.md#open-studio).
 
-If the archive is in another folder, set `ATOLL_DIST` to that folder in step 3
-as well.
+If the archive is in another folder, add a line `ATOLL_DIST=` with that folder
+to `.env`.
 
 ## Where your data is
 
 The network is in the volume `atoll-data`. `docker compose down` keeps it.
 `docker compose down --volumes` deletes it, and with it your network.
-[Set up backups](backups.md) before you need them.
+
+**Backups in the usual folder are in the same volume and go with it.** Put them
+on another disk:
+
+1. Create a folder on that disk and give it to the user of the container.
+
+   ```sh
+   install -d -m 0700 -o 65532 -g 65532 /srv/atoll-backups
+   ```
+
+2. In `compose.yaml`, add a line under `volumes:` of the service `atoll`:
+
+   ```yaml
+       - /srv/atoll-backups:/var/lib/atoll/backups
+   ```
+
+3. Run `docker compose up -d`. This disconnects all players.
+4. [Set up backups](backups.md) with the folder `/var/lib/atoll/backups`. The
+   container can write to no other folder.
 
 ## One container per part
 
@@ -65,12 +85,24 @@ The folder `packaging/container` has one Dockerfile for each part of Atoll:
 | `node.Dockerfile` | Game servers, with `atoll node run` | The tokens of the machine, its `node.toml` and open ports for its servers |
 | `proxy.Dockerfile` | The proxy that players join, `atoll-proxy` | Its settings at `/etc/atoll/proxy.toml` |
 
-To run the parts separately, put `node.toml`, `proxy.toml` and the folder
-`tls` next to `compose.yaml`, then run this:
+To run the parts separately:
 
-```sh
-docker compose --profile split up --build control node proxy
-```
+1. Put `node.toml`, `proxy.toml` and the folder `tls` next to `compose.yaml`.
+   The files in `tls` are called `fullchain.pem` and `privkey.pem`.
+2. Create the owner account. This network has its own data.
+
+   ```sh
+   docker compose --profile split run --rm -it control auth bootstrap --data-dir /var/lib/atoll/control
+   ```
+
+3. Add both secrets of the machine to `.env`, as `ATOLL_NODE_TOKEN` and
+   `ATOLL_ENROLLMENT_TOKEN`. After the machine has checked in, remove the second
+   one.
+4. Start the parts.
+
+   ```sh
+   docker compose --profile split up --build control node proxy
+   ```
 
 [Provision a host](../../crates/atoll-node/README.md#provision-a-host) and the
 [proxy settings](../../crates/atoll-proxy/README.md#configuration) say what goes
@@ -86,5 +118,5 @@ docker build -f packaging/container/up.Dockerfile \
 ```
 
 Each build checks the archive against its `.sha256` file. The containers run
-without root rights, cannot write outside `/var/lib/atoll` and `/tmp`, and have
-no extra capabilities.
+without root rights. With Compose they also cannot write outside
+`/var/lib/atoll` and `/tmp`, and have no extra capabilities.
