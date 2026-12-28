@@ -139,9 +139,11 @@ impl Default for PrivacyRegistry {
     fn default() -> Self {
         Self {
             // Observations are keyed by the player reference, which the
-            // profile source removes. They have to go first.
+            // profile source removes, and an invitation can still be keyed by
+            // the name in it. They have to go first.
             sources: vec![
                 observations(),
+                super::door::privacy(),
                 profiles(),
                 sessions(),
                 links(),

@@ -42,6 +42,7 @@
 
 pub mod console;
 pub mod discord;
+mod door;
 pub mod game;
 mod insights;
 mod links;
@@ -75,8 +76,10 @@ pub(super) fn register(
     operations::register(registry)?;
     console::register(registry)?;
     discord::register(registry)?;
+    door::register(registry)?;
     menus::register(registry)
 }
+pub use door::{Arrival, Refusal};
 pub use sessions::{
     LoginAttempt, PlayerSession, PresenceComponent, recover_edge_sessions, with_current_session,
 };
@@ -142,6 +145,11 @@ player_tables! {
     LINKED_SESSIONS: Subject => Vec<links::Grant> = "linked_sessions";
     PENDING: Subject => Pending = "pending";
     DISCORD_CODES: Subject => discord::Code = "discord_codes";
+    // Invited names in lower case, until their person joins. Then the account.
+    INVITED: (NetworkId, String) => door::Invitation = "invited";
+    GUESTS: (NetworkId, PlayerId) => door::Invitation = "guests";
+    // Whose current visit ends because the network no longer lets them in.
+    SENT_HOME: (NetworkId, PlayerId) => () = "sent_home";
 }
 
 fn missing() -> ApiError {

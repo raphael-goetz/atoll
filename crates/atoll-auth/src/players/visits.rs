@@ -85,7 +85,7 @@ pub(super) fn forget(tx: &mut WriteTx, subject: Subject) -> Result<(), ApiError>
 
 /// Start of the last visit. The writer closes an epoch and starts the next one
 /// at the exact same instant, an actual departure leaves a gap.
-fn last_start(history: &[Session]) -> Option<Timestamp> {
+pub(super) fn last_start(history: &[Session]) -> Option<Timestamp> {
     let mut start = None;
     let mut end = None;
     for session in history {

@@ -141,7 +141,7 @@ impl ReadOperation for List {
 /// Read one person, if they are not concealed and are online or have a visit
 /// within the retention period. A retained sanction, an orphaned session or an
 /// anonymised game result is not an identity.
-fn known(
+pub(super) fn known(
     tx: &impl ReadTransaction,
     subject: Subject,
     cutoff: Timestamp,
