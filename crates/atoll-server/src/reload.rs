@@ -28,7 +28,7 @@ struct Snapshot {
     mobs: Switch,
     furniture: FurnitureContent,
     hud: Switch,
-    sounds: Switch,
+    sounds: Box<dyn FnOnce(bool) + Send>,
     scenes: Option<PreparedScenes>,
 }
 
@@ -101,8 +101,12 @@ async fn prepare(
             ),
             actors,
             hud: Box::new(hud.reload(layout)?),
-            sounds: Box::new(move || {
-                sounds.replace(active.release, schedule.registry, schedule.seed);
+            sounds: Box::new(move |same_build| {
+                if same_build {
+                    sounds.repin(active.release);
+                } else {
+                    sounds.replace(active.release, schedule.registry, schedule.seed);
+                }
             }),
             scenes,
         })
@@ -120,6 +124,7 @@ struct Pending {
 /// boundary. An added runtime contributes a prepared, infallible switch.
 struct Activation {
     request: Reload,
+    same_build: bool,
     menus: menus::Prepared,
     actions: Vec<Switch>,
     furniture: FurnitureSwitch,
@@ -127,14 +132,20 @@ struct Activation {
 }
 
 impl Activation {
-    fn new(engine: &RunningEngine, request: Reload, next: Snapshot) -> Self {
+    /// `same_build` says that the server already runs the Java build of the
+    /// next release. Then nothing that comes from the pack has changed, and
+    /// music, scenes and open windows go on.
+    fn new(engine: &RunningEngine, request: Reload, next: Snapshot, same_build: bool) -> Self {
         let items = engine.switch_items(next.items);
         let actors = engine.actors();
+        let sounds = next.sounds;
         let (previous, release) = (request.expected, request.release);
-        let (end_scenes, offer_scenes) = engine.switch_scenes(next.scenes);
-        // Scenes end first, while their sounds, titles and actors still are
+        let (end_scenes, offer_scenes) = engine.switch_scenes(next.scenes, same_build);
+        // The packs come before everything that asks for them. Scenes that have
+        // to end do so next, while their sounds, titles and actors still are
         // those they started with, and the new ones are offered last.
         let actions: Vec<Switch> = vec![
+            Box::new(engine.switch_packs(previous, release, same_build)),
             Box::new(end_scenes),
             Box::new(move || {
                 items();
@@ -143,11 +154,12 @@ impl Activation {
             next.mobs,
             Box::new(move || actors.repin(previous, release)),
             next.hud,
-            next.sounds,
+            Box::new(move || sounds(same_build)),
             Box::new(offer_scenes),
         ];
         Self {
             request,
+            same_build,
             menus: next.menus,
             furniture: engine.switch_furniture(next.furniture),
             actions,
@@ -172,12 +184,17 @@ impl Activation {
         let Some(furniture) = self.furniture.try_enter() else {
             return Ok(false);
         };
-        menus.switch(self.request.expected, &mut self.menus, || {
-            for switch in self.actions.drain(..) {
-                switch();
-            }
-            furniture();
-        })
+        menus.switch(
+            self.request.expected,
+            &mut self.menus,
+            self.same_build,
+            || {
+                for switch in self.actions.drain(..) {
+                    switch();
+                }
+                furniture();
+            },
+        )
     }
 }
 
@@ -266,7 +283,9 @@ impl Driver {
         {
             let snapshot = job.worker.await.context("Content preparation stopped.")??;
             actors.verify_rigs(snapshot.actors.as_deref())?;
-            self.waiting = Some(Activation::new(engine, job.request, snapshot));
+            let source = job.request.source.as_ref();
+            let same_build = source.is_ok_and(|source| source.manifest == self.manifest);
+            self.waiting = Some(Activation::new(engine, job.request, snapshot, same_build));
         }
         let Some(mut activation) = self.waiting.take().filter(|a| &a.request == request) else {
             self.pending = Some(Pending {

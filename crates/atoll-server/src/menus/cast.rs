@@ -24,7 +24,7 @@ use atoll_types::{PlayerId, ReleaseId, TemplateId, Timestamp};
 use tokio::sync::mpsc;
 use tracing::{debug, warn};
 
-use super::{Signal, Source, State, affected, bindings};
+use super::{Signal, Source, State, affected, bindings, same};
 
 /// Blocks per pixel of a text display.
 const PIXEL: f32 = 0.025;
@@ -167,14 +167,19 @@ impl Cast {
             })
     }
 
-    /// Keep the paired entities. A fresh caption request follows the close
-    /// of each old conversation, in the engine's usual event order.
+    /// Keep the paired entities and every conversation with an unchanged NPC.
+    /// A fresh caption request follows the close of each other conversation,
+    /// in the engine's usual event order.
     pub(super) fn replace(&mut self, next: &mut Self, release: ReleaseId) {
+        let (kept, ended) = std::mem::take(&mut self.talks)
+            .into_iter()
+            .partition(|(_, talk)| same(self.npc(talk.npc), next.npc(talk.npc)));
+        self.talks = kept;
+        next.talks = ended;
         std::mem::swap(&mut self.members, &mut next.members);
-        std::mem::swap(&mut self.talks, &mut next.talks);
         std::mem::swap(&mut self.readings, &mut next.readings);
         if let Some(figures) = &self.figures {
-            figures.repin(release);
+            figures.repin(release, |player| self.talks.contains_key(&player));
         }
     }
 
@@ -252,6 +257,13 @@ impl Cast {
                 true
             })
         }))
+    }
+
+    fn npc(&self, id: ContentId) -> Option<&Npc> {
+        match &self.members.get(&id)?.role {
+            Role::Npc(npc) => Some(npc),
+            Role::Hologram(_) => None,
+        }
     }
 
     fn figures(&self) -> Result<&Figures> {

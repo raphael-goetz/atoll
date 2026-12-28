@@ -521,7 +521,7 @@ impl Menus {
             server.pack_channel.get().is_none()
                 || release.is_some_and(|release| {
                     crate::packs::current(&server, player)
-                        .is_some_and(|gate| gate.base_usable(release))
+                        .is_some_and(|gate| crate::packs::usable(&gate, release))
                 })
         })
     }

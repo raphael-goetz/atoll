@@ -111,7 +111,7 @@ steps in Studio.
 | Give a kit with a click | Works. The kit's items are in the same release. A waiting time starts again with the server and does not follow the player to another server. |
 | Give a reward with a click | Refused until a stored grant exists that can be written only once, see [Not done yet](#not-done-yet). |
 | Show a menu to a player who declined the resource pack | Works. Icons show as the plain item with their name. |
-| Use a menu from a published release on a managed server | Works. The lobby follows the `dev` environment: it restarts with each release published there. Other groups follow an environment once an operator sets it. |
+| Use a menu from a published release on a managed server | Works. The lobby follows the `dev` environment and loads each release published there, [live when it can](content-delivery.md#which-changes-are-live). Other groups follow an environment once an operator sets it. |
 
 A click whose action does not work or is not allowed changes nothing. For
 transfers, operations and kits the player reads a short reason in the chat.
@@ -444,8 +444,10 @@ After that a click on a figure and a reply in a dialogue run like a click on a
 menu slot, with the same allowance, permission nodes, approvals, waiting times
 and refusals. For the control plane the entry stands in place of
 the menu. A reply is named by its node and position, and the slot 255 means the
-figure itself. A click that arrives after the figure is gone has no effect. A
-new release replaces the server, so nothing of an old release can be clicked.
+figure itself. A click that arrives after the figure is gone has no effect.
+After a [live switch](content-delivery.md#the-live-boundary) a click runs the
+action of the new release. An open dialogue continues only if its NPC did not
+change.
 
 | Limit | Value |
 | --- | --- |

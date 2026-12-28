@@ -6,8 +6,8 @@ use super::*;
 use atoll_kraken::{
     Kraken, ReleaseManifest, RevisionMetadata,
     builtin::{
-        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, HOLOGRAM, HOLOGRAM_VERSION, HUD, ITEM, MENU,
-        MESSAGE, MOB, NPC, RIG, SOUND, SOUND_EMITTER,
+        BLOCK, FONT, FURNITURE, FURNITURE_VERSION, GAME, HOLOGRAM, HOLOGRAM_VERSION, HUD, ITEM,
+        KIT, MAP, MENU, MESSAGE, MOB, NPC, REWARD, RIG, SOUND, SOUND_EMITTER, VERSION,
     },
     library_file,
 };
@@ -80,22 +80,9 @@ pub(super) fn replacement_reason(
     }
     let mut repinned = before.clone();
     repinned.content_release = Some(target);
-    if &repinned != after
-        || crate::maps::has_binding(
-            env.tx,
-            request.network_id,
-            group.template_id,
-            group.revision,
-        )?
-        || crate::maps::has_binding(
-            env.tx,
-            request.network_id,
-            group.template_id,
-            request.revision,
-        )?
-    {
+    if &repinned != after {
         return Ok(Some(
-            "Server settings, launch files or map bindings need a new server.".into(),
+            "Server settings or launch files need a new server.".into(),
         ));
     }
     let comparison = comparison
@@ -104,6 +91,24 @@ pub(super) fn replacement_reason(
         .map_err(Clone::clone)?;
     if comparison.reason.is_some() {
         return Ok(comparison.reason.clone());
+    }
+    let running = instances
+        .values()
+        .filter(|i| !i.phase.terminal())
+        .map(|i| &i.assignment);
+    if !crate::maps::same_map(
+        env.store,
+        env.tx,
+        request.network_id,
+        group,
+        request.revision,
+        after,
+        running,
+    )? {
+        return Ok(Some(
+            "The map of these servers changed. A running server keeps the map it started with."
+                .into(),
+        ));
     }
     for instance in instances.values().filter(|i| !i.phase.terminal()) {
         if !instance.serving_runtime(env.now).is_some_and(|runtime| {
@@ -175,6 +180,11 @@ fn incompatible(
             }
             MENU | MESSAGE | FONT | HUD | SOUND | SOUND_EMITTER => continue,
             _ if presentations::live(&row.schema, row.schema_version) => continue,
+            // Only servers with matches host a game, and they never get here.
+            // Any other server reads a game's name, kits and settings for its
+            // menus and figures, which the switch compiles as a start does.
+            // Nobody but the match host reads a game's program, map or rewards.
+            GAME | MAP | KIT | REWARD if row.schema_version == VERSION => continue,
             ITEM => {
                 if let (Some(a), Some(b)) = (a, b)
                     && let Some(reason) = item::replacement_reason(&payload(a)?, &payload(b)?)
@@ -721,6 +731,66 @@ mod tests {
         reallocated.compatibility.allocation = Some(BlobId::digest(b"states"));
         let reason = incompatible(&cms, &old, &reallocated).unwrap().unwrap();
         assert!(reason.contains("block state allocation"));
+    }
+
+    #[test]
+    fn games_change_live_and_what_a_game_brings_for_the_world_does_not() {
+        use atoll_kraken::builtin::{NETWORK_SETTINGS, SCENE};
+        let dir = tempfile::tempdir().unwrap();
+        let cms = Kraken::new(Store::open(dir.path()).unwrap(), NetworkId::generate());
+        let id = ContentId::generate();
+        let release = |schema: &str, version: u32, revision: Option<u64>| {
+            let digest = BlobId::digest(format!("{revision:?}").as_bytes());
+            let row = revision.map(|revision| RevisionMetadata {
+                id,
+                key: "hub:hill".parse().unwrap(),
+                revision,
+                schema: schema.into(),
+                schema_version: version,
+                parent: None,
+                payload: (),
+                digest,
+                tombstone: false,
+                dependencies: Vec::new(),
+            });
+            ReleaseManifest {
+                release: ReleaseId::generate(),
+                environment: "dev".into(),
+                generation: 1,
+                parent: None,
+                content: row.into_iter().map(|row| (id, row)).collect(),
+                artifacts: BTreeMap::new(),
+                bound: false,
+                compatibility: Default::default(),
+                digest,
+            }
+        };
+        // A changed, a new and a removed entry.
+        let reasons = |schema, version| {
+            [(Some(1), Some(2)), (None, Some(1)), (Some(1), None)].map(|(old, next)| {
+                let (old, next) = (
+                    release(schema, version, old),
+                    release(schema, version, next),
+                );
+                incompatible(&cms, &old, &next).unwrap()
+            })
+        };
+        for schema in [GAME, MAP, KIT, REWARD] {
+            assert_eq!(reasons(schema, VERSION), [None, None, None], "{schema}");
+        }
+        // Nobody has checked what a server does with a later version.
+        for (schema, version) in [
+            (GAME, VERSION + 1),
+            (SCENE, 2),
+            (NETWORK_SETTINGS, VERSION),
+            (BLOCK, VERSION),
+        ] {
+            for reason in reasons(schema, version) {
+                let reason = reason.unwrap();
+                let named = format!("Changed entry hub:hill ({schema})");
+                assert!(reason.ends_with(&named), "{reason}");
+            }
+        }
     }
 
     #[test]

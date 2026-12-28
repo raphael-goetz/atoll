@@ -5,7 +5,7 @@ use super::*;
 use atoll_kraken::builtin::{BindingCatalog, MESSAGE};
 use atoll_store::BlobId;
 
-fn publish(host: &Host, f: &Fixture, name: &str) -> ReleaseId {
+pub(super) fn publish(host: &Host, f: &Fixture, name: &str) -> ReleaseId {
     let cms = Kraken::new(host.store.clone(), f.network);
     cms.register_builtins(&BindingCatalog::default()).unwrap();
     let row = cms
@@ -34,7 +34,7 @@ fn publish(host: &Host, f: &Fixture, name: &str) -> ReleaseId {
         .release
 }
 
-fn heartbeat(f: &Fixture, snapshot: &Value, active: ReleaseId) -> Value {
+pub(super) fn heartbeat(f: &Fixture, snapshot: &Value, active: ReleaseId) -> Value {
     let mut heartbeat = f.node.ready_heartbeat(snapshot);
     let runtime = &mut heartbeat["instances"][0]["runtime"];
     runtime["capabilities"]
@@ -62,7 +62,7 @@ async fn ready(host: &Host) -> (Fixture, ReleaseId) {
     (f, initial)
 }
 
-async fn assert_pin(host: &Host, f: &Fixture, release: ReleaseId) {
+pub(super) async fn assert_pin(host: &Host, f: &Fixture, release: ReleaseId) {
     let rows = host.operator().read("instance.list", f.group.clone()).await;
     assert_eq!(rows.as_array().unwrap().len(), 1);
     let row = &rows[0];

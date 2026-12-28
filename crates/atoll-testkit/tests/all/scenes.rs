@@ -442,7 +442,7 @@ async fn interruptions_release_only_the_resources_of_their_scene() -> Result {
     server.install_scenes(content(&sounds, &huds)?)?;
     let ids = start(&server, &mut bot).await?;
     let next = PreparedScenes::new(content(&sounds, &huds)?, &sounds.registry())?;
-    let (end, offer) = server.switch_scenes(Some(next));
+    let (end, offer) = server.switch_scenes(Some(next), false);
     assert_eq!(server.active_scenes(), 1);
     end();
     released(&server, &sounds, &mut bot, ids, own, "Welcome 8").await?;
@@ -454,6 +454,12 @@ async fn interruptions_release_only_the_resources_of_their_scene() -> Result {
     offer();
     assert_eq!(present(&server, player, instance).await?, revived);
     let ids = start(&server, &mut bot).await?;
+    // An update that leaves the whole pack as it is does not end the scene.
+    let same = PreparedScenes::new(content(&sounds, &huds)?, &sounds.registry())?;
+    let (end, offer) = server.switch_scenes(Some(same), true);
+    end();
+    offer();
+    assert_eq!(server.active_scenes(), 1);
     assert_eq!(server.end_scenes(SceneEnd::Reload), 1);
     released(&server, &sounds, &mut bot, ids, own, "Welcome 8").await?;
 

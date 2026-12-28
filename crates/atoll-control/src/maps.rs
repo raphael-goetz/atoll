@@ -620,6 +620,54 @@ pub(crate) fn has_binding(
     Ok(tx.get(BINDINGS, &(network, template, revision))?.is_some())
 }
 
+/// Whether servers that already run would get the very same map from another
+/// template revision. A channel can move while its binding stays the same, so
+/// compare what a new server would load with what each server has loaded.
+/// Only a lobby is compared: it keeps nothing but the reviewed world.
+pub(crate) fn same_map<'a>(
+    store: &Store,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    group: &crate::Group,
+    target: u64,
+    manifest: &Manifest,
+    mut running: impl Iterator<Item = &'a Assignment>,
+) -> Result<bool, ApiError> {
+    let load = |revision| tx.get(BINDINGS, &(network, group.template_id, revision));
+    let (before, after) = match (load(group.revision)?, load(target)?) {
+        (None, None) => return Ok(true),
+        (Some(before), Some(after)) => (before.value, after.value),
+        _ => return Ok(false),
+    };
+    if group.kind != GroupKind::Lobby
+        || before.scope != after.scope
+        || before.sources != after.sources
+        || before.roster != after.roster
+        || before.registry != after.registry
+    {
+        return Ok(false);
+    }
+    let next = select(
+        store,
+        tx,
+        manifest,
+        &after.scope,
+        &after.sources,
+        &after.roster,
+        manifest.release_runtime(after.registry),
+    )?;
+    running.try_fold(true, |same, a| {
+        let pin = MapStore::instance_pin(tx, a.id, a.generation)?;
+        Ok(same
+            && pin.is_some_and(|pin| {
+                pin.map == next.map
+                    && pin.source() == next.revision
+                    && pin.revision == next.delivery_revision()
+                    && pin.capabilities == next.capabilities
+            }))
+    })
+}
+
 /// The permanent map ID and, only for a relit delivery, the reviewed
 /// revision that scenes target. Only the delivery is a fetchable artifact.
 pub(crate) fn assigned_map(

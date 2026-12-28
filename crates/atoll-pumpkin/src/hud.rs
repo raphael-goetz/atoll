@@ -208,7 +208,7 @@ impl HudContent {
             return self.direct_pack;
         };
         match crate::packs::current(server, viewer) {
-            Some(gate) => gate.base_usable(release),
+            Some(gate) => crate::packs::usable(&gate, release),
             None => self.direct_pack,
         }
     }

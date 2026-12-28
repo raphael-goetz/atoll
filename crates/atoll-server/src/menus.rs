@@ -37,6 +37,7 @@ use atoll_pumpkin::{
     items::{GivenStack, ItemActionKind, ItemError, ItemEvent, ItemGiver, ItemListener},
 };
 use atoll_types::{PlayerId, ReleaseId, Timestamp, players::SessionEpoch};
+use serde::Serialize;
 use serde_json::{Value as Json, json};
 use tokio::sync::mpsc;
 use tracing::warn;
@@ -891,6 +892,16 @@ fn definitions(
     Ok(State::new(content, items, huds, Some(release), network))
 }
 
+/// Whether both releases have this entry with the same content.
+fn same<T: Serialize>(old: Option<T>, next: Option<T>) -> bool {
+    old.zip(next).is_some_and(|(old, next)| {
+        serde_json::to_value(old)
+            .ok()
+            .zip(serde_json::to_value(next).ok())
+            .is_some_and(|(old, next)| old == next)
+    })
+}
+
 /// A precomputed replacement. No new listeners or event pumps are installed.
 pub(crate) struct Prepared(State);
 
@@ -910,6 +921,7 @@ impl Commands {
         &self,
         expected: ReleaseId,
         prepared: &mut Prepared,
+        same_build: bool,
         activate: impl FnOnce(),
     ) -> Result<bool> {
         let (menus, shared) = self.runtime.as_ref().context("no menu runtime")?;
@@ -926,13 +938,25 @@ impl Commands {
         let release = next.release.context("release missing from menu snapshot")?;
         ensure!(state.cast.same_places(&next.cast), "placed figures changed");
         // All fallible checks precede the first change. Never interpret a
-        // queued event for an old window against the new slot actions.
-        for &player in state.open.keys() {
+        // queued event for an old window against new slot actions. A window
+        // whose menu, icons and glyphs all stay the same can stay open. The
+        // next refresh brings values that changed for another reason.
+        let (kept, closed): (_, BTreeMap<_, _>) = std::mem::take(&mut state.open)
+            .into_iter()
+            .partition(|(_, open)| {
+                same_build
+                    && same(
+                        state.content.menus.get(&open.menu),
+                        next.content.menus.get(&open.menu),
+                    )
+            });
+        for &player in closed.keys() {
             let _ = menus.close(player);
         }
+        state.open = kept;
+        next.open = closed;
         // Keep the click spool, cooldowns, cast and listener. Return retired
         // maps to the supervisor for destruction outside the tick.
-        std::mem::swap(&mut state.open, &mut next.open);
         std::mem::swap(&mut state.content, &mut next.content);
         std::mem::swap(&mut state.items, &mut next.items);
         std::mem::swap(&mut state.huds, &mut next.huds);
@@ -1801,7 +1825,7 @@ mod tests {
         let mut candidate = prepared(first, "First")?;
         {
             let guard = lock(shared);
-            assert!(!commands.switch(old, &mut candidate, || panic!("busy switch"))?);
+            assert!(!commands.switch(old, &mut candidate, true, || panic!("busy switch"))?);
             assert_eq!(guard.release, Some(old));
         }
         let changes = Arc::new(Mutex::new(Vec::new()));
@@ -1810,7 +1834,7 @@ mod tests {
             let changes = Arc::clone(&changes);
             let pin = next.0.release;
             engine.commands().try_enqueue_content(move |ctx| {
-                commands.switch(base, &mut next, || {
+                commands.switch(base, &mut next, true, || {
                     changes.lock().unwrap().push((ctx.tick, pin))
                 })
             })
@@ -1830,6 +1854,109 @@ mod tests {
             assert_eq!(state.bindings.lock().unwrap().release, Some(second));
             assert!(state.given.contains_key(&cooldown));
         }
+        engine.shutdown().await?;
+        Ok(())
+    }
+
+    /// Install a snapshot at a tick boundary, as a live update does.
+    async fn apply(
+        engine: &RunningEngine,
+        commands: &Commands,
+        base: ReleaseId,
+        next: State,
+        same_build: bool,
+    ) -> Result<()> {
+        let mut pending = Prepared(next);
+        timeout(WAIT, async {
+            loop {
+                let target = commands.clone();
+                let receipt = engine.commands().try_enqueue_content(move |_| {
+                    let result = target.switch(base, &mut pending, same_build, || {});
+                    (pending, result)
+                })?;
+                let (_, (previous, applied)) = receipt.wait().await?;
+                if applied? {
+                    return Ok(());
+                }
+                pending = previous;
+            }
+        })
+        .await?
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn an_open_window_stays_open_until_something_in_it_changes() -> Result<()> {
+        let dir = tempfile::tempdir()?;
+        let engine = engine(dir.path()).await?;
+        let (item, shop) = (ContentId::generate(), ContentId::generate());
+        let snapshot = |release, name: &str| -> Result<State> {
+            let text = json!({"translations": {}, "packaged": name});
+            let menu = menu(json!([
+                {"title": text, "rows": 1, "slots": [{"index": 0, "item": item, "label": text}]},
+                {"title": {"translations": {}, "packaged": "Second"}, "rows": 1, "slots": []}
+            ]))?;
+            let content = only(BTreeMap::from([(shop, menu)]));
+            Ok(State::new(
+                content,
+                None,
+                None,
+                Some(release),
+                Network::default(),
+            ))
+        };
+        let releases: [ReleaseId; 5] = std::array::from_fn(|_| ReleaseId::generate());
+        let mut commands = start(&engine, snapshot(releases[0], "Shop")?, None, None, None);
+        let mut bot = Bot::connect(engine.local_addr(), BotOptions::named("Viewer")).await?;
+        online(&engine, 1).await;
+        let command = Command::Open {
+            player: PlayerId(bot.uuid()),
+            menu: shop,
+            page: 0,
+            locale: None,
+        };
+        let line = format!("{PREFIX}{}", serde_json::to_string(&command)?);
+        let closed = async |bot: &mut Bot| {
+            let close = |e: &BotEvent| matches!(e, BotEvent::Window(WindowPacket::Close(_)));
+            bot.wait_for(close, WAIT).await.map(|_| ())
+        };
+
+        assert!(commands.handle(&line, |_| None)?);
+        let first = menu_contents(&mut bot).await?;
+        assert_eq!(first.name(0), Some("Shop"));
+        // Something else changed. The same window still turns its pages.
+        apply(
+            &engine,
+            &commands,
+            releases[0],
+            snapshot(releases[1], "Shop")?,
+            true,
+        )
+        .await?;
+        let second = turn(&mut bot, first, 8, "Previous Page").await?;
+        turn(&mut bot, second, 0, "Shop").await?;
+        // Its own text changed.
+        apply(
+            &engine,
+            &commands,
+            releases[1],
+            snapshot(releases[2], "Store")?,
+            true,
+        )
+        .await?;
+        closed(&mut bot).await?;
+        assert!(commands.handle(&line, |_| None)?);
+        assert_eq!(menu_contents(&mut bot).await?.name(0), Some("Store"));
+        // Its icons can look different.
+        apply(
+            &engine,
+            &commands,
+            releases[2],
+            snapshot(releases[3], "Store")?,
+            false,
+        )
+        .await?;
+        closed(&mut bot).await?;
+        bot.disconnect().await?;
         engine.shutdown().await?;
         Ok(())
     }

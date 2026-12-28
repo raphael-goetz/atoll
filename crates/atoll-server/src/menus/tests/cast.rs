@@ -448,22 +448,7 @@ async fn live_captions_keep_figure_ids_and_close_the_previous_dialogue() -> Resu
     assert!(!lock(shared).cast.same_places(&different));
     let mut edited = snapshot(next);
     edited.cast = Cast::prepare([(npc, &speaker)], [(sign, &board("Platform")?)])?;
-    let mut pending = Prepared(edited);
-    timeout(WAIT, async {
-        loop {
-            let target = commands.clone();
-            let receipt = engine.commands().try_enqueue_content(move |_| {
-                let result = target.switch(old, &mut pending, || {});
-                (pending, result)
-            })?;
-            let (_, (previous, applied)) = receipt.wait().await?;
-            if applied? {
-                return Ok::<(), anyhow::Error>(());
-            }
-            pending = previous;
-        }
-    })
-    .await??;
+    apply(&engine, &commands, old, edited, true).await?;
     viewer
         .wait_for(
             |e| matches!(e, BotEvent::Figure(FigurePacket::DialogClosed)),
@@ -478,6 +463,14 @@ async fn live_captions_keep_figure_ids_and_close_the_previous_dialogue() -> Resu
     let current = dialogue(&mut visitor).await?;
     assert_eq!(current.title, "Conductor");
     assert_eq!(current.text, "Tickets please!");
+
+    // Another text changes. Nobody talks to somebody else because of it.
+    let mut again = snapshot(ReleaseId::generate());
+    again.cast = Cast::prepare([(npc, &speaker)], [(sign, &board("Track 2")?)])?;
+    apply(&engine, &commands, next, again, false).await?;
+    assert_eq!(pair(&mut visitor, "Conductor", "Track 2").await?, ids);
+    visitor.answer_dialog(&current.buttons[0].1).await?;
+    assert_eq!(dialogue(&mut visitor).await?.text, "Step on the plate.");
     viewer.disconnect().await?;
     visitor.disconnect().await?;
     engine.shutdown().await?;

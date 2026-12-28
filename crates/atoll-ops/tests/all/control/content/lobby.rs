@@ -1,12 +1,48 @@
 use super::*;
 use atoll_kraken::BuildOutput;
+use atoll_store::BlobId;
 use atoll_world::{
-    Cuboid, Decision, MapMetadata, MapSelector, MapSource, MapStore, Platform, Position, Spawn,
-    ValidationProfile,
+    ChannelChange, Cuboid, Decision, MapId, MapMetadata, MapReleaseId, MapSelector, MapSource,
+    MapStore, Platform, Position, Prepared, Spawn, ValidationProfile,
 };
 
 fn custom_map(store: &Store, x: i32) -> MapSource {
+    let world = platform(store, x);
     let maps = MapStore::new(store.clone());
+    let map = store
+        .write(|tx| {
+            let map = maps
+                .create(tx, "local", &format!("Lobby {x}"), None, &world)?
+                .id;
+            let profile = ValidationProfile::vanilla(store.blobs().put(b"runtime")?);
+            maps.configure(tx, "local", "operator", map, None, &profile)?
+                .commit(tx)?;
+            Ok(map)
+        })
+        .unwrap();
+    MapSource {
+        map,
+        selector: MapSelector::Release(released(store, map, world.id())),
+    }
+}
+
+/// Another reviewed release of a map: its players now look elsewhere.
+fn turned(store: &Store, map: MapId) -> MapReleaseId {
+    let maps = MapStore::new(store.clone());
+    let head = store
+        .read(|tx| Ok(MapStore::main_head(tx, "local", map)?))
+        .unwrap();
+    let mut metadata = maps.metadata(head).unwrap();
+    for spawn in metadata.spawns.values_mut() {
+        spawn.yaw = 0.0;
+    }
+    let next = maps
+        .update_metadata("local", map, "main", head, &metadata)
+        .unwrap();
+    released(store, map, next)
+}
+
+fn platform(store: &Store, x: i32) -> Prepared {
     let mut metadata = MapMetadata::default();
     metadata.players.max = 2;
     for z in [3, 5] {
@@ -24,7 +60,7 @@ fn custom_map(store: &Store, x: i32) -> MapSource {
             },
         );
     }
-    let world = maps
+    MapStore::new(store.clone())
         .stage_lobby(&Platform {
             spawn: [x, 64, 3],
             metadata,
@@ -34,17 +70,15 @@ fn custom_map(store: &Store, x: i32) -> MapSource {
                 block: "minecraft:stone",
             }],
         })
-        .unwrap();
-    let profile = ValidationProfile::vanilla(store.blobs().put(b"runtime").unwrap());
+        .unwrap()
+}
+
+fn released(store: &Store, map: MapId, revision: BlobId) -> MapReleaseId {
+    let maps = MapStore::new(store.clone());
     store
         .write(|tx| {
-            let map = maps
-                .create(tx, "local", &format!("Lobby {x}"), None, &world)?
-                .id;
-            maps.configure(tx, "local", "operator", map, None, &profile)?
-                .commit(tx)?;
             let key = maps
-                .submit(tx, "local", "operator", map, "main", world.id())?
+                .submit(tx, "local", "operator", map, "main", revision)?
                 .commit(tx)?
                 .key();
             let evidence = maps
@@ -55,10 +89,7 @@ fn custom_map(store: &Store, x: i32) -> MapSource {
             let release = maps
                 .publish(tx, "local", "operator", key, evidence.digest)?
                 .commit(tx)?;
-            Ok(MapSource {
-                map,
-                selector: MapSelector::Release(release.id),
-            })
+            Ok(release.id)
         })
         .unwrap()
 }
@@ -233,4 +264,118 @@ async fn followed_lobby_keeps_custom_starts_and_restores_the_former_map_on_rollb
     let replicas = serving["assignments"].as_array().unwrap();
     assert_eq!(replicas.len(), 2);
     assert!(replicas.iter().all(|work| work["phase"] == "ready"));
+}
+
+/// A running lobby on `source` that follows `dev`, with the instruction its
+/// node polled.
+async fn serving(host: &Host, source: &MapSource) -> (Fixture, Value) {
+    let f = Fixture::with_replicas(host, json!({"players":20}), "lobby", 0).await;
+    let owner = host.client(Principal::new(
+        "operator",
+        ["network.read", "network.write", "maps.read", "maps.release"],
+    ));
+    let input = json!({"template": f.template, "sources": [source], "roster": {"players": 2}});
+    let bound = owner.change("map.template.publish", input).await;
+    let revision = bound["template"]["revision"].as_u64().unwrap();
+    select(host, &f, revision).await;
+    host.operator().change("group.scale", f.scale(1)).await;
+    let work = f.node.poll(host).await["assignments"][0].clone();
+    for phase in ["preparing", "starting"] {
+        f.node.report(host, &work, phase).await;
+    }
+    let mut loaded = f.node.observation(&work, "ready");
+    loaded["map"] = work["manifest"]["map"].clone();
+    let node = f.node.client(host);
+    node.change(control::NODE_REPORT, loaded).await;
+    let snapshot = f.node.poll(host).await;
+    let initial =
+        serde_json::from_value(f.template["manifest"]["content_release"].clone()).unwrap();
+    let sample = reload::heartbeat(&f, &snapshot, initial);
+    node.change(control::NODE_HEARTBEAT, sample).await;
+    let policy = follow(&f, Some("dev"));
+    host.operator().change(FOLLOW, policy).await;
+    (f, snapshot["assignments"][0].clone())
+}
+
+/// The node confirms the release its lobby was told to load.
+async fn confirm(host: &Host, f: &Fixture, release: ReleaseId) {
+    let snapshot = f.node.poll(host).await;
+    let sample = reload::heartbeat(f, &snapshot, release);
+    let node = f.node.client(host);
+    node.change(control::NODE_HEARTBEAT, sample).await;
+    let done = host
+        .operator()
+        .change("group.rollout.advance", f.group.clone())
+        .await;
+    assert_eq!(done["rollout"]["status"], "completed", "{done}");
+}
+
+#[tokio::test]
+async fn a_lobby_with_its_own_map_loads_new_content_without_a_new_server() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let source = custom_map(&host.store, 4);
+    let (f, before) = serving(&host, &source).await;
+    assert!(before["manifest"]["map"].is_string());
+    for name in ["first", "second"] {
+        let release = reload::publish(&host, &f, name);
+        pass(&host).await;
+        let rollout = group(&host, &f).await["rollout"].clone();
+        assert_eq!(rollout["strategy"], "live", "{rollout}");
+        assert!(rollout["reason"].is_null());
+        let told = f.node.poll(&host).await;
+        assert_eq!(told["assignments"].as_array().unwrap().len(), 1);
+        let work = &told["assignments"][0];
+        assert_eq!(work["manifest"]["content_release"], json!(release));
+        for field in ["id", "generation", "map_id"] {
+            assert_eq!(work[field], before[field], "{field}");
+        }
+        assert_eq!(work["manifest"]["map"], before["manifest"]["map"]);
+        confirm(&host, &f, release).await;
+        reload::assert_pin(&host, &f, release).await;
+    }
+}
+
+#[tokio::test]
+async fn a_moved_channel_brings_the_new_map_on_a_new_server_with_the_next_release() {
+    let dir = TempDir::new().unwrap();
+    let host = Host::open(&dir);
+    let first = custom_map(&host.store, 4);
+    let maps = MapStore::new(host.store.clone());
+    let MapSelector::Release(released) = first.selector else {
+        unreachable!()
+    };
+    let point = |release, expected| {
+        let change = ChannelChange {
+            map: first.map,
+            channel: "live".into(),
+            release,
+            expected_generation: expected,
+        };
+        host.store
+            .write(|tx| {
+                let plan = maps.move_channel(tx, "local", "operator", &change, false)?;
+                Ok(plan.commit(tx)?)
+            })
+            .unwrap();
+    };
+    point(released, 0);
+    let source = MapSource {
+        map: first.map,
+        selector: MapSelector::Channel("live".into()),
+    };
+    let (f, _) = serving(&host, &source).await;
+    // The channel stays: so does the server.
+    let calm = reload::publish(&host, &f, "calm");
+    pass(&host).await;
+    assert_eq!(group(&host, &f).await["rollout"]["strategy"], "live");
+    confirm(&host, &f, calm).await;
+
+    point(turned(&host.store, first.map), 1);
+    reload::publish(&host, &f, "moved");
+    pass(&host).await;
+    let rollout = group(&host, &f).await["rollout"].clone();
+    assert_eq!(rollout["strategy"], "surge");
+    let reason = rollout["reason"].as_str().unwrap();
+    assert!(reason.contains("map of these servers changed"), "{reason}");
 }

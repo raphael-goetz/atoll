@@ -112,7 +112,7 @@ pub(super) fn player_effect(changes: &[Value]) -> String {
             .iter()
             .any(|side| change[*side]["schema"] == "atoll.menu")
     }) {
-        "Open menus close when the new menus arrive."
+        "Players who have one of these menus open will see it close."
     } else {
         "Compatible changes take effect while people play."
     };

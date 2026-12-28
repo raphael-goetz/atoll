@@ -122,10 +122,14 @@ Use `game.launch` with an available release to reopen the same gate.
 
 ### Change the lobby
 
-Later content releases keep the map and its arrival points. If a release
-doesn't fit the map, the lobby keeps its working release. Check
-`content.blocked` in `group.get` for the reason. After correcting the
-problem, publish a new release or call `group.content.set` to retry.
+Later content releases keep the map and its arrival points. Players stay
+where they are when only games, menus, texts or items change. Some changes
+still [need a new
+lobby](../architecture/content-delivery.md#which-changes-are-live), for
+example another map, a new block or a scene. If a release doesn't fit the
+map, the lobby keeps its working release. Check `content.blocked` in
+`group.get` for the reason. After correcting the problem, publish a new
+release or call `group.content.set` to retry.
 
 For a new destination or house seed, launch the game and run
 `lobby.scaffold` again. Also run it to approve a new lobby group. It reuses

@@ -3,10 +3,11 @@
 use super::*;
 use atoll_wire::menus::ClickMode;
 
-struct Lobby {
-    ready: Ready,
-    staff: Client,
-    game: GroupId,
+pub(super) struct Lobby {
+    pub(super) ready: Ready,
+    pub(super) staff: Client,
+    pub(super) password: String,
+    pub(super) game: GroupId,
     menu: Value,
 }
 
@@ -18,7 +19,7 @@ async fn with_game(
     with_open_game(ports, true, play).await
 }
 
-async fn with_open_game(
+pub(super) async fn with_open_game(
     ports: std::ops::Range<u16>,
     menu: bool,
     play: impl AsyncFnOnce(&Lobby) -> Result<()>,
@@ -77,6 +78,7 @@ async fn with_open_game(
     let lobby = Lobby {
         ready,
         staff,
+        password,
         game,
         menu,
     };
@@ -117,7 +119,7 @@ async fn publish_menu(ready: &Ready, staff: &Client, game: GroupId) -> Result<Va
 }
 
 impl Lobby {
-    async fn connect(&self, name: &str) -> Result<Bot> {
+    pub(super) async fn connect(&self, name: &str) -> Result<Bot> {
         let options = BotOptions {
             connect_timeout: WAIT,
             ..collector(name)

@@ -258,7 +258,8 @@ impl Catalog {
 
     fn ready(&self, server: &Server, viewer: &Player) -> bool {
         self.content.release.is_none_or(|id| {
-            crate::packs::on_connection(server, viewer).is_some_and(|gate| gate.base_usable(id))
+            crate::packs::on_connection(server, viewer)
+                .is_some_and(|gate| crate::packs::usable(&gate, id))
         })
     }
 }
@@ -351,9 +352,13 @@ impl RunningEngine {
     /// runtime switches: it ends every scene with the content it started with
     /// and gives each viewer camera, title and sound back. Run the second
     /// after the last one. No scene starts in between.
+    ///
+    /// With `same_build` both releases have the same Java build and so the
+    /// same scenes, models, sounds and fonts. Then every scene plays on.
     pub fn switch_scenes(
         &self,
         next: Option<PreparedScenes>,
+        same_build: bool,
     ) -> (
         impl FnOnce() + Send + 'static,
         impl FnOnce() + Send + 'static,
@@ -366,7 +371,7 @@ impl RunningEngine {
         let ending = runtime.clone();
         (
             move || {
-                if let Some(runtime) = ending {
+                if let Some(runtime) = ending.filter(|_| !same_build) {
                     let mut state = runtime.state();
                     state.catalog = None;
                     state.end_all(&runtime, SceneEnd::Reload);

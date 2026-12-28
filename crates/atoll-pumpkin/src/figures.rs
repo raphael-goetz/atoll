@@ -490,7 +490,7 @@ impl Inner {
                         let gate = java.pack_state.load();
                         gate.as_deref()
                             .and_then(|state| state.downcast_ref::<crate::PackGate>())
-                            .is_some_and(|gate| gate.base_usable(release))
+                            .is_some_and(|gate| crate::packs::usable(gate, release))
                     });
                 sessions.insert(
                     viewer_id(player),
@@ -751,9 +751,10 @@ pub(crate) fn send(player: &Player, packets: impl IntoIterator<Item = Bytes>) {
 }
 
 impl Figures {
-    /// Keep the existing figures, ask for new captions and close old dialogues.
-    /// Skins wait for each viewer's pack. Call at the content boundary.
-    pub fn repin(&self, release: ReleaseId) {
+    /// Keep the existing figures and ask for new captions. Close the dialogue
+    /// of everyone except the players for whom `talks_on` holds. Skins wait
+    /// for each viewer's pack. Call at the content boundary.
+    pub fn repin(&self, release: ReleaseId, talks_on: impl Fn(PlayerId) -> bool) {
         let mut state = lock(&self.inner.state);
         state.release = Some(release);
         // A queued click must never be judged against a different action.
@@ -761,13 +762,13 @@ impl Figures {
         state.clicks.clear();
         if let Some(server) = self.inner.server.upgrade() {
             let clear = wire::clear();
-            for player in state.dialogues.keys() {
+            for player in state.dialogues.keys().filter(|player| !talks_on(**player)) {
                 if let Some(player) = server.get_player_by_uuid(player.0) {
                     send(&player, clear.clone());
                 }
             }
         }
-        state.dialogues.clear();
+        state.dialogues.retain(|player, _| talks_on(*player));
         for ((id, _), shown) in &state.shown {
             for paired in shown.viewers.values() {
                 let _ = self
