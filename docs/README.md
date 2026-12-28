@@ -5,23 +5,33 @@ networks. One executable runs a lobby, a proxy with limbo, the control plane,
 Studio and MCP on one machine, with embedded storage and no paid services.
 Teams add nodes when they outgrow that machine.
 
-This book collects the project documentation in one place. The pages under
-**Run Atoll** are written for operators. The other parts are the existing
-architecture, requirements, API and development documents, included where
-they live in the repository.
+The pages under **Run Atoll** are for people who run a network. Each one is one
+job, with the steps to do it. The other parts are for people who work on Atoll
+or connect programs to it.
 
-| Start with | When you want to |
+| I want to | Read |
 |---|---|
-| [Quickstart](guide/quickstart.md) | Go from a download to a running lobby and Studio in a few commands. |
-| [Installation](guide/installation.md) | Verify a release, install it as a service or run it in containers. |
-| [Build in the game](guide/building.md) | Open a map as a project, select, fill, copy and undo. |
-| [Upgrades and backups](guide/upgrades.md) | Replace the executable or keep a copy of the data directory. |
-| [Troubleshooting](guide/troubleshooting.md) | Fix ports in use, a missing owner account or a blocked start. |
-| [Architecture overview](architecture/overview.md) | Understand the topology, the data flows and the crate map. |
-| [Benchmarks](architecture/benchmarks.md) | See measured memory, CPU and tick times, with met and missed targets. |
-| [Cost report](architecture/costs.md) | Compare what a small server costs with what a network needs. |
-| [Requirements](requirements/README.md) | Check the numbered MUST, SHOULD and COULD items for each domain. |
-| [Management API](api/README.md) | Call operations over REST, the CLI or MCP. |
+| Try Atoll on my computer | [Quickstart](guide/quickstart.md) |
+| Put it on a server | [Install Atoll on a server](guide/installation.md) or [in containers](guide/containers.md) |
+| Make a game | [Make a game](guide/make-a-game.md) and [Ghost House](guide/ghost-house.md) |
+| Send players from the lobby to a game | [Make a lobby menu](guide/menu-actions.md) |
+| Add a map and build in it | [Add a map](guide/maps.md) and [Build in the game](guide/building.md) |
+| Use my own models and sounds | [Upload models, textures and sounds](guide/assets.md) and [Publish content](guide/publish-content.md) |
+| Moderate the network | [Moderate chat and players](guide/moderation.md) |
+| Answer players | [Answer players who need help](guide/support.md) |
+| Connect Discord | [Get notifications](guide/notifications.md) and [link accounts](guide/discord.md) |
+| Give a player their data or erase it | [Answer a privacy request](guide/privacy-requests.md) |
+| See when people play | [See when people play](guide/trends.md) |
+| Keep a copy, or update Atoll | [Upgrades and backups](guide/upgrades.md) |
+| Find out why something fails | [Troubleshooting](guide/troubleshooting.md) |
+
+| To work on Atoll or with its API | Read |
+|---|---|
+| See how the parts fit together | [Architecture overview](architecture/overview.md) |
+| Call operations over REST, the CLI or MCP | [Management API](api/README.md) |
+| Look up what Atoll has to do | [Requirements](requirements/README.md) |
+| See measured memory, CPU and tick times | [Benchmarks](architecture/benchmarks.md) |
+| Compare what a small server and a network cost | [Cost report](architecture/costs.md) |
 
 Build the book from the repository root with `cargo xtask docs`. The task
 installs [mdBook](https://rust-lang.github.io/mdBook/) with `cargo install`
