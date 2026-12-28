@@ -628,6 +628,31 @@ the default same-origin browser session. `discover_page`, `read`, `dry_run`,
 See the [live transport tests](../../crates/atoll-api/tests/all/live.rs) for
 typed calls and subscriptions.
 
+### Scripts and a saved sign-in
+
+`atoll auth login` keeps a session for later commands. Scripts on a machine or
+account where somebody signed in see this, compared with versions before it:
+
+| Command | Before | Now |
+| --- | --- | --- |
+| `atoll system info`, `atoll ops list`, `atoll ops describe` after a sign-in | Answered from this machine with exit code 0 | Ask the host of the sign-in. Exit code 3 if the session has ended, 6 if the host does not answer. The message names the host. |
+| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file. If the file is damaged, or other users can change it or its directory, `atoll auth login` needs `--server` or `ATOLL_SERVER` |
+| `atoll system info` with `ATOLL_SERVER` set | Answered from this machine | Asks that server |
+| `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
+| A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |
+| `atoll ops list` against a host, without `--json` and without `--scope` | Printed the operations | Prints one more line on standard output if operations are missing because they need a network |
+
+A second `atoll auth login` to the same host ends the session it replaces. Its
+confirmations no longer count, and commands that still run with it fail, for
+example a long `atoll ops upload`. Scripts that run in parallel each use their
+own `HOME` or `ATOLL_SESSION`. [Review from a
+script](../architecture/ai.md#review-from-a-script) says how long the session
+of a reviewer must last.
+
+A script that must not depend on a sign-in sets `HOME` to its own directory or
+names `--server` and its own `ATOLL_TOKEN`. `atoll auth logout` restores the
+local answers.
+
 ## Review a contract change
 
 After reviewing the registry and wire schemas, regenerate the offline

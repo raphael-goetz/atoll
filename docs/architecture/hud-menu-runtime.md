@@ -243,6 +243,11 @@ the immutable release that the server's assignment names
 - If the control plane did not answer in the last 15 seconds, the server
   refuses the click at once.
 
+The plan that publishes a release names the group behind each route, with its kind
+and environment. It warns if the group does not exist or if menus cannot move
+players there (`crates/atoll-ops/src/kraken.rs`). This is the moment to notice a
+wrong group.
+
 For `transfer`, the control plane checks the source session and resolves the
 route to a group in the same environment. It refuses `build`, `dev`, `proxy`
 and `limbo` groups. Routing excludes canaries. The proxy that holds the
@@ -465,12 +470,38 @@ version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
 valid. To use
 the new actions in one of them, move it with the `version` field of
-`kraken.draft.patch`, see [Upgrades](../guide/release-notes.md#add-the-second-menu-type).
+`kraken.draft.patch`, see [Bring an entry to a new version](#bring-an-entry-to-a-new-version).
 
 `kraken.schema.install_gameplay` does the same for `atoll.game`, `atoll.map`,
 `atoll.kit`, `atoll.reward` and `atoll.network_settings`. In Studio, the same
 button installs them. A menu with `emit_event`,
 `transfer` or `give_kit` needs it.
+
+### Bring an entry to a new version
+
+New menus use version 2. A menu of version 1 cannot name an operation, move a
+player to another group or give a kit with the built-in roles. To bring one to
+version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
+edits or with `"edits": []`, then submit and publish the draft. The fields stay
+the same.
+
+NPCs of versions 1 and 2 have no place. To show one,
+bring it to version 4 with `kraken.draft.patch` and add `placements`. Version 3 keeps its placements
+and skins. A skin must be 64 by 64 pixels. Version 4 adds the option
+`"follow_viewer": true` to turn the NPC's head towards nearby players. All
+existing NPCs keep their placed facing.
+
+Bringing a menu to version 2 or an NPC to version 4 has two consequences,
+because a release that is brought back must keep every entry's schema version:
+
+- `kraken.release.restore` refuses a whole earlier release that holds the
+  entry in an earlier version ("restore would change the deployed schema version").
+  Restore the other entries by naming their IDs in `entries`, or correct the
+  entry in a draft and publish that. If one of the two releases carries its own
+  build, only the draft is left.
+- `kraken.rollout.schedule` refuses the release that moves the entry, because
+  it could not go back by itself. Publish that release directly, and use
+  guarded rollouts again for the ones after it.
 
 ### Not done yet
 

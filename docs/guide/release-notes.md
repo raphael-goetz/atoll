@@ -6,175 +6,94 @@ first. There is no numbered release yet, so every version calls itself 0.0.0.
 
 ## Version 0.0.0
 
-You cannot go back to an older version after the first start. It cannot open the
-data or the backups of this one. See
-[Store versions](../architecture/store-versions.md).
+**You cannot go back to an older version after the first start.** It cannot open
+the data or the backups of this one. The only way back is the backup from before
+the update. See [Store versions](../architecture/store-versions.md).
 
-### Update other machines before you use map lighting
+### For everybody
 
-Update the node agents before you enable
-[map lighting on Arena](../architecture/distros.md#dynamic-lighting). Older
-agents refuse assignments that require `dynamic_light` as `invalid_manifest`.
+- **Open changes of your content need a new review.** The message is "This
+  submission is from before the upgrade". Change and save the content in Studio,
+  then choose **Request review**. Start a promotion or a restore again.
+- **Your own command `/support` stops working.** Atoll answers `/support` itself
+  now. If one of your servers has such a command, rename it.
+- **People with a role for moderation see support conversations.** Moderators
+  and administrators can read them and give them to somebody. The role
+  **Support** can answer them. Custom roles and tokens with `support.read` or
+  `support.respond` get what these grants allow now. Check who has them before
+  you tell players about `/support`. See [Answer players who need
+  help](support.md).
 
-### Submit open drafts again
+### If you have more than one machine
 
-- Update the control host first, then the nodes. Earlier versions cannot read
-  the releases and submissions of this one correctly, so the only way back is
-  the backup from before the upgrade.
-- A draft that was submitted or approved before the upgrade has to be submitted
-  and approved again. Until then approval, publication and guarded rollouts
-  refuse it with "This submission is from before the upgrade". Change and save
-  the draft in Studio and choose **Request review**, or call
-  `kraken.review.request` for it as it is. Start a promotion or a restore again.
-- Releases from before this version do not say which files their packs use, also
-  when you promote them. A release that changes only texts or other entries
-  outside the pack keeps the pack that players have. The first release with a
-  change to the resource pack records its files, and its comparison lists every
-  file of the pack as new.
-- A server whose template names a `required_entry` that is not in its release,
-  or with another schema, no longer starts. Correct the template first.
+- Update the machine with Studio first, then the others.
+- Update all of them before you switch on [map lighting for
+  games](../architecture/distros.md#dynamic-lighting). Older ones refuse such
+  servers with `invalid_manifest`.
 
-### Set old service secrets again
+### If a server does not start any more
 
-Before granting a secret, update the template's pinned server executable to a build that
-accepts secrets on its startup pipe. The agent advertises `service_secrets`
-in its heartbeat. A node without that signal cannot take a revision with
-grants. The signal covers the agent only. An older pinned executable can
-still reject the startup message.
+The settings of the server name a `required_entry` that is not in its content,
+or that has another type. Correct the settings.
 
-An installation-wide `secret.list` shows `network_id` as `null` for older
-credentials and ones set before the first network existed. No server gets
-these entries. [Set the credential again](make-a-game.md#give-a-game-a-service-secret)
-in its intended network, then remove the old entry with `secret.delete`
-from the installation scope using `"unbound": true` and no `network_id`.
-When several networks exist, select one for each change.
+### If you use secrets for games
 
-The store holds ciphertext. Keep the control host's separate `secrets.key`
-with the protected backup. Restoring the store alone leaves values unreadable.
+- Set old secrets again. Those that `secret.list` shows with `network_id: null`
+  reach no server.
+  1. [Set the secret again](make-a-game.md#give-a-game-a-service-secret) in its
+     network.
+  2. Remove the old one with `secret.delete` for the whole installation, with
+     `"unbound": true` and no `network_id`.
+- Before you give a secret to a server, update the server program that its
+  settings name. An older one refuses the start.
+- Keep the file `secrets.key` with your backup. Without it, nobody can read the
+  secrets.
 
-### Roles reach support conversations
+<a id="players-link-discord-again"></a>
+### If players linked Discord accounts
 
-[Live support](support.md) stores private conversations with players. Existing
-role holders get access without a new assignment:
+The first start deletes all links, because older versions never checked who owns
+the Discord account. Players link again with `/link discord` after you [set up
+Discord](discord.md). Webhooks to Discord need no change.
 
-- `supporter` can read and answer them, and read and write staff notes.
-- `moderator` and `admin` can read, assign and escalate them. They cannot
-  answer or read notes unless they also hold `supporter`.
-- The owner can do all of it.
-- A custom role or token that already holds `support.read` or `support.respond`
-  gets what these grants allow now. Tokens see states, but no message text, and
-  cannot answer.
+The role `integration.discord` and the grant `discord.link` do nothing any more.
+Remove the role, and revoke tokens that you made only for it. If you built your
+own program that checks accounts under the name `discord`, its links stay, but
+it cannot add new ones.
 
-Check who holds these roles and grants before you tell players about `/support`.
+<a id="add-the-second-menu-type"></a>
+### If you have menus or characters in the lobby
 
-The proxy now answers `/support` itself, before a server sees it. If one of your
-servers has its own `/support` command, players no longer reach it. Rename it.
+- In Studio, open **Content** and choose **Install built-in types**. This adds
+  the new types of menus, NPCs and holograms. A network of `atoll up` does it by
+  itself.
+- Old menus go on working, but cannot start an operation, send a player to a
+  game or give a kit. Old NPCs of versions 1 and 2 have no place in the world,
+  so players do not see them. [Bring an entry to a new
+  version](../architecture/hud-menu-runtime.md#bring-an-entry-to-a-new-version)
+  says how to change them, and what you can then no longer undo.
+- NPCs, their dialogues and holograms can now start the operations that you
+  approved for menus. Look through `menu.actions.list` and take back with
+  `menu.actions.revoke` what players should not start.
 
-### NPCs with a place and holograms
+### If you use webhooks
 
-A network of `atoll up` gets version 4 of `atoll.npc` and the new schema
-`atoll.hologram` at the next start. In another network, install the built-in
-types again, as above. NPCs of versions 1 and 2 have no place. To show one,
-bring it to version 4 with `kraken.draft.patch` and add `placements`. The two
-consequences above hold for this step as well. Version 3 keeps its placements
-and skins. A skin must be 64 by 64 pixels. Version 4 adds the option
-`"follow_viewer": true` to turn the NPC's head towards nearby players. All
-existing NPCs keep their placed facing.
+`webhook.get` and `webhook.list` show only the first part of an address. Keep
+the full addresses somewhere else. They are sealed with a second file,
+`webhook-urls.key`, beside `webhooks.key`. Backups of Atoll hold both. If you
+copy files by hand, [copy
+both](../architecture/webhooks.md#the-address-is-a-secret).
 
-An operation approved with `menu.actions.approve` can now be started from a
-menu slot, an NPC, a reply in its dialogue and a hologram. This includes the
-approvals given before the upgrade. Look through them with
-`menu.actions.list` and take back with `menu.actions.revoke` what players
-should not start there.
+### If Tern uses a model on your own machine
 
-### Players link Discord again
+Tern does not contact it until an **Owner** opens **Settings**, **Tern** in each
+network, checks the address and saves it again. A provider at a public address
+keeps working.
 
-Links between a Minecraft player and a Discord account that an earlier version
-stored never proved who owns the Discord account. The first start of this
-version deletes them and their open codes. Players link again with
-`/link discord` after you [set up Discord](discord.md). The previous version
-refuses a store that this version has started with, so going back means
-restoring the backup taken before the update.
+### If you have scripts
 
-The operations `discord.link.request`, `discord.link.confirm` and
-`discord.link.remove` and the grant `discord.link` no longer exist. The role
-`integration.discord` holds no Discord grant any more; remove it from accounts
-and revoke tokens that were issued only for it. A custom role that names
-`discord.link` keeps its other grants and can be assigned and removed as before.
-Webhooks to Discord keep working and need no change.
-
-If you build your own host program with an external verifier that uses the
-provider name `discord`, its links stay as they are, but it can no longer add new
-ones: only the signed command does. Remove such links with `player.unlink` if you
-do not trust them.
-
-### Add the second menu type
-
-This concerns networks that installed the menu and NPC schemas with an earlier
-version. In Studio, choose **Install built-in types** on the page
-**Content**, or run `kraken.schema.install_interactions`. It
-adds version 2 of `atoll.menu` and version 4 of `atoll.npc` next to the
-earlier versions, and the new schema `atoll.hologram`. Entries of earlier
-versions stay valid, menus of version 1 keep working, and Tern can draft menus
-again.
-
-New menus use version 2. A menu of version 1 cannot name an operation, move a
-player to another group or give a kit with the built-in roles. To bring one to
-version 2, call `kraken.draft.patch` in a draft with `"version": 2`, with your
-edits or with `"edits": []`, then submit and publish the draft. The fields stay
-the same.
-
-Bringing a menu to version 2 or an NPC to version 4 has two consequences,
-because a release that is brought back must keep every entry's schema version:
-
-- `kraken.release.restore` refuses a whole earlier release that holds the
-  entry in an earlier version ("restore would change the deployed schema version").
-  Restore the other entries by naming their IDs in `entries`, or correct the
-  entry in a draft and publish that. If one of the two releases carries its own
-  build, only the draft is left.
-- `kraken.rollout.schedule` refuses the release that moves the entry, because
-  it could not go back by itself. Publish that release directly, and use
-  guarded rollouts again for the ones after it.
-
-### Webhook addresses are hidden
-
-`webhook.get` and `webhook.list` return only scheme and host of an address, for
-example `https://receiver.example.invalid/…`. Change scripts that read the full
-address, and keep the addresses somewhere else. They are sealed with a second
-key file, `webhook-urls.key`, next to `webhooks.key` in the data directory.
-Atoll's backups hold both; if you copy files by hand, copy both. See
-[the address is a secret](../architecture/webhooks.md#the-address-is-a-secret).
-
-### Save a local model provider again
-
-A model provider at a loopback or private address, so every local provider,
-now needs a permission that only an owner of the whole installation has. One
-saved by an earlier version is not contacted until an owner opens **Tern
-settings** in each network concerned, checks the address and saves it again.
-Until then Tern says so and AI moderation assist is off; it resumes by itself
-after the save. A provider at a public address keeps working.
-
-### Changes for scripts
-
-These versions add `atoll auth login`, which keeps a session for later
-commands. Scripts on a machine or account where somebody signed in see this:
-
-| Command | Before | Now |
-| --- | --- | --- |
-| `atoll system info`, `atoll ops list`, `atoll ops describe` after a sign-in | Answered from this machine with exit code 0 | Ask the host of the sign-in. Exit code 3 if the session has ended, 6 if the host does not answer. The message names the host. |
-| The same commands if `~/.atoll/sessions.json` is damaged or other users can read it | Did not read a file | Exit code 7 until you sign in again or remove the file. If the file is damaged, or other users can change it or its directory, `atoll auth login` needs `--server` or `ATOLL_SERVER` |
-| `atoll system info` with `ATOLL_SERVER` set | Answered from this machine | Asks that server |
-| `atoll ops call plan.list` | Did not exist | Returns an object with `plans` and `more` |
-| A plan without `--json` | Printed the plan | Prints one more line on standard output with the next step. `--json` output is unchanged. |
-| `atoll ops list` against a host, without `--json` and without `--scope` | Printed the operations | Prints one more line on standard output if operations are missing because they need a network |
-
-A second `atoll auth login` to the same host ends the session it replaces. Its
-confirmations no longer count, and commands that still run with it fail, for
-example a long `atoll ops upload`. Scripts that run in parallel each use their
-own `HOME` or `ATOLL_SESSION`. [Review from a
-script](../architecture/ai.md#review-from-a-script) says how long the session
-of a reviewer must last.
-
-A script that must not depend on a sign-in sets `HOME` to its own directory or
-names `--server` and its own `ATOLL_TOKEN`. `atoll auth logout` restores the
-local answers.
+`atoll auth login` now keeps a session, and later commands use it. A script on
+the same account then talks to that Atoll, and can end with another exit code.
+To avoid this, give the script its own `HOME`, or `--server` and `ATOLL_TOKEN`.
+[Scripts and a saved sign-in](../api/README.md#scripts-and-a-saved-sign-in)
+lists every difference.

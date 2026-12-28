@@ -91,6 +91,9 @@ goes through standard input to the detached monitor and then to the server.
 The launch record retains only names. The monitor masks exact values in
 child logs, including matches split across reads. Neither pipe protects
 against a compromised host or a server that deliberately exports its input.
+The heartbeat says `service_secrets` if the agent can do this. A node without it
+cannot take a template with secrets. The signal covers the agent only: an older
+server executable that the template pins can still reject the startup message.
 Use TLS for a remote control connection and restrict access to the host.
 See [service secrets](../../docs/guide/make-a-game.md#give-a-game-a-service-secret)
 for rotation, deletion and stale generations.
