@@ -1,14 +1,15 @@
 //! A case list never includes evidence. Fetch the selected case with the
 //! reader's own grants, and render only snapshots that passed verification.
-mod decision;
-pub(crate) use decision::Decision;
+pub(crate) mod decision;
+use decision::{APPEAL_WARNING, Decision, Progress, Reviewed, Said, Steps};
 
 use crate::staff::history::When;
 use atoll_types::{
-    ApiError, AppealId, CaseId, NetworkId, Timestamp, chat::CaseSnapshot, players::PlayerRef,
+    AccountId, ApiError, AppealId, CaseId, NetworkId, Timestamp, chat::CaseSnapshot,
+    players::PlayerRef,
 };
 use atoll_ui::{
-    Button, ButtonVariant, Choice, Select, TextField,
+    Button, ButtonVariant, Choice, Modal, ModalKind, Select, TextField,
     page::{CopyField, Details, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -25,8 +26,8 @@ use crate::{
     live::reads::{use_kept, warning},
     player::PlayerName,
     staff::{
-        Change, Roster, offers, problem,
-        sanctions::{self, Record, SanctionForm},
+        About, Change, Decisions, Roster, offers, problem,
+        sanctions::{self, Past, SanctionForm, Under},
     },
     workspace::Session,
 };
@@ -124,7 +125,7 @@ enum Reporter {
 }
 
 impl Case {
-    pub(super) fn reason(&self) -> &str {
+    pub(crate) fn reason(&self) -> &str {
         self.timeline
             .iter()
             .find_map(|event| match &event.kind {
@@ -141,7 +142,42 @@ impl Case {
         })
     }
 
-    pub(super) fn is_appeal(&self) -> bool {
+    /// How the report ended last, in the shape of the change that ends it.
+    fn closed_with(&self) -> Option<Value> {
+        self.timeline
+            .iter()
+            .rev()
+            .find_map(|event| match &event.kind {
+                Kind::Resolved {
+                    note, resolution, ..
+                } => Some(json!({"resolution":resolution,"note":note})),
+                _ => None,
+            })
+    }
+
+    /// The report behind a new decision about this player.
+    pub(crate) fn under(&self, own: Option<AccountId>, staff: &[Account]) -> Under {
+        if self.pending().is_some() {
+            return Under::Leave(self.id, "The open appeal waits for its own answer.".into());
+        }
+        match &self.assignee {
+            Some(owner) if own.is_none_or(|own| own.to_string() != *owner) => Under::Leave(
+                self.id,
+                format!(
+                    "The open report stays with {}.",
+                    accounts::person(staff, owner).unwrap_or_else(|| "whoever has it".into())
+                ),
+            ),
+            _ => Under::Close(Decision::new(
+                self.id,
+                self.subject,
+                self.revision,
+                self.status == "open",
+            )),
+        }
+    }
+
+    pub(crate) fn is_appeal(&self) -> bool {
         self.timeline
             .iter()
             .any(|e| matches!(e.kind, Kind::AppealFiled { .. }))
@@ -154,11 +190,11 @@ impl Case {
     }
 
     /// Reopened reports wait from the new appeal, not the original filing.
-    pub(super) fn waiting_since(&self) -> Timestamp {
+    pub(crate) fn waiting_since(&self) -> Timestamp {
         self.pending_entry().map_or(self.created_at, |(_, at)| at)
     }
 
-    pub(super) fn pending(&self) -> Option<AppealId> {
+    pub(crate) fn pending(&self) -> Option<AppealId> {
         self.pending_entry().map(|(id, _)| id)
     }
 
@@ -176,7 +212,7 @@ impl Case {
             let detail = match &event.kind {
                 Kind::Reported { reason, .. } => format!("Reported for {reason}"),
                 Kind::AppealFiled { .. } => "Filed an appeal.".into(),
-                Kind::AppealDecided { .. } => "A reviewer decided the appeal.".into(),
+                Kind::AppealDecided { .. } => "The appeal was decided.".into(),
                 Kind::Resolved { note, .. } => format!("Report closed. {note}"),
                 _ => return None,
             };
@@ -297,8 +333,8 @@ fn event_line(event: &Event, staff: &[Account]) -> Element {
             note,
             resolution,
         } => rsx! {
-            strong { "Resolved by {who(by)}" }
-            if resolution == "no_action" { " without a sanction" } else { " with a sanction" }
+            strong { "Closed by {who(by)}" }
+            if resolution != "no_action" { " with a warning, kick, mute or ban" }
             p { "{note}" }
         },
         Kind::EvidenceReferenced { reference } => rsx! {
@@ -308,8 +344,8 @@ fn event_line(event: &Event, staff: &[Account]) -> Element {
         },
         Kind::EvidenceAttached {} => rsx! { "Evidence attached" },
         Kind::EvidenceErased {} => rsx! { "Evidence removed" },
-        Kind::Claimed { by } => rsx! { "Claimed by {who(by)}" },
-        Kind::Reassigned { by } => rsx! { "Reassigned by {who(by)}" },
+        Kind::Claimed { by } => rsx! { "{who(by)} took this" },
+        Kind::Reassigned { by } => rsx! { "Passed on by {who(by)}" },
         Kind::AppealFiled { appeal } => rsx! { AppealText { id: *appeal } },
         Kind::AppealDecided { .. } => rsx! { "Appeal decided" },
         Kind::AppealSettledByErasure { .. } => rsx! { "Appeal closed after data erasure" },
@@ -372,15 +408,13 @@ pub(super) fn Report(id: CaseId) -> Element {
         section { class: "players-report ui-stack", aria_label: "Report",
             {warning(delay, "this report")}
             h2 { "About " PlayerName { reference: case.subject } }
-            if let Some(owner) = &case.assignee {
-                p { class: "ui-caption", "Assigned to {accounts::name(&accounts, owner)}" }
-            }
             ol { class: "players-events",
                 for event in case.timeline.iter().filter(|event| !event.in_history()) { {event_line(event, &accounts)} }
             }
             {evidence(view)}
             CaseAssist { case: id.to_string() }
-            Decisions { subject: case.subject, id, revision: case.revision, status: case.status.clone(), appeal: case.pending() }
+            Answer { subject: case.subject, id, revision: case.revision, status: case.status.clone(),
+                appeal: case.pending(), assignee: case.assignee.clone() }
             NoteEditor { id, revision: case.revision, prefix: "report" }
             if case.timeline.iter().any(Event::in_history) {
                 Details { label: "History",
@@ -392,7 +426,7 @@ pub(super) fn Report(id: CaseId) -> Element {
             if roster.selected().is_none() {
                 Details { label: "Technical details",
                     super::Figures {}
-                    CopyField { label: "Case", value: id.to_string() }
+                    CopyField { label: "Report ID", value: id.to_string() }
                     for event in &case.timeline {
                         if let Kind::EvidenceReferenced { reference } = &event.kind {
                             if !reference.is_empty() {
@@ -408,6 +442,10 @@ pub(super) fn Report(id: CaseId) -> Element {
 
 #[derive(Clone, Deserialize)]
 struct Appeal {
+    sanction: atoll_types::moderation::SanctionId,
+    /// Who may not decide it, because the decision was theirs.
+    #[serde(default)]
+    excluded: Vec<AccountId>,
     statement: String,
     verdict: Option<Verdict>,
 }
@@ -440,9 +478,9 @@ fn AppealText(id: AppealId) -> Element {
                 p { "{a.statement}" }
                 if let Some(verdict) = &a.verdict {
                     p { strong {
-                        if verdict.outcome == "lift" { "Lifted" }
-                        else if verdict.outcome == "uphold" { "Upheld" }
-                        else { "Reduced" }
+                        if verdict.outcome == "lift" { "Taken back" }
+                        else if verdict.outcome == "uphold" { "Nothing changed" }
+                        else { "Shortened" }
                     } " · {verdict.response}" }
                 }
             },
@@ -451,52 +489,14 @@ fn AppealText(id: AppealId) -> Element {
 }
 
 #[component]
-fn ReviewButton(
-    title: String,
-    operation: &'static str,
-    input: Value,
-    explanation: String,
-    #[props(default)] disabled: bool,
-    on_saved: Option<EventHandler<()>>,
-    report: Option<Decision>,
-) -> Element {
-    let workspace = use_context::<Session>();
-    let mut changes = use_context::<Workload>().changes;
-    let mut review = use_signal(|| None::<(Proposal, String, Option<Decision>)>);
-    let mut done = use_signal(|| false);
-    let mut scope = workspace.scope();
-    scope.target = "Moderation report".into();
-    let proposal = Proposal {
-        title: title.clone(),
-        operation,
-        input,
-        scope,
-        destructive: operation == DECIDE,
-    };
-    rsx! {
-        Button { id: report.map(|_| "report-dismiss".to_owned()), label: title,
-            disabled: disabled || !workspace.connected() || review.read().is_some(),
-            variant: if operation == CLAIM { ButtonVariant::Ghost } else { ButtonVariant::Secondary },
-            on_press: move |_| {
-                done.set(false);
-                review.set(Some((proposal.clone(), explanation.clone(), report)));
-            } }
-        if let Some((proposal, explanation, report)) = review() {
-            Change { proposal, explanation, report, on_close: move |_| review.set(None),
-                on_applied: move |_| {
-                    done.set(true);
-                    changes += 1;
-                    if let Some(handler) = on_saved { handler.call(()); }
-                } }
-        }
-        if done() { p { role: "status", "Saved." } }
-    }
-}
-
-#[component]
 pub(crate) fn NoteEditor(id: CaseId, revision: u64, prefix: String) -> Element {
     let workspace = use_context::<Session>();
+    let feedback = use_context::<crate::actions::Feedback>();
+    let router = router();
+    let mut changes = use_context::<Workload>().changes;
     let mut text = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
     if !offers(&workspace.catalog.read(), COMMENT) {
         return rsx! {};
     }
@@ -505,179 +505,435 @@ pub(crate) fn NoteEditor(id: CaseId, revision: u64, prefix: String) -> Element {
     } else {
         "Only staff can see this note."
     };
-    let body = text().trim().to_owned();
+    let empty = text().trim().is_empty();
+    // Nobody but the team sees a note, so nothing asks before it is saved.
+    let add = move |_| {
+        let body = text().trim().to_owned();
+        if *busy.peek() || body.is_empty() {
+            return;
+        }
+        busy.set(true);
+        failed.set(None);
+        let input = json!({"id":id,"expected_revision":revision,"change":{"comment":body}});
+        let address = router.full_route_string();
+        spawn(async move {
+            match super::inbox::apply((workspace.client)(), COMMENT, input).await {
+                Ok(()) => {
+                    feedback.saved("Staff note saved.", address);
+                    text.set(String::new());
+                }
+                Err(error) => failed.set(Some(problem(&error))),
+            }
+            busy.set(false);
+            changes += 1;
+        });
+    };
     rsx! {
         Details { label: "Add a note for the team",
             div { class: "ui-stack",
-                TextField { id: "{prefix}-note", label: "Staff note", value: text(),
-                    hint: "{hint}", on_edit: move |v| text.set(v) }
-                ReviewButton { title: "Add note", operation: COMMENT, disabled: body.is_empty(),
-                    input: json!({"id":id,"expected_revision":revision,"change":{"comment":body}}),
-                    explanation: "Add a private note to this report. {body}", on_saved: move |_| text.set(String::new()) }
+                TextField { id: "{prefix}-note", label: "Staff note", value: text(), read_only: busy(),
+                    hint: "{hint}", error: failed(), on_edit: move |v| text.set(v) }
+                Button { id: "{prefix}-note-save", label: "Add note", variant: ButtonVariant::Secondary,
+                    disabled: empty || !workspace.connected(), pending: busy().then(|| "Saving".to_owned()), on_press: add }
             }
         }
     }
 }
 
+/// What a staff member can do with a report. Whoever answers it has it: the
+/// answer takes the report by itself.
 #[component]
-fn Decisions(
+fn Answer(
     subject: PlayerRef,
     id: CaseId,
     revision: u64,
     status: String,
     appeal: Option<AppealId>,
+    assignee: Option<String>,
 ) -> Element {
     let workspace = use_context::<Session>();
     let can = |op| offers(&workspace.catalog.read(), op);
     let roster = use_context::<Roster>();
+    let accounts = accounts::use_accounts();
     let (mut record, delay) = sanctions::use_record(subject);
     let mut choosing = use_signal(|| false);
+    let mut closing = use_signal(|| false);
     let name = roster.name(subject).unwrap_or_else(|| "this player".into());
     let current = record.read();
     let data = current
         .as_ref()
         .and_then(|r| r.as_ref().ok())
         .and_then(Option::as_ref);
-    let open = status == "open";
-    let decision = Decision {
-        id,
-        subject,
-        revision,
-        open,
+    let decision = Decision::new(id, subject, revision, status == "open");
+    if status == "resolved" {
+        return rsx! {};
+    }
+    let own = data
+        .and_then(|record| record.limits.as_ref())
+        .map(|own| own.account.to_string());
+    // Unknown on an older server, which checks it with the decision.
+    let owner = assignee
+        .as_ref()
+        .and_then(|owner| accounts::has(&accounts, owner, own.as_ref() == Some(owner)));
+    let owner = rsx! {
+        if let Some(text) = owner { p { class: "ui-caption", "{text}" } }
     };
-    let can_decide = appeal.is_none() && can(CLAIM) && can(RESOLVE);
-    let can_issue = can_decide && can("sanction.issue") && can("sanction.list");
-    let take = if open {
-        "Claim this report"
-    } else {
-        "Check that you own this report"
-    };
-    rsx! {
-        {warning(delay, "earlier sanctions")}
-        if status != "resolved" {
-            div { class: "ui-row",
-                if can_issue {
-                    Button { id: "report-sanction", label: "Kick, mute or ban", expanded: choosing(),
-                        variant: ButtonVariant::Secondary, on_press: move |_| choosing.toggle() }
-                }
-                if can_decide {
-                    ReviewButton { title: "Nothing wrong", operation: RESOLVE, report: decision,
-                        explanation: "{take} about {name} and close it without a sanction. Record “Nothing wrong” as the reason.",
-                        input: decision.dismiss() }
-                }
-                if open && can(CLAIM) {
-                    ReviewButton { title: "Claim", operation: CLAIM,
-                        explanation: "Take responsibility for reviewing this report about {name}.",
-                        input: json!({"id":id,"expected_revision":revision,"change":"claim"}) }
-                }
-            }
-            if let Some(appeal) = appeal {
-                if status == "claimed" && can(DECIDE) { AppealDecision { appeal, revision } }
-                else { p { "An independent staff member must claim this appeal before deciding it." } }
+    let theirs = assignee
+        .as_ref()
+        .zip(own.as_ref())
+        .is_some_and(|(owner, own)| owner != own);
+    if theirs {
+        return rsx! {
+            {owner}
+            p { class: "ui-caption", "Only whoever has this can answer it. A manager of the team can pass it on." }
+        };
+    }
+    let take = can(CLAIM) && status == "open" && !accounts::alone(&accounts);
+    if let Some(appeal) = appeal {
+        return rsx! {
+            {warning(delay, "earlier decisions")}
+            {owner}
+            if can(DECIDE) && can(CLAIM) {
+                AppealDecision { appeal, decision, name, own, past: data.map(|record| record.past.clone()).unwrap_or_default() }
             } else {
-                if choosing() && can_issue {
-                    if let Some(history) = data {
-                        SanctionForm { subject, name, case: id, report: decision, record: history.clone(), prefix: "report" }
-                    } else if matches!(&*current, Some(Err(_))) {
-                        Button { label: "Try loading sanctions again", on_press: move |_| record.restart() }
-                    } else {
-                        Waiting { what: "earlier sanctions" }
-                    }
-                }
-                if status == "claimed" && can(RESOLVE) {
-                    if data.is_some_and(|record| record.past.iter().any(|past| past.case == id)) {
-                        Details { label: "Close with an existing sanction",
-                            Resolve { id, revision, record: data.cloned() }
-                        }
-                    } else {
-                        Details { label: "Close with a different reason",
-                            Resolve { id, revision, record: data.cloned() }
-                        }
-                    }
-                }
+                p { "Somebody with the right to decide appeals has to answer this." }
+            }
+            if take { MoreActions { decision } }
+        };
+    }
+    let can_close = can(CLAIM) && can(RESOLVE);
+    let can_issue = can_close
+        && can("sanction.issue")
+        && can("sanction.list")
+        && data.is_none_or(sanctions::Record::decides);
+    let under = data
+        .map(|record| {
+            let here = record.past.iter().filter(|past| past.case == id);
+            here.cloned().collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    rsx! {
+        {warning(delay, "earlier decisions")}
+        {owner}
+        div { class: "ui-row",
+            if can_issue {
+                Button { id: "report-sanction", label: "Kick, mute or ban", expanded: choosing(),
+                    variant: ButtonVariant::Secondary, on_press: move |_| choosing.toggle() }
+            }
+            if can_close {
+                Button { id: "report-close", label: "Close report", variant: ButtonVariant::Secondary,
+                    disabled: !workspace.connected(), on_press: move |_| closing.set(true) }
+            }
+            if take { MoreActions { decision } }
+        }
+        if closing() {
+            CloseReport { decision, name: name.clone(), under, on_close: move |_| closing.set(false) }
+        }
+        if choosing() && can_issue {
+            if let Some(history) = data {
+                SanctionForm { subject, name, under: Under::Close(decision), record: history.clone(), prefix: "report" }
+            } else if matches!(&*current, Some(Err(_))) {
+                Button { label: "Try loading earlier decisions again", on_press: move |_| record.restart() }
+            } else {
+                Waiting { what: "earlier decisions" }
             }
         }
     }
 }
 
+/// Taking a report without an answer yet, so that nobody else starts on it.
 #[component]
-fn Resolve(id: CaseId, revision: u64, record: Option<Record>) -> Element {
-    let mut note = use_signal(String::new);
-    let mut decision = use_signal(String::new);
-    let mut options = vec![
-        Choice::new("", "Choose an outcome"),
-        Choice::new("no_action", "No action"),
-    ];
-    let mut resolution = (decision() == "no_action").then_some(json!("no_action"));
-    for past in record.iter().flat_map(|r| &r.past).filter(|p| p.case == id) {
-        options.push(Choice::new(
-            past.id.to_string(),
-            format!("{} · {}", past.action, past.reason),
-        ));
-        if past.id.to_string() == decision() {
-            resolution = Some(json!({"sanctioned":past.id}));
-        }
-    }
-    let outcome = options
-        .iter()
-        .find(|option| option.id == decision())
-        .map_or_else(String::new, |option| option.label.clone());
+fn MoreActions(decision: Decision) -> Element {
+    let workspace = use_context::<Session>();
+    let mut changes = use_context::<Workload>().changes;
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
     rsx! {
-        div { class: "ui-stack",
-            Select { id: "case-outcome", label: "Outcome", value: decision(), options,
-                on_select: move |v| decision.set(v) }
-            TextField { id: "case-conclusion", label: "Reason for closing", value: note(), on_edit: move |v| note.set(v) }
-            ReviewButton { title: "Resolve report", operation: RESOLVE,
-                explanation: "Close this report with “{outcome}”. Record the reason “{note}”.",
-                disabled: resolution.is_none() || note().trim().is_empty(),
-                input: json!({"id":id,"expected_revision":revision,"change":{"resolve":{"resolution":resolution,"note":note().trim()}}}) }
+        atoll_ui::DropdownMenu { id: "report-actions", label: "More actions", disabled: busy() || !workspace.connected(),
+            items: vec![atoll_ui::MenuItem::new("claim", "I’ll take it")],
+            on_select: move |_| {
+                if *busy.peek() { return; }
+                busy.set(true);
+                failed.set(None);
+                spawn(async move {
+                    let result = super::inbox::apply((workspace.client)(), CLAIM, decision.claim()).await;
+                    if let Err(error) = result { failed.set(Some(problem(&error))); }
+                    busy.set(false);
+                    changes += 1;
+                });
+            } }
+        if let Some(text) = failed() { p { role: "alert", "{text}" } }
+    }
+}
+
+/// One way to close a report, with a reason that is filled in.
+#[component]
+fn CloseReport(
+    decision: Decision,
+    name: String,
+    /// What was decided under this report already, the latest first.
+    under: Vec<Past>,
+    on_close: EventHandler<()>,
+) -> Element {
+    let workspace = use_context::<Session>();
+    let mut changes = use_context::<Workload>().changes;
+    let mut note = use_signal(|| {
+        under
+            .first()
+            .map_or_else(|| "Nothing wrong".to_owned(), |past| past.reason.clone())
+    });
+    let mut outcome = use_signal(|| {
+        under
+            .first()
+            .map_or_else(|| "nothing".to_owned(), |past| past.id.to_string())
+    });
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
+    let mut progress = use_signal(Progress::default);
+    let mut planned = use_signal(|| None::<atoll_types::Plan>);
+    let decisions = use_context::<Decisions>();
+    let feedback = use_context::<crate::actions::Feedback>();
+    let roster = use_context::<Roster>();
+    let now = Timestamp::now();
+    let kept = under.iter().find(|past| past.id.to_string() == outcome());
+    let resolution = kept.map_or_else(|| json!("no_action"), |past| json!({"sanctioned":past.id}));
+    let explanation = kept.map_or_else(
+        || format!("Nothing happens to {name}. The report stays under Done."),
+        |past| {
+            format!(
+                "The {} of {name} stays as it is. The report stays under Done.",
+                past.what.thing()
+            )
+        },
+    );
+    let mut outcomes: Vec<_> = under
+        .iter()
+        .map(|past| {
+            Choice::new(
+                past.id.to_string(),
+                format!("{} · {}", past.line(now), past.reason),
+            )
+        })
+        .collect();
+    outcomes.push(Choice::new("nothing", "Nothing happened"));
+    let empty = note().trim().is_empty();
+    // This dialog names everything that happens, so its button is the consent.
+    let title = format!("Close the report about {name}?");
+    let send = move |_| {
+        if *busy.peek() {
+            return;
+        }
+        busy.set(true);
+        failed.set(None);
+        let input = decision.close(&resolution, note().trim());
+        let client = (workspace.client)();
+        let said = Said {
+            player: name.clone(),
+            done: "stopped",
+        };
+        let mut reached = *progress.peek();
+        let first = planned.peek().clone();
+        let run = async move {
+            // A new attempt reads the report again and needs no second review.
+            let plan = match first {
+                Some(plan) if reached.started() => Ok(plan),
+                _ => client.plan(RESOLVE, &input).await,
+            };
+            let result = match &plan {
+                Err(error) => Err(problem(error)),
+                Ok(plan) => {
+                    let reviewed = Reviewed {
+                        operation: RESOLVE,
+                        input: &input,
+                        plan,
+                        said: &said,
+                        durations: false,
+                    };
+                    Steps::Report(decision)
+                        .run(&client, reviewed, &mut reached)
+                        .await
+                }
+            };
+            if let Err(message) = &result {
+                if busy.try_peek().is_ok() {
+                    busy.set(false);
+                    progress.set(reached);
+                    planned.set(plan.ok());
+                    failed.set(Some(message.clone()));
+                }
+            } else {
+                feedback.saved("Report closed.", link(roster.network, decision.case()));
+                if busy.try_peek().is_ok() {
+                    on_close.call(());
+                }
+            }
+            changes += 1;
+            result.map(|_| ())
+        };
+        if !decisions.run(About::Report(decision.case()), run) {
+            busy.set(false);
+            failed.set(Some("A decision is already being saved.".into()));
+        }
+    };
+    rsx! {
+        Modal { id: "close-report", title, kind: ModalKind::Form,
+            on_dismiss: move |_| on_close.call(()), pending: busy(),
+            actions: rsx! {
+                Button { id: "close-report-confirm", label: "Close report", variant: ButtonVariant::Primary,
+                    disabled: empty || !workspace.connected(), pending: busy().then(|| "Saving".to_owned()),
+                    on_press: send }
+            },
+            div { class: "ui-stack",
+                p { "{explanation}" }
+                if !under.is_empty() {
+                    Select { id: "close-report-kind", label: "What happened", value: outcome(), options: outcomes,
+                        on_select: move |value| outcome.set(value) }
+                }
+                TextField { id: "close-report-reason", label: "Why (only the team sees it)", value: note(),
+                    max_length: 1024, on_edit: move |text| note.set(text) }
+                if let Some(text) = failed() { p { role: "alert", "{text}" } }
+            }
         }
     }
 }
 
-fn appeal_outcome(choice: &str, length: &str) -> Option<(Value, String)> {
+fn appeal_outcome(choice: &str, length: &str, thing: &str) -> Option<(Value, String)> {
     match choice {
-        "uphold" => Some((json!("uphold"), "Uphold the sanction".into())),
-        "lift" => Some((json!("lift"), "Lift the sanction".into())),
+        "uphold" => Some((json!("uphold"), format!("Keep the {thing}"))),
+        "lift" => Some((json!("lift"), format!("Take back the {thing}"))),
         "reduce" => {
             let duration = sanctions::seconds(length)?;
             let (_, label) = sanctions::LENGTHS.iter().find(|(key, _)| *key == length)?;
             Some((
                 json!({"reduce":{"duration_seconds":duration}}),
-                format!("Shorten the sanction to {label}"),
+                format!("Shorten the {thing} to {label}"),
             ))
         }
         _ => None,
     }
 }
 
+/// The lengths that end earlier than the decision does now.
+fn shorter(past: Option<&Past>, now: Timestamp) -> Vec<Choice> {
+    let left = past
+        .and_then(|past| past.until)
+        .map(|end| end.duration_since(now).map_or(0, |left| left.as_secs()));
+    sanctions::LENGTHS
+        .into_iter()
+        .filter(|(value, _)| {
+            sanctions::seconds(value).is_some_and(|length| left.is_none_or(|left| length < left))
+        })
+        .map(|(value, label)| Choice::new(value, label))
+        .collect()
+}
+
 #[component]
-fn AppealDecision(appeal: AppealId, revision: u64) -> Element {
+fn AppealDecision(
+    appeal: AppealId,
+    decision: Decision,
+    name: String,
+    /// The account of the reader, where the server says it.
+    own: Option<String>,
+    past: Vec<Past>,
+) -> Element {
+    let workspace = use_context::<Session>();
+    let mut changes = use_context::<Workload>().changes;
+    let (filed, _) = use_kept(move || async move {
+        read::<Appeal>(
+            &(workspace.client)(),
+            "moderation.appeal.get",
+            &json!({"id":appeal}),
+        )
+        .await
+    });
     let mut choice = use_signal(String::new);
     let mut reason = use_signal(String::new);
     let mut reply = use_signal(String::new);
     let mut length = use_signal(|| "600".to_owned());
-    let (outcome, action) = appeal_outcome(&choice(), &length()).map_or_else(
-        || (None, "Decide appeal".to_owned()),
+    let mut asked = use_signal(|| None::<(Proposal, String, Option<Steps>)>);
+    let filed = filed.read();
+    let filed = filed.as_ref().and_then(|found| found.as_ref().ok());
+    let about = filed.and_then(|filed| past.iter().find(|past| past.id == filed.sanction));
+    if filed.is_some_and(|filed| {
+        filed
+            .excluded
+            .iter()
+            .any(|account| Some(account.to_string()) == own)
+    }) {
+        return rsx! {
+            p { "You decided this yourself, so somebody else from the team has to answer the appeal." }
+        };
+    }
+    let thing = about.map_or("decision", |past| past.what.thing());
+    let lengths = shorter(about, Timestamp::now());
+    let span = lengths
+        .iter()
+        .find(|option| option.id == length())
+        .or(lengths.first())
+        .map(|option| option.id.clone())
+        .unwrap_or_default();
+    let mut choices = vec![
+        Choice::new("", "Choose an answer"),
+        Choice::new("uphold", format!("Keep the {thing}")),
+    ];
+    if !lengths.is_empty() {
+        choices.push(Choice::new("reduce", format!("Shorten the {thing}")));
+    }
+    choices.push(Choice::new("lift", format!("Take back the {thing}")));
+    let (outcome, button) = appeal_outcome(&choice(), &span, thing).map_or_else(
+        || (None, "Answer the appeal".to_owned()),
         |(value, title)| (Some(value), title),
     );
+    let missing = outcome.is_none() || reason().trim().is_empty() || reply().trim().is_empty();
+    let ask = {
+        let button = button.clone();
+        let name = name.clone();
+        move |_| {
+            let Some(outcome) = &outcome else { return };
+            let response = reply().trim().to_owned();
+            let mut scope = workspace.scope();
+            scope.target = format!("{button}?");
+            let decide = json!({"id":appeal,"expected_revision":decision.revision,"outcome":outcome,
+                "reason":reason().trim(),"response":response});
+            let (operation, input, steps) = if decision.open {
+                (
+                    CLAIM,
+                    decision.claim(),
+                    Some(Steps::Appeal { decision, decide }),
+                )
+            } else {
+                (DECIDE, decide, None)
+            };
+            asked.set(Some((
+                Proposal {
+                    title: button.clone(),
+                    operation,
+                    input,
+                    scope,
+                    destructive: true,
+                },
+                format!("{name} reads: “{response}”. The appeal is answered and stays under Done."),
+                steps,
+            )));
+        }
+    };
     rsx! {
         div { class: "ui-stack",
-            Select { id: "appeal-outcome", label: "Appeal decision", value: choice(),
-                options: vec![Choice::new("","Choose a decision"),Choice::new("uphold","Uphold the sanction"),
-                    Choice::new("reduce","Shorten the sanction"),Choice::new("lift","Lift the sanction")],
+            Select { id: "appeal-outcome", label: "Your answer", value: choice(), options: choices,
                 on_select: move |v| choice.set(v) }
             if choice() == "reduce" {
-                Select { id: "appeal-length", label: "Time left from now", value: length(),
-                    options: sanctions::LENGTHS[..4].iter().map(|(v,label)| Choice::new(*v,*label)).collect::<Vec<_>>(),
+                Select { id: "appeal-length", label: "Time left from now", value: span, options: lengths,
                     on_select: move |v| length.set(v) }
             }
-            TextField { id: "appeal-reason", label: "Reason for staff", value: reason(), on_edit: move |v| reason.set(v) }
+            TextField { id: "appeal-reason", label: "Why (only the team sees it)", value: reason(), on_edit: move |v| reason.set(v) }
             TextField { id: "appeal-response", label: "Answer to the player", value: reply(), on_edit: move |v| reply.set(v) }
-            ReviewButton { title: action.clone(), operation: DECIDE,
-                disabled: outcome.is_none() || reason().trim().is_empty() || reply().trim().is_empty(),
-                explanation: "{action} and close the appeal. Keep “{reason}” for staff. Send “{reply}” to the player.",
-                input: json!({"id":appeal,"expected_revision":revision,"outcome":outcome,"reason":reason(),"response":reply()}) }
+            Button { id: "appeal-decide", label: button, variant: ButtonVariant::Secondary,
+                disabled: missing || !workspace.connected() || asked.read().is_some(), on_press: ask }
+            if let Some((proposal, explanation, steps)) = asked() {
+                Change { proposal, explanation, steps, done: "Appeal answered.".to_owned(),
+                    explained: APPEAL_WARNING.to_owned(), on_close: move |_| asked.set(None),
+                    on_applied: move |_| changes += 1 }
+            }
         }
     }
 }
@@ -688,20 +944,20 @@ mod tests {
     use atoll_types::chat::MessageId;
 
     #[test]
-    fn appeal_review_names_the_same_change_as_the_recorded_outcome() {
+    fn an_answer_to_an_appeal_is_named_after_the_recorded_outcome() {
         assert_eq!(
-            appeal_outcome("uphold", ""),
-            Some((json!("uphold"), "Uphold the sanction".into()))
+            appeal_outcome("uphold", "", "mute"),
+            Some((json!("uphold"), "Keep the mute".into()))
         );
         assert_eq!(
-            appeal_outcome("lift", ""),
-            Some((json!("lift"), "Lift the sanction".into()))
+            appeal_outcome("lift", "", "ban"),
+            Some((json!("lift"), "Take back the ban".into()))
         );
-        let (decision, review) = appeal_outcome("reduce", "3600").unwrap();
+        let (decision, button) = appeal_outcome("reduce", "3600", "ban").unwrap();
         assert_eq!(decision, json!({"reduce":{"duration_seconds": 3600}}));
-        assert_eq!(review, "Shorten the sanction to 1 hour");
-        assert_eq!(appeal_outcome("reduce", "forever"), None);
-        assert_eq!(appeal_outcome("", ""), None);
+        assert_eq!(button, "Shorten the ban to 1 hour");
+        assert_eq!(appeal_outcome("reduce", "forever", "ban"), None);
+        assert_eq!(appeal_outcome("", "", "ban"), None);
     }
 
     #[test]

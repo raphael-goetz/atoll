@@ -239,7 +239,8 @@ pub(crate) async fn read<T: serde::de::DeserializeOwned>(
     operation: &str,
     input: &Value,
 ) -> Result<T, ApiError> {
-    Ok(client.read::<T>(operation, input).await?.output)
+    let answer = crate::live::reads::patient(async || client.read::<T>(operation, input).await);
+    Ok(answer.await?.output)
 }
 
 /// Short, user-facing text for a failed request. Never echoes input values.

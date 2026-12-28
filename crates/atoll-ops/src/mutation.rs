@@ -71,6 +71,9 @@ pub struct ReviewRules {
     pub related_grants: Vec<String>,
     /// Principals disqualified by their involvement in a previous decision.
     pub excluded_reviewers: Vec<String>,
+    /// The requester, when they may take back a decision of their own. The
+    /// audit log marks the change if they also confirm it.
+    pub own_decision: Option<String>,
 }
 
 /// Only installed on the post-verification context passed to apply.
@@ -260,6 +263,8 @@ pub struct AuditEvent<'a> {
     pub target: String,
     /// Staff member who confirmed this exact plan.
     pub approved_by: Option<&'a str>,
+    /// They took back a decision that they had made themselves.
+    pub own_decision: bool,
     /// Scope in which the change was authorized.
     pub scope: &'a str,
     /// Correlation and retry ID.
@@ -920,6 +925,7 @@ impl WriteServices {
                 let ReviewRules {
                     related_grants,
                     excluded_reviewers,
+                    own_decision,
                 } = O::review_rules(ctx, &input, tx)?;
                 for grant in &related_grants {
                     ctx.principal.authorize_related(grant, Some(tx))?;
@@ -974,6 +980,7 @@ impl WriteServices {
                     delegation: ctx.principal.credential().map(|id| id.to_string()),
                     target: O::audit_target(&output, &preview.impact),
                     approved_by: approved_by.as_deref(),
+                    own_decision: approved_by.is_some() && own_decision == approved_by,
                     scope: &ctx.principal.scope,
                     request_id: ctx.request_id,
                     operation: O::NAME,

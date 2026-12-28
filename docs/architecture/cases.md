@@ -99,6 +99,13 @@ wider entry or at `moderation.staff.set`. Reversals (`sanction.revoke`,
 reversal, or confirms the requester's plan with `plan.approve`. Appeal
 decisions use the same limits for both parties.
 
+One exception: whoever holds both `moderation.staff` and
+`moderation.permanent`, which of the built-in roles only the owner does, may
+take back or shorten a decision of their own. The adjustment in the sanction
+history and the audit row then carry `own_decision: true`. While an appeal
+against that decision waits, the exception does not apply, because it would
+decide the appeal.
+
 ## Handle a case
 
 | Operation | Grant | Effect |

@@ -17,7 +17,7 @@ use serde_json::json;
 
 use crate::{
     player::PlayerName,
-    staff::{Desk, Entry, Listing, Roster, Tab, history::When, listing},
+    staff::{Desk, Entry, Listing, Roster, Tab, history::When, listing, takeback::StoppedPlayers},
     workspace::Session,
 };
 
@@ -61,6 +61,7 @@ fn Directory() -> Element {
     // Changing either filter discards the old cursor stack and cancels any
     // pending read. Keep these mounted while the side panel opens and closes.
     rsx! {
+        StoppedPlayers {}
         for key in [format!("{server}:{prefix}")] {
             Rows { key: "{key}", prefix: prefix.clone(), server: server.clone(), sort: sort() }
         }

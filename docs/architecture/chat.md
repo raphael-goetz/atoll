@@ -264,6 +264,8 @@ for every attempt. Any other restriction, including a mute that reaches a
 player only through a shared address, answers "Chat is unavailable." Registered
 custom channels cannot impersonate built-in routes. Group administration belongs
 to the social authority. Removing a local mute cannot clear a network restriction.
+A mute that names `atoll:all` covers every key in this table, also of routes that
+are registered after it was issued. Help, `/support` and `/appeal` stay open.
 
 ### Provenance for adapters that verify signatures
 

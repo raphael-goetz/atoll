@@ -379,6 +379,7 @@ impl Mutation for DecideAppeal {
                 .iter()
                 .map(ToString::to_string)
                 .collect(),
+            ..Default::default()
         })
     }
 

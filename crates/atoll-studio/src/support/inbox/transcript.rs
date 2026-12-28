@@ -69,12 +69,14 @@ pub(super) fn author(line: &Line, accounts: &[Account], player: &str) -> String 
     }
 }
 
-pub(super) fn delivery(reached: Reached) -> &'static str {
-    match reached {
+/// Whether an answer of the team reached the player. What the player wrote
+/// has obviously arrived.
+pub(super) fn delivery(line: &Line) -> Option<&'static str> {
+    matches!(line.from, Author::Staff(_)).then_some(match line.delivery {
         Reached::Queued => "Queued",
         Reached::Delivered => "Delivered",
         Reached::Read => "Read",
-    }
+    })
 }
 
 #[component]
@@ -118,7 +120,7 @@ pub(super) fn Transcript(
                             time { class: "ui-message-time", datetime: "{line.at}", "{time(line.at)}" }
                         }
                         p { dir: "auto", "{line.body}" }
-                        span { class: "ui-caption", "{delivery(line.delivery)}" }
+                        if let Some(text) = delivery(line) { span { class: "ui-caption", "{text}" } }
                     }
                 }
             }

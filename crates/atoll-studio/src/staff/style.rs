@@ -4,15 +4,7 @@ r#"
 .players-main .ui-page-tabs { margin-block-end:var(--space-3) }
 .players-main .ui-page-head { margin-block-end:var(--space-6) }
 .players-main .ui-page-actions { max-inline-size:100% }
-.players-search { position:relative; display:flex; align-items:start; inline-size:18rem; max-inline-size:100% }
-.players-search:not(:focus-within) .players-matches { display:none }
-.players-matches { position:absolute; inset-inline:0; inset-block-start:100%; z-index:5; margin:0; padding:0;
-  list-style:none; background:var(--canvas-band); border:1px solid var(--border); max-block-size:45dvh; overflow:auto }
-.players-matches button { display:flex; align-items:baseline; gap:var(--space-2); justify-content:space-between;
-  inline-size:100%; text-align:start; font:inherit; border:0; padding:.625rem .75rem; cursor:pointer;
-  background:transparent; color:var(--text); outline-offset:-2px }
-.players-matches button:is(:hover,:focus-visible,.players-selected) { background:var(--selected) }
-.players-matches .ui-caption { text-align:end }
+.players-search { display:flex; align-items:start; inline-size:18rem; max-inline-size:100% }
 .players-search .ui-field { flex:1 1 15rem; min-inline-size:0 }
 .players-server-select { inline-size:12rem; max-inline-size:100% }
 .players-server-select label,.players-search label,.players-desk .ui-side-panel > .ui-panel-title h2 {
@@ -32,6 +24,12 @@ r#"
 .players-desk .players-name:hover { text-decoration:underline }
 .players-desk :is(.ui-stack,.players-advice,.players-profile,.players-action) > .ui-btn { justify-self:start; align-self:flex-start; inline-size:auto }
 .players-desk .studio-support-notes > .ui-btn { justify-self:start; align-self:flex-start; inline-size:auto }
+.players-active { display:flex; flex-wrap:wrap; align-items:center; gap:var(--space-2) var(--space-3);
+  padding:var(--space-3); background:var(--raised); border-inline-start:3px solid var(--warning) }
+.players-active > p { flex:1 1 12rem; min-inline-size:0 }
+#players-stopped { margin-block-end:var(--space-4) }
+.players-stopped th:first-child { inline-size:22% }
+.players-stopped tr :is(.ui-btn,p) { position:relative; z-index:1; margin:0 }
 .players-muted,.players-advice,.players-snippet { color:var(--muted) }
 .players-selected,.players-inbox-list li > [aria-pressed=true] { background:var(--selected) }
 .players-desk .ui-side-panel { position:relative; overflow:auto; overflow-wrap:anywhere; max-block-size:none; max-inline-size:100% }
@@ -124,12 +122,22 @@ r#"
   .studio-support-thread .ui-thread-log { max-block-size:clamp(12rem,40dvh,28rem) }
   .studio-support-thread .ui-composer { position:static }
   .players-main .ui-page-tabs { column-gap:var(--space-3) }
+  /* The list stands alone here, so nothing is open. */
+  .players-inbox[data-detail=list] .players-pick[data-selected=true]:not(:hover) { background:transparent; outline:none }
+  /* What waits comes first on a small screen. */
+  .players-main .ui-page-head { margin-block-end:var(--space-3) }
+  .players-inbox { margin-block:var(--space-2) }
+  .players-queue > .ui-field:first-child { flex-direction:row; align-items:center; gap:var(--space-2) }
 }
 @container players (width < 30rem) {
   .players-table :is(th,td) { padding-inline-end:.375rem; font-size:.875rem }
   .players-chat-log li { flex-wrap:wrap; gap:0 var(--space-2) }
   .players-chat-log li > div { order:1; flex-basis:100% }
   .players-day { grid-template-columns:minmax(0,1fr) }
+  .players-stopped thead { position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
+  .players-stopped,.players-stopped tbody { display:block }
+  .players-stopped tbody tr { display:grid; block-size:auto; padding-block:var(--space-2); border-block-end:1px solid var(--card-edge) }
+  .players-stopped tbody :is(th,td) { inline-size:auto; padding-block:.125rem; border:0 }
 }
 @media (forced-colors:active) {
   .players-selected,.players-pick[data-selected=true],.players-inbox-list [aria-pressed=true] { outline:2px solid Highlight; outline-offset:-2px }

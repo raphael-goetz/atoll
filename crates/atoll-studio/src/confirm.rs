@@ -335,6 +335,7 @@ pub fn Confirm(
         .unwrap_or_else(|_| "The details couldn’t be displayed.".into());
     let impact = plan.impact;
     let id = format!("plan-review-{}", dioxus::core::current_scope_id().0);
+    let button = format!("{id}-confirm");
     let variant = if destructive {
         ButtonVariant::Destructive
     } else {
@@ -344,7 +345,7 @@ pub fn Confirm(
         Modal { id, title: crate::words::term("plan"), kind: ModalKind::Confirmation,
             on_dismiss: on_cancel, pending: busy,
             actions: rsx! {
-                Button { label: action, variant, pending, disabled: !ready,
+                Button { id: button, label: action, variant, pending, disabled: !ready,
                     on_press: move |_| {
                         if clock.remaining().is_zero() {
                             expired.set(true);

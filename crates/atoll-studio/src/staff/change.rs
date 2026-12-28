@@ -1,6 +1,6 @@
 //! Dialog for operations whose receipt is needed for the next step (the
-//! new case, the sanction being attached, or an export in progress).
-use atoll_types::{ApiError, CaseId, ErrorCode, NetworkId, Plan};
+//! new report, the decision that closes it, or an export in progress).
+use atoll_types::{ApiError, CaseId, ErrorCode, NetworkId, Plan, players::PlayerRef};
 use dioxus::prelude::*;
 use serde_json::Value;
 use std::{collections::BTreeMap, pin::Pin};
@@ -8,9 +8,12 @@ use std::{collections::BTreeMap, pin::Pin};
 use super::Workspace;
 use crate::{
     actions::Feedback,
-    confirm::Confirm,
+    confirm::{Confirm, Failed},
     instances::Proposal,
-    support::{Workload, timeline::Decision},
+    support::{
+        Workload,
+        timeline::decision::{ISSUE, Progress, Reviewed, Said, Steps},
+    },
 };
 
 fn receipt_text(operation: &str) -> &'static str {
@@ -18,11 +21,10 @@ fn receipt_text(operation: &str) -> &'static str {
         "support.close" => "Conversation closed.",
         "support.assign" => "Conversation handed over.",
         "moderation.case.open" => "Report saved.",
-        "moderation.case.claim" => "Report claimed.",
+        "moderation.case.claim" => "You have this report now.",
         "moderation.case.comment" => "Staff note saved.",
-        "moderation.case.resolve" => "Report resolved.",
+        "moderation.case.resolve" => "Report closed.",
         "moderation.appeal.decide" => "Appeal decided.",
-        "sanction.issue" => "Sanction recorded.",
         "observe.start" => "Observation requested.",
         "privacy.export" => "Export requested.",
         "privacy.erase" => "Erasure requested.",
@@ -39,7 +41,7 @@ pub(crate) fn problem(error: &ApiError) -> String {
             "This changed while you were working. Check the latest details and try again."
         }
         ErrorCode::Forbidden => {
-            "You can’t do that here. Check your rights, limits and who claimed the case."
+            "You can’t do that here. Check your rights and limits, and who has this report."
         }
         ErrorCode::NotFound => "This record is no longer available. Refresh the list.",
         ErrorCode::InvalidInput => "Check the reason, length and selection, then try again.",
@@ -49,30 +51,45 @@ pub(crate) fn problem(error: &ApiError) -> String {
     .into()
 }
 
+/// The report of a decision. The player, while there is no report yet.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum About {
+    Report(CaseId),
+    Player(PlayerRef),
+}
+
+impl From<&Steps> for About {
+    fn from(steps: &Steps) -> Self {
+        steps
+            .case()
+            .map_or_else(|| Self::Player(steps.subject()), Self::Report)
+    }
+}
+
 struct Job {
-    case: CaseId,
+    about: About,
     run: Pin<Box<dyn Future<Output = Result<(), String>>>>,
 }
 
 /// A callback runs with the scope where it was created. Spawn confirmed
 /// decisions here so changing the selection cannot interrupt a later write.
 #[derive(Clone, Copy)]
-pub(super) struct Decisions {
+pub(crate) struct Decisions {
     start: Callback<Job>,
-    status: Signal<BTreeMap<CaseId, Option<String>>>,
+    status: Signal<BTreeMap<About, Option<String>>>,
 }
 
 pub(super) fn use_decisions() -> Decisions {
     let mut status = use_signal(BTreeMap::new);
     let start = use_callback(move |job: Job| {
-        status.write().insert(job.case, None);
+        status.write().insert(job.about, None);
         spawn(async move {
             match job.run.await {
                 Ok(()) => {
-                    status.write().remove(&job.case);
+                    status.write().remove(&job.about);
                 }
                 Err(message) => {
-                    status.write().insert(job.case, Some(message));
+                    status.write().insert(job.about, Some(message));
                 }
             }
         });
@@ -81,17 +98,37 @@ pub(super) fn use_decisions() -> Decisions {
 }
 
 impl Decisions {
+    /// Run a confirmed decision to its end, also when its dialog goes away.
+    /// Returns false while another one about the same report still runs.
+    pub(crate) fn run(
+        self,
+        about: About,
+        run: impl Future<Output = Result<(), String>> + 'static,
+    ) -> bool {
+        if self.status.peek().get(&about).is_some_and(Option::is_none) {
+            return false;
+        }
+        self.start.call(Job {
+            about,
+            run: Box::pin(run),
+        });
+        true
+    }
+
     pub(super) fn notices(mut self, network: NetworkId) -> Element {
         rsx! {
             for (id, message) in (self.status)() {
-                div { key: "{id}", class: "ui-row",
+                div { class: "ui-row",
                     if let Some(message) = message {
                         p { role: "alert", "{message}" }
-                        Link { to: crate::support::timeline::link(network,id), "Check report" }
+                        match id {
+                            About::Report(case) => rsx! { Link { to: crate::support::timeline::link(network,case), "Check report" } },
+                            About::Player(player) => rsx! { Link { to: crate::player::permalink(network,player), "Check player" } },
+                        }
                         atoll_ui::Button { label:"Dismiss", variant:atoll_ui::ButtonVariant::Ghost,
                             on_press: move |_| { self.status.write().remove(&id); } }
                     } else {
-                        p { role:"status", "Saving the report decision…" }
+                        p { role:"status", "Saving the decision…" }
                     }
                 }
             }
@@ -103,7 +140,12 @@ impl Decisions {
 pub(crate) fn Change(
     proposal: Proposal,
     explanation: String,
-    report: Option<Decision>,
+    steps: Option<Steps>,
+    /// What to say afterwards, and in messages about a half done decision.
+    done: Option<String>,
+    said: Option<Said>,
+    /// A warning of the plan that the explanation or the form covers.
+    explained: Option<String>,
     on_applied: EventHandler<Value>,
     on_close: EventHandler<()>,
 ) -> Element {
@@ -114,28 +156,28 @@ pub(crate) fn Change(
     let decisions = try_consume_context::<Decisions>();
     let router = router();
     let planned = proposal.clone();
+    let durations = move |operation: &str| {
+        workspace.catalog.peek().iter().any(|op| {
+            op.name == operation
+                && op.input_schema["properties"]
+                    .get("duration_seconds")
+                    .is_some()
+        })
+    };
     let mut review = use_resource(move || {
         let planned = planned.clone();
         async move {
-            let supports_duration = workspace.catalog.peek().iter().any(|op| {
-                op.name == planned.operation
-                    && op.input_schema["properties"]
-                        .get("duration_seconds")
-                        .is_some()
-            });
-            super::sanctions::plan(
-                &client(),
-                planned.operation,
-                planned.input,
-                supports_duration,
-            )
-            .await
+            let supported = durations(planned.operation);
+            super::sanctions::plan(&client(), planned.operation, planned.input, supported).await
         }
     });
     let mut busy = use_signal(|| false);
     let mut error = use_signal(|| None::<String>);
+    let mut progress = use_signal(Progress::default);
+    let mut stopped = use_signal(|| None::<(Plan, String)>);
     let applying = proposal.clone();
-    let confirm = move |plan: Plan| {
+    let following = steps.clone();
+    let confirm = use_callback(move |plan: Plan| {
         if *busy.peek() || !workspace.connected() {
             return;
         }
@@ -147,19 +189,36 @@ pub(crate) fn Change(
             return;
         }
         proposal.input = input;
-        let address = match (report, workspace.network) {
-            (Some(decision), Some(network)) => {
-                crate::support::timeline::link(network, decision.case())
-            }
+        let steps = following.clone();
+        let address = match (steps.as_ref().and_then(Steps::case), workspace.network) {
+            (Some(case), Some(network)) => crate::support::timeline::link(network, case),
             _ => router.full_route_string(),
         };
+        let about = steps.as_ref().map(About::from);
+        let message = done
+            .clone()
+            .unwrap_or_else(|| receipt_text(proposal.operation).into());
+        let said = said.clone().unwrap_or(Said {
+            player: "this player".into(),
+            done: "stopped",
+        });
+        let durations = durations(match &steps {
+            Some(Steps::New { .. } | Steps::Report(_)) => ISSUE,
+            _ => proposal.operation,
+        });
         let current_client = client();
+        let mut reached = *progress.peek();
         busy.set(true);
         let run = async move {
-            let result = if let Some(decision) = report {
-                decision
-                    .apply(&current_client, proposal.operation, &proposal.input, &plan)
-                    .await
+            let result = if let Some(steps) = &steps {
+                let reviewed = Reviewed {
+                    operation: proposal.operation,
+                    input: &proposal.input,
+                    plan: &plan,
+                    said: &said,
+                    durations,
+                };
+                steps.run(&current_client, reviewed, &mut reached).await
             } else {
                 current_client
                     .confirm(&plan.digest)
@@ -170,11 +229,6 @@ pub(crate) fn Change(
             };
             match result {
                 Ok(receipt) => {
-                    let message = if report.is_some() && proposal.operation == "sanction.issue" {
-                        "Sanction recorded and report resolved."
-                    } else {
-                        receipt_text(proposal.operation)
-                    };
                     feedback.saved(message, address);
                     // A staff member can now be looking at a different case.
                     // Never call handlers from a released dialog.
@@ -189,9 +243,14 @@ pub(crate) fn Change(
                 Err(failure) => {
                     if busy.try_peek().is_ok() {
                         busy.set(false);
-                        error.set(Some(failure.clone()));
+                        progress.set(reached);
+                        if steps.is_some() {
+                            stopped.set(Some((plan, failure.clone())));
+                        } else {
+                            error.set(Some(failure.clone()));
+                        }
                     }
-                    if report.is_some()
+                    if steps.is_some()
                         && let Some(mut queue) = workload
                     {
                         queue.changes += 1;
@@ -200,36 +259,37 @@ pub(crate) fn Change(
                 }
             }
         };
-        if let Some(decision) = report {
+        if let Some(about) = about {
             let Some(desk) = decisions else {
                 busy.set(false);
-                error.set(Some("Reopen the report to review this decision.".into()));
+                error.set(Some("Reload the page to decide this.".into()));
                 return;
             };
-            let case = decision.case();
-            if desk.status.peek().get(&case).is_some_and(Option::is_none) {
+            if !desk.run(about, run) {
                 busy.set(false);
-                error.set(Some(
-                    "A decision for this report is already being saved.".into(),
-                ));
-                return;
+                error.set(Some("A decision is already being saved.".into()));
             }
-            desk.start.call(Job {
-                case,
-                run: Box::pin(run),
-            });
         } else {
             spawn(async move {
                 let _ = run.await;
             });
         }
-    };
+    });
+    if let Some((plan, message)) = stopped() {
+        return rsx! {
+            Failed { action: proposal.title, message, on_cancel: on_close,
+                on_retry: move |()| {
+                    stopped.set(None);
+                    confirm.call(plan.clone());
+                } }
+        };
+    }
     // Confirm compares the exact network with the current session and displays its name.
     let scope = proposal.scope;
     let players = if !scope.target.trim().is_empty()
         && matches!(
             proposal.operation,
-            "sanction.issue" | "privacy.export" | "privacy.erase"
+            "sanction.issue" | "moderation.appeal.decide" | "privacy.export" | "privacy.erase"
         ) {
         crate::confirm::Players::NamedPlayer
     } else {
@@ -246,9 +306,9 @@ pub(crate) fn Change(
         },
         Some(Ok((plan, _))) => rsx! {
             Confirm { plan: plan.clone(), scope, players, action: proposal.title, destructive: proposal.destructive,
-                connected: workspace.connected(), sentences: vec![explanation],
+                connected: workspace.connected(), sentences: vec![explanation], explained_warning: explained,
                 pending: busy().then(|| "Saving".into()), error: error(),
-                on_confirm: confirm, on_cancel: on_close }
+                on_confirm: move |plan| confirm.call(plan), on_cancel: on_close }
         },
     }
 }
@@ -269,10 +329,10 @@ mod tests {
             button { id: "confirm", onclick: move |_| {
                 let finish = finish.clone();
                 decisions.start.call(Job {
-                    case: CaseId::generate(),
+                    about: About::Report(CaseId::generate()),
                     run: Box::pin(async move {
                         finish.notified().await;
-                        Err("Sanction recorded. Check the report.".into())
+                        Err("Diver is muted, but the report is still open.".into())
                     }),
                 });
             }, "Confirm" }
@@ -304,7 +364,7 @@ mod tests {
         assert!(!dioxus::ssr::render(&dom).contains("Confirm"));
         interact(&mut dom, "finish", None);
         settle(&mut dom, "the failed closure", |s| {
-            s.contains("Sanction recorded. Check the report.")
+            s.contains("Diver is muted, but the report is still open.")
         })
         .await;
     }

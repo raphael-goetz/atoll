@@ -377,8 +377,11 @@ pub struct Assessment {
     pub before: Option<Restriction>,
     /// The requester and reviewer both need the permanent-action grant.
     pub permanent: bool,
-    /// The original decision makers cannot review this reversal.
+    /// The original decision makers cannot review this reversal, unless
+    /// [Assessment::takes_back] lets one of them.
     pub excluded_reviewers: Vec<AccountId>,
+    /// An appeal against the decision is waiting for an independent reviewer.
+    pub appealed: bool,
     terms: Restriction,
     original: Option<Sanction>,
 }
@@ -389,6 +392,14 @@ const LONGEST: Duration = Duration::from_secs(3653 * 24 * 60 * 60);
 
 fn endless(expires_at: Option<Timestamp>, now: Timestamp) -> bool {
     expires_at.is_none_or(|end| end.duration_since(now).is_some_and(|left| left > LONGEST))
+}
+
+impl Assessment {
+    /// Whether this change takes back a decision of `account` that nobody
+    /// appealed. Only an account with [Managers::owner] may confirm it.
+    pub fn takes_back(&self, account: AccountId) -> bool {
+        !self.appealed && self.excluded_reviewers.contains(&account)
+    }
 }
 
 fn current(sanction: &Sanction) -> Option<Restriction> {
@@ -438,6 +449,7 @@ pub fn inspect_by(
     let mut original = None;
     let mut before = None;
     let mut excluded_reviewers = vec![];
+    let mut appealed = false;
     let terms = match change {
         Change::Issue(i) => {
             let terms = Restriction {
@@ -480,6 +492,7 @@ pub fn inspect_by(
             excluded_reviewers.push(sanction.issuance.requested_by);
             excluded_reviewers.push(sanction.issuance.confirmed_by);
             excluded_reviewers.dedup();
+            appealed = crate::appeals::undecided(tx, network, *id)?;
             original = Some(sanction);
             let mut visible = terms.clone();
             visible.address_exemptions.clear();
@@ -495,6 +508,7 @@ pub fn inspect_by(
         before,
         permanent,
         excluded_reviewers,
+        appealed,
         terms,
         original,
     })
@@ -529,6 +543,11 @@ pub struct Managers {
     pub requester: bool,
     /// The reviewer holds `moderation.staff`.
     pub reviewer: bool,
+    /// Both parties hold `moderation.staff` and `moderation.permanent`, which
+    /// of the built-in roles only the owner has. One person who is both
+    /// parties may then take back a decision of their own, except while an
+    /// appeal against it waits.
+    pub owner: bool,
 }
 
 /// [commit] with known directory management grants of both parties.
@@ -548,7 +567,12 @@ pub fn commit_by(
     if review.permanent && !confirmation.permanent {
         return Err(denied());
     }
-    if review.excluded_reviewers.contains(&confirmation.reviewer) {
+    let own_decision = review.excluded_reviewers.contains(&confirmation.reviewer);
+    if own_decision
+        && !(managers.owner
+            && confirmation.requester == confirmation.reviewer
+            && review.takes_back(confirmation.reviewer))
+    {
         return Err(independent());
     }
     let reviewer = Actor {
@@ -602,6 +626,7 @@ pub fn commit_by(
             sanction.adjustments.push(Adjustment {
                 decision,
                 expires_at,
+                own_decision,
             });
             tx.put(RECORDS, &(network, id), &sanction, None)?;
             atoll_store::insights::record(
@@ -657,7 +682,32 @@ fn page(
             .1
             .map(|player| feed::revision(tx, key.0, player))
             .transpose()?,
+        limits: None,
     })
+}
+
+/// What the staff directory lets `actor` decide for the whole network: the
+/// actions, and the longest restriction with an end in seconds.
+pub fn own_limits(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    actor: Actor,
+) -> Result<(Vec<&'static str>, u64), ApiError> {
+    let policy = directory(tx, network)?.value;
+    let limits = policy.limits(actor);
+    let kinds = [
+        KindName::Warn,
+        KindName::Kick,
+        KindName::Mute,
+        KindName::Ban,
+        KindName::Confine,
+    ];
+    let actions = kinds
+        .into_iter()
+        .filter(|kind| limits.covers_scope(&SanctionScope::Network) && limits.allows_kind(*kind))
+        .map(KindName::label)
+        .collect();
+    Ok((actions, limits.max_duration_secs))
 }
 
 /// List a single player's sanction history and revision.

@@ -271,7 +271,8 @@ async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_vi
         &mut dom,
         "the offline name, report and moderation action",
         |s| {
-            s.contains("<h2>Diver</h2>")
+            s.contains("id=\"player-heading\"")
+                && s.contains(">Diver</h2>")
                 && s.contains("profile-sanction")
                 && s.contains("Last here")
                 && s.contains("Reported for Check the pier")
@@ -291,10 +292,14 @@ async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_vi
     assert!(!history.contains(">Open report<"));
     interact(&mut dom, "profile-sanction", None);
     let form = settle(&mut dom, "the next step for the open case", |s| {
-        s.contains("profile-review") && s.contains("Earlier sanctions")
+        s.contains("profile-review") && s.contains("Mute for 10 minutes")
     })
     .await;
-    assert!(form.contains(">Next<"));
+    assert!(form.contains("Open reports"));
+    assert!(
+        !form.contains("For ever"),
+        "the server refuses it to moderators"
+    );
     let supporter = host.staff("answerer", "supporter").await;
     let page = render(
         &supporter,
@@ -413,7 +418,13 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
     open(
         &moderator,
         &profile,
-        &["Mariner", "Lookout", "harbor_world", "Move", "First seen"],
+        &[
+            "Mariner",
+            "Lookout",
+            "harbor_world",
+            ">Watch<",
+            "First seen",
+        ],
     )
     .await;
     let limited = render(&supporter, &profile, "class=\"players-profile\"").await;
@@ -573,23 +584,23 @@ fn a_row_action_reviews_and_targets_the_exact_session_it_showed() {
     let with = entry(true, &["observe.teleport", "unknown"]);
     assert!(proposal(&with, "observe.spectate", scope.clone()).is_none());
     assert!(proposal(&with, "unknown", scope.clone()).is_none());
-    let review = proposal(&with, "observe.teleport", scope).unwrap();
+    let draft = proposal(&with, "observe.teleport", scope).unwrap();
     let session = with.session.as_ref().unwrap();
-    assert_eq!(review.input["target"]["epoch"], json!(session.epoch));
+    assert_eq!(draft.input["target"]["epoch"], json!(session.epoch));
     assert_eq!(
-        review.input["target"]["destination"],
+        draft.input["target"]["destination"],
         json!(session.destination)
     );
-    assert_eq!(review.input["mode"], "teleport");
-    assert_eq!(review.scope.network, "lagoon");
-    assert!(review.scope.target.contains("Diver"));
+    assert_eq!(draft.input["mode"], "teleport");
+    assert_eq!(draft.scope.network, "lagoon");
+    assert!(draft.scope.target.contains("Diver"));
     assert!(
-        review
+        draft
             .scope
             .target
             .contains("only after the destination server confirms")
     );
-    assert!(!review.scope.target.contains(&session.epoch.to_string()));
+    assert!(!draft.scope.target.contains(&session.epoch.to_string()));
     assert_eq!(
         stage_label(&json!("awaiting_ready")),
         "Waiting for the destination server to confirm"

@@ -84,6 +84,12 @@ pub enum SanctionScope {
     Channel(String),
 }
 
+/// The channel name that stands for every chat in [`SanctionKind::Mute`],
+/// including the channels that an owner registers later. Programs from before
+/// it was reserved read it as one more channel name. Name the usual channels
+/// beside it for them.
+pub const EVERY_CHANNEL: &str = "atoll:all";
+
 /// The action as authorized, including all parameters needed at the edge.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -100,6 +106,7 @@ pub enum SanctionKind {
     /// Refuse dispatch on each of the named channels.
     Mute {
         /// Canonical channel names, including registered custom channels.
+        /// `atoll:all` stands for every chat of the network.
         channels: BTreeSet<String>,
     },
     /// Limit play to a designated destination and retain access to help.

@@ -1,5 +1,8 @@
 use super::*;
 mod panel;
+mod stopping;
+pub(crate) use stopping::Host;
+
 /// The real identity service, the real job worker and the panel together.
 #[tokio::test]
 async fn a_case_shows_its_queued_assessment_and_then_the_result() {
@@ -42,7 +45,11 @@ async fn a_case_shows_its_queued_assessment_and_then_the_result() {
     open(
         &owner,
         &page,
-        &["GRIMBERT insults everybody", "Reported by", ">Claim<"],
+        &[
+            "GRIMBERT insults everybody",
+            "Reported by",
+            ">Close report<",
+        ],
     )
     .await;
 
@@ -150,14 +157,17 @@ async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
     .await;
     interact(&mut dom, &entry, None);
     let before = settle(&mut dom, "the unclaimed thread ready for a reply", |html| {
-        html.contains("I lost my items")
-            && html.contains("Nobody has taken this yet")
-            && html.contains("support-claim")
-            && html.contains("Add a note for the team")
+        html.contains("I lost my items") && html.contains("Add a note for the team")
     })
     .await;
     for distraction in [
         "No owner",
+        "Nobody has taken this yet",
+        "support-claim",
+        "I’ll take it",
+        "has this",
+        // What the player wrote has obviously arrived.
+        ">Delivered<",
         "Claim the conversation",
         "Jump to latest",
         "Pause following",
@@ -175,7 +185,7 @@ async fn sending_a_support_reply_claims_it_and_keeps_notes_private() {
             && html.contains("Solved")
     })
     .await;
-    assert!(!after.contains("support-claim"));
+    assert!(after.contains(">Queued<") || after.contains(">Delivered<"));
     assert!(!after.contains("Reply queued."));
     interact(&mut dom, "support-note", Some("Known problem"));
     interact(&mut dom, "support-note-add", None);
@@ -273,14 +283,21 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
         .unwrap();
     auth.player_disconnect(subject, logged_in.session().epoch)
         .unwrap();
-    let path = format!("/support?network={network}");
+    // The Inbox begins with what waits. Players has the search.
+    open(
+        &owner,
+        &format!("/support?network={network}"),
+        &["The inbox is empty. Players write to you with /support in the game."],
+    )
+    .await;
+    let path = format!("/players?network={network}");
     let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
     let mut dom = VirtualDom::new(DetailedApp)
         .with_root_context(history.clone())
         .with_root_context(owner.clone());
     dom.rebuild_in_place();
-    let html = settle(&mut dom, "the Inbox tab and search", |html| {
-        html.contains("find-player") && html.contains("The inbox is empty")
+    let html = settle(&mut dom, "the Players tab and search", |html| {
+        html.contains("find-player") && html.contains("Windward")
     })
     .await;
     for label in ["Players", "Chat", "Inbox"] {
@@ -288,15 +305,18 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     }
     assert!(!html.contains("ui-wait-count"));
     find_player(&mut dom, "Windward");
-    let html = settle(&mut dom, "the offline player beside the inbox", |html| {
+    let html = settle(&mut dom, "the offline player beside the list", |html| {
         html.contains("Last here") && html.contains("profile-sanction")
     })
     .await;
-    assert!(html.contains("The inbox is empty"));
-    assert!(!html.contains(">Move<"));
+    assert!(html.contains("player-directory"));
+    // Nobody can watch an offline player or answer one who never wrote.
+    for absent in ["profile-watch", "profile-message", "players-active"] {
+        assert!(!html.contains(absent), "{absent}");
+    }
     interact(&mut dom, "profile-sanction", None);
-    let form = settle(&mut dom, "sanctions beside the offline player", |html| {
-        html.contains("Earlier sanctions") && html.contains("profile-kind")
+    let form = settle(&mut dom, "the choice beside the offline player", |html| {
+        html.contains("Mute for 10 minutes") && html.contains("profile-kind")
     })
     .await;
     assert!(!form.contains(">Kick<"));
@@ -306,10 +326,10 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     interact(&mut dom, "profile-kind", Some("ban"));
     interact(&mut dom, "profile-reason", Some("Spamming chat"));
     interact(&mut dom, "profile-review", None);
-    settle(&mut dom, "review the report before a sanction", |html| {
-        html.contains("What will happen")
-            && html.contains("Record a report about Windward")
-            && html.contains("Spamming chat")
+    settle(&mut dom, "one question about the ban", |html| {
+        html.contains("Ban Windward for 10 minutes?")
+            && html.contains("Windward reads: “Spamming chat”.")
+            && html.contains("A report with this reason stays under Done.")
     })
     .await;
     let address = history.current_route();
@@ -318,7 +338,7 @@ async fn offline_search_keeps_the_tab_and_reopens_without_a_name_in_the_address(
     // Optional route arguments can leave an empty query slot. Check the
     // selected tab, network and typed reference independently of punctuation.
     assert!(
-        matches!(page.parse::<crate::Route>().unwrap(), crate::Route::Support { network: Some(id), .. } if id == network.to_string())
+        matches!(page.parse::<crate::Route>().unwrap(), crate::Route::PlayerStats { network: Some(id), .. } if id == network.to_string())
     );
     let reference = selection.parse().unwrap();
     let scoped = owner

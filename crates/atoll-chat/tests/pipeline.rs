@@ -12,7 +12,8 @@ use atoll_types::{
         filter::{Action, Matcher, Rule},
     },
     moderation::{
-        Check, CheckContext, Explanation, Restriction, SanctionId, SanctionKind, SanctionScope,
+        Check, CheckContext, EVERY_CHANNEL, Explanation, Restriction, SanctionId, SanctionKind,
+        SanctionScope,
     },
     players::{PlayerRef, SessionEpoch},
 };
@@ -192,6 +193,19 @@ fn every_route_enforces_the_final_canonical_sanction_before_dispatch() -> Result
             [Outcome::Attempted, Outcome::Delivered]
         );
         assert_eq!(allowed.record.delivered, 1);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_mute_of_every_chat_reaches_groups_and_the_channel_of_an_owner() -> Result {
+    let w = World::new();
+    let every = [w.mute(EVERY_CHANNEL)];
+    for route in w.routes() {
+        rejected(&w.once(route.clone(), &every)?, Rejection::Restricted);
+        // An older mute still covers only the channel it names.
+        let older = w.once(route.clone(), &[w.mute("public")])?;
+        assert_eq!(older.record.delivered, u32::from(route != Route::Public));
     }
     Ok(())
 }

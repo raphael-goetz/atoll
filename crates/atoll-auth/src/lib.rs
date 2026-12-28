@@ -255,6 +255,7 @@ impl AuditSink for AuditLog {
                     plan_id: Some(event.plan_id),
                     digest: Some(event.digest.into()),
                     approved_by: event.approved_by.map(String::from),
+                    own_decision: event.own_decision,
                     reason: None,
                     request: event.request.clone(),
                 },

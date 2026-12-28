@@ -77,7 +77,9 @@ All writes require `expected_revision` (initially zero) and the
 [plan and confirmation protocol](../../docs/architecture/ai.md#authority-and-review).
 An agent can propose a decision. A staff session must confirm the exact
 digest before it can commit. The original requester and confirming issuer
-are both ineligible to approve a reduction or revocation. A stale revision
+are both ineligible to approve a reduction or revocation, except that an
+owner may take back a decision of their own that nobody appealed
+([rules](../../docs/architecture/cases.md#staff-directory)). A stale revision
 requires a new review. A retry of the same committed plan with the same
 request ID returns its receipt.
 
@@ -134,6 +136,9 @@ call `EdgeCache::check` after mutable handlers and before the effect. Use
 `incomplete`. A stale admission also sets `unverified`. All applicable
 messages are separate literal components. Never reparse them as commands or
 markup. Resolve chat aliases to the final channel using `policy::command`.
+The channel name `atoll:all` in a mute stands for every chat, including the
+channels an owner registers later. A program from before that name reads it as
+one more channel, so name the usual channels beside it.
 Reserve `Check::Help` for a verified support route. Confinement allows only
 the specified destination and keeps help available.
 

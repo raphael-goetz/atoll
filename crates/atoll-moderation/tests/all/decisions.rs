@@ -5,8 +5,8 @@ use std::{net::Ipv4Addr, time::Duration};
 
 use atoll_moderation::{
     decisions::{
-        Change, Confirmation, INDEPENDENT_ADVICE, NetworkPolicy, RoleLimits, commit, configure,
-        explain, list, preview,
+        Change, Confirmation, INDEPENDENT_ADVICE, Managers, NetworkPolicy, RoleLimits, commit,
+        commit_by, configure, explain, list, preview,
     },
     feed::Feed,
     policy::{address_range, address_tokens},
@@ -323,4 +323,56 @@ fn independent_review_preserves_overlapping_terms_and_original_history() -> atol
         );
         Ok(())
     })
+}
+
+#[test]
+fn only_one_person_with_the_rights_of_an_owner_reverses_their_own_decision()
+-> atoll_store::Result<()> {
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path())?;
+    let network = NetworkId::generate();
+    let now = "2026-01-01T00:00:00Z".parse().unwrap();
+    let [owner, other] = [AccountId::generate(), AccountId::generate()];
+    let subject = PlayerRef::generate();
+    let issue = ban(subject, now);
+    // One of them asked for the ban and the other one confirmed it.
+    let issued = submit(&store, network, now, owner, other, Change::Issue(&issue))?;
+    let revoke = Revoke {
+        subject,
+        id: issued.id,
+        expected_revision: issued.revision,
+        reason: "My mistake".into(),
+    };
+    let submit = |requester, reviewer, owner| {
+        let confirmation = Confirmation {
+            requester,
+            reviewer,
+            permanent: true,
+        };
+        let managers = Managers {
+            requester: true,
+            reviewer: true,
+            owner,
+        };
+        store
+            .write(|tx| {
+                Ok(commit_by(
+                    tx,
+                    network,
+                    confirmation,
+                    managers,
+                    Change::Revoke(&revoke),
+                    now,
+                )?)
+            })
+            .map_err(ApiError::from)
+    };
+    rejected(submit(owner, owner, false), ErrorCode::Forbidden);
+    rejected(submit(other, other, false), ErrorCode::Forbidden);
+    rejected(submit(other, owner, true), ErrorCode::Forbidden);
+    submit(owner, owner, true)?;
+    let details = store.read(|tx| Ok(explain(tx, network, Explain { id: issued.id })?))?;
+    assert!(details.current.is_none());
+    assert!(details.sanction.adjustments[0].own_decision);
+    Ok(())
 }

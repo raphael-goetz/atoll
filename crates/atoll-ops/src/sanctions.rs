@@ -16,7 +16,8 @@ use atoll_types::{
     },
     players::PlayerRef,
     sanctions::{
-        Details, Explain, Issue, List, PreviewPolicy, Receipt, Reduce, Revoke, SanctionPage, Search,
+        Details, Explain, Issue, List, OwnLimits, PreviewPolicy, Receipt, Reduce, Revoke,
+        SanctionPage, Search,
     },
 };
 use schemars::JsonSchema;
@@ -30,6 +31,8 @@ use crate::{
 };
 
 const PERMANENT: &str = "moderation.permanent";
+const OWN_DECISION: &str =
+    "You take back a decision of your own. The history and the audit log say so.";
 
 fn denied() -> ApiError {
     ApiError::new(ErrorCode::Forbidden, "Insufficient sanction authority")
@@ -246,7 +249,7 @@ impl Proposal for IssueInput {
 
 impl Proposal for Revoke {
     const NAME: &'static str = "sanction.revoke";
-    const SUMMARY: &'static str = "Withdraw a sanction after independent staff review";
+    const SUMMARY: &'static str = "Withdraw a sanction after staff review";
 
     fn terms(&self, _: Timestamp) -> Result<Terms, ApiError> {
         Ok(Terms::Revoke(self.clone()))
@@ -255,7 +258,7 @@ impl Proposal for Revoke {
 
 impl Proposal for ReduceInput {
     const NAME: &'static str = "sanction.reduce";
-    const SUMMARY: &'static str = "Shorten a restriction after independent staff review";
+    const SUMMARY: &'static str = "Shorten a restriction after staff review";
 
     fn terms(&self, now: Timestamp) -> Result<Terms, ApiError> {
         Ok(Terms::Reduce(Reduce {
@@ -275,7 +278,7 @@ impl<I: Proposal> Operation for Decide<I> {
     type Output = Receipt;
     const NAME: &'static str = I::NAME;
     const SUMMARY: &'static str = I::SUMMARY;
-    const DESCRIPTION: &'static str = "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation.";
+    const DESCRIPTION: &'static str = "Supply the current subject revision and exact effects in network scope. A length in duration_seconds counts from the confirmation, not from the plan. Apply requires a staff-confirmed plan. Only a reviewer independent of the original decision can confirm a reduction or revocation. One exception: a person with moderation.staff and moderation.permanent, such as an owner, may take back a decision of their own while no appeal against it waits. The history and the audit log mark it.";
     const RISK: Risk = Risk::Write;
     const CAPABILITY: &'static str = "moderation.sanction";
     const IDEMPOTENT: bool = true;
@@ -349,6 +352,12 @@ fn check_issue(
     Ok(())
 }
 
+// The requester, when this takes back a decision of their own and they may.
+fn takes_back(ctx: &Context, assessment: &Assessment) -> Option<AccountId> {
+    let (_, account) = identity(ctx).ok()?;
+    (assessment.takes_back(account) && crate::moderation_staff::owner(ctx)).then_some(account)
+}
+
 fn inspect(
     ctx: &Context,
     input: &impl Proposal,
@@ -382,6 +391,7 @@ impl<I: Proposal> Mutation for Decide<I> {
         tx: &impl ReadTransaction,
     ) -> Result<ReviewRules, ApiError> {
         let (assessment, _) = inspect(ctx, input, tx)?;
+        let own = takes_back(ctx, &assessment);
         Ok(ReviewRules {
             related_grants: if assessment.permanent {
                 vec![PERMANENT.into()]
@@ -391,8 +401,10 @@ impl<I: Proposal> Mutation for Decide<I> {
             excluded_reviewers: assessment
                 .excluded_reviewers
                 .iter()
+                .filter(|account| Some(**account) != own)
                 .map(ToString::to_string)
                 .collect(),
+            own_decision: own.map(|account| account.to_string()),
         })
     }
 
@@ -407,7 +419,10 @@ impl<I: Proposal> Mutation for Decide<I> {
         if assessment.permanent {
             warnings.push("Both parties need the permanent sanction grant.".into());
         }
-        if !assessment.excluded_reviewers.is_empty() {
+        let own = takes_back(ctx, &assessment);
+        if own.is_some() {
+            warnings.push(OWN_DECISION.into());
+        } else if !assessment.excluded_reviewers.is_empty() {
             warnings.push("An independent staff reviewer must confirm this change.".into());
         }
         let additional = match terms.change() {
@@ -421,7 +436,11 @@ impl<I: Proposal> Mutation for Decide<I> {
             warnings.push("This address selector can affect other players. Bound staff characters are exempt from indirect matches.".into());
         }
         Ok(Preview {
-            observed: json!([assessment.policy_revision, assessment.excluded_reviewers]),
+            observed: json!([
+                assessment.policy_revision,
+                assessment.excluded_reviewers,
+                own
+            ]),
             impact: Impact {
                 changes: json!({"before": assessment.before, "proposal": input, "policy_revision":assessment.policy_revision}),
                 resources: vec![terms.change().subject().to_string()],
@@ -460,8 +479,30 @@ impl<I: Proposal> Mutation for Decide<I> {
     }
 }
 
+// The limits belong to the reader and are read with the page, so that both
+// describe the same moment.
+fn own_limits(
+    ctx: &Context,
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    account: AccountId,
+) -> Result<Option<OwnLimits>, ApiError> {
+    if !ctx.principal.allows("moderation.sanction") {
+        return Ok(None);
+    }
+    let actor = crate::moderation_staff::requester(ctx, account);
+    let (actions, max_duration_seconds) = decisions::own_limits(tx, network, actor)?;
+    Ok(Some(OwnLimits {
+        account,
+        actions: actions.into_iter().map(Into::into).collect(),
+        max_duration_seconds,
+        permanent: ctx.principal.allows(PERMANENT),
+        own_decisions: crate::moderation_staff::owner(ctx),
+    }))
+}
+
 macro_rules! query {
-    ($name:ident, $input:ty, $output:ty, $method:ident, $operation:literal, $summary:literal) => {
+    ($name:ident, $input:ty, $output:ty, $method:ident, $operation:literal, $summary:literal, $limits:expr) => {
         struct $name;
 
         impl Operation for $name {
@@ -477,11 +518,17 @@ macro_rules! query {
 
         impl ReadOperation for $name {
             async fn execute(&self, ctx: &Context, input: $input) -> Result<$output, ApiError> {
-                let (network, _) = identity(ctx)?;
+                let (network, account) = identity(ctx)?;
                 let store = ctx.service::<WriteServices>()?.store.clone();
+                let ctx = ctx.clone();
                 tokio::task::spawn_blocking(move || {
+                    let add: fn(&mut $output, Option<OwnLimits>) = $limits;
                     store
-                        .read(|tx| Ok(decisions::$method(tx, network, input)?))
+                        .read(|tx| {
+                            let mut found = decisions::$method(tx, network, input)?;
+                            add(&mut found, own_limits(&ctx, tx, network, account)?);
+                            Ok(found)
+                        })
                         .map_err(ApiError::from)
                 })
                 .await
@@ -497,7 +544,8 @@ query!(
     SanctionPage,
     list,
     "sanction.list",
-    "Read a player's sanction history and revision"
+    "Read a player's sanction history and revision",
+    |page, limits| page.limits = limits
 );
 query!(
     Find,
@@ -505,7 +553,8 @@ query!(
     SanctionPage,
     search,
     "sanction.search",
-    "Search network decisions by case, issuer, scope and effective time"
+    "Search network decisions by case, issuer, scope and effective time",
+    |page, limits| page.limits = limits
 );
 query!(
     ExplainDecision,
@@ -513,7 +562,8 @@ query!(
     Details,
     explain,
     "sanction.explain",
-    "Inspect original terms, reviews and current restrictions"
+    "Inspect original terms, reviews and current restrictions",
+    |_, _| {}
 );
 /// Simulate final enforcement using the current projection without consuming kicks.
 #[derive(Deserialize, JsonSchema)]

@@ -155,7 +155,7 @@ pub(crate) fn input(draft: &Draft, revision: u64) -> Result<Value, &'static str>
             .parse()
             .ok()
             .filter(|hours: &u64| *hours > 0)
-            .ok_or("Enter the longest timed sanction in whole hours.")?
+            .ok_or("Enter the longest mute or ban in whole hours.")?
             .saturating_mul(3_600),
     };
     let kinds: Vec<&str> = draft
@@ -330,7 +330,7 @@ pub(crate) fn Panel(
                             on_edit: move |v| draft.write().account = v }
                         TextField { id: "staff-rank", label: "Rank (1 to 999)", kind: TextKind::Number,
                             value: draft().rank, disabled: busy, on_edit: move |v| draft.write().rank = v }
-                        TextField { id: "staff-hours", label: "Longest timed sanction (hours)", kind: TextKind::Number,
+                        TextField { id: "staff-hours", label: "Longest mute or ban (hours)", kind: TextKind::Number,
                             value: draft().hours, hint: draft().hours_hint(), disabled: busy,
                             on_edit: move |v| draft.write().edit_hours(v) }
                         TextField { id: "staff-kinds", label: "Kinds", value: draft().kinds, disabled: busy,
