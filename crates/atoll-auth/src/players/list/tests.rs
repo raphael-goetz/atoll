@@ -384,6 +384,35 @@ fn an_older_store_gets_its_rows_once_and_in_the_same_order() {
     assert_eq!(store.read(rows).unwrap(), before);
     assert!(store.run_migrations(plan).unwrap().is_empty());
 }
+#[test]
+fn a_cursor_tells_nothing_and_fits_one_search() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    crowd(&store, network, 0, 3, now);
+    let open = Open::new(true);
+    let read = |prefix: Option<&str>, cursor| {
+        let input = PlayerListQuery {
+            prefix: prefix.map(str::to_owned),
+            ..args(cursor)
+        };
+        store.read(|tx| Ok(page(tx, network, input, now, false, &open)?))
+    };
+    let first = read(None, None).unwrap();
+    let cursor = first.next_cursor.unwrap();
+    let bytes = URL_SAFE_NO_PAD.decode(cursor.as_str()).unwrap();
+    let text = String::from_utf8_lossy(&bytes);
+    let reference = first.items[0].reference.to_string();
+    assert!(!text.contains(&reference) && !text.contains(&reference[reference.len() - 26..]));
+    // The same place looks different each time, so two cannot be compared.
+    let again = read(None, None).unwrap().next_cursor.unwrap();
+    assert_ne!(cursor.as_str(), again.as_str());
+    assert!(read(Some("reef"), Some(cursor.clone())).is_err());
+    assert!(read(None, Some(Cursor::new("AAAA"))).is_err());
+    assert_eq!(read(None, Some(cursor)).unwrap().items[0].name, "Reef00001");
+}
+
 fn staff(auth: &Authenticator, network: NetworkId) -> Context {
     let password = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &password).unwrap();

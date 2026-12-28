@@ -1,7 +1,12 @@
 //! Retained visits in the staff directory. A page follows the order kept by
 //! [super::visits] and reads the profile and history of the people on it.
 
-use std::{collections::BTreeMap, ops::ControlFlow, sync::Arc, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ops::ControlFlow,
+    sync::{Arc, LazyLock},
+    time::Duration,
+};
 
 use atoll_ops::{Context, Operation, ReadOperation, Risk, RowCheck, WriteServices};
 use atoll_store::ReadTransaction;
@@ -10,6 +15,7 @@ use atoll_types::{
     players::{PlayerRef, Session},
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use ring::aead;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -267,6 +273,47 @@ fn row(profile: PlayerRecord, history: Vec<Session>, now: Timestamp, figures: bo
     row
 }
 
+/// A place in the list is the exact start of somebody's visit, which needs
+/// `players.sessions`. The key lives as long as the process, so a reader
+/// starts again at the first page after a restart.
+static CURSORS: LazyLock<Option<aead::LessSafeKey>> = LazyLock::new(|| {
+    let bytes: [u8; 32] = super::random().ok()?;
+    let key = aead::UnboundKey::new(&aead::CHACHA20_POLY1305, &bytes).ok()?;
+    Some(aead::LessSafeKey::new(key))
+});
+
+fn seal_cursor(slot: &Slot, filter: &str) -> Option<Cursor> {
+    let nonce: [u8; aead::NONCE_LEN] = super::random().ok()?;
+    let mut sealed = serde_json::to_vec(slot).ok()?;
+    CURSORS
+        .as_ref()?
+        .seal_in_place_append_tag(
+            aead::Nonce::assume_unique_for_key(nonce),
+            aead::Aad::from(filter.as_bytes()),
+            &mut sealed,
+        )
+        .ok()?;
+    sealed.extend(nonce);
+    Some(Cursor::new(URL_SAFE_NO_PAD.encode(sealed)))
+}
+
+fn open_cursor(cursor: &Cursor, filter: &str) -> Option<Slot> {
+    if cursor.as_str().len() > 256 {
+        return None;
+    }
+    let mut sealed = URL_SAFE_NO_PAD.decode(cursor.as_str()).ok()?;
+    let nonce = sealed.split_off(sealed.len().checked_sub(aead::NONCE_LEN)?);
+    let slot = CURSORS
+        .as_ref()?
+        .open_in_place(
+            aead::Nonce::try_assume_unique_for_key(&nonce).ok()?,
+            aead::Aad::from(filter.as_bytes()),
+            &mut sealed,
+        )
+        .ok()?;
+    serde_json::from_slice(slot).ok()
+}
+
 fn page(
     tx: &impl ReadTransaction,
     network: NetworkId,
@@ -312,23 +359,12 @@ fn page(
     {
         return Err(invalid("Enter the beginning of a Minecraft name."));
     }
-    let filter = blake3::hash(format!("{network}:{prefix}").as_bytes()).to_hex();
+    let filter = format!("{network}:{prefix}");
     let after = input
         .cursor
         .map(|token| {
-            let invalid_cursor = || invalid("Choose the first page again for this search.");
-            if token.as_str().len() > 256 {
-                return Err(invalid_cursor());
-            }
-            let bytes = URL_SAFE_NO_PAD
-                .decode(token.as_str())
-                .map_err(|_| invalid_cursor())?;
-            let (slot, binding): (Slot, String) =
-                serde_json::from_slice(&bytes).map_err(|_| invalid_cursor())?;
-            if binding != filter.as_str() {
-                return Err(invalid_cursor());
-            }
-            Ok(slot)
+            open_cursor(&token, &filter)
+                .ok_or_else(|| invalid("Choose the first page again for this search."))
         })
         .transpose()?;
 
@@ -379,14 +415,14 @@ fn page(
             }
         }
     }
-    let next_cursor = if more {
-        let bytes = serde_json::to_vec(&(last, filter.as_str())).map_err(|_| {
-            ApiError::new(ErrorCode::Internal, "Could not continue the player list.")
-        })?;
-        Some(Cursor::new(URL_SAFE_NO_PAD.encode(bytes)))
-    } else {
-        None
-    };
+    let next_cursor = last
+        .filter(|_| more)
+        .map(|slot| {
+            seal_cursor(&slot, &filter).ok_or_else(|| {
+                ApiError::new(ErrorCode::Internal, "Could not continue the player list.")
+            })
+        })
+        .transpose()?;
     Ok(Page { items, next_cursor })
 }
 
