@@ -134,7 +134,7 @@ pub(super) async fn handle(State(api): State<Arc<Api>>, mut request: Request) ->
         .await
         .map_err(|_| internal())??;
         attempt = access::Attempt::Identified(context.principal.clone());
-        let _permit = api.quotas.enter(&context.principal, &api)?;
+        let _permit = api.quotas.enter(&context.principal, access::peer(&request), &api)?;
         if let Some((auth, secret, scope)) = usage
             && !write_free_scan(&api, &mut request).await?
         {
