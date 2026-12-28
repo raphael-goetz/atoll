@@ -322,7 +322,7 @@ mod tests {
         assert!(main.contains("id=\"ui-page-title\"") && main.contains("tabindex=\"-1\""));
         // A new landmark would get its name again. Only its content is new.
         assert!(!edits.iter().any(|edit| matches!(edit,
-            Mutation::SetAttribute { name: "aria-label", value: AttributeValue::Text(name), .. } if name == "Games")));
+            Mutation::SetAttribute { name: "aria-label", value: dioxus::core::AttributeValue::Text(name), .. } if name == "Games")));
     }
 
     #[test]
