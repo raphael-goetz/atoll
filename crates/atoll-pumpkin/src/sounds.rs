@@ -227,7 +227,7 @@ impl Inner {
         let gate = java.pack_state.load();
         gate.as_deref()
             .and_then(|state| state.downcast_ref::<crate::PackGate>())
-            .map_or(self.direct_pack, |gate| gate.base_usable(release))
+            .map_or(self.direct_pack, |gate| crate::packs::usable(gate, release))
     }
 
     fn advance(&self, server: &Server) {
@@ -310,6 +310,12 @@ impl Inner {
 }
 
 impl Sounds {
+    /// Follow a release with the very same sounds and emitters. Everything
+    /// that plays goes on, and every schedule keeps its next start.
+    pub fn repin(&self, release: ReleaseId) {
+        self.inner.state().release = Some(release);
+    }
+
     /// Stop the previous schedule at a content boundary. The hooks, clock
     /// and world bindings stay in place. Emitters wait for the viewer's pack.
     pub fn replace(&self, release: ReleaseId, registry: Arc<SoundRegistry>, seed: u64) {

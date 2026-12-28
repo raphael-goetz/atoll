@@ -794,7 +794,7 @@ impl Installed {
             server.pack_channel.get().is_none()
                 || self.release.is_some_and(|release| {
                     crate::packs::on_connection(&server, player)
-                        .is_some_and(|gate| gate.base_usable(release))
+                        .is_some_and(|gate| crate::packs::usable(&gate, release))
                 })
         })
     }
@@ -818,7 +818,7 @@ impl Installed {
             || server.pack_channel.get().is_none()
             || self.release.is_some_and(|release| {
                 crate::packs::current(server, PlayerId(player))
-                    .is_some_and(|gate| gate.base_usable(release))
+                    .is_some_and(|gate| crate::packs::usable(&gate, release))
             })
     }
 
@@ -991,7 +991,7 @@ impl ItemRuntime {
                 && entry.release.is_none_or(|release| {
                     active.release != Some(release)
                         || crate::packs::on_connection(server, &player)
-                            .is_some_and(|gate| gate.base_usable(release))
+                            .is_some_and(|gate| crate::packs::usable(&gate, release))
                 })
             {
                 self.refresh(&player, true);
