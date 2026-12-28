@@ -346,6 +346,9 @@ fn backup_error(error: &BackupError) -> ApiError {
     }
 }
 
+/// `ErrorKind::FilesystemLoop` is not stable yet.
+const LOOP: i32 = if cfg!(target_os = "linux") { 40 } else { 62 };
+
 /// Why a folder cannot hold the backups, for the person who chose it.
 /// `details.reason` is `other_key` when it holds backups of another key.
 fn refused(error: &BackupError) -> ApiError {
@@ -367,7 +370,9 @@ fn refused(error: &BackupError) -> ApiError {
             ErrorKind::ReadOnlyFilesystem => {
                 "Atoll can only read there. Allow it to write there, or choose another folder"
             }
-            ErrorKind::NotADirectory | ErrorKind::FilesystemLoop | ErrorKind::InvalidInput => {
+            kind if matches!(kind, ErrorKind::NotADirectory | ErrorKind::InvalidInput)
+                || e.raw_os_error() == Some(LOOP) =>
+            {
                 "This path leads through a file or a link. Enter the full path of a real folder"
             }
             _ => return backup_error(error),
@@ -861,6 +866,7 @@ fn with_staged<T>(
         return Err(unavailable(
             "The configured repository has changed. Check its mount",
         ));
+
     }
     run(staged)
 }
