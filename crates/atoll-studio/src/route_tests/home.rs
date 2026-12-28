@@ -252,8 +252,8 @@ async fn the_number_at_home_is_the_same_on_home_and_on_every_other_page() {
     change(
         &owner,
         "token.create",
-        json!({"kind":"server","label":"build robot","scope":Scope::Network(network),
-            "capabilities":["audit.read"],
+        json!({"kind":"node","label":"build robot","scope":Scope::Network(network),
+            "capabilities":["node.assignments","node.report"],
             "expires_at":atoll_types::Timestamp::now().checked_add(Duration::from_secs(3600))}),
     )
     .await;
