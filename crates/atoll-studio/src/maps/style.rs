@@ -19,6 +19,10 @@ r#"
   padding:.25rem; gap:.25rem; max-inline-size:calc(100% - 1.5rem); background:var(--canvas); border:1px solid var(--card-edge) }
 .map-tools > :is(code,.ui-caption) { padding-inline:.5rem }
 .map-tools .ui-btn[aria-pressed=true] { background:var(--card); color:var(--text); box-shadow:inset 0 -2px var(--series-1) }
+/* Signs alone where the words do not fit. The word stays the name and the tooltip of the button. */
+@container map-page (width < 46rem) { .map-tools .ui-btn-text { position:absolute; inset:0; opacity:0 } }
+@container map-page (width < 76rem) { .map-workspace[data-panel=true] .map-tools .ui-btn-text { position:absolute; inset:0; opacity:0 } }
+.map-tools .ui-btn { position:relative }
 .map-workspace { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; --map-height:max(22rem,calc(100dvh - 11.5rem)) }
 .map-workspace[data-panel=true] { grid-template-columns:minmax(0,1fr) clamp(20rem,31%,25rem) }
 .map-scene,.map-inspector { min-inline-size:0 }
@@ -33,7 +37,15 @@ r#"
 .map-orientation { grid-template-columns:repeat(auto-fit,minmax(min(100%,8rem),1fr)) }
 .map-camera-settings .ui-row { align-items:end }
 .map-camera-settings ul,.map-entries { padding:0; list-style:none; margin:0 }
-.map-entries > li { gap:var(--space-2); padding-block:var(--space-3); border-block-start:1px solid var(--border) }
+.map-entries > li { border-block-start:1px solid var(--card-edge) }
+.map-entries summary { padding-block:var(--space-2); cursor:pointer }
+.map-entries .map-entries { padding-inline-start:var(--space-4) }
+.map-entry { display:flex; justify-content:space-between; align-items:baseline; gap:var(--space-3); inline-size:100%;
+  padding:var(--space-2) 0; border:0; background:none; color:inherit; font:inherit; text-align:start; cursor:pointer }
+.map-entry:hover > :first-child { text-decoration:underline }
+.map-entry > :first-child { min-inline-size:0; overflow-wrap:anywhere }
+.map-entry > .ui-caption { flex:none; font-variant-numeric:tabular-nums }
+.map-entry-more { gap:var(--space-2); padding-block-end:var(--space-3) }
 .map-entries > li[data-picked=true] { border-inline-start:3px solid var(--series-1); padding-inline-start:var(--space-3) }
 .map-inspector { position:relative; padding:var(--space-4); border-inline-start:1px solid var(--border); background:var(--canvas-band);
   max-block-size:var(--map-height); overflow:auto; scrollbar-gutter:stable }

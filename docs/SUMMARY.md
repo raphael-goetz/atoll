@@ -9,7 +9,7 @@
 - [Publish content](guide/publish-content.md)
 - [Make a game](guide/make-a-game.md)
 - [Ghost House](guide/ghost-house.md)
-- [Open the Ghost House gate](guide/lobby.md)
+- [Lead players to your games](guide/lobby.md)
 - [Menus that reach the whole network](guide/menu-actions.md)
 - [Upload assets and worlds](guide/assets.md)
 - [Upgrades and backups](guide/upgrades.md)

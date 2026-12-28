@@ -65,6 +65,25 @@ pub fn kind(value: &str) -> &str {
     }
 }
 
+/// The world the proxy reports while a player has no server yet.
+pub(crate) const WAITING_AREA: &str = "atoll:holding";
+
+/// Where somebody is when no server name is known. A world can be an
+/// internal key, and a key is never shown in place of a name.
+pub(crate) fn place(world: &str) -> String {
+    if world == WAITING_AREA {
+        "In the waiting area".into()
+    } else if world.is_empty()
+        || world.contains([':', '/'])
+        || world.starts_with("play-")
+        || world.starts_with("game-")
+    {
+        "On a server".into()
+    } else {
+        world.into()
+    }
+}
+
 /// Named release destination. Preserve custom environments.
 pub fn environment(value: &str) -> &str {
     match value {
@@ -284,6 +303,11 @@ mod tests {
         assert_eq!(environment("Sandbox"), "Sandbox");
         assert_eq!(entry("atoll.item"), "Item");
         assert_eq!(entry("custom.Light"), "custom.Light");
+        assert_eq!(place(WAITING_AREA), "In the waiting area");
+        for key in ["", "atoll:lobby", "play-manor", "game-manor"] {
+            assert_eq!(place(key), "On a server");
+        }
+        assert_eq!(place("Harbor"), "Harbor");
         assert_eq!(term("consumer"), "Servers that use it");
         assert_eq!(term("scale"), "Change how many");
         assert_eq!(term("cursor"), "Latest changes");

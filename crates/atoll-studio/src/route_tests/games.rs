@@ -3,6 +3,8 @@ use super::*;
 use atoll_ops::games::{GameLab, GuestManifest, Lab, Progress, Runtime, Template, Trial};
 use atoll_types::ApiError;
 
+mod update;
+
 // Use the real registry, storage and game operations. No game worker is
 // started, so a successful automatic test must be visible as a queued job.
 struct Templates(atoll_store::BlobId);
@@ -34,22 +36,28 @@ impl GameLab for Templates {
 }
 
 pub(super) async fn with_templates(store: &Store) -> (Client, tokio::task::JoinHandle<()>) {
+    let lab = Templates(store.blobs().put(b"studio test runtime").unwrap());
+    let (client, server, _) = with_lab(store, Lab(std::sync::Arc::new(lab))).await;
+    (client, server)
+}
+
+async fn with_lab(store: &Store, lab: Lab) -> (Client, tokio::task::JoinHandle<()>, String) {
     let auth = Authenticator::new(store.clone());
     let password = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &password).unwrap();
     let session = auth.login("owner", &password, "fixture").unwrap();
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    let lab = Templates(store.blobs().put(b"studio test runtime").unwrap());
     let api = Api::new(atoll_auth::registry().unwrap(), store.clone())
         .with_origin(base.clone())
         .with_authenticator(auth)
-        .with_games(Lab(std::sync::Arc::new(lab)));
+        .with_games(lab);
     let service = api
         .router()
         .into_make_service_with_connect_info::<SocketAddr>();
     let server = tokio::spawn(async move { axum::serve(listener, service).await.unwrap() });
-    (Client::new(&base).unwrap().cookie(session.token), server)
+    let client = Client::new(&base).unwrap().cookie(session.token);
+    (client, server, base)
 }
 
 /// Shared step buttons have a visible title and no page-specific ID. Match
@@ -163,19 +171,15 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     press(&mut dom, "Next: who plays");
     interact(&mut dom, "game-needed", Some("8"));
     interact(&mut dom, "game-places", Some("7"));
-    press(&mut dom, "What will happen");
+    press(&mut dom, "Make the game");
     assert!(dioxus::ssr::render(&dom).contains("no more than the number of places"));
     press(&mut dom, "Back");
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("Step 2 of 3") && html.contains("Night Watch"));
     press(&mut dom, "Next: who plays");
     interact(&mut dom, "game-needed", Some("2"));
-    press(&mut dom, "What will happen");
-    let html = settle(&mut dom, "the first test in the creation plan", |html| {
-        html.contains("Make the game")
-    })
-    .await;
-    assert!(html.contains("Bots will play the first test privately"));
+    let html = dioxus::ssr::render(&dom);
+    assert!(html.contains("bots play it privately") && html.contains("until you open it"));
     assert!(html.contains("Night Watch") && !html.contains("pier · Development"));
     let scoped = client.clone().with_scope(Scope::Network(network));
     assert_eq!(
@@ -357,8 +361,9 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     interact(&mut editor, "game-reset", None);
     assert!(!dioxus::ssr::render(&editor).contains("Unsaved changes"));
     interact(&mut editor, "game-seed", Some("invalid"));
-    interact(&mut editor, "game-save", None);
+    update::leave(&mut editor, "game-seed");
     let html = dioxus::ssr::render(&editor);
-    assert!(html.contains("Check these rules") && html.contains("Use a whole number"));
+    assert!(html.contains("1 rule needs a look"));
+    assert_eq!(html.matches("Use a whole number").count(), 1);
     server.abort();
 }

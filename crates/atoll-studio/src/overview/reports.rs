@@ -89,10 +89,10 @@ pub(super) async fn refresh(
         if ids.is_empty() {
             continue;
         }
-        // The list covers the newest hundred per status. Older cases keep
-        // their exact links and age even when no summary is available.
-        let input = json!({"status":status,"limit":ids.len().min(100)});
-        match read::<Vec<Listing>>(client, "moderation.case.list", &input).await {
+        // The server cuts long answers. Follow them to the end, or a report
+        // behind the cut stands on Home without a name.
+        let input = json!({"status":status,"limit":100});
+        match crate::control::list::<Listing>(client, "moderation.case.list", input).await {
             Ok(items) => {
                 for item in items {
                     if ids.contains(&item.case.id) {

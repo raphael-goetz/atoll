@@ -347,6 +347,9 @@ these views without exposing player or session identities. Use
 }
 ```
 
+Set `announce_games` to `false` if a lobby should not tell arriving players
+which games are open. It is `true` by default and does not affect `/play`.
+
 Leave `lobby` unset for ordinary policy-selected fallback. Set it to a
 player-counted lobby to publish ready waiting demand even at zero replicas.
 A mode selects a distinct game or arena group by exact host. Each room has

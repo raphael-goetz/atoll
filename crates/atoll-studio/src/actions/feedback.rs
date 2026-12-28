@@ -89,6 +89,16 @@ impl Feedback {
         );
     }
 
+    /// Something that ran on its own ended early or needs an answer there.
+    pub(crate) fn attention(mut self, summary: impl Into<String>, href: impl ToString) {
+        self.0.write().show(
+            ToastKind::Warning,
+            summary.into(),
+            None,
+            FollowUp::Open(href.to_string()),
+        );
+    }
+
     pub(crate) fn theme(mut self, previous: ThemePreference, next: ThemePreference) {
         let message = match next {
             ThemePreference::Dark => "Switched to the dark theme.",

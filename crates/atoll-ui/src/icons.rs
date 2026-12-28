@@ -23,6 +23,7 @@ glyphs! {
     Overview => "M3 3h7v10H3zM14 3h7v5h-7zM14 12h7v9h-7zM3 17h7v4H3z",
     Servers => "M3 4H21V10H3zM3 14H21V20H3zM7 7h1m-1 10h1",
     Players => "M9 4a3.5 3.5 0 1 1 0 7 3.5 3.5 0 0 1 0-7ZM3 20v-1a6 5 0 0 1 12 0v1M16 5q5 3 0 6m2 4q3 1 3 5",
+    Person => "M12 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8ZM4 21v-1a8 6 0 0 1 16 0v1",
     Box => "M12 3 21 8v9l-9 5-9-5V8zM3 8l9 5 9-5m-9 5v9M8 5l9 5",
     Map => "M3 6l6-3 6 3 6-3v15l-6 3-6-3-6 3zM9 3v15m6-12v15",
     Files => "M6 3h8l5 5v13H6zM14 3v6h5M9 13h7m-7 4h5",

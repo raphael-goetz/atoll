@@ -149,7 +149,9 @@ pub(super) fn Versions(selection: Selection, record: Record, editable: bool) -> 
             div { class:"ui-row",
                 for (branch, revision) in &record.branches {
                     if branch == &selection.branch && revision == &selection.revision {
-                        strong { "{branch} · current version" }
+                        strong {
+                            if record.branches.len() > 1 { "Current version of {branch}" } else { "Current version" }
+                        }
                     } else {
                         Link { to:Selection { map:selection.map.clone(), branch:branch.clone(), revision:revision.clone() }.route(session.network, None),
                             "Open {branch}" }

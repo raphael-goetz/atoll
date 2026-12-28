@@ -6,9 +6,11 @@ mod data;
 mod model;
 mod places;
 mod reports;
+mod shared;
 mod steps;
 mod support;
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests;
 
 use atoll_types::{NetworkId, Timestamp};
@@ -32,6 +34,7 @@ pub(crate) use about::reading;
 use data::{Access, Facts};
 use model::{Home, Need};
 use places::OpenPlaces;
+pub(crate) use shared::{HomeReadings, Readings};
 
 #[component]
 pub(super) fn OverviewScreen() -> Element {
@@ -45,59 +48,24 @@ pub(super) fn OverviewScreen() -> Element {
 #[component]
 fn Now(access: Access) -> Element {
     let session = use_context::<Session>();
-    let installation = use_hook(crate::origin_client);
-    let facts = use_signal(Facts::default);
-    let setup = use_hook(|| {
-        session
-            .network
-            .filter(|&id| steps::eligible(id, &access, Timestamp::now()))
-    });
-    let mut closed = use_signal(|| setup.is_none());
-    let permissions = access.clone();
-    let mut refresh = use_future(move || {
-        let access = permissions.clone();
-        let installation = installation.clone();
-        async move {
-            for pass in
-                std::iter::once(data::Pass::Initial).chain(data::BACKGROUND.into_iter().cycle())
-            {
-                live::wait_until_visible().await;
-                let show_steps = !*closed.peek();
-                if data::refresh(
-                    session,
-                    installation.clone(),
-                    &access,
-                    facts,
-                    show_steps,
-                    pass,
-                )
-                .await
-                .is_err()
-                {
-                    session.expired.call(());
-                    return;
-                }
-                live::wait(data::INTERVAL_MS).await;
-            }
-        }
-    });
+    let Readings {
+        facts,
+        setup,
+        mut closed,
+        mut attempt,
+        ..
+    } = use_context();
+    let setup = setup();
     let retry = use_callback(move |()| {
         if !session.connected() {
             session.retry.call(());
         }
-        refresh.restart();
+        attempt += 1;
     });
     let facts = facts.read();
     let live = session.live.read();
     let join = live.join.as_ref();
     let home = Home::new(&facts, &access, session.network, join, Timestamp::now());
-    crate::workspace::use_home_count(
-        home.needs.len(),
-        home.needs
-            .iter()
-            .filter(|need| need.priority != model::Priority::Waiting)
-            .count(),
-    );
     let steps = setup
         .filter(|_| !closed())
         .and_then(|id| steps::checklist(&facts, &home, id));
@@ -152,6 +120,7 @@ fn Now(access: Access) -> Element {
                     }
                 }
                 if let (Some(id), Some(items)) = (setup, steps.filter(|_| !complete)) {
+                    if !home.needs.is_empty() { Needs { items: home.needs } }
                     steps::FirstSteps { items, on_close: move |_| {
                         steps::remember(id, true);
                         closed.set(true);

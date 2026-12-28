@@ -254,7 +254,7 @@ pub(super) fn Canvas(
             summary { "Keyboard and mouse controls" }
             p { class: "ui-caption", id: "map-camera-help",
             "Click a block or press Enter to pick at the crosshair. Drag to turn, Shift-drag to pan and scroll over the focused map to zoom. "
-            "Arrows pan, Shift + arrows turn, + or − zoom and Home fits the map. In free flight, use WASD to move and Q or E to descend or rise. Hold Shift to fly faster. Escape returns to Fit map."
+            "Arrows pan, Shift + arrows turn, + or − zoom and Home fits the map. In free flight, use WASD to move and Q or E to descend or rise. Hold Shift to fly faster. Escape returns to the Fit button."
             }
         }
     }
@@ -394,7 +394,7 @@ mod tests {
             "aria-pressed=\"true\"",
             "3D map viewer",
             "map-camera-help",
-            "Escape returns to Fit map",
+            "Escape returns to the Fit button",
             "Hide terrain above Y",
             "Marker overlay",
         ] {
