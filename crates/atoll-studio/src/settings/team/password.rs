@@ -2,7 +2,7 @@
 //! invitation has ended, or because they may come back. The text to hand over
 //! is the one of the invitation.
 use super::super::private;
-use super::{Account, invite::Handover, rights, scope_name};
+use super::{Account, Assignment, invite::Handover, rights, scope_name};
 use crate::{
     instances::{failure, read},
     workspace::Session,
@@ -14,7 +14,7 @@ use atoll_ui::{
     page::{Details, Waiting},
 };
 use dioxus::prelude::*;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Duration;
 use zeroize::Zeroizing;
@@ -153,22 +153,26 @@ pub(super) fn NewPassword(
         client.plan(operation, &input).await
     });
 
+    // The new password may be in force while only this dialog knows it.
+    let at_stake = use_memo(move || stage() != Stage::Asking);
+    // A reload or a closed tab would lose it as well.
+    crate::kraken::use_edits((at_stake() || busy()) && copied() != Some(true));
     let close = move |()| {
-        // Escape or a click beside the dialog must not lose the password.
-        if *stage.peek() == Stage::Done && copied.peek().is_none() && !*warned.peek() {
+        // No way out may lose the password without a word.
+        if at_stake() && *copied.peek() != Some(true) && !*warned.peek() {
             warned.set(true);
             return;
         }
-        let changed = *stage.peek() != Stage::Asking;
+        let changed = at_stake();
         password.set(Zeroizing::default());
         on_close.call(changed);
     };
-    let mut finish = close;
     let mut apply = move |plan: Plan| {
         if *busy.peek() || !session.connected() {
             return;
         }
         problem.set(None);
+        warned.set(false);
         busy.set(true);
         spawn(async move {
             let client = client.peek().clone();
@@ -219,6 +223,11 @@ pub(super) fn NewPassword(
         .filter_map(|label| label.as_str())
         .collect::<Vec<_>>()
         .join(", ");
+    // The host's answer, not the list: rights may have changed since.
+    let assignments = plan
+        .as_ref()
+        .and_then(|plan| Vec::<Assignment>::deserialize(&plan.impact.changes["assignments"]).ok())
+        .unwrap_or_else(|| person.assignments.clone());
     let done = stage() == Stage::Done;
     let title = if back {
         format!("Let {name} back in")
@@ -234,10 +243,7 @@ pub(super) fn NewPassword(
         Modal { id: "new-password", title, pending: busy(), on_dismiss: close,
             actions: rsx! {
                 if done {
-                    Button { id: "new-password-done", label: "Done", variant: ButtonVariant::Primary, on_press: move |_| {
-                        warned.set(true);
-                        finish(());
-                    } }
+                    Button { id: "new-password-done", label: "Done", variant: ButtonVariant::Primary, on_press: close }
                 } else if let Some(plan) = plan.clone().filter(|_| !password.read().is_empty()) {
                     Button { id: "new-password-make", label: action, variant: ButtonVariant::Primary, disabled: !session.connected(),
                         pending: busy().then(|| "Saving".to_owned()), on_press: move |_| apply(plan.clone()) }
@@ -250,9 +256,6 @@ pub(super) fn NewPassword(
                         if back { "{name} can sign in again." } else { "{name} has a new password." }
                     }
                     Handover { handle: person.handle.clone(), password, copied, until }
-                    if warned() && copied().is_none() {
-                        p { role: "alert", "You haven’t copied the text. The password is gone once this closes. Close it again to leave without it." }
-                    }
                 } else if password.read().is_empty() {
                     p { role: "alert", "This browser couldn’t make a safe password. Try another browser." }
                 } else {
@@ -267,12 +270,12 @@ pub(super) fn NewPassword(
                         Some(Ok(plan)) => rsx! {
                             p { "Atoll makes a password and shows it to you once. With it, {name} signs in and chooses their own." }
                             if back {
-                                if person.assignments.is_empty() {
+                                if assignments.is_empty() {
                                     p { "{name} has no rights yet." }
                                 } else {
                                     p { "{name} gets these rights back:" }
                                     ul {
-                                        for item in &person.assignments {
+                                        for item in &assignments {
                                             li { {rights(item, &scope_name(&item.scope, session))} }
                                         }
                                     }
@@ -295,6 +298,12 @@ pub(super) fn NewPassword(
                         },
                     }
                     if let Some(message) = problem() { p { role: "alert", "{message}" } }
+                }
+                if warned() && copied() != Some(true) {
+                    p { role: "alert",
+                        if done { "You haven’t copied the text. The password is gone once this closes. Do it again to leave without it." }
+                        else { "The new password may work already, and it is gone once this closes. “Try again” finds out. Do it again to leave." }
+                    }
                 }
             }
         }

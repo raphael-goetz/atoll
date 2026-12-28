@@ -163,11 +163,8 @@ async fn an_invitation_creates_the_sign_in_with_its_role_and_shows_the_password_
     })
     .await;
     assert!(!html.contains(&password) && !html.contains("No rights yet"));
-    assert_eq!(
-        html.matches("Never signed in.").count(),
-        0,
-        "Lena has signed in"
-    );
+    // Lena signed in, but has not chosen a password yet.
+    assert!(html.contains("Has a new password that works until "));
     server.abort();
 }
 
@@ -316,7 +313,7 @@ async fn somebody_without_rights_stands_in_the_list_with_a_button() {
     .await;
     assert_eq!(
         dioxus::ssr::render(&dom)
-            .matches("Never signed in.")
+            .matches("Invited, the password works until ")
             .count(),
         1
     );
@@ -573,7 +570,7 @@ async fn no_way_out_loses_the_password_without_asking_once() {
     assert!(html.contains("You haven’t copied the invitation.") && html.contains("invitation"));
     press(&mut dom, "Done");
     settle(&mut dom, "the closed dialog", |html| {
-        !html.contains("Give them this") && html.contains("Never signed in.")
+        !html.contains("Give them this") && html.contains("Invited, the password works until ")
     })
     .await;
     assert!(fixture::TAKEN.take().is_empty());

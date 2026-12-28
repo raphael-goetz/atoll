@@ -566,7 +566,7 @@ pub(super) fn Invite(
             } else if let Some(person) = person() { div { class:"ui-stack",
                 if unknown {
                     h3 { "What happened?" }
-                    p { role:"alert", "Atoll can’t tell whether “{person.handle}” comes from this invitation. Close this and look in the team. If the sign-in is there without rights, disable it and invite {person.name} again with another sign-in name." }
+                    p { role:"alert", "Atoll can’t tell whether “{person.handle}” comes from this invitation. Close this and look in the team. If the sign-in is there, give {person.name} a new password and choose a role." }
                 } else if !written {
                     h3 { "What will happen" }
                     p { "{person.name} can sign in as {person.handle}." }
