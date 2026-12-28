@@ -272,6 +272,7 @@ impl Rig {
             json!({"account_id":id, "role":role, "scope":{"network":self.network}}),
         )
         .await?;
+        self.auth.reset_password(handle, &password)?;
         Ok(self.auth.login(handle, &password, "fixture")?)
     }
 

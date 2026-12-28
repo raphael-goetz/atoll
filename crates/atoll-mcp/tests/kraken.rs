@@ -123,6 +123,7 @@ async fn identities(
         }),
     )
     .await;
+    auth.reset_password("reviewer", &password).unwrap();
     let session = auth.login("reviewer", &password, "test").unwrap();
     let reviewer = auth.context(
         auth.authenticate(&session.token, PrincipalKind::Staff, Some(scope.clone()))

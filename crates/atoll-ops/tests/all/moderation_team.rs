@@ -116,6 +116,7 @@ impl Team {
             .await
             .unwrap();
         }
+        self.auth.reset_password(handle, &password).unwrap();
         let session = self.auth.login(handle, &password, "fixture").unwrap();
         self.session(&session.token, network)
     }

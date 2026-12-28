@@ -3719,7 +3719,7 @@ async fn an_npc_in_the_lobby_talks_and_runs_an_approved_operation() -> Result<()
 }
 
 // Log in a staff account through the same REST call Studio uses.
-async fn staff_login(ready: &Ready, handle: &str, password: &str) -> Result<Client> {
+async fn staff_session(ready: &Ready, handle: &str, password: &str) -> Result<Client> {
     let http = reqwest::Client::builder()
         .no_proxy()
         .timeout(WAIT)
@@ -3747,9 +3747,30 @@ async fn staff_login(ready: &Ready, handle: &str, password: &str) -> Result<Clie
         .and_then(|cookie| cookie.strip_prefix("atoll_session="))
         .context("missing staff session")?
         .to_owned();
-    Ok(Client::new(&origin)?
-        .cookie(session)
-        .with_scope(Scope::Network(ready.network_id)))
+    Ok(Client::new(&origin)?.cookie(session))
+}
+
+async fn staff_login(ready: &Ready, handle: &str, password: &str) -> Result<Client> {
+    let client = staff_session(ready, handle, password).await?;
+    Ok(client.with_scope(Scope::Network(ready.network_id)))
+}
+
+/// The temporary password of an invitation.
+fn handed_over(secret: &str) -> String {
+    format!("first-{secret}")
+}
+
+/// Sign in with an invitation and choose the password of later sign-ins.
+async fn accept_invitation(ready: &Ready, handle: &str, secret: &str) -> Result<Client> {
+    let first = handed_over(secret);
+    let client = staff_session(ready, handle, &first).await?;
+    change(
+        &client,
+        "account.password.change",
+        json!({"current_password": first, "new_password": secret}),
+    )
+    .await?;
+    Ok(client.with_scope(Scope::Network(ready.network_id)))
 }
 
 async fn refused(client: &Client, name: &str, input: Value, code: ErrorCode, needle: &str) {
@@ -3792,13 +3813,13 @@ async fn two_moderators_run_a_case_and_the_owner_manages_the_staff_directory() -
         let account = change(
             &owner,
             "account.create",
-            json!({"handle": handle, "display_name": handle, "password": secret}),
+            json!({"handle": handle, "display_name": handle, "password": handed_over(&secret)}),
         )
         .await?;
         let assigned = json!({"account_id": account,
             "scope": Scope::Network(ready.network_id), "role": "moderator"});
         change(&owner, "role.assign", assigned).await?;
-        moderators.push((account, staff_login(&ready, handle, &secret).await?));
+        moderators.push((account, accept_invitation(&ready, handle, &secret).await?));
     }
     let (first_id, first) = &moderators[0];
     let (_, second) = &moderators[1];
@@ -4375,13 +4396,17 @@ async fn a_player_and_staff_talk_across_absence_and_a_killed_network() -> Result
         let account = change(
             &owner,
             "account.create",
-            json!({"handle": handle, "display_name": handle, "password": secret}),
+            json!({"handle": handle, "display_name": handle, "password": handed_over(&secret)}),
         )
         .await?;
         let assigned = json!({"account_id": account,
             "scope": Scope::Network(ready.network_id), "role": role});
         change(&owner, "role.assign", assigned).await?;
-        team.push((account, staff_login(&ready, handle, &secret).await?, secret));
+        team.push((
+            account,
+            accept_invitation(&ready, handle, &secret).await?,
+            secret,
+        ));
     }
     let staff = [&team[0].1, &team[1].1];
     let moderator = &team[2].1;
@@ -4769,12 +4794,12 @@ async fn a_builder_enters_a_project_edits_undoes_and_stops_at_a_closed_region() 
         let account = change(
             &owner,
             "account.create",
-            json!({"handle": handle, "display_name": handle, "password": secret}),
+            json!({"handle": handle, "display_name": handle, "password": handed_over(&secret)}),
         )
         .await?;
         let role = json!({"account_id": account, "scope": scope, "role": "builder"});
         change(&owner, "role.assign", role).await?;
-        builders.push((account, staff_login(&ready, handle, &secret).await?));
+        builders.push((account, accept_invitation(&ready, handle, &secret).await?));
     }
     let map = change(
         &staff,
