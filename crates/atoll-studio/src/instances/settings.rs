@@ -197,7 +197,10 @@ pub(super) fn Settings(
                 if copy.is_some() {
                     p { "These settings apply to all copies of {group.name}." }
                 }
-                p { class:"servers-note", "{format_number(group.capacity.players)} seats per copy. A different limit needs a new server." }
+                // The rules of a game say how many can play.
+                if row.game.is_none() {
+                    p { class:"servers-note", "{format_number(group.capacity.players)} seats per copy. A different limit needs a new server." }
+                }
                 if let Some(manual) = group.manual.filter(|m| m.expires_at > Timestamp::now()) {
                     p { "The usual rules return " Ago { at:manual.expires_at.to_string() } "." }
                 }

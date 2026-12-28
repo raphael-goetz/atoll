@@ -117,7 +117,12 @@ fn facts(row: &GroupRow, selected: Option<&Replica>) -> Element {
             format_number(selected.map_or(group.revision, |r| r.revision)),
         ),
         (
-            "Seats per copy".into(),
+            if row.game.is_some() {
+                "Connections per copy"
+            } else {
+                "Seats per copy"
+            }
+            .into(),
             format_number(group.capacity.players),
         ),
     ];

@@ -60,6 +60,8 @@ pub(crate) struct GroupRow {
     pub(super) key: String,
     pub replicas: Vec<Replica>,
     pub desired: u32,
+    /// Set only when a game's own deployment names this server.
+    pub(super) game: Option<words::ServedGame>,
 }
 
 impl GroupRow {
@@ -79,12 +81,32 @@ impl GroupRow {
             group,
             replicas,
             desired,
+            game: None,
         }
     }
 
     pub(super) fn named(mut self, names: &words::ServerNames) -> Self {
-        self.group.name = names.server(self.group.id, &self.key).to_owned();
+        self.game = names.game(self.group.id).cloned();
+        self.group.name = match &self.game {
+            // Both servers of a game can be in the list at the same time.
+            Some(game) if game.private => format!("{} (private copy)", game.name),
+            Some(game) => game.name.clone(),
+            None => self.key.clone(),
+        };
         self
+    }
+
+    /// The kind beside the name, unless the name already says it.
+    pub(super) fn tag(&self) -> Option<&str> {
+        match &self.game {
+            Some(game) => (!game.private).then_some("Game"),
+            None => self
+                .group
+                .kind
+                .as_deref()
+                .map(words::kind)
+                .filter(|kind| !kind.eq_ignore_ascii_case(&self.group.name)),
+        }
     }
 
     pub(super) fn running(&self) -> u32 {
@@ -117,8 +139,35 @@ impl GroupRow {
     pub(super) fn occupancy(&self) -> String {
         occupancy(
             self.players(),
-            u64::from(self.running()) * u64::from(self.group.capacity.players),
+            u64::from(self.running()) * u64::from(self.seats()),
         )
+    }
+
+    /// The rules of a game decide who gets in. The connection limit of its
+    /// server is a technical fact, so it never stands beside the players.
+    fn seats(&self) -> u32 {
+        if self.game.is_some() {
+            0
+        } else {
+            self.group.capacity.players
+        }
+    }
+
+    /// Players in words, for the whole server or for one of its copies.
+    pub(super) fn audience(&self, copy: Option<&Replica>) -> String {
+        let (players, seats) = match copy {
+            Some(copy) => (copy.connections().map(u64::from), u64::from(self.seats())),
+            None => (
+                self.players(),
+                u64::from(self.running()) * u64::from(self.seats()),
+            ),
+        };
+        match players {
+            None => "Player count unavailable".into(),
+            Some(0) if seats == 0 => "Nobody on it".into(),
+            Some(1) if seats == 0 => "1 player".into(),
+            _ => format!("{} players", occupancy(players, seats)),
+        }
     }
 
     // A slow copy must be visible even when the average looks healthy.

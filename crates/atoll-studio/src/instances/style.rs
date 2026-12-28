@@ -58,6 +58,7 @@ r#"
 .servers-picture canvas { inline-size:100%; block-size:auto; aspect-ratio:12/7 }
 .servers-picture:not(:has(canvas:not([hidden]))) { display:none }
 .servers-picture figcaption { margin-top:.5rem }
+.servers-game { margin:0 0 .25rem }
 .servers-summary { display:flex; flex-wrap:wrap; align-items:center; gap:.45rem; color:var(--muted) }
 .servers-work { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; gap:1.5rem }
 .servers-work > .ui-side-panel { order:-1; width:100%; min-width:0 }

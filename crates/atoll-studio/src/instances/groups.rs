@@ -372,6 +372,7 @@ fn server_row(
             th { scope: "row",
                 Square { mood, text, spoken: !quiet }
                 ServerLink { label: row.group.name.clone(), href: Route::group(Some(network), row.group.id).to_string() }
+                if let Some(kind) = row.tag() { span { class: "servers-kind", " {kind}" } }
             }
             if show_state { td { class: "servers-state", if !quiet { "{text}" } } }
             td { class: "servers-number", "data-label": "Players", "{row.occupancy()}" }

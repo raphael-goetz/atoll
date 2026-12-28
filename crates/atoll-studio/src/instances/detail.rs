@@ -17,7 +17,7 @@ use super::{
     read,
     settings::Settings,
     streams::ConsoleView,
-    summary::{GroupRow, Titles, occupancy},
+    summary::{GroupRow, Square, Titles, ordinary},
     versions::VersionDialog,
 };
 use crate::{Route, control, live, workspace::Session};
@@ -436,7 +436,7 @@ fn ServerHead(
     let selected = selection
         .copy
         .and_then(|id| row.replicas.iter().find(|r| r.base.id == id));
-    let (title, back, state, players) = if let Some(copy) = selected {
+    let (title, back, state) = if let Some(copy) = selected {
         (
             row.name(copy),
             BackLink {
@@ -444,10 +444,6 @@ fn ServerHead(
                 href: Route::group(Some(network), group.id).to_string(),
             },
             copy.state(),
-            occupancy(
-                copy.connections().map(u64::from),
-                u64::from(group.capacity.players),
-            ),
         )
     } else {
         (
@@ -457,10 +453,23 @@ fn ServerHead(
                 href: Route::groups(Some(network)).to_string(),
             },
             row.state(),
-            row.occupancy(),
         )
     };
     let (mood, text) = state;
+    let quiet = ordinary(mood);
+    // A server that is off has no players to count.
+    let players = selected
+        .map_or_else(
+            || row.replicas.iter().any(|r| !r.base.phase.terminal()),
+            |copy| !copy.base.phase.terminal(),
+        )
+        .then(|| row.audience(selected));
+    let session = use_context::<Session>();
+    let game = row.game.as_ref().map(|game| {
+        let href = crate::games::available(&session.catalog.read())
+            .then(|| Route::games(Some(network), Some(game.key.clone())).to_string());
+        (game.name.clone(), href)
+    });
     let (items, actions) = menu(&row, selection.copy, permissions);
     let current = selection
         .destination(network, group.id, selection.tab())
@@ -482,10 +491,18 @@ fn ServerHead(
     rsx! {
         PageHead { title: title.clone(), back,
             summary: rsx! {
+                if let Some((name, href)) = game {
+                    p { class: "servers-game",
+                        if let Some(href) = href {
+                            Link { to: href, "Server of the game {name}" span { aria_hidden: "true", " ›" } }
+                        } else { "Server of the game {name}" }
+                    }
+                }
                 div { class: "servers-summary",
-                    StateText { mood, text }
-                    if players == "Unknown" { span { "· Player count unavailable" } }
-                    else { span { "· {players} players" } }
+                    if quiet { Square { mood, text } } else { StateText { mood, text } }
+                    if let Some(players) = players {
+                        span { if !quiet { "· " } "{players}" }
+                    }
                 }
             },
             actions: rsx! {

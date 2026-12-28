@@ -89,6 +89,8 @@ impl Drop for Stage {
     }
 }
 
+mod places;
+
 const KEY: &str = "sky-steps";
 
 fn rules(runs: u32) -> Value {
