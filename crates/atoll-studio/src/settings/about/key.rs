@@ -50,9 +50,10 @@ fn recipient_of(file: &[u8]) -> Option<String> {
         return None;
     }
     let mut bytes = Zeroizing::new([0u8; 32]);
-    for (byte, pair) in bytes.iter_mut().zip(hex.as_bytes().chunks_exact(2)) {
+    let (pairs, _) = hex.as_bytes().as_chunks();
+    for (byte, [high, low]) in bytes.iter_mut().zip(pairs) {
         let digit = |c: u8| char::from(c).to_digit(16);
-        *byte = u8::try_from(digit(pair[0])? * 16 + digit(pair[1])?).ok()?;
+        *byte = u8::try_from(digit(*high)? * 16 + digit(*low)?).ok()?;
     }
     let secret = Box::new(StaticSecret::from(*bytes));
     Some(public_half(&secret))
