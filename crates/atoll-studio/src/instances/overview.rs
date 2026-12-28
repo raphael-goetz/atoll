@@ -52,6 +52,18 @@ pub(super) fn Overview(
         .map(|r| r.base.id)
         .collect::<Vec<_>>();
     directory.sort_unstable();
+    // A copy still on an earlier version may show players another map.
+    let running = if copy.is_some() {
+        Vec::new()
+    } else {
+        row.replicas
+            .iter()
+            .filter(|r| !r.base.phase.terminal() && r.revision != revision)
+            .map(|r| r.revision)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect::<Vec<_>>()
+    };
     rsx! {
         div { class: "servers-columns",
             div {
@@ -77,8 +89,9 @@ pub(super) fn Overview(
             }
             div { class:"servers-aside",
                 if can("map.template.resolve") && can("tiles.thumbnail") && can("tiles.status") && can("map.list") {
-                    for version in [revision] {
-                        Picture { key: "{group.template_id}-{version}", network, template:group.template_id, revision:version }
+                    for (version, running) in [(revision, running)] {
+                        Picture { key: "{group.template_id}-{version}-{running:?}", network, template:group.template_id,
+                            revision:version, running:running.clone() }
                     }
                 }
                 if let Some((address,local_only)) = host {
@@ -360,7 +373,7 @@ fn Here(copies: Vec<InstanceId>) -> Element {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, PartialEq)]
 struct Resolved {
     map: String,
     revision: String,
@@ -375,14 +388,17 @@ struct Preview {
     name: String,
     map: String,
     revision: String,
+    /// Somebody is playing on another map right now.
+    differs: bool,
 }
 
-fn preview(resolved: Resolved, names: Vec<MapName>) -> Option<Preview> {
+fn preview(resolved: Resolved, names: Vec<MapName>, differs: bool) -> Option<Preview> {
     let name = names.into_iter().find(|row| row.id == resolved.map)?.name;
     Some(Preview {
         name,
         map: resolved.map,
         revision: resolved.revision,
+        differs,
     })
 }
 
@@ -391,22 +407,31 @@ async fn picture(
     network: NetworkId,
     template: TemplateId,
     revision: u64,
+    running: &[u64],
 ) -> Result<Option<Preview>, ApiError> {
-    let map: Resolved = read(
-        client,
-        "map.template.resolve",
-        &json!({"network_id":network,"template_id":template,"revision":revision}),
-    )
-    .await?;
+    let resolve = |revision: u64| async move {
+        read::<Resolved>(
+            client,
+            "map.template.resolve",
+            &json!({"network_id":network,"template_id":template,"revision":revision}),
+        )
+        .await
+    };
+    let map = resolve(revision).await?;
+    let mut differs = false;
+    for earlier in running {
+        differs |= resolve(*earlier).await.ok().as_ref() != Some(&map);
+    }
     let names = control::list(client, "map.list", json!({"include_archived":true})).await?;
-    Ok(preview(map, names))
+    Ok(preview(map, names, differs))
 }
 
 #[component]
-fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
+fn Picture(network: NetworkId, template: TemplateId, revision: u64, running: Vec<u64>) -> Element {
     let session = use_context::<Session>();
-    let mut image = use_resource(move || async move {
-        picture(&(session.client)(), network, template, revision).await
+    let mut image = use_resource(move || {
+        let running = running.clone();
+        async move { picture(&(session.client)(), network, template, revision, &running).await }
     });
     let result = image.read();
     match result.as_ref() {
@@ -414,7 +439,9 @@ fn Picture(network: NetworkId, template: TemplateId, revision: u64) -> Element {
             rsx! {
                 figure { class:"servers-picture", aria_label:"Map of {preview.name}",
                     crate::map_picture::MapPicture { map:preview.map.clone(),revision:preview.revision.clone() }
-                    figcaption { strong { "{preview.name}" } span { class:"servers-note", "Map for new starts" } }
+                    figcaption { strong { "{preview.name}" } span { class:"servers-note",
+                        if preview.differs { "Map for new starts" } else { "Map" }
+                    } }
                 }
             }
         }
@@ -465,11 +492,11 @@ mod tests {
                 name: "Courtyard".into(),
             },
         ];
-        let shown = preview(map(), names).unwrap();
+        let shown = preview(map(), names, false).unwrap();
         assert_eq!(shown.name, "Courtyard");
         assert_eq!(shown.map, "court");
         assert_eq!(shown.revision, "pinned");
-        assert!(preview(map(), Vec::new()).is_none());
+        assert!(preview(map(), Vec::new(), false).is_none());
     }
 
     #[test]
