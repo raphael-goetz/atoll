@@ -1,16 +1,20 @@
 use std::cell::Cell;
 
 use serde::de::DeserializeOwned;
+use serde_json::json;
 
 use super::*;
 use atoll_ops::{
-    PrincipalKind,
+    Call, PrincipalKind,
     privacy::{POLICY, Policy},
 };
-use atoll_store::{Record, Snapshot, Storage, Store, Table, View, WriteTransaction};
+use atoll_store::{
+    Record, Snapshot, Storage, Store, StoreMigration, Table, View, WriteTransaction,
+};
 use atoll_types::{
     InstanceId, OperationId,
     players::{Destination, Profile, SessionEpoch},
+    social::Hide,
 };
 
 use crate::{
@@ -380,3 +384,81 @@ fn an_older_store_gets_its_rows_once_and_in_the_same_order() {
     assert_eq!(store.read(rows).unwrap(), before);
     assert!(store.run_migrations(plan).unwrap().is_empty());
 }
+fn staff(auth: &Authenticator, network: NetworkId) -> Context {
+    let password = OperationId::generate().to_string();
+    auth.bootstrap("owner", "Owner", &password).unwrap();
+    let token = auth.login("owner", &password, "fixture").unwrap().token;
+    let scope = Some(Scope::Network(network));
+    auth.context(
+        auth.authenticate(&token, PrincipalKind::Staff, scope)
+            .unwrap(),
+    )
+}
+
+#[tokio::test]
+async fn each_page_and_each_search_is_on_record_and_one_person_by_reference() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let network = NetworkId::generate();
+    crowd(&store, network, 0, 5, Timestamp::now());
+    let ctx = staff(&auth, network);
+    let registry = crate::registry().unwrap();
+    let read = async |input: serde_json::Value| {
+        let call = Call {
+            input,
+            ..Call::default()
+        };
+        registry
+            .dispatch(&ctx.fresh(), "player.list", call)
+            .await
+            .unwrap()
+    };
+    let targets = || {
+        store
+            .read(|tx| {
+                let rows = tx.scan(crate::audit::ROWS)?;
+                Ok(rows
+                    .into_iter()
+                    .filter(|(_, row)| row.value.operation == "player.list")
+                    .map(|(_, row)| row.value.target)
+                    .collect::<Vec<_>>())
+            })
+            .unwrap()
+    };
+    let first = read(json!({"limit":2})).await;
+    read(json!({"limit":2})).await;
+    assert_eq!(targets().len(), 1);
+    read(json!({"limit":2, "cursor":first["next_cursor"]})).await;
+    assert_eq!(targets().len(), 2);
+    read(json!({"prefix":"reef"})).await;
+    assert_eq!(targets().len(), 3);
+    assert!(targets().iter().all(|target| target == "player.list"));
+    // The whole name as the beginning is a lookup of that person.
+    read(json!({"prefix":"reef00003"})).await;
+    let found = registry
+        .dispatch(
+            &ctx.fresh(),
+            "player.lookup",
+            Call {
+                input: json!({"name":"Reef00003"}),
+                ..Call::default()
+            },
+        )
+        .await
+        .unwrap();
+    let targets = targets();
+    assert_ne!(targets[3], "player.list");
+    let looked_up = store
+        .read(|tx| {
+            let rows = tx.scan(crate::audit::ROWS)?;
+            Ok(rows
+                .into_iter()
+                .find(|(_, row)| row.value.operation == "player.lookup")
+                .map(|(_, row)| row.value.target))
+        })
+        .unwrap();
+    assert_eq!(looked_up.as_deref(), Some(targets[3].as_str()));
+    assert!(!targets[3].contains(found.as_str().unwrap()));
+}
+

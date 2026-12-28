@@ -101,9 +101,44 @@ pub(super) fn resolved_target(name: &str, output: &Value) -> Option<String> {
     let reference = match name {
         "player.lookup" => output,
         "player.resolve" => output.get("reference")?,
+        // A full name as the beginning finds one person, like player.lookup.
+        "player.list" => match output.get("items")?.as_array()?.as_slice() {
+            [person] => person.get("reference")?,
+            _ => return None,
+        },
         _ => return None,
     };
     reference_target(reference)
+}
+
+/// What makes a read the same read as an earlier one: its whole input, with
+/// the continuation. Another page, search text, file or filter is another read.
+/// None is never the same read as any other.
+pub(super) fn repeated_input(name: &str, input: &Value) -> Option<blake3::Hash> {
+    // Each hands over a file for good, so who took one and how often counts.
+    if matches!(name, "privacy.download" | "audit.export") {
+        return None;
+    }
+    let mut input = input.clone();
+    // An open page moves these on by itself.
+    if let Some(fields) = input.as_object_mut() {
+        match name {
+            crate::chat::STREAM => {
+                fields.remove("after");
+            }
+            crate::instances::LOGS => {
+                if let Some(filter) = fields.get_mut("filter").and_then(Value::as_object_mut) {
+                    filter.remove("after");
+                }
+            }
+            // The key stands for the coordinates of a tile.
+            "tiles.get" => {
+                fields.remove("key");
+            }
+            _ => {}
+        }
+    }
+    Some(blake3::hash(&serde_json::to_vec(&input).ok()?))
 }
 
 fn reference_target(value: &Value) -> Option<String> {
@@ -274,15 +309,15 @@ const REPEATED_READ: Duration = Duration::from_secs(300);
 /// Bound on remembered reads. Above it, a repeated read writes a row again.
 const REMEMBERED_READS: usize = 8192;
 
-/// Reads that are on record already, by credential, operation, scope and
-/// subject. An open page repeats the same reads all day, and a row for each of
-/// them would bury every other row. The host shares one between its requests.
+/// Reads that are on record already, by credential, operation, scope, subject
+/// and input. An open page repeats the same reads all day, and a row for each
+/// of them would bury every other row. The host shares one between its requests.
 /// It starts empty, so the first read after a restart is recorded again.
 #[derive(Default)]
 pub struct RecentReads(Mutex<HashMap<blake3::Hash, Instant>>);
 
 impl RecentReads {
-    fn key(row: &AuditRow) -> Option<blake3::Hash> {
+    fn key(row: &AuditRow, input: &blake3::Hash) -> Option<blake3::Hash> {
         let delegation = row.delegation.as_ref()?;
         let bytes = serde_json::to_vec(&(
             &row.actor,
@@ -291,6 +326,7 @@ impl RecentReads {
             &row.operation,
             &row.scope,
             &row.target,
+            input.as_bytes(),
         ))
         .ok()?;
         Some(blake3::hash(&bytes))
@@ -410,7 +446,7 @@ impl WriteServices {
             .recent
             .clone()
             .filter(|_| repeatable)
-            .and_then(|recent| Some((RecentReads::key(&row)?, recent)));
+            .and_then(|recent| Some((RecentReads::key(&row, &access.repeat?)?, recent)));
         let store = self.store.clone();
         let audit = self.audit.clone();
         let ctx = ctx.clone();
@@ -1047,6 +1083,45 @@ fn check_approval<'a, O: Mutation>(
 #[cfg(test)]
 mod recent_reads {
     use super::*;
+
+    #[test]
+    fn only_what_moves_on_by_itself_is_the_same_read() {
+        let same = |name, one, other| repeated_input(name, &one) == repeated_input(name, &other);
+        let id = "server";
+        assert!(same(
+            "chat.stream",
+            json!({"after":1, "channel":"global"}),
+            json!({"after":9, "channel":"global"}),
+        ));
+        assert!(!same(
+            "chat.stream",
+            json!({"after":1, "channel":"global"}),
+            json!({"after":1, "channel":"party"}),
+        ));
+        assert!(same(
+            "instance.logs",
+            json!({"instance_id":id, "filter":{"after":{"stdout":1,"stderr":0}}}),
+            json!({"instance_id":id, "filter":{"after":{"stdout":7,"stderr":0}}}),
+        ));
+        assert!(!same(
+            "instance.logs",
+            json!({"instance_id":id, "filter":{"contains":"join"}}),
+            json!({"instance_id":id, "filter":{"contains":"chat"}}),
+        ));
+        assert!(same(
+            "tiles.get",
+            json!({"map":"lobby", "key":"a"}),
+            json!({"map":"lobby", "key":"b"}),
+        ));
+        assert!(!same(
+            "instance.files.read",
+            json!({"instance_id":id, "path":"a.toml"}),
+            json!({"instance_id":id, "path":"b.toml"}),
+        ));
+        for name in ["privacy.download", "audit.export"] {
+            assert!(repeated_input(name, &json!({})).is_none());
+        }
+    }
 
     #[test]
     fn remembered_reads_expire_and_stay_bounded() {

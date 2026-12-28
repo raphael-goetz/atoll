@@ -228,6 +228,8 @@ struct ReadAccess {
     grants: &'static [&'static str],
     check: Option<ReadCheck>,
     rows: Option<RowCheck>,
+    /// What makes the read the same as an earlier one.
+    repeat: Option<blake3::Hash>,
 }
 
 type HandlerResult = Result<(Value, ReadAccess), ApiError>;
@@ -242,6 +244,7 @@ fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) ->
             grants: O::read_grants(&output),
             check: O::read_check(&output),
             rows: O::read_rows(&output),
+            repeat: None,
         };
         if access.check.is_some() || access.rows.is_some() {
             ctx.service::<WriteServices>()?;
@@ -542,6 +545,7 @@ impl Registry {
             .or_else(|| mutation::player_target(name, &call.input));
         let idle_exchange = instances::idle_exchange(name, &call.input);
         let mode = call.mode;
+        let mut repeat = None;
         // Agent surfaces audit every call with redacted arguments. Redact the
         // caller's own input before any transport reference is resolved.
         let audited;
@@ -569,6 +573,7 @@ impl Registry {
                 .map_err(|error| scope_advice(error, &ctx.principal, &entry.descriptor))?;
             ctx.check_deadline()?;
             resolve(&entry.descriptor, &mut call.input)?;
+            repeat = mutation::repeated_input(name, &call.input);
             let mut request = ctx.clone();
             if let Some(budget) = entry.budget {
                 request.deadline = request.deadline.max(Instant::now() + budget);
@@ -649,7 +654,7 @@ impl Registry {
                     target.or_else(|| mutation::resolved_target(name, result.as_ref().ok()?)),
                     result.as_ref().err().map(|e| e.code),
                     plan,
-                    access,
+                    ReadAccess { repeat, ..access },
                 )
                 .await
                 .map_err(|error| ctx.annotate(error))?;
