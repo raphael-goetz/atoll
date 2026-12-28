@@ -5,6 +5,7 @@
 # Run Atoll
 
 - [Installation](guide/installation.md)
+- [Run Atoll in containers](guide/containers.md)
 - [Quickstart](guide/quickstart.md)
 - [Publish content](guide/publish-content.md)
 - [Make a game](guide/make-a-game.md)
@@ -12,11 +13,19 @@
 - [Open the Ghost House gate](guide/lobby.md)
 - [Menus that reach the whole network](guide/menu-actions.md)
 - [Upload assets and worlds](guide/assets.md)
+- [Add a map](guide/maps.md)
+- [Build in the game](guide/building.md)
+- [Build commands](guide/build-commands.md)
+- [Recover a build project](guide/build-recovery.md)
 - [Upgrades and backups](guide/upgrades.md)
 - [Moderation team](guide/moderation.md)
+- [Answer a privacy request](guide/privacy-requests.md)
+- [See when people play](guide/trends.md)
+- [Get notifications in Discord](guide/notifications.md)
 - [Discord](guide/discord.md)
 - [Live support](guide/support.md)
 - [Test bots](guide/test-bots.md)
+- [Try changes on a development server](guide/dev-server.md)
 - [Troubleshooting](guide/troubleshooting.md)
 
 # Project
@@ -46,6 +55,8 @@
 - [Player privacy and audit retention](architecture/privacy.md)
 - [Webhook delivery](architecture/webhooks.md)
 - [Moderation integrations](architecture/moderation-integrations.md)
+- [Support conversations](architecture/support.md)
+- [Service units](architecture/service-units.md)
 - [Pack hosting](architecture/pack-hosting.md)
 - [Pack Studio](architecture/pack-studio.md)
 - [Map metadata](architecture/map-metadata.md)
@@ -105,6 +116,7 @@
 - [Kraken interactions](development/kraken-interactions.md)
 - [Kraken presentations](development/kraken-presentations.md)
 - [Octopus import](development/octopus-import.md)
+- [Test bot reference](development/test-bots.md)
 
 # Studio style guide
 
