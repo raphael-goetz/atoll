@@ -96,6 +96,11 @@ pub(crate) fn summary(operation: &str, changes: &Value) -> Option<Vec<String>> {
     }
     let before: Settings = serde_json::from_value(changes.get("previous")?.clone()).ok()?;
     let after: Settings = serde_json::from_value(changes.get("next")?.clone()).ok()?;
+    if before.policy.rooms == after.policy.rooms {
+        let lines =
+            super::lobby::sentences(&changes["previous"]["policy"], &changes["next"]["policy"]);
+        return (!lines.is_empty()).then_some(lines);
+    }
     let mut changed = after
         .policy
         .rooms
