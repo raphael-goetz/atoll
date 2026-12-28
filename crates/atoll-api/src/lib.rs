@@ -300,6 +300,11 @@ async fn list(
             let mut value = HeaderValue::from_str(&handle).map_err(|_| internal())?;
             value.set_sensitive(true);
             response.headers_mut().insert("x-atoll-handle", value);
+            if api.auth.must_choose_password(&ctx.principal) {
+                response
+                    .headers_mut()
+                    .insert("x-atoll-choose-password", HeaderValue::from_static("1"));
+            }
         }
         Ok(response)
     })
