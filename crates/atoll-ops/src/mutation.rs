@@ -1115,8 +1115,8 @@ mod recent_reads {
         ));
         assert!(!same(
             "instance.files.read",
-            json!({"instance_id":id, "path":"a.toml"}),
-            json!({"instance_id":id, "path":"b.toml"}),
+            json!({"instance_id":id, "path":"plugins/one"}),
+            json!({"instance_id":id, "path":"plugins/two"}),
         ));
         for name in ["privacy.download", "audit.export"] {
             assert!(repeated_input(name, &json!({})).is_none());
