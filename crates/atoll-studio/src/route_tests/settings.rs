@@ -1486,3 +1486,65 @@ async fn installation_retention_reviews_changes_and_hold_dates_before_apply() {
     .await;
     server.abort();
 }
+
+#[tokio::test]
+async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = Store::open(tmp.path()).unwrap();
+    let (owner, server) = serve(&store, Limits::default()).await;
+    let network = sample_network(&owner, &store).await;
+    let path = format!("/settings/joining?network={network}");
+    let history: Rc<dyn History> = Rc::new(MemoryHistory::with_initial_path(&path));
+    let mut dom = VirtualDom::new(App)
+        .with_root_context(history)
+        .with_root_context(owner.clone());
+    dom.rebuild_in_place();
+    settle(&mut dom, "the open network", |html| {
+        html.contains("Everyone with the address") && html.contains("joining-change")
+    })
+    .await;
+    interact(&mut dom, "joining-change", None);
+    interact(&mut dom, "joining-who-option-invited", Some("invited"));
+    interact(&mut dom, "joining-names", Some("Steve, two-words\nAlex"));
+    interact(&mut dom, "joining-save", None);
+    // The good names are added. The wrong one stays and is named.
+    settle(&mut dom, "the wrong name", |html| {
+        html.contains("These are no Minecraft names: two-words")
+    })
+    .await;
+    interact(&mut dom, "joining-names", Some(""));
+    interact(&mut dom, "joining-save", None);
+    // The owner has no linked Minecraft account.
+    let html = settle(&mut dom, "the question", |html| {
+        html.contains("You could not join yourself")
+    })
+    .await;
+    assert!(!html.contains("Send them home now"), "nobody is online");
+    interact(&mut dom, "joining-confirm", None);
+    let html = settle(&mut dom, "the invited people", |html| {
+        html.contains("Only the 2 people you invited") && html.contains("Steve")
+    })
+    .await;
+    assert!(html.contains("Alex") && html.contains("Not here yet"));
+    assert!(!html.contains("joining-find"));
+
+    interact(&mut dom, "joining-remove-Alex", None);
+    let html = settle(&mut dom, "one person less", |html| {
+        html.contains("Only the 1 person you invited") && !html.contains("Alex")
+    })
+    .await;
+    assert!(html.contains("Steve"));
+    interact(&mut dom, "joining-names", Some("Jeb_"));
+    interact(&mut dom, "joining-invite", None);
+    settle(&mut dom, "one person more", |html| {
+        html.contains("Only the 2 people you invited") && html.contains("Jeb_")
+    })
+    .await;
+    open(
+        &owner,
+        &format!("/settings?network={network}"),
+        &["Joining", "Only the 2 people you invited"],
+    )
+    .await;
+    server.abort();
+}

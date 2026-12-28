@@ -13,6 +13,7 @@ they live in the repository.
 | Start with | When you want to |
 |---|---|
 | [Quickstart](guide/quickstart.md) | Go from a download to a running lobby and Studio in a few commands. |
+| [Who can join](guide/who-can-join.md) | Keep strangers out, invite friends or close the network for a while. |
 | [Installation](guide/installation.md) | Verify a release, install it as a service or run it in containers. |
 | [Build in the game](guide/building.md) | Open a map as a project, select, fill, copy and undo. |
 | [Upgrades and backups](guide/upgrades.md) | Replace the executable or keep a copy of the data directory. |

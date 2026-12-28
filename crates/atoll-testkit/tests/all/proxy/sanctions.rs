@@ -4,6 +4,8 @@
 mod appeals;
 #[path = "sanctions/chat.rs"]
 mod chat;
+#[path = "sanctions/door.rs"]
+mod door;
 #[path = "sanctions/relay.rs"]
 mod relay;
 #[path = "sanctions/support.rs"]

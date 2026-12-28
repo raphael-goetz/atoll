@@ -43,7 +43,7 @@ use dioxus::prelude::*;
 use insights::Insights;
 use integrations::{
     IntegrationSettings,
-    settings::{AppearanceSettings, NetworkSettings, Settings, TeamSettings},
+    settings::{AppearanceSettings, JoiningSettings, NetworkSettings, Settings, TeamSettings},
 };
 use kraken::Kraken;
 use maps::{MapViewer, Maps};
@@ -135,6 +135,8 @@ enum Route {
     Settings { network: Option<String> },
     #[route("/settings/appearance?:network")]
     AppearanceSettings { network: Option<String> },
+    #[route("/settings/joining?:network")]
+    JoiningSettings { network: Option<String> },
     #[route("/settings/team?:network")]
     TeamSettings { network: Option<String> },
     // `open=backups` leads straight into setting up backups.
@@ -221,6 +223,7 @@ impl Route {
             | Self::Reports { network }
             | Self::Settings { network }
             | Self::AppearanceSettings { network }
+            | Self::JoiningSettings { network }
             | Self::TeamSettings { network }
             | Self::NetworkSettings { network, .. }
             | Self::Players { network }
@@ -277,6 +280,9 @@ impl Route {
                 network: id.map(|id| id.to_string()),
             },
             Self::AppearanceSettings { .. } => Self::AppearanceSettings {
+                network: id.map(|id| id.to_string()),
+            },
+            Self::JoiningSettings { .. } => Self::JoiningSettings {
                 network: id.map(|id| id.to_string()),
             },
             Self::TeamSettings { .. } => Self::TeamSettings {
@@ -507,6 +513,7 @@ mod tests {
             "/reports",
             "/settings",
             "/settings/appearance",
+            "/settings/joining",
             "/settings/team",
             "/settings/networks",
             "/settings/tern",

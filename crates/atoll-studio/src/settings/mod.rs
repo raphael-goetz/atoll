@@ -4,6 +4,7 @@ pub(crate) mod about;
 mod appearance;
 pub(crate) mod change;
 mod directory;
+mod joining;
 pub(crate) mod kept;
 pub(crate) mod private;
 mod team;
@@ -20,6 +21,7 @@ use crate::{Route, instances::read, workspace::Session};
 use serde_json::{Value, json};
 
 pub(crate) use appearance::{Appearance, Preferences};
+pub(crate) use joining::door;
 
 #[derive(Clone, Copy)]
 pub(crate) struct InstallationClient(pub Signal<Client>);
@@ -28,6 +30,7 @@ pub(crate) struct InstallationClient(pub Signal<Client>);
 pub(crate) enum Section {
     Index,
     Appearance,
+    Joining,
     Team,
     Tern,
     Integrations,
@@ -42,6 +45,7 @@ impl Section {
         match self {
             Self::Index => "Settings",
             Self::Appearance => "Appearance",
+            Self::Joining => "Joining",
             Self::Team => "Team",
             Self::Tern => "Tern",
             Self::Integrations => "Discord and webhooks",
@@ -56,6 +60,7 @@ impl Section {
         let network = id.map(|id| id.to_string());
         match self {
             Self::Appearance => Route::AppearanceSettings { network },
+            Self::Joining => Route::JoiningSettings { network },
             Self::Team => Route::TeamSettings { network },
             Self::Tern => crate::assistant::settings::route(id),
             Self::Integrations => crate::integrations::route(id),
@@ -83,6 +88,9 @@ fn sections(
     let scoped = |name| network.is_some() && offers(local, name);
     let global = |name| offers(installation, name);
     let mut list = vec![];
+    if scoped("network.access.get") {
+        list.push(Section::Joining);
+    }
     if global("account.list") || global("token.list") || scoped("moderation.staff.list") {
         list.push(Section::Team);
     }
@@ -172,6 +180,17 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             lines.join(", ")
         }
     });
+    let joining = use_resource(move || async move {
+        if network.is_none() || !offers(&session.catalog.read(), "network.access.get") {
+            return None;
+        }
+        crate::live::wait_until_visible().await;
+        let view =
+            read::<atoll_types::access::AccessView>(&local(), "network.access.get", &json!({}))
+                .await
+                .ok()?;
+        Some(joining::words(&view, atoll_types::Timestamp::now()))
+    });
     let link = |section: Section| section.route(network).to_string();
     let first = |candidates: &[Section]| candidates.iter().copied().find(|s| allowed.contains(s));
     let networks = match &*session.networks.read() {
@@ -187,6 +206,10 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         .count();
     rsx! {
         nav { class:"settings-index", aria_label:"Settings",
+            if allowed.contains(&Section::Joining) {
+                Row { title:"Joining", href:link(Section::Joining),
+                    detail:joining.read().clone().flatten().unwrap_or_else(|| "Who can join".into()) }
+            }
             if allowed.contains(&Section::Team) {
                 Row { title:"Team", href:link(Section::Team),
                     detail:people.read().clone().flatten().filter(|_|accounts).unwrap_or_else(|| "Sign-ins and rights".into()) }
@@ -228,7 +251,7 @@ pub(crate) fn Layout(
         if session.network.is_none()
             || matches!(
                 section,
-                Section::Tern | Section::Integrations | Section::Appearance
+                Section::Tern | Section::Integrations | Section::Appearance | Section::Joining
             )
         {
             return Ok(());
@@ -315,6 +338,8 @@ pub(crate) fn Layout(
                 } else if !allowed.contains(&section) {
                     EmptyState { kind:EmptyKind::MissingAccess, title:"These settings aren’t available",
                         guidance:"Check your network and permissions with an administrator." }
+                } else if section == Section::Joining {
+                    joining::Joining {}
                 } else if section == Section::Team {
                     team::Team { client, accounts:offers(global,"account.list"), tokens:offers(global,"token.list"),
                         staff:session.network.is_some() && offers(&local,"moderation.staff.list") }
@@ -334,6 +359,11 @@ pub(crate) fn Settings(network: Option<String>) -> Element {
 #[component]
 pub(crate) fn AppearanceSettings(network: Option<String>) -> Element {
     rsx! { Layout { section: Section::Appearance } }
+}
+
+#[component]
+pub(crate) fn JoiningSettings(network: Option<String>) -> Element {
+    rsx! { Layout { section: Section::Joining } }
 }
 
 #[component]
@@ -390,6 +420,7 @@ mod tests {
     #[test]
     fn network_tools_require_a_network_and_preserve_it_in_deep_links() {
         let local = catalog(&[
+            "network.access.get",
             "moderation.staff.list",
             "moderation.assist.configure",
             "webhook.list",
@@ -397,7 +428,12 @@ mod tests {
         let id = NetworkId::generate();
         let unscoped = sections(None, false, &local, &[]);
         let allowed = sections(Some(id), false, &local, &[]);
-        for section in [Section::Team, Section::Tern, Section::Integrations] {
+        for section in [
+            Section::Joining,
+            Section::Team,
+            Section::Tern,
+            Section::Integrations,
+        ] {
             assert!(!unscoped.contains(&section));
             assert!(allowed.contains(&section));
             let route = section.route(Some(id));

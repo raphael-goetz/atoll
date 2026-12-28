@@ -3,7 +3,7 @@
 //! the socket executor.
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::Arc,
     time::Duration,
@@ -13,6 +13,7 @@ use atoll_moderation::{
     edge::{EdgeCache, Status},
     feed::{Page, Snapshot},
 };
+use atoll_ops::access::Door;
 use atoll_store::Store;
 use atoll_types::{
     ErrorCode, InstanceId, NetworkId, PlayerId, Timestamp,
@@ -26,7 +27,11 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{EdgeStatus, Failure, Progress, Remote, Request, authority::Delivery};
+use super::{
+    EdgeStatus, Failure, Progress, Remote, Request,
+    authority::Delivery,
+    door::{self, Doorway},
+};
 use crate::{
     ProxyError,
     metrics::{Enforcement, Metrics},
@@ -36,6 +41,11 @@ pub(super) struct Local {
     repairing: bool,
     pub cache: EdgeCache,
     pub decisions: BTreeMap<SanctionId, Timestamp>,
+    /// The last door this proxy heard of, also before a restart.
+    pub door: Option<Door>,
+    pub home: BTreeSet<SessionEpoch>,
+    network: NetworkId,
+    store: Store,
     // Index only the timestamps needed for latency observations. A privacy
     // snapshot discards the entire old index along with the old projections.
     by_subject: BTreeMap<PlayerRef, Vec<SanctionId>>,
@@ -107,9 +117,12 @@ impl Shared {
         remote: Remote,
         metrics: &Metrics,
     ) -> Result<Arc<Self>, ProxyError> {
-        let cache = spawn_blocking(move || {
+        let (cache, store, door) = spawn_blocking(move || {
             let store = Store::open(path.join("sanctions")).map_err(|_| ProxyError::Cache)?;
-            EdgeCache::open(store, network, freshness).map_err(|_| ProxyError::Cache)
+            let door = door::load(&store, network).map_err(|_| ProxyError::Cache)?;
+            EdgeCache::open(store.clone(), network, freshness)
+                .map(|cache| (cache, store, door))
+                .map_err(|_| ProxyError::Cache)
         })
         .await
         .map_err(|_| ProxyError::Cache)??;
@@ -123,6 +136,10 @@ impl Shared {
                 cache,
                 repairing: false,
                 decisions: BTreeMap::new(),
+                door,
+                home: BTreeSet::new(),
+                network,
+                store,
                 by_subject: BTreeMap::new(),
                 verified: None,
                 head: None,
@@ -248,11 +265,16 @@ impl Shared {
         Ok(())
     }
 
-    async fn commit(&self, update: Update) -> Result<(), Failure> {
+    async fn commit(&self, mut update: Update) -> Result<(), Failure> {
         let local = self.local.clone();
         let changed = spawn_blocking(move || {
             let mut local = local.blocking_lock();
-            local.install(update)
+            let door = match &mut update {
+                Update::Page(delivery) => delivery.door.take(),
+                Update::Snapshot(delivery) => delivery.door.take(),
+            };
+            let moved = local.set_door(door)?;
+            Ok::<_, Failure>(local.install(update)? || moved)
         })
         .await
         .map_err(|_| Failure::Unavailable)??;
@@ -273,11 +295,27 @@ impl Local {
         self.repairing || self.head.is_some_and(|head| head > self.cache.cursor())
     }
 
+    fn set_door(&mut self, seen: Option<Doorway>) -> Result<bool, Failure> {
+        let Some(Doorway { door, home }) = seen else {
+            return Ok(false);
+        };
+        let moved = self.door.as_ref() != Some(&door);
+        if moved {
+            door::save(&self.store, self.network, &door).map_err(|_| Failure::Unavailable)?;
+            self.door = Some(door);
+        }
+        let sent = self.home != home;
+        self.home = home;
+        Ok(moved || sent)
+    }
+
     fn install(&mut self, update: Update) -> Result<bool, Failure> {
         let before = self.cache.cursor();
         let mut index = BTreeMap::new();
         let (head, as_of, decisions, replacement, result) = match update {
-            Update::Page(Delivery { view, decisions }) => {
+            Update::Page(Delivery {
+                view, decisions, ..
+            }) => {
                 if view.head < before {
                     return Err(Failure::Gap);
                 }
@@ -300,7 +338,9 @@ impl Local {
                     self.cache.apply(view),
                 )
             }
-            Update::Snapshot(Delivery { view, decisions }) => {
+            Update::Snapshot(Delivery {
+                view, decisions, ..
+            }) => {
                 for (subject, projection) in &view.policies {
                     index.insert(
                         *subject,
@@ -369,6 +409,55 @@ mod tests {
     use crate::sanctions::gate::verify;
 
     #[tokio::test]
+    async fn the_last_door_survives_a_restart_without_the_control_plane()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let network = NetworkId::generate();
+        let dir = tempfile::tempdir()?;
+        let open = async || {
+            // Nobody listens there.
+            let remote = Remote::new("http://127.0.0.1:9", "unused".into(), network)?;
+            Shared::open(
+                dir.path().into(),
+                network,
+                Duration::from_secs(10),
+                rand::random(),
+                BTreeMap::new(),
+                remote,
+                &Metrics::new()?,
+            )
+            .await
+            .map_err(Box::<dyn std::error::Error>::from)
+        };
+        let closed = Door {
+            access: atoll_types::access::Access::Team,
+            ..Door::default()
+        };
+        let edge = open().await?;
+        assert_eq!(edge.local.lock().await.door, None);
+        let update = Update::Page(Delivery {
+            view: Page {
+                network,
+                head: 0,
+                changes: vec![],
+                as_of: Timestamp::now(),
+            },
+            decisions: BTreeMap::new(),
+            door: Some(Doorway {
+                door: closed.clone(),
+                home: [SessionEpoch::generate()].into(),
+            }),
+        });
+        assert!(edge.commit(update).await.is_ok());
+        assert_eq!(edge.local.lock().await.home.len(), 1);
+        drop(edge);
+        let local = open().await?;
+        let local = local.local.lock().await;
+        assert_eq!(local.door, Some(closed));
+        assert!(local.home.is_empty());
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn a_failed_compaction_repair_fences_even_a_fresh_cache_and_retries_the_snapshot()
     -> Result<(), Box<dyn std::error::Error>> {
         let network = NetworkId::generate();
@@ -393,6 +482,7 @@ mod tests {
                                 policies: BTreeMap::new(),
                             },
                             decisions: BTreeMap::new(),
+                            door: None,
                         })),
                         _ => Err(StatusCode::BAD_REQUEST),
                     }
@@ -422,7 +512,8 @@ mod tests {
                     changes: vec![],
                     as_of: Timestamp::now(),
                 },
-                decisions: BTreeMap::new()
+                decisions: BTreeMap::new(),
+                door: None,
             }))
             .await
             .is_ok()

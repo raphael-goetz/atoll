@@ -120,4 +120,5 @@ Next steps:
 - Point an agent at the printed MCP address as described in
   [Connect an agent](../architecture/ai.md).
 - Install Atoll as a service with the [systemd units](installation.md#install-as-a-systemd-service).
+- Decide [who can join](who-can-join.md) before you share the address.
 - Read [Troubleshooting](troubleshooting.md) if a step fails.

@@ -59,6 +59,7 @@ pub(super) fn builtins() -> Vec<Source> {
                         "players.links",
                         "players.pending",
                         "players.discord_codes",
+                        "players.guests",
                         "moderation.observations",
                     ],
                 )?;

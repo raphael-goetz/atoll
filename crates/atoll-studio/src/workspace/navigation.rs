@@ -64,6 +64,7 @@ impl Place {
             Route::Maps { .. } | Route::MapViewer { .. } => Self::Maps,
             Route::Settings { .. }
             | Route::AppearanceSettings { .. }
+            | Route::JoiningSettings { .. }
             | Route::TeamSettings { .. }
             | Route::NetworkSettings { .. }
             | Route::TernSettings { .. }
@@ -104,6 +105,7 @@ fn tab(route: &Route) -> usize {
         Route::NetworkSettings { .. } => 5,
         Route::Operations { .. } | Route::Operation { .. } => 6,
         Route::RetentionSettings { .. } => 7,
+        Route::JoiningSettings { .. } => 8,
         _ => 0,
     }
 }
@@ -138,6 +140,13 @@ pub(crate) fn settings_pages(
         Route::AppearanceSettings { network: scope() },
         Glyph::Sun,
     ));
+    if network.is_some() && catalog.iter().any(|op| op.name == "network.access.get") {
+        pages.push(page(
+            "Who can join",
+            Route::JoiningSettings { network: scope() },
+            Glyph::Lock,
+        ));
+    }
     if catalog.iter().any(|op| op.name == "role.list") {
         pages.push(page(
             "Team and rights",

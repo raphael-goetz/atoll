@@ -47,6 +47,8 @@ fn publish_catalog(
 pub(super) struct JoinAddress {
     pub address: Option<String>,
     pub local_only: bool,
+    #[serde(default)]
+    pub access: atoll_types::access::Access,
     pub hosts: Vec<Host>,
 }
 
@@ -276,7 +278,9 @@ pub(super) fn use_refresh(
             .read()
             .join
             .as_ref()
-            .map(|join| crate::workspace::JoinAddress(join.address.clone(), join.local_only))
+            .map(|join| {
+                crate::workspace::JoinAddress(join.address.clone(), join.local_only, join.access)
+            })
             .unwrap_or_default();
         if *address.peek() != value {
             address.set(value);
