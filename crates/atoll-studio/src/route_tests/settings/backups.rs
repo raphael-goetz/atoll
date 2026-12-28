@@ -217,14 +217,22 @@ impl Host {
         settle(&mut self.dom, text, |html| html.contains(text)).await
     }
 
-    async fn to_the_key(&mut self, name: &str) {
+    /// Wait until the host has answered about the folder.
+    async fn idle(&mut self) {
+        settle(&mut self.dom, "the answer about the folder", |html| {
+            !html.contains("Checking")
+        })
+        .await;
+    }
+
+    async fn reach_the_key(&mut self, name: &str) {
         let folder = self.folder(name);
         self.enter(&folder);
         self.sees("Your recovery key").await;
     }
 
     /// Save the key, tick the box and walk to the last button.
-    async fn to_the_review(&mut self) -> (String, String) {
+    async fn reach_the_review(&mut self) -> (String, String) {
         interact(&mut self.dom, "recovery-save", None);
         interact(&mut self.dom, "recovery-found", Some("true"));
         let (_, text) = fixture::TAKEN.take().pop().unwrap();
@@ -277,7 +285,7 @@ async fn going_back_and_forth_hands_out_one_key_and_it_opens_the_backup() {
             .contains("Enter the full path, for example /mnt/backups/atoll.")
     );
     assert_eq!(ALIVE.get(), 0, "no key before a usable folder");
-    host.to_the_key("copies").await;
+    host.reach_the_key("copies").await;
     assert_eq!(ALIVE.get(), 1);
 
     // Both the saved key and the box are needed.
@@ -376,13 +384,14 @@ async fn going_back_and_forth_hands_out_one_key_and_it_opens_the_backup() {
 #[tokio::test]
 async fn a_replaced_key_is_called_worthless_and_the_new_one_opens_the_backup() {
     let mut host = Host::new().await;
-    host.to_the_key("copies").await;
+    host.reach_the_key("copies").await;
     interact(&mut host.dom, "recovery-save", None);
     assert!(!host.html().contains("This is a new key."));
     interact(&mut host.dom, "recovery-new", None);
     host.sees("The one you saved before opens nothing. Delete it.")
         .await;
     assert!(host.html().contains("This is a new key."));
+    host.idle().await;
     assert!(!next_is_possible(&host.dom));
     interact(&mut host.dom, "recovery-copy", None);
     host.sees("Copied. Paste it into your password manager and call it Atoll recovery key")
@@ -439,7 +448,7 @@ async fn a_refused_folder_says_why_before_anybody_saves_a_key() {
     assert_eq!(ALIVE.get(), 0);
     // Another folder starts with a new key after all.
     press(&mut host.dom, "Back");
-    host.to_the_key("elsewhere").await;
+    host.reach_the_key("elsewhere").await;
     assert!(host.html().contains("recovery-save"));
     press(&mut host.dom, "Back");
     host.enter(&used);
@@ -475,8 +484,8 @@ async fn a_refused_folder_says_why_before_anybody_saves_a_key() {
 #[tokio::test]
 async fn after_a_lost_answer_the_page_tells_which_key_is_in_force() {
     let mut host = Host::new().await;
-    host.to_the_key("copies").await;
-    let (_, mark) = host.to_the_review().await;
+    host.reach_the_key("copies").await;
+    let (_, mark) = host.reach_the_review().await;
     host.wire.fail_next("backup.configure", Fault::LoseAnswer);
     press(&mut host.dom, "Start backups");
     host.sees("Couldn’t confirm the result").await;
@@ -513,7 +522,7 @@ async fn after_a_lost_answer_the_page_tells_which_key_is_in_force() {
 #[tokio::test]
 async fn the_slower_of_two_owners_learns_that_the_saved_key_is_not_used() {
     let mut host = Host::new().await;
-    host.to_the_key("copies").await;
+    host.reach_the_key("copies").await;
     interact(&mut host.dom, "recovery-save", None);
     interact(&mut host.dom, "recovery-found", Some("true"));
     let mine = mark_of(&fixture::TAKEN.take()[0].1);
@@ -536,7 +545,7 @@ async fn the_slower_of_two_owners_learns_that_the_saved_key_is_not_used() {
 #[tokio::test]
 async fn a_browser_that_neither_saves_nor_copies_never_lets_the_setup_go_on() {
     let mut host = Host::new().await;
-    host.to_the_key("copies").await;
+    host.reach_the_key("copies").await;
     fixture::REFUSED.set(true);
     interact(&mut host.dom, "recovery-found", Some("true"));
     interact(&mut host.dom, "recovery-save", None);
@@ -560,7 +569,7 @@ async fn a_browser_that_neither_saves_nor_copies_never_lets_the_setup_go_on() {
 async fn no_secure_randomness_means_no_key_and_closing_asks_once_and_wipes_one() {
     let mut host = Host::new().await;
     fixture::BROKEN.set(true);
-    host.to_the_key("copies").await;
+    host.reach_the_key("copies").await;
     let html = host.html();
     assert!(html.contains("couldn’t make a safe key") && !html.contains("recovery-save"));
     assert!(!next_is_possible(&host.dom));
@@ -569,17 +578,14 @@ async fn no_secure_randomness_means_no_key_and_closing_asks_once_and_wipes_one()
     press(&mut host.dom, "Try again");
     assert!(host.html().contains("recovery-save"));
     assert_eq!(ALIVE.get(), 1);
+    host.idle().await;
     // Another key replaces the made one at once.
     interact(&mut host.dom, "recovery-own", None);
     assert_eq!(ALIVE.get(), 0);
     interact(&mut host.dom, "recovery-new", None);
     assert_eq!(ALIVE.get(), 1);
     assert!(!host.html().contains("Delete it."), "no key was taken");
-    host.sees("recovery-save").await;
-    settle(&mut host.dom, "the answer about the folder", |html| {
-        !html.contains("Checking")
-    })
-    .await;
+    host.idle().await;
     interact(&mut host.dom, "recovery-save", None);
     press(&mut host.dom, "Cancel");
     assert!(
@@ -596,7 +602,7 @@ async fn no_secure_randomness_means_no_key_and_closing_asks_once_and_wipes_one()
     // The address no longer asks for the dialog, but the button opens it.
     interact(&mut host.dom, "backup-settings", None);
     assert!(host.html().contains("Where?"));
-    host.to_the_key("copies").await;
+    host.reach_the_key("copies").await;
     assert_eq!(ALIVE.get(), 1);
     // Leaving the page without closing the dialog wipes the key as well.
     let Host { dom, server, .. } = host;
