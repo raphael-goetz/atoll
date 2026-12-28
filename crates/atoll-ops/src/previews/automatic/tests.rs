@@ -337,7 +337,8 @@ fn a_map_that_cannot_be_read_is_skipped_until_its_next_revision() {
     let store = Store::open(dir.path()).unwrap();
     let key = world(&store, "local", 1);
     store.blobs().gc(&HashSet::new(), Duration::ZERO).unwrap();
-    let healthy = world(&store, "other", 1);
+    // The same content would bring the lost bytes back.
+    let healthy = world(&store, "other", 2);
     let mut cache = HashSet::new();
     assert_eq!(candidate(&store, &mut cache).unwrap(), Some(healthy));
     assert!(cache.contains(&key.2));
