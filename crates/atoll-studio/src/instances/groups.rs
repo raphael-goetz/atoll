@@ -105,11 +105,20 @@ pub(crate) fn GroupsScreen() -> Element {
     };
     if !allowed(&session, "group.list") || !allowed(&session, "instance.list") {
         if queues::available(&session.catalog.read()) {
-            return rsx! { PageHead { title:"Servers" } queues::WaitingPlayers { network, names:std::collections::BTreeMap::new() } };
+            return rsx! { OnlyWaiting { network } };
         }
         return rsx! { MissingAccess {} };
     }
     rsx! { Directory { key: "{network}-{games}", network, games } }
+}
+
+#[component]
+fn OnlyWaiting(network: NetworkId) -> Element {
+    let rules = use_signal(|| false);
+    rsx! {
+        PageHead { title:"Servers", actions: rsx! { queues::RulesMenu { rules } } }
+        queues::WaitingPlayers { network, names:std::collections::BTreeMap::new(), rules }
+    }
 }
 
 #[component]
@@ -132,6 +141,7 @@ fn Directory(network: NetworkId, games: bool) -> Element {
             live::interval().await;
         }
     });
+    let rules = use_signal(|| false);
     let mut adding = use_signal(|| false);
     let mut restart = use_signal(|| None::<GroupId>);
     let create = allowed(&session, "group.create")
@@ -175,6 +185,7 @@ fn Directory(network: NetworkId, games: bool) -> Element {
                     Button { id: "add-servers", label: "Add servers", variant: ButtonVariant::Game,
                         icon: Glyph::Plus, disabled: !fresh, on_press: move |_| adding.set(true) }
                 }
+                queues::RulesMenu { rules }
             }
         }
         if can_restart && idle && let Some(data) = data {
@@ -193,7 +204,7 @@ fn Directory(network: NetworkId, games: bool) -> Element {
         }
         GroupsPanel { network, rows: state.clone(), on_retry: move |_| refresh.restart() }
         if !matches!(state, ReadState::Loading) && queues::available(&session.catalog.read()) {
-            queues::WaitingPlayers { network,
+            queues::WaitingPlayers { network, rules,
                 names:data.unwrap_or_default().iter().map(|row|(row.group.id,row.group.name.clone())).collect::<std::collections::BTreeMap<_,_>>() }
         }
         if adding() && create && !matches!(state, ReadState::Failed { .. }) {

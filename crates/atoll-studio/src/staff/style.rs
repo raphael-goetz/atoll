@@ -55,14 +55,21 @@ r#"
 .players-chat-log,.players-events,.players-inbox-list,.studio-support-notes ul { margin:0; padding:0; list-style:none }
 .players-chat { display:flex; flex-wrap:wrap; align-items:flex-end; gap:var(--space-4); margin-block:var(--space-4) }
 .players-chat > :not(.players-filters,.players-chat-tools) { flex-basis:100%; min-inline-size:0 }
+/* One row: the filters and the two controls of the stream. */
+.players-chat > .players-filters { display:contents }
+.players-chat details[open] { flex-basis:100% }
 .players-filters { align-items:end; max-inline-size:100% }
 .players-filters > .ui-field { min-inline-size:min(13rem,100%) }
 .players-filters summary { padding-block:.5rem; color:var(--muted) }
 .players-chat-tools { margin-inline-start:auto; justify-content:flex-end }
 .players-chat-log { position:relative; max-inline-size:55rem; max-block-size:calc(100dvh - 20rem); min-block-size:10rem; overflow:auto }
-.players-chat-log li { display:grid; grid-template-columns:8rem minmax(0,1fr); gap:var(--space-4);
-  padding-block:.625rem; line-height:1.55; border-block-end:1px solid var(--card-edge) }
-.players-chat-log li > .ui-caption { padding-block-start:.25rem }
+.players-chat-log li { display:flex; align-items:baseline; gap:var(--space-3); padding-block:.25rem; line-height:1.55 }
+.players-chat-log li > div { flex:1 1 0; min-inline-size:0 }
+.players-chat-log time { flex:none; font-variant-numeric:tabular-nums }
+.players-chat-log .players-name { flex:none; max-inline-size:12rem; padding-block:0 }
+.players-chat-place { margin-inline-start:auto; text-align:end }
+.players-chat-log li:has(.players-chat-day) { flex-wrap:wrap }
+.players-chat-day { flex:0 0 100%; padding-block:var(--space-3) var(--space-1); border-block-end:1px solid var(--card-edge) }
 .players-chat-log p,.players-events p,.players-evidence p { white-space:pre-wrap; overflow-wrap:anywhere }
 .players-mask { color:var(--warning); font:600 .8125rem/1.5 var(--font-body) }
 .players-inbox { margin-block:var(--space-5); display:grid; grid-template-columns:minmax(14rem,30%) minmax(0,1fr);
@@ -120,7 +127,8 @@ r#"
 }
 @container players (width < 30rem) {
   .players-table :is(th,td) { padding-inline-end:.375rem; font-size:.875rem }
-  .players-chat-log li { grid-template-columns:minmax(0,1fr); gap:.125rem }
+  .players-chat-log li { flex-wrap:wrap; gap:0 var(--space-2) }
+  .players-chat-log li > div { order:1; flex-basis:100% }
   .players-day { grid-template-columns:minmax(0,1fr) }
 }
 @media (forced-colors:active) {

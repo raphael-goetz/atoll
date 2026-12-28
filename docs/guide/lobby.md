@@ -1,10 +1,37 @@
-# Open the Ghost House gate
+# Lead players to your games
+
+Every open game is reachable with `/play`. You set nothing up for it, and it
+works in every lobby and in every game on the network.
+
+| A player types | What happens |
+|---|---|
+| `/play` | Lists up to ten open games, the fullest first. A click on a name joins |
+| `/play sky-steps` | Joins the waiting room, as the game's own address does. The full name works too if no other open game has it |
+
+The Tab key completes the short names. A player in a round has to choose
+again before they leave it. `/play` names only games that are open to that
+player: a closed game, one in another environment and one they are banned from
+are missing. It lists the games opened with
+[`game.launch`](make-a-game.md#let-players-in) or in Studio, not other waiting
+rooms. If you run a proxy of your own, it needs the connection to the control
+plane.
+
+A player who reaches a lobby for the first time after joining also reads one
+line, such as `Open games: [Ghost House] [Sky Steps]`. A lobby stays silent if
+its content has a route to a game, as the road below does. To turn the line off
+for the whole network, set `announce_games` to `false` with
+`queue.settings.set`. `/play` keeps working.
+
+The proxy answers `/play` itself. A command of the same name on one of your
+servers is never reached.
+
+## Open the Ghost House gate
 
 Give players a night road to the manor when they join the proxy. The
 caretaker sends them to your game's waiting room. The five gravestones
 teach the rules to anyone who comes within four blocks.
 
-## Make the forecourt
+### Make the forecourt
 
 1. [Make, test and publish Ghost House](ghost-house.md#start-a-game).
    Build and publish its Java pack. Open the game with
@@ -41,7 +68,7 @@ teach the rules to anyone who comes within four blocks.
    reaches its environment, including after promotion to `production`.
    Check `group.get` for rollout progress.
 
-## Visit the forecourt
+### Visit the forecourt
 
 Join the proxy at its usual address and accept the pack. The first visit
 starts a seven-second flight to the lit window. Sneak to end it early.
@@ -62,7 +89,7 @@ the gate and are still in the waiting room return to a lobby. Rounds in
 progress can finish.
 Use `game.launch` with an available release to reopen the same gate.
 
-## Change the lobby
+### Change the lobby
 
 Later content releases keep the map and its arrival points. If a release
 doesn't fit the map, the lobby keeps its working release. Check
@@ -78,7 +105,7 @@ gate route or the caretaker's dialogue.
 If the content is already published and only the group list changed,
 retry the release with `group.content.set` after approving the groups.
 
-## Restore a lobby or archive a map
+### Restore a lobby or archive a map
 
 After publication, [roll each affected group back](publish-content.md#roll-back)
 to its saved `previous_revision` with `group.rollout.begin`. This restores

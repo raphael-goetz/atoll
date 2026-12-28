@@ -145,7 +145,7 @@ Use one 56px header row. Show a separate line only for a lost connection, a requ
 
 Use the [shared button](components/controls.md) for actions and button-style links. Size an action to its label and keep that label on one line. Let groups wrap between actions, and give the password reveal action its full width. If a long label needs an ellipsis, keep its complete accessible name and show the full text in a tooltip.
 
-Stack toasts upward from the bottom right, above the workspace. Keep them clear of the focused control. Route changes move reading focus to the heading without a caret or outline. Preserve the focus ring on every interactive control.
+Stack toasts upward from the bottom right, above the workspace. Keep them clear of the focused control. Route changes move reading focus to the main landmark, which carries the name of the page, without a caret or outline. Preserve the focus ring on every interactive control.
 
 Use muted ink, canvas fill and a fine border for a disabled control. Preserve the label's opacity and explain why an action is unavailable. Use native `disabled` where possible. If a disabled action must remain discoverable by keyboard, set `aria-disabled` and block activation.
 

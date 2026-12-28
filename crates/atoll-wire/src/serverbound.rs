@@ -230,6 +230,14 @@ pub fn command(text: &str) -> Result<Vec<u8>, WireError> {
     command_verbatim(text.strip_prefix('/').unwrap_or(text))
 }
 
+/// Ask to complete a line in the chat field, with its slash.
+pub fn completion(id: i32, line: &str) -> Result<Vec<u8>, WireError> {
+    encode(&play::SCommandSuggestion {
+        id: VarInt(id),
+        command: line,
+    })
+}
+
 /// Re-encode an already parsed Java command without signatures or receipts.
 /// A remaining leading slash belongs to the command name.
 pub fn command_verbatim(command: &str) -> Result<Vec<u8>, WireError> {

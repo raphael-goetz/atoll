@@ -176,6 +176,13 @@ pub(super) enum Request {
         player: PlayerId,
         epoch: SessionEpoch,
     },
+    /// The games open to a player, for `/play`.
+    Games {
+        player: PlayerId,
+        epoch: SessionEpoch,
+        /// The player just arrived. Say whether to name the games unasked.
+        arrived: bool,
+    },
     Report {
         player: PlayerId,
         epoch: SessionEpoch,
@@ -719,6 +726,14 @@ impl Host {
             Request::SupportShown(shown) => encode(self.support_shown(shown)?)?,
             Request::SupportUnread { player, epoch } => {
                 encode(self.support_unread(proxy, player, epoch)?)?
+            }
+            Request::Games {
+                player,
+                epoch,
+                arrived,
+            } => {
+                let session = self.session(&principal, proxy, player, epoch)?;
+                encode(self.auth.open_games(&session, arrived).map_err(status)?)?
             }
             Request::Report {
                 player,

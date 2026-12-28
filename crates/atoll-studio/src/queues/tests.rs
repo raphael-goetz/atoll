@@ -44,7 +44,12 @@ fn sample(group: GroupId, instance: InstanceId) -> Snapshot {
 #[component]
 fn RenderSnapshot(network: NetworkId, group: GroupId, instance: InstanceId) -> Element {
     use_context_provider(|| atoll_ui::page::TechnicalDetails(Signal::new(true)));
-    sample(group, instance).render(network)
+    let snapshot = sample(group, instance);
+    rsx! {
+        {game_lines(&snapshot.lines(network), None)}
+        {snapshot.places(network)}
+        {snapshot.render(network)}
+    }
 }
 
 #[test]
@@ -124,19 +129,57 @@ fn waiting_area_names_are_separate_from_private_game_positions() {
             "total":2
         }))
         .unwrap();
-        directory.render()
+        let line = |game: &str, players| Line {
+            game: game.into(),
+            href: None,
+            players,
+            longest: "2 minutes".into(),
+            next: "One more player needed".into(),
+        };
+        rsx! {
+            div { id: "one", {game_lines(&[line("Harbor", 2)], Some(&directory))} }
+            div { id: "several", {game_lines(&[line("Harbor", 1), line("Pier", 1)], Some(&directory))} }
+            div { id: "passing", {game_lines(&[line("Harbor", 1)], Some(&directory))} }
+        }
     });
     dom.rebuild_in_place();
     let html = dioxus::ssr::render(&dom);
-    for label in [
-        "In the waiting area",
-        "Dock_3",
-        "still connecting",
-        "Showing 1 of 2 players",
-    ] {
-        assert!(html.contains(label), "{html}");
-    }
     assert!(!html.contains("Place 1") && !html.contains("secret-"));
+    let (one, rest) = html.split_once("id=\"several\"").unwrap();
+    let (several, passing) = rest.split_once("id=\"passing\"").unwrap();
+    // With a single game the names belong to it. Otherwise nobody can tell.
+    assert!(one.contains("Dock_3 and 1 more") && !one.contains("In the waiting area"));
+    assert!(one.contains("One more player needed") && one.contains("2 minutes"));
+    for apart in [several, passing] {
+        assert!(apart.contains("In the waiting area: Dock_3 and 1 more"));
+        assert!(apart.contains("1 player"));
+    }
+}
+
+#[test]
+fn a_waiting_player_has_a_game_only_when_there_is_one_answer() {
+    let (harbor, pier) = (GroupId::generate(), GroupId::generate());
+    let queues = |rooms: &[Option<GroupId>]| -> Queues {
+        let tickets = rooms
+            .iter()
+            .map(|room| {
+                json!({"room":room,"rank":1,"age_seconds":4,"ready":true,"detached":false,
+                    "connecting":false,"deferred":null})
+            })
+            .collect::<Vec<_>>();
+        serde_json::from_value(json!({"queued":rooms.len(),"connecting":0,"retained":0,
+            "oldest_seconds":4,"rooms":{},"matches":[],"tickets":tickets}))
+        .unwrap()
+    };
+    assert_eq!(queues(&[]).sole_game(1), None);
+    assert_eq!(queues(&[None]).sole_game(1), None);
+    assert_eq!(queues(&[Some(harbor)]).sole_game(1), Some(harbor));
+    assert_eq!(queues(&[Some(harbor)]).sole_game(2), None);
+    assert_eq!(
+        queues(&[Some(harbor), Some(harbor)]).sole_game(2),
+        Some(harbor)
+    );
+    assert_eq!(queues(&[Some(harbor), Some(pier)]).sole_game(2), None);
 }
 
 #[test]
@@ -198,7 +241,7 @@ async fn queue_deep_link_requires_a_network_and_reads_both_authorized_views() {
         path.parse::<Route>().unwrap().with_network(Some(other)),
         Route::queues(Some(other))
     );
-    open(&client, &path, &["Nobody is waiting.", "Rules for waiting"]).await;
+    open(&client, &path, &["Nobody is waiting.", "servers-more"]).await;
     server.abort();
 }
 
@@ -266,7 +309,8 @@ async fn editing_an_empty_games_countdown_previews_the_new_rule_before_writing()
         html.contains("Nobody is waiting.")
     })
     .await;
-    interact(&mut dom, "queue-settings", None);
+    interact(&mut dom, "servers-more-trigger", None);
+    interact(&mut dom, "servers-more-menu-item-0", None);
     let html = dioxus::ssr::render(&dom);
     assert!(html.contains("A round starts with 1 player after 2 seconds, or at once with 8."));
     interact(&mut dom, "queue-minimum", Some("9"));
