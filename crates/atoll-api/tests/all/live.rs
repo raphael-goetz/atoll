@@ -1026,6 +1026,32 @@ async fn a_request_over_the_limit_notes_nothing_about_its_credential() {
 }
 
 #[tokio::test]
+async fn only_a_signed_in_browser_that_asks_learns_its_own_handle() {
+    let host = Host::new(Limits::default()).await;
+    let token = host.delegate(&["system.read"]).await;
+    let ask = async |credential: (&str, String), asked: bool| {
+        let mut request = host
+            .http
+            .get(format!("{}/v1/operations", host.url))
+            .header(credential.0, credential.1);
+        if asked {
+            request = request.header("x-atoll-include-handle", "1");
+        }
+        let response = request.send().await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        let handle = response.headers().get("x-atoll-handle");
+        handle.map(|value| value.to_str().unwrap().to_owned())
+    };
+    assert_eq!(
+        ask(("cookie", host.cookie()), true).await.as_deref(),
+        Some("owner")
+    );
+    assert_eq!(ask(("cookie", host.cookie()), false).await, None);
+    let bearer = ("authorization", format!("Bearer {token}"));
+    assert_eq!(ask(bearer, true).await, None);
+}
+
+#[tokio::test]
 async fn an_ended_session_is_unauthorized_before_its_browser_proof_is_checked() {
     let host = Host::new(Limits::default()).await;
     let post = async || {

@@ -1,4 +1,7 @@
-use std::cell::Cell;
+use std::{
+    cell::Cell,
+    sync::atomic::{AtomicUsize, Ordering},
+};
 
 use serde::de::DeserializeOwned;
 use serde_json::json;
@@ -384,6 +387,96 @@ fn an_older_store_gets_its_rows_once_and_in_the_same_order() {
     assert_eq!(store.read(rows).unwrap(), before);
     assert!(store.run_migrations(plan).unwrap().is_empty());
 }
+
+#[test]
+fn an_interrupted_upgrade_continues_behind_its_last_batch() {
+    static BATCHES: AtomicUsize = AtomicUsize::new(0);
+    const INTERRUPTED: StoreMigration = StoreMigration {
+        batch: |tx, cursor| {
+            if BATCHES.fetch_add(1, Ordering::SeqCst) == 1 {
+                return Err(atoll_store::Error::Exhausted);
+            }
+            (visits::FILL.batch)(tx, cursor)
+        },
+        ..visits::FILL
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    let rows = |store: &Store| store.read(|tx| Ok(tx.scan(RECENT)?.len())).unwrap();
+    {
+        let store = Store::open(dir.path()).unwrap();
+        crowd(&store, network, 0, 1100, now);
+        store
+            .write(|tx| {
+                for (key, _) in tx.scan(RECENT)? {
+                    tx.delete(RECENT, &key, None)?;
+                }
+                for (key, _) in tx.scan(VISITS)? {
+                    tx.delete(VISITS, &key, None)?;
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(store.run_migrations(&[INTERRUPTED]).is_err());
+        assert_eq!(rows(&store), 500);
+    }
+    // The next process finds the position and leaves the first batch alone.
+    let store = Store::open(dir.path()).unwrap();
+    let plan = &[visits::FILL];
+    assert_eq!(store.run_migrations(plan).unwrap(), [visits::FILL.id]);
+    assert_eq!(rows(&store), 1100);
+    let all = store
+        .read(|tx| Ok(summary(tx, network, now, &Open::new(true))?.known))
+        .unwrap();
+    assert_eq!(all, 1100);
+}
+
+#[test]
+fn a_missing_row_comes_back_when_the_player_leaves() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let network = NetworkId::generate();
+    let subject = Subject {
+        network,
+        player: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
+    };
+    let profile = Profile {
+        name: "Reef".into(),
+        skin: None,
+    };
+    let destination = Destination {
+        proxy: InstanceId::generate(),
+        backend: InstanceId::generate(),
+        world: "lobby".into(),
+    };
+    let active = auth.player_login(subject, profile, destination).unwrap();
+    store.write(|tx| Ok(visits::forget(tx, subject)?)).unwrap();
+    let names = || {
+        let open = Open::new(true);
+        let read = |tx: &Snapshot| {
+            Ok(page(
+                tx,
+                network,
+                args(None),
+                Timestamp::now(),
+                true,
+                &open,
+            )?)
+        };
+        let page = store.read(read).unwrap();
+        page.items
+            .into_iter()
+            .map(|row| row.name)
+            .collect::<Vec<_>>()
+    };
+    assert!(names().is_empty());
+    auth.player_disconnect(subject, active.session().epoch)
+        .unwrap();
+    assert_eq!(names(), ["Reef"]);
+}
+
 #[test]
 fn a_cursor_tells_nothing_and_fits_one_search() {
     let dir = tempfile::tempdir().unwrap();
@@ -491,3 +584,94 @@ async fn each_page_and_each_search_is_on_record_and_one_person_by_reference() {
     assert!(!targets[3].contains(found.as_str().unwrap()));
 }
 
+/// Reads like the real list. Then somebody changes the people on the page
+/// before the answer is released.
+struct Overtaken(Store);
+
+impl Operation for Overtaken {
+    type Input = PlayerListQuery;
+    type Output = Page<KnownPlayer>;
+    const NAME: &'static str = "player.overtaken";
+    const SUMMARY: &'static str = List::SUMMARY;
+    const DESCRIPTION: &'static str = List::DESCRIPTION;
+    const CAPABILITY: &'static str = List::CAPABILITY;
+    const RISK: Risk = Risk::Read;
+    const IDEMPOTENT: bool = true;
+}
+
+impl ReadOperation for Overtaken {
+    const CHECKS_ROWS: bool = true;
+
+    async fn execute(
+        &self,
+        ctx: &Context,
+        input: PlayerListQuery,
+    ) -> Result<Self::Output, ApiError> {
+        let page = List.execute(ctx, input).await?;
+        let network = network(ctx)?;
+        self.0
+            .write(|tx| {
+                for row in &page.items {
+                    let player = tx
+                        .get(REFERENCES, &(network, row.reference))?
+                        .unwrap()
+                        .value;
+                    let subject = Subject { network, player };
+                    match row.name.as_str() {
+                        "Reef00000" => {
+                            let hide = atoll_social::Change::Hide(Hide {
+                                target: row.reference,
+                                hidden: true,
+                            });
+                            let now = Timestamp::now();
+                            atoll_social::commit(tx, network, row.reference, &hide, now)?;
+                        }
+                        "Reef00001" => super::super::upsert(
+                            tx,
+                            subject,
+                            Profile {
+                                name: "Renamed".into(),
+                                skin: None,
+                            },
+                            Timestamp::now(),
+                        )?,
+                        "Reef00002" => {
+                            tx.delete(REFERENCES, &(network, row.reference), None)?;
+                            tx.delete(PROFILES, &subject, None)?;
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(())
+            })
+            .map_err(ApiError::from)?;
+        Ok(page)
+    }
+
+    fn read_rows(output: &Self::Output) -> Option<RowCheck> {
+        List::read_rows(output)
+    }
+}
+
+#[tokio::test]
+async fn a_person_who_was_hidden_renamed_or_erased_meanwhile_is_not_released() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let network = NetworkId::generate();
+    crowd(&store, network, 0, 5, Timestamp::now());
+    let ctx = staff(&auth, network);
+    let mut registry = crate::registry().unwrap();
+    registry.register_read(Overtaken(store.clone())).unwrap();
+    let page = registry
+        .dispatch(&ctx, Overtaken::NAME, Call::default())
+        .await
+        .unwrap();
+    let names: Vec<_> = page["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| row["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Reef00004", "Reef00003"]);
+}

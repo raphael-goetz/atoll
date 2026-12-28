@@ -857,7 +857,15 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         assert_eq!(result["local_only"], true);
     }
     // Where this machine is in its own network is no business of a reader.
-    for bind in ["10.0.0.5:25566", "169.254.1.1:25566", "[fd00::5]:25566"] {
+    for bind in [
+        "10.0.0.5:25566",
+        "169.254.1.1:25566",
+        "100.64.0.9:25566",
+        "100.127.255.1:25566",
+        "[fd00::5]:25566",
+        "[fe80::5]:25566",
+        "[::ffff:192.168.0.5]:25566",
+    ] {
         let reader = with_proxy(f.network, bind);
         let result = reader.read(join, json!({})).await;
         assert!(result["address"].is_null());
@@ -877,8 +885,10 @@ async fn join_addresses_use_the_scoped_java_listener_and_the_current_host_rules(
         let result = Client { registry, ctx }.read(join, json!({})).await;
         assert_eq!(result["address"], bind);
     }
-    let public = with_proxy(f.network, "203.0.113.7:25565");
-    assert_eq!(public.read(join, json!({})).await["address"], "203.0.113.7");
+    for address in ["203.0.113.7", "100.63.0.1", "100.128.0.1"] {
+        let public = with_proxy(f.network, &format!("{address}:25565"));
+        assert_eq!(public.read(join, json!({})).await["address"], address);
+    }
     for other in [
         scoped("network.read"),
         with_proxy(NetworkId::generate(), "127.0.0.1:23456"),
