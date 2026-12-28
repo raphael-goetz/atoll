@@ -188,6 +188,36 @@ pub fn suggestion(text: &str, action: &str, command: &str) -> Result<Vec<u8>, Wi
     ))
 }
 
+/// A piece of a [`line`].
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum Piece {
+    /// Plain text.
+    Text(String),
+    /// Text that runs a command for the player who clicks it.
+    Run {
+        /// What the player reads.
+        label: String,
+        /// The command with its slash.
+        command: String,
+    },
+}
+
+/// Display a literal notice with commands to click in it.
+pub fn line(pieces: &[Piece]) -> Result<Vec<u8>, WireError> {
+    let mut text = TextComponent::text(String::new());
+    for piece in pieces {
+        text = text.add_child(match piece {
+            Piece::Text(plain) => TextComponent::text(plain.clone()),
+            Piece::Run { label, command } => TextComponent::text(label.clone())
+                .underlined()
+                .click_event(ClickEvent::RunCommand {
+                    command: command.clone().into(),
+                }),
+        });
+    }
+    encode(&CSystemChatMessage::new(&text, false))
+}
+
 /// Disconnect a player in play with a plain reason.
 pub fn disconnect(reason: &str) -> Result<Vec<u8>, WireError> {
     encode(&CPlayDisconnect::new(&TextComponent::text(
@@ -304,6 +334,20 @@ mod tests {
             PlayPacket::SystemMessage("Hello [Reply]".into())
         );
         for part in ["suggest_command", "/support "] {
+            assert!(line.windows(part.len()).any(|w| w == part.as_bytes()));
+        }
+        let line = super::line(&[
+            Piece::Text("Open now: ".into()),
+            Piece::Run {
+                label: "[Hill]".into(),
+                command: "/play hill".into(),
+            },
+        ])?;
+        assert_eq!(
+            decode_play(&line)?,
+            PlayPacket::SystemMessage("Open now: [Hill]".into())
+        );
+        for part in ["run_command", "/play hill"] {
             assert!(line.windows(part.len()).any(|w| w == part.as_bytes()));
         }
         Ok(())

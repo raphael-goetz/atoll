@@ -881,6 +881,7 @@ mod tests {
             "What will happen",
             "Hill",
             "play-hill.localhost",
+            "Players reach it with /play hill or at play-hill.localhost.",
             "selected published version",
             "grants no service secrets",
             "Needs a free port.",

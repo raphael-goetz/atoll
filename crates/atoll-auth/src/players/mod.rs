@@ -48,6 +48,7 @@ mod links;
 mod list;
 pub mod menus;
 mod operations;
+pub mod play;
 pub mod privacy;
 mod sessions;
 pub(crate) mod visits;
