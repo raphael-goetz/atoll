@@ -6,16 +6,15 @@ role **Support** in the network. There is nothing to set up.
 
 ## Let somebody answer players
 
-You need the role **Owner**. An **Administrator** sees the role in the list, but
-cannot give it.
+You need the role **Owner**. An **Administrator** cannot give this role.
 
-1. Open **Settings**, then **Team**.
-2. In the menu of their row, choose **Manage access**.
-3. Choose **Support**. Under **Where**, choose **All networks** if you have only
-   one. Then choose **Give role**.
+- **Somebody new:** [invite them](invite-helpers.md#invite-somebody). The role
+  **Support** is under **More roles**.
+- **Somebody with a sign-in:** [add the
+  role](invite-helpers.md#change-what-somebody-may-do).
 
-If Studio asks this person for a network, see [Your role is for one
-network](moderation.md#your-role-is-for-one-network).
+If Studio asks this person for a network, they need [another
+address](invite-helpers.md#your-role-is-for-one-network).
 
 | Role | Can do |
 | --- | --- |
