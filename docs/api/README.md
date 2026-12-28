@@ -310,6 +310,40 @@ proof and the trusted `Origin`, like every other browser mutation.
 | `asset.get` | `content.read` | `path` or `hash`. Returns the asset and up to 20 published entries that reference its hash. |
 | `GET /v1/assets/{hash}` | `content.read` | The bytes of a library asset of the caller's scope, with `nosniff`, a sandbox CSP and private immutable caching. |
 
+#### What the checks accept
+
+| File | Use | Checked for |
+| --- | --- | --- |
+| `.png` | Item texture, block texture, other texture or font sheet | A real PNG. At most 8,192 pixels per side. Square power-of-two frames for item and block textures. An even glyph grid for fonts |
+| `.ogg` | Sound | One Ogg Vorbis stream, at most two channels, 8 to 96 kHz, at most ten minutes |
+| `.json` | Java block or item model | Valid model JSON within the nesting and size limits |
+| `.schem` | Schematic | A readable Sponge schematic. Whether the server knows its blocks is checked when it is pasted |
+| `.bbmodel` | Blockbench project | Readable by the model importer. Its findings, such as a texture it cannot find, are shown before saving |
+
+One file may be at most 32 MiB, a `.json` or `.bbmodel` 4 MiB including embedded
+textures. A network holds up to 512 MiB of assets. Paths use the network's own
+namespace; `minecraft:` is reserved for the game.
+
+An upload that nobody registers expires one hour after its last part, and its
+bytes are removed. Each session runs at most two uploads at once. The CLI sends
+parts of 1 MiB, so a large world needs little memory, and only a part that takes
+longer than two minutes stops the upload.
+
+Content that uses a replaced file keeps the old one until the file is chosen
+again. A picture that a model names by its path is different: a published release
+keeps the old one, and the next release that changes an item, a block or another
+entry of the resource pack takes the new one. The checks of a draft, the review
+request and the publication list such files.
+
+World ZIPs may expand to at most 1 GiB and 32,768 files. Archives with paths that
+leave the world folder, links or several worlds are refused. The `.atoll/` folder
+of an Atoll workspace and files an operating system adds (`__MACOSX/`,
+`.DS_Store`, `Thumbs.db` and similar) are left out and listed. Custom items in
+chests, item frames and other places of an imported world or schematic become
+plain items, and the import lists the files of a world that had some. A chunk
+that contains blocks and specifies an unknown generation stage or retrogen target
+is refused, because regenerating it could overwrite builds.
+
 ### Build projects
 
 These need the scope of a network and a host that runs build worlds, which is

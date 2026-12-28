@@ -1,90 +1,65 @@
-# Upload models, textures, sounds and worlds
+# Upload models, textures and sounds
 
-Custom items, blocks, furniture and mobs point at files: a model, its
-textures, a sound. Those files live in your network's **asset library**. You
-upload a file once, Atoll checks it, and from then on content refers to it by
-its library path (for example `mynetwork:models/lantern.bbmodel`). Nobody
-copies hashes by hand.
+At the end, your own model, texture or sound is in the library of your network,
+and you can use it in an item, a block, a piece of furniture or a creature. You
+need the role **Developer**, **Administrator** or **Owner**. A **Builder** can
+upload files, but not change items. To upload a world, see
+[Add a map](maps.md).
 
 ## What you can upload
 
-| File | Use it as | Checked for |
-| --- | --- | --- |
-| `.png` | Item texture, block texture, other texture, or font sheet | A real PNG; size within 8192 pixels per side; square power-of-two frames for item and block textures; an even glyph grid for fonts |
-| `.ogg` | Sound | One Ogg Vorbis stream, at most two channels, 8 to 96 kHz, at most ten minutes |
-| `.json` | Java block or item model. Upload the textures it names as well | Valid model JSON within the nesting and size limits |
-| `.schem` | Schematic | A readable Sponge schematic. Whether the server knows its blocks is checked when it is pasted |
-| `.bbmodel` | Blockbench project | Readable by the model importer; its findings (for example a texture it cannot find) are shown before you save |
+| File | Use it for |
+| --- | --- |
+| `.bbmodel` | A Blockbench project, with its textures and animations |
+| `.png` | A picture for an item, a block or a font |
+| `.ogg` | A sound of up to ten minutes |
+| `.json` | A Java model of a block or an item. Upload its pictures as well. |
+| `.schem` | A building that you paste [in the game](build-commands.md#copy-and-paste) |
 
-One file may be at most 32 MiB (a `.json` or `.bbmodel` 4 MiB, including
-embedded textures), and a network holds up to 512 MiB of assets.
-A file that fails a check is not stored, and the message says what is wrong.
+A file can have 32 MiB, a `.bbmodel` or `.json` 4 MiB. A network holds 512 MiB.
+Pictures for items and blocks must be square, with a side of 16, 32, 64 pixels
+and so on.
 
-A `.bbmodel` with its textures embedded is all you need to upload. Atoll
-stores each embedded texture next to the model, for example
-`mynetwork:textures/lantern/wood.png` for `mynetwork:models/lantern.bbmodel`,
-and content that uses the model gets them without further steps.
+## Upload a file for an item
 
-If the library path is already taken, the upload is refused. Choose another
-path, or tick **Replace an existing file at this path** (`--replace` on the
-command line). Replacing a Blockbench project also replaces its embedded
-textures. Content that already uses the old file keeps it until you choose the
-file again. A picture that a model names by its path is different: a published
-release keeps the old one, and the next release that changes an item, a block
-or another entry of the resource pack takes the new one. The checks of a draft,
-the review request and the publication list such files.
+1. In Studio, open **Content** and open or create an item.
+2. At the model or the texture, choose **Upload a new file**.
+3. Choose the file. Atoll checks it and says what is wrong if it cannot use it.
+4. Choose **Save to library** or **Upload to library**.
+5. Look at the preview, then save the item.
 
-## In Studio
+Atoll gives the file a name in the library, such as
+`mynetwork:models/lantern.bbmodel`. To choose the name yourself, open **File
+destination** first.
 
-- **Item, block and furniture editors.** The model field is an asset picker.
-  Pick a file from the library or use **Upload a new file** under it. Texture
-  fields offer textures of the matching kind. The 3D preview loads the chosen
-  model from the host.
-- **Kraken → Models.** Load a `.bbmodel`, review the importer's findings, enter
-  a library path and choose **Save to library**.
-- **Maps → Import world.** Enter a map name and an optional category, then drop
-  a ZIP of one Java world (with `level.dat` at the top or in one folder). The
-  import runs as a job; the new map appears in the catalog when it finishes.
-  A world that brings its generator settings goes on with its own terrain; one
-  without them gets nothing around its chunks.
-  Atoll refuses chunks that contain blocks and specify an unknown generation
-  stage or retrogen target because regenerating them could overwrite builds.
+If a `.bbmodel` holds its own textures, you need to upload nothing else.
 
-An upload shows its real progress and size, and says **Uploaded** only after
-the host has confirmed it. If an upload fails, the control shows the reason,
-for example "The file is larger than the 32 MiB limit".
+## Upload a model on its own
+
+1. Open **Content**, then **More actions**, then **Model editor**.
+2. Choose a `.bbmodel` file. The page shows the model and what Atoll found.
+3. Choose **Save to library**.
+
+## Replace a file
+
+Open **File destination**, enter the name of the old file and switch on
+**Replace an existing file at this path**.
+
+Items that already use the old file keep it until you choose the file again.
+Pictures that a model finds by name are different: the next version of the
+content that you publish takes the new picture.
 
 ## From the command line
 
-Both commands talk to a running host, like the other remote commands:
+Replace `net_...` with the ID from `atoll ops call network.list`.
 
 ```sh
-export ATOLL_SERVER=http://127.0.0.1:8080
+atoll auth login
 atoll ops upload lantern.bbmodel --path mynetwork:models/lantern.bbmodel --scope '{"network":"net_..."}'
-atoll ops import-world harbor.zip --name Harbor --scope '{"network":"net_..."}'
 ```
 
-`upload` guesses the use from the file name; pass `--as item_texture`,
-`--as font` and so on to choose another. Files are read and sent in parts of
-1 MiB, so a large world needs little memory, and only a part that takes longer
-than two minutes stops the upload.
+Atoll guesses from the name of the file what it is for. `--as item_texture`,
+`--as font` and others say it yourself. `--replace` replaces a file.
 
-## Limits worth knowing
-
-- An upload that nobody registers expires one hour after its last part and its
-  bytes are removed.
-- Each session runs at most two uploads at once.
-- World ZIPs may expand to at most 1 GiB and 32,768 files. Archives with
-  paths that leave the world folder, links or several worlds are refused, and
-  the message names the entry.
-- Files that are not part of the world do not stop an import. The `.atoll/`
-  folder of an Atoll workspace and files an operating system adds
-  (`__MACOSX/`, `.DS_Store`, `Thumbs.db` and similar) are left out and listed.
-- Custom items in chests, item frames and other places of an imported world or
-  schematic become plain items. The import lists the files of a world that had
-  some. Items that players or builders put into a map on your own servers stay
-  as they are.
-- Paths use your own namespace; `minecraft:` is reserved for the game.
-
-Agents and scripts use the same checks through the `upload.*` and `asset.*`
-operations; see the [API notes](../api/README.md#upload-files-and-manage-the-asset-library).
+[Upload files](../api/README.md#upload-files-and-manage-the-asset-library)
+lists every check and the operations for programs.
