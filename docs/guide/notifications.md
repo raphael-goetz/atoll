@@ -23,8 +23,9 @@ network, and the right to manage webhooks in the Discord channel.
 A message has the kind of event, how urgent it is and a short reference. It
 never has names, reasons or chat.
 
-A message can also link to the report in Studio. Studio has no field for that
-yet. Set `studio_url` with the operation `webhook.update`, as in
+If your Studio has its own `https://` address, a message can also link to the
+report. A Studio that you open through a tunnel has none. Set the address as
+`studio_url` with the operation `webhook.update`, as in
 [Configure a destination](../architecture/webhooks.md#configure-a-destination).
 
 ## If no message arrives
