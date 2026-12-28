@@ -25,7 +25,7 @@ fn visual<'a>(schema: &str, payload: &'a Value) -> Option<&'a Value> {
             .get("source")?,
         "atoll.furniture" => &payload["shape"]["model"],
         "atoll.item" | "atoll.block" | "atoll.rig" => &payload["model"],
-        "atoll.server_list" => &payload["icon"],
+        "atoll.server_list" => &payload["normal"]["icon"],
         _ => return None,
     };
     file["hash"]
@@ -45,12 +45,12 @@ pub(super) fn card(schema: &str, mut payload: Value) -> Option<Value> {
     if schema == "atoll.font" {
         return Some(serde_json::json!({"glyphs":{"sample":{"kind":"bitmap","source":file}}}));
     }
-    payload.as_object_mut()?.retain(|key, _| {
-        matches!(
-            key.as_str(),
-            "model" | "shape" | "textures" | "rotation" | "icon"
-        )
-    });
+    if schema == "atoll.server_list" {
+        return Some(serde_json::json!({"normal":{"icon":file}}));
+    }
+    payload
+        .as_object_mut()?
+        .retain(|key, _| matches!(key.as_str(), "model" | "shape" | "textures" | "rotation"));
     Some(payload)
 }
 
@@ -223,6 +223,19 @@ mod tests {
         assert_eq!(frame.pixel(47, 24), [1, 2, 3, 255]);
         assert_eq!(frame.pixel(48, 71), [4, 5, 6, 255]);
         assert_eq!(frame.covered(), SIZE * SIZE / 2);
+    }
+
+    #[test]
+    fn a_server_list_entry_shows_the_icon_of_its_normal_listing() {
+        let icon = json!({"path":"studio:textures/list.png","hash":"a".repeat(64)});
+        let listing = json!({"refresh_ticks":20,
+            "normal":{"lines":[{"translations":{},"packaged":"Harbor"}],"icon":icon},
+            "maintenance":{"lines":[]}});
+        assert_eq!(visual("atoll.server_list", &listing), Some(&icon));
+        let sample = card("atoll.server_list", listing).unwrap();
+        assert_eq!(sample, json!({"normal":{"icon":icon}}));
+        assert_eq!(visual("atoll.server_list", &sample), Some(&icon));
+        assert!(!available("atoll.server_list", &json!({"normal":{}})));
     }
 
     #[test]
