@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use atoll_client::Client;
 use atoll_types::{
-    ApiError, ErrorCode, Timestamp,
+    ApiError, ErrorCode, OperationDescriptor, Timestamp,
     access::{Access, AccessView, GUEST_BATCH, Guest, Guests, MESSAGE_LENGTH, SetAccess},
 };
 use atoll_ui::{
@@ -15,12 +15,16 @@ use atoll_ui::{
 use dioxus::prelude::*;
 use serde_json::{Value, json};
 
-use super::super::kept::{RefreshNotice, use_kept};
+use super::super::{
+    kept::{RefreshNotice, use_kept},
+    offers,
+};
 use crate::{
     instances::{failure, read},
     workspace::{JoinAddress, Session},
 };
 
+const GET: &str = "network.access.get";
 const SET: &str = "network.access.set";
 const ADD: &str = "network.guest.add";
 const HOUR: u64 = 3600;
@@ -36,6 +40,10 @@ const CLOSED_FOR: [(&str, &str); 7] = [
 ];
 /// Keep the time that is set already.
 const KEEP: &str = "keep";
+
+pub(super) fn available(catalog: &[OperationDescriptor]) -> bool {
+    offers(catalog, GET)
+}
 
 /// The state in one line, also for the list of settings.
 pub(in crate::integrations::settings) fn words(view: &AccessView, now: Timestamp) -> String {
@@ -168,9 +176,8 @@ pub(super) fn WhoCanJoin() -> Element {
     let may_change = offers(SET);
     let may_list = offers("network.guest.list");
     let mut address = try_consume_context::<Signal<JoinAddress>>();
-    let (mut setting, since) = use_kept(move || async move {
-        read::<AccessView>(&client(), "network.access.get", &json!({})).await
-    });
+    let (mut setting, since) =
+        use_kept(move || async move { read::<AccessView>(&client(), GET, &json!({})).await });
     let (mut list, _) = use_kept(use_reactive((&may_list,), move |(may_list,)| async move {
         if !may_list {
             return Ok(Guests::default());
@@ -181,9 +188,9 @@ pub(super) fn WhoCanJoin() -> Element {
     use_effect(move || {
         if let Some(Ok(view)) = &*setting.read()
             && let Some(address) = &mut address
-            && address.peek().2 != view.access
+            && address.peek().access != view.access
         {
-            address.write().2 = view.access;
+            address.write().access = view.access;
         }
     });
     let mut changing = use_signal(|| false);

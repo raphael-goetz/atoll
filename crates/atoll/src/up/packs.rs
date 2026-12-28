@@ -11,22 +11,26 @@ use atoll_store::Store;
 use atoll_types::{ApiError, ReleaseId};
 use clap::ArgMatches;
 
-use super::{Seed, invalid, unavailable};
+use super::{Doors, Seed, invalid, unavailable};
 
+/// Where players download packs. `door` is the pack listener for other
+/// computers, if one is open.
 fn address(
     args: &ArgMatches,
     public: SocketAddr,
+    door: Option<SocketAddr>,
     origin: &str,
 ) -> Result<Option<PublicBaseUrl>, ApiError> {
     if let Some(base) = args.get_one::<PublicBaseUrl>("pack-base-url") {
         return Ok(Some(base.clone()));
     }
-    if public.ip().is_loopback() {
+    // Behind the door each player gets an address of their own instead.
+    if public.ip().is_loopback() || door.is_some() {
         return Ok(Some(origin.parse()?));
     }
     if args.contains_id("lobby-pack") {
         return Err(invalid(
-            "Set --pack-base-url to a reachable pack host for remote players",
+            "Players on other computers could not load this pack. Start with --friends, or set --pack-base-url to a pack host they can reach",
         ));
     }
     // Never advertise this machine's private API listener to remote clients.
@@ -38,10 +42,13 @@ pub(super) async fn configure(
     service: Api,
     store: &Store,
     seed: &Seed,
-    public: SocketAddr,
+    doors: Doors,
     origin: &str,
 ) -> Result<(Api, Option<PackConfig>), ApiError> {
-    let Some(base) = address(args, public, origin)? else {
+    let Some(base) = address(args, doors.java, doors.packs, origin)? else {
+        tracing::warn!(
+            "Players on other computers get no resource pack. Start with --friends, or set --pack-base-url"
+        );
         return Ok((service, None));
     };
     let scope = format!("network:{}", seed.network_id);
@@ -63,6 +70,9 @@ pub(super) async fn configure(
         .with_pack_host(base.clone(), PackLimits::default())
         .with_pack_observations(observations.clone());
     let mut config = PackConfig::new(host, scope, base);
+    if !args.contains_id("pack-base-url") {
+        config.player_port = doors.packs.map(|address| address.port());
+    }
     let (catalog, network) = (store.clone(), seed.network_id);
     config.packless = Some(Arc::new(move |release| {
         atoll_ops::follow::needs_pack(&catalog, network, release).is_ok_and(|needed| !needed)
@@ -87,16 +97,26 @@ mod tests {
         let remote = "0.0.0.0:25565".parse()?;
         let origin = "http://127.0.0.1:34121";
         let defaults = command().try_get_matches_from(["up"])?;
-        assert_eq!(address(&defaults, local, origin)?, Some(origin.parse()?));
-        assert_eq!(address(&defaults, remote, origin)?, None);
+        assert_eq!(
+            address(&defaults, local, None, origin)?,
+            Some(origin.parse()?)
+        );
+        assert_eq!(address(&defaults, remote, None, origin)?, None);
+        let door = Some("0.0.0.0:8081".parse()?);
+        let own = Some(origin.parse()?);
+        assert_eq!(address(&defaults, remote, door, origin)?, own);
         let id = ReleaseId::generate().to_string();
         let pinned = command().try_get_matches_from(["up", "--lobby-pack", &id])?;
-        assert!(address(&pinned, remote, origin).is_err());
+        assert!(address(&pinned, remote, None, origin).is_err());
+        assert_eq!(address(&pinned, remote, door, origin)?, own);
         let base = "https://packs.example.org/static";
         let flags =
             command().try_get_matches_from(["up", "--lobby-pack", &id, "--pack-base-url", base])?;
         for listener in [local, remote] {
-            assert_eq!(address(&flags, listener, origin)?, Some(base.parse()?));
+            assert_eq!(
+                address(&flags, listener, door, origin)?,
+                Some(base.parse()?)
+            );
         }
         assert!(
             command()

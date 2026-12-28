@@ -1,6 +1,6 @@
 //! Build Java pushes from published metadata and a trusted public address.
 
-use std::str::FromStr;
+use std::{net::IpAddr, str::FromStr};
 
 use atoll_store::BlobId;
 use atoll_types::ReleaseId;
@@ -14,7 +14,9 @@ use super::{HostError, HostedRelease};
 use crate::compiler::Target;
 
 /// HTTP(S) origin with an optional reverse-proxy prefix, preceding `/packs/`.
-/// Only host configuration may supply this value. Never derive it from request headers.
+/// Host configuration supplies this value. The one exception is
+/// [`PublicBaseUrl::for_player`], which answers a single player with the name
+/// that this player typed. Never derive it from request headers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct PublicBaseUrl(String);
 
@@ -45,10 +47,59 @@ impl Default for PublicBaseUrl {
 }
 
 impl PublicBaseUrl {
+    /// Where one player finds this machine's pack listener. The name the player
+    /// typed to join evidently leads here for them, unlike any name this
+    /// machine could guess. A stranger chose it: use the result for that
+    /// connection only, and only a DNS name or an IP address is taken from it.
+    /// Everything else gets `arrived`, the address the connection came in on.
+    pub fn for_player(typed: &str, arrived: IpAddr, port: u16) -> Self {
+        let host = typed_host(typed).unwrap_or_else(|| literal(arrived));
+        Self(format!("http://{host}:{port}"))
+    }
+
     /// Immutable URL for the full ZIP, independent of release and session.
     pub fn pack_url(&self, digest: BlobId) -> String {
         format!("{}/packs/{digest}.zip", self.0)
     }
+}
+
+/// An IP address as it stands in a URL.
+fn literal(address: IpAddr) -> String {
+    match address.to_canonical() {
+        IpAddr::V4(v4) => v4.to_string(),
+        IpAddr::V6(v6) => format!("[{v6}]"),
+    }
+}
+
+/// The DNS name or IP address in a handshake, ready for a URL.
+fn typed_host(typed: &str) -> Option<String> {
+    // Mod loaders append their marker after a NUL.
+    let name = typed.split('\0').next()?;
+    let name = name.strip_suffix('.').unwrap_or(name);
+    let bare = name
+        .strip_prefix('[')
+        .and_then(|rest| rest.strip_suffix(']'))
+        .unwrap_or(name);
+    if let Ok(address) = bare.parse::<IpAddr>() {
+        return (!address.is_unspecified()).then(|| literal(address));
+    }
+    let label = |label: &str| {
+        (1..=63).contains(&label.len())
+            && label
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+            && !label.starts_with('-')
+            && !label.ends_with('-')
+    };
+    // URL parsers read a name that ends in a number as an IPv4 address, in
+    // forms such as 0x7f.1 that are none of the addresses accepted above.
+    let last = name.rsplit('.').next()?;
+    let number = last.bytes().all(|byte| byte.is_ascii_digit())
+        || last
+            .strip_prefix("0x")
+            .or_else(|| last.strip_prefix("0X"))
+            .is_some_and(|hex| hex.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    (name.len() <= 253 && name.split('.').all(label) && !number).then(|| name.to_ascii_lowercase())
 }
 
 /// One ordered offer for a single connection. Request a fresh one for a retry.
@@ -130,5 +181,67 @@ impl HostedRelease {
                 })
                 .collect(),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_player_is_sent_to_the_name_they_typed_only_if_it_is_one() {
+        let arrived: IpAddr = "192.168.1.20".parse().unwrap();
+        let base = |typed: &str| PublicBaseUrl::for_player(typed, arrived, 8081).0;
+        for (typed, host) in [
+            ("play.example.org", "play.example.org"),
+            ("Play.Example.org.", "play.example.org"),
+            ("localhost", "localhost"),
+            ("xn--bcher-kva.example", "xn--bcher-kva.example"),
+            ("play.example.org\0FML3\0", "play.example.org"),
+            ("play.example.org.\0@evil.example/", "play.example.org"),
+            ("203.0.113.7", "203.0.113.7"),
+            ("2001:DB8::7", "[2001:db8::7]"),
+            ("[2001:db8::7]", "[2001:db8::7]"),
+            ("::ffff:203.0.113.7", "203.0.113.7"),
+        ] {
+            assert_eq!(base(typed), format!("http://{host}:8081"), "{typed:?}");
+        }
+        let long = format!("{}example.org", "a.".repeat(145));
+        assert!(long.len() > 300);
+        let label = format!("{}.example.org", "a".repeat(64));
+        for typed in [
+            "",
+            ".",
+            "\0play.example.org",
+            "play.example.org/other",
+            "play.example.org:80",
+            "user@evil.example",
+            "play.example.org#",
+            "play.example.org?x",
+            "play.example.org\\evil",
+            "play example.org",
+            "play\n.example.org",
+            "bücher.example",
+            "ｐlay.example.org",
+            "-play.example.org",
+            "play..example.org",
+            "play_one.example.org",
+            "[play.example.org]",
+            "[2001:db8::7",
+            "fe80::1%en0",
+            "0.0.0.0",
+            "::",
+            "0x7f.1",
+            "2130706433",
+            "1.2.3",
+            &long,
+            &label,
+        ] {
+            assert_eq!(base(typed), "http://192.168.1.20:8081", "{typed:?}");
+        }
+        let v6 = PublicBaseUrl::for_player("", "2001:db8::9".parse().unwrap(), 8081);
+        assert_eq!(v6.0, "http://[2001:db8::9]:8081");
+        // What comes out is always a valid base with exactly this host.
+        assert_eq!(v6.0.parse::<PublicBaseUrl>().unwrap(), v6);
     }
 }

@@ -6,6 +6,7 @@ mod authority;
 mod door;
 mod gate;
 pub(crate) mod menus;
+mod muted;
 pub(crate) mod observe;
 mod replica;
 pub(crate) mod social;

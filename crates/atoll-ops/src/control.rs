@@ -4,7 +4,7 @@
 mod join;
 mod results;
 
-pub use join::JavaListener;
+pub use join::{Friends, JavaListener};
 
 use std::{collections::BTreeMap, marker::PhantomData, sync::OnceLock};
 

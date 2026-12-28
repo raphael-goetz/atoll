@@ -45,8 +45,10 @@ fn Places(
     address: Option<String>,
     local_only: bool,
     door: Option<String>,
+    share: Option<String>,
     on_follow: EventHandler<()>,
 ) -> Element {
+    let navigate = try_consume_context::<ShellNavigation>();
     rsx! {
         nav { class: "ui-sidebar ui-places", aria_label: "Primary", onkeydown: keyboard::travel,
             div { class: "ui-nav-scroll",
@@ -58,6 +60,13 @@ fn Places(
                 if let Some(value) = address.filter(|s| !s.trim().is_empty()) {
                     CopyField { label: "Players join at", value, compact: true,
                         hint: join_hint(local_only, door) }
+                    if let Some(href) = share.filter(|_| local_only) {
+                        a { class: "ui-share", href: href.clone(),
+                            onclick: move |event| {
+                                if follow(event, &href, navigate) { on_follow.call(()); }
+                            },
+                            "Let friends join" }
+                    }
                 }
                 NavLink { link: settings, current, on_follow }
             }
@@ -119,6 +128,8 @@ pub fn StudioFrame(
     address: Option<String>,
     #[props(default)] local_only: bool,
     door: Option<String>,
+    /// Page that explains how to let other computers in, for people who may.
+    share: Option<String>,
     commands: Vec<Command>,
     palette_open: Option<Signal<bool>>,
     #[props(default)] on_shortcuts: EventHandler<()>,
@@ -156,7 +167,7 @@ pub fn StudioFrame(
                 on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
             div { class: "ui-permanent",
                 Places { links: links.clone(), current: current.clone(), settings: settings.clone(),
-                    address: address.clone(), local_only, door: door.clone(), on_follow: |_| {} }
+                    address: address.clone(), local_only, door: door.clone(), share: share.clone(), on_follow: |_| {} }
             }
             div { class: "ui-workspace",
                 main { class: "ui-main", id: "ui-page-title", tabindex: "-1", aria_label: title,
@@ -165,7 +176,7 @@ pub fn StudioFrame(
             if menu() {
                 Drawer { id: "ui-places-drawer", kind: DrawerKind::Navigation, title: "Navigation",
                     on_dismiss: move |_| menu.set(false),
-                    Places { links, current, settings, address, local_only, door, on_follow: move |_| menu.set(false) }
+                    Places { links, current, settings, address, local_only, door, share, on_follow: move |_| menu.set(false) }
                 }
             }
             if palette() {
@@ -214,6 +225,7 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-link[aria-current] { border-inline-start-color:var(--series-1); color:var(--text); background:var(--raised); font-weight:600 }
 .ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
+.ui-places .ui-share { padding-inline-start:.75rem; font:400 .8125rem/1.46 var(--font-body) }
 .ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
 /* The page scrolls, so its parts keep their full height. Without this a
    part with its own horizontal scrolling collapses to its scrollbar. */
@@ -230,7 +242,7 @@ pub(crate) const CSS: &str = r#"
 .ui-studio .ui-main:has(.ui-side-panel) { max-inline-size:none }
 .ui-studio-notice { padding:.375rem var(--space-4); background:var(--warning-soft); color:var(--warning); text-align:center }
 @container rail (width <= 64px) {
-  .ui-places .ui-copy-field { display:none }
+  .ui-places :is(.ui-copy-field,.ui-share) { display:none }
   .ui-places .ui-nav-link:is(:hover,:focus-visible) .ui-nav-name { inset-inline-start:var(--layout-rail); z-index:var(--layer-popover) }
 }
 @media (width >= 1200px) { .ui-studio { --ui-gutter:var(--space-10) } }
@@ -261,7 +273,7 @@ pub(crate) const CSS: &str = r#"
   .ui-studio .ui-main { padding-block-start:var(--space-5) }
 }
 @media (width < 340px) { .ui-studio-brand > a { display:none } }
-@media (height < 440px) { .ui-places .ui-copy-field { display:none } }
+@media (height < 440px) { .ui-places :is(.ui-copy-field,.ui-share) { display:none } }
 "#;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -407,5 +419,26 @@ mod tests {
         let warning = html.find("Only from this computer.").unwrap();
         assert!(html.find("</code>").unwrap() < warning);
         assert!(warning < html.find("href=\"/settings\"").unwrap());
+        assert!(!html.contains("Let friends join"));
+    }
+
+    #[test]
+    fn only_a_local_address_offers_the_way_to_let_friends_join() {
+        #[component]
+        fn Sample(local_only: bool) -> Element {
+            rsx! {
+                Places { links: vec![], current: "/overview",
+                    settings: Destination { name: "Settings".into(), href: "/settings".into(), count: None, icon: Glyph::Settings },
+                    address: "127.0.0.1", local_only, share: "/settings/joining", on_follow: |_| {} }
+            }
+        }
+        let render = |local_only| {
+            let mut dom = VirtualDom::new_with_props(Sample, SampleProps { local_only });
+            dom.rebuild_in_place();
+            dioxus::ssr::render(&dom)
+        };
+        let html = render(true);
+        assert!(html.contains("href=\"/settings/joining\"") && html.contains("Let friends join"));
+        assert!(!render(false).contains("Let friends join"));
     }
 }

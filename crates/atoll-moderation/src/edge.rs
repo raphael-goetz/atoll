@@ -62,6 +62,19 @@ pub struct EdgeDecision {
     pub unverified: bool,
 }
 
+/// One mute of the asking player that is in force.
+#[derive(Clone)]
+pub struct Mute {
+    /// The decision, to tell a new mute from a known one.
+    pub id: SanctionId,
+    /// Channels it closes.
+    pub channels: BTreeSet<String>,
+    /// The explanation written for the player, in the player's language.
+    pub message: String,
+    /// When it ends by itself.
+    pub until: Option<Timestamp>,
+}
+
 /// An edge cannot issue or reverse a sanction. Only the authority can change
 /// policy. Writes persist progress and one-shot deliveries before returning.
 pub struct EdgeCache {
@@ -373,6 +386,37 @@ impl EdgeCache {
             .flat_map(|p| &p.restrictions)
             .filter(|r| !self.consumed.contains(&r.id));
         policy::evaluate(terms, context, now)
+    }
+
+    /// The mutes issued against this player that apply where they are now. A
+    /// mute that reaches them only through a shared address belongs to
+    /// somebody else, so its reason stays out.
+    pub fn mutes(&self, context: &CheckContext, now: Timestamp) -> Vec<Mute> {
+        let Some(own) = self.policies.get(&context.subject) else {
+            return vec![];
+        };
+        let mut live = context.clone();
+        live.check = Check::Live;
+        let terms = own
+            .restrictions
+            .iter()
+            .filter(|term| matches!(term.kind, SanctionKind::Mute { .. }));
+        policy::evaluate(terms, &live, now)
+            .effects
+            .into_iter()
+            .filter_map(|effect| {
+                let SanctionKind::Mute { channels } = effect.kind else {
+                    return None;
+                };
+                let term = own.restrictions.iter().find(|term| term.id == effect.id)?;
+                Some(Mute {
+                    id: effect.id,
+                    channels,
+                    message: effect.message,
+                    until: term.expires_at,
+                })
+            })
+            .collect()
     }
 
     /// Perform the final local check. Only live checks consume matching kick

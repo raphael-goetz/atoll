@@ -3,11 +3,12 @@
 //! on the host.
 use super::super::{
     change::{Change, Save, refusal},
+    host::DataFolder,
     private,
 };
 use super::key::{CheckFile, NewKey, RECIPIENT, file_name, is_recipient, mark};
 use super::{Config, Retention, Suggested};
-use crate::workspace::Session;
+use crate::{instances::read, workspace::Session};
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode};
 use atoll_ui::{
@@ -18,6 +19,14 @@ use dioxus::prelude::*;
 use serde_json::json;
 
 const FOLDER: &str = "Enter the full path, for example /mnt/backups/atoll.";
+
+/// The part of `system.info` that a command on the host needs.
+#[derive(serde::Deserialize)]
+struct Host {
+    #[serde(default)]
+    data_folder: Option<DataFolder>,
+}
+
 const KEYGEN: &str = "atoll backup keygen --out /media/offline/atoll-recovery.key";
 
 fn folder(value: &str) -> bool {
@@ -277,6 +286,13 @@ pub(super) fn Setup(
         }
         draft
     });
+    let host = use_resource(move || async move {
+        read::<Host>(&client(), "system.info", &json!({}))
+            .await
+            .ok()?
+            .data_folder
+    });
+    let data_folder = host.read().clone().flatten();
     let mut step = use_signal(|| 1usize);
     let mut problem = use_signal(|| None::<Problem>);
     let mut busy = use_signal(|| false);
@@ -546,8 +562,9 @@ pub(super) fn Setup(
                                 }
                             } }
                         p { "To make a key on the host instead, mount removable storage at /media/offline and run this once." }
-                        CopyField { label:"Create a recovery key", value:KEYGEN, compact:false }
-                        p { "For a custom data folder, add " code { "--data-dir" } " and its full path. Keep two copies of the key file offline, away from the backups. Without it nobody can open them." }
+                        CopyField { label:"Create a recovery key", value:format!("{KEYGEN}{}", data_folder.as_ref().map(DataFolder::option).unwrap_or_default()), compact:false }
+                        if data_folder.is_none() { p { "For a custom data folder, add " code { "--data-dir" } " and its full path." } }
+                        p { "Keep two copies of the key file offline, away from the backups. Without it nobody can open them." }
                     },
                 }
                 Details { label:"More options",

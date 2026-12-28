@@ -14,6 +14,7 @@
 //! repository, the recipient and retention, and requests pruning.
 
 mod binding;
+mod place;
 
 use binding::Target;
 use std::{
@@ -462,6 +463,9 @@ struct StatusOutput {
     suspended: bool,
     /// Empty when the policy is met.
     unsatisfied: Vec<String>,
+    /// A place for the first backups, or for new ones after a restore. Needs
+    /// backups.manage.
+    suggested_folder: Option<place::Suggestion>,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -489,7 +493,7 @@ read_op!(
     Status,
     "backup.status",
     "Show backup settings, the latest results and unmet backup policy",
-    "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit.",
+    "Lists every unmet policy, such as a failed latest run, an overdue backup or a repository over its storage limit. While no repository is in use, backups.manage also shows a folder on this machine that would do, preferably on another disk. Nothing is created.",
     Empty,
     StatusOutput
 );
@@ -551,8 +555,17 @@ fn unrestorable(inventory: &Inventory, state: &BackupState, expiry: Option<Expir
 }
 
 impl ReadOperation for Status {
+    fn read_grants(output: &StatusOutput) -> &'static [&'static str] {
+        if output.suggested_folder.is_some() {
+            &["backups.manage"]
+        } else {
+            &[]
+        }
+    }
+
     async fn execute(&self, ctx: &Context, _: Empty) -> Result<StatusOutput, ApiError> {
         let store = store(ctx)?;
+        let manages = ctx.principal.allows("backups.manage");
         blocking(move || {
             let now = now();
             let (config, target, state, expiring, suspended) = store.read(|tx| {
@@ -588,8 +601,12 @@ impl ReadOperation for Status {
             if let Some(inventory) = &inventory {
                 unsatisfied.extend(unrestorable(inventory, &state, expiring));
             }
+            let suggested_folder = (manages && (config.is_none() || suspended))
+                .then(|| place::suggest(store.data_dir()))
+                .flatten();
             Ok(StatusOutput {
                 unsatisfied,
+                suggested_folder,
                 suspended,
                 pending: !suspended && (state.requested || state.prune_requested),
                 config,

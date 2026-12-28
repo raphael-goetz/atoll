@@ -30,6 +30,8 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .settings-body :where(.ui-stack,.ui-page-details) > .ui-btn { align-self:start; justify-self:start; max-inline-size:100% }
 .settings-body .ui-page-details[open] > :is(p,div,button,pre) { margin-block-start:.75rem }
 .invite-roles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:var(--space-3) }
+.settings-steps { margin:0; padding-inline-start:1.5rem; display:grid; gap:var(--space-5) }
+.settings-steps li > * + * { margin-block-start:var(--space-3) }
 .settings-credential { user-select:all; overflow-wrap:anywhere }
 .settings-body :is(pre,code) { white-space:pre-wrap; overflow-wrap:anywhere }
 .settings-body :is(.ui-theme-picker,.ui-segmented) { flex-wrap:wrap; max-inline-size:100% }

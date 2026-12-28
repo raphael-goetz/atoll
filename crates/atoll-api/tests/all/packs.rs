@@ -8,7 +8,7 @@ use std::{
 
 use atoll_api::{
     Api,
-    packs::{self, PackLimits},
+    packs::{self, PackLimits, PublicLimits},
 };
 use atoll_auth::Authenticator;
 use atoll_content::ContentSet;
@@ -30,7 +30,11 @@ use axum::{
 };
 use futures_util::StreamExt;
 use sha1::{Digest, Sha1};
-use tokio::net::TcpListener;
+use tokio::{
+    io::{AsyncReadExt, AsyncWriteExt},
+    net::{TcpListener, TcpStream},
+    time::{sleep, timeout},
+};
 use tower::ServiceExt;
 
 const TARGET: Target = Target::Java26_4_1;
@@ -347,4 +351,214 @@ async fn rate_limit_uses_socket_peer_across_ports_and_ignores_forwarding_headers
     let limited = send(&app, get(same).header("x-forwarded-for", "other")).await;
     assert_eq!(limited.status(), StatusCode::TOO_MANY_REQUESTS);
     assert_eq!(send(&app, get(other)).await.status(), StatusCode::OK);
+}
+
+const WAIT: Duration = Duration::from_secs(20);
+
+/// The listener for other computers, with the budgets of one test.
+async fn open(host: PackHost, limits: PublicLimits) -> SocketAddr {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(packs::serve_public(listener, host, limits));
+    address
+}
+
+/// Everything the listener answers to these bytes until it closes. Closing on
+/// a client that still sends can also reset the connection.
+async fn exchange(address: SocketAddr, request: &[u8]) -> Vec<u8> {
+    let mut stream = TcpStream::connect(address).await.unwrap();
+    let _ = stream.write_all(request).await;
+    drain(&mut stream).await
+}
+
+async fn drain(stream: &mut TcpStream) -> Vec<u8> {
+    let mut answer = Vec::new();
+    let _ = timeout(WAIT, stream.read_to_end(&mut answer))
+        .await
+        .expect("the listener keeps the connection open");
+    answer
+}
+
+#[tokio::test]
+async fn the_public_listener_serves_published_packs_and_nothing_else() {
+    let fixture = Fixture::stage(true);
+    let host = PackHost::new(fixture.store.clone());
+    let address = open(host, PublicLimits::default()).await;
+    let ask = async |method: &str, path: &str| {
+        let request = format!("{method} {path} HTTP/1.1\r\nHost: play.example.org\r\n\r\n");
+        let answer = exchange(address, request.as_bytes()).await;
+        let end = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let head = String::from_utf8(answer[..end].to_vec()).unwrap();
+        assert!(head.to_lowercase().contains("connection: close"), "{head}");
+        (head, answer[end + 4..].to_vec())
+    };
+    let (head, body) = ask("GET", &fixture.path).await;
+    assert!(head.starts_with("HTTP/1.1 404"), "not published: {head}");
+    assert!(body.is_empty());
+
+    fixture.publish();
+    let (head, body) = ask("GET", &fixture.path).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert_eq!(body, fixture.pack.zip);
+    let (head, body) = ask("HEAD", &fixture.path).await;
+    assert!(head.starts_with("HTTP/1.1 200"), "{head}");
+    assert!(head.contains(&format!("content-length: {}", fixture.pack.zip.len())));
+    assert!(body.is_empty());
+
+    let unknown = format!("/packs/{}.zip", BlobId::digest(b"absent"));
+    let registry = format!("/packs/{}.zip", fixture.pack.manifest.registry.blake3);
+    let inside = format!("/packs/../..{}", fixture.path);
+    for path in [
+        "/",
+        "/packs",
+        "/packs/",
+        "/index.html",
+        "/v1/operations",
+        "/v1/openapi.json",
+        "/v1/mcp",
+        "/v1/events",
+        "/health",
+        "/metrics",
+        "/packs/../v1/operations",
+        "/packs/%2e%2e/v1/operations",
+        &unknown,
+        &registry,
+        &inside,
+    ] {
+        let (head, body) = ask("GET", path).await;
+        assert!(head.starts_with("HTTP/1.1 404"), "{path}: {head}");
+        assert!(body.is_empty(), "{path}");
+    }
+    for method in ["POST", "PUT", "DELETE", "PATCH", "OPTIONS", "TRACE", "BREW"] {
+        for path in [fixture.path.as_str(), "/v1/operations"] {
+            let (head, body) = ask(method, path).await;
+            assert!(head.starts_with("HTTP/1.1 405"), "{method} {path}: {head}");
+            assert!(body.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn slow_and_talkative_clients_lose_their_connection() {
+    let fixture = Fixture::stage(true);
+    let limits = PublicLimits {
+        request_time: Duration::from_millis(400),
+        ..PublicLimits::default()
+    };
+    let address = open(fixture.publish(), limits).await;
+    // One byte at a time is still one request, with one deadline.
+    let mut drip = TcpStream::connect(address).await.unwrap();
+    let (mut read, mut write) = drip.split();
+    let sending = async {
+        for byte in b"GET / HTTP/1.1\r\nX: "
+            .iter()
+            .chain(std::iter::repeat(&b'a'))
+        {
+            if write.write_all(&[*byte]).await.is_err() {
+                break;
+            }
+            sleep(Duration::from_millis(50)).await;
+        }
+    };
+    let closed = async {
+        let mut answer = Vec::new();
+        let _ = read.read_to_end(&mut answer).await;
+        answer
+    };
+    let answer = timeout(WAIT, async {
+        tokio::select! {
+            () = sending => Vec::new(),
+            answer = closed => answer,
+        }
+    })
+    .await
+    .expect("a slow request holds its connection");
+    assert!(!answer.starts_with(b"HTTP/1.1 200"));
+
+    // A long header ends the connection without an answer from a pack.
+    let mut long = format!("GET {} HTTP/1.1\r\nX: ", fixture.path).into_bytes();
+    long.resize(64 * 1024, b'a');
+    long.extend(b"\r\n\r\n");
+    let answer = exchange(address, &long).await;
+    assert!(!answer.starts_with(b"HTTP/1.1 200"));
+}
+
+#[tokio::test]
+async fn an_unread_transfer_gives_its_slot_back() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    // More than the socket buffers of both sides hold.
+    let mut payload = vec![0; 12 << 20];
+    blake3::Hasher::new().finalize_xof().fill(&mut payload);
+    let mut overlay = Overlay::default();
+    overlay.files.insert("assets/demo/data.bin".into(), payload);
+    let overlays = [overlay];
+    let options = CompileOptions {
+        overlays: &overlays,
+        ..CompileOptions::new(TARGET)
+    };
+    let pack = compile(&ContentSet::default(), store.blobs(), options).unwrap();
+    let host = PackHost::new(store);
+    let release = ReleaseId::generate();
+    host.stage("local", release, &pack).unwrap();
+    host.publish("local", release, TARGET).unwrap();
+    let limits = PublicLimits {
+        connections: 1,
+        stall: Duration::from_millis(500),
+        ..PublicLimits::default()
+    };
+    let address = open(host, limits).await;
+    let request = format!(
+        "GET /packs/{}.zip HTTP/1.1\r\nHost: a\r\n\r\n",
+        pack.manifest.pack.blake3
+    );
+    let mut idle = TcpStream::connect(address).await.unwrap();
+    idle.write_all(request.as_bytes()).await.unwrap();
+    let mut first = [0; 12];
+    idle.read_exact(&mut first).await.unwrap();
+    assert_eq!(&first, b"HTTP/1.1 200");
+    // It reads no further. The next client gets the only slot nevertheless.
+    let answer = exchange(address, b"GET / HTTP/1.1\r\nHost: a\r\n\r\n").await;
+    assert!(answer.starts_with(b"HTTP/1.1 404"));
+    let rest = drain(&mut idle).await;
+    assert!(rest.len() < pack.zip.len());
+
+    // Every connection has a last moment, whatever its client does.
+    let limits = PublicLimits {
+        lifetime: Duration::from_millis(500),
+        ..PublicLimits::default()
+    };
+    let store = Store::open(tempfile::tempdir().unwrap().path()).unwrap();
+    let address = open(PackHost::new(store), limits).await;
+    let mut silent = TcpStream::connect(address).await.unwrap();
+    assert!(drain(&mut silent).await.is_empty());
+}
+
+#[tokio::test]
+async fn one_address_cannot_take_every_connection() {
+    let fixture = Fixture::stage(false);
+    let limits = PublicLimits {
+        per_address: 2,
+        ..PublicLimits::default()
+    };
+    let address = open(fixture.publish(), limits).await;
+    let mut held = Vec::new();
+    for _ in 0..2 {
+        held.push(TcpStream::connect(address).await.unwrap());
+    }
+    let request = format!("HEAD {} HTTP/1.1\r\nHost: a\r\n\r\n", fixture.path);
+    // The two waiting connections came first, so this one is closed.
+    assert!(exchange(address, request.as_bytes()).await.is_empty());
+    // One that ends makes room for the next.
+    drop(held.pop());
+    timeout(WAIT, async {
+        while !exchange(address, request.as_bytes())
+            .await
+            .starts_with(b"HTTP/1.1 200")
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("a closed connection keeps its place");
 }

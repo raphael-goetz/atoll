@@ -140,11 +140,11 @@ pub(crate) fn settings_pages(
         Route::AppearanceSettings { network: scope() },
         Glyph::Sun,
     ));
-    if network.is_some() && catalog.iter().any(|op| op.name == "network.access.get") {
+    if crate::integrations::settings::joining::available(network, catalog) {
         pages.push(page(
-            "Who can join",
+            "Joining",
             Route::JoiningSettings { network: scope() },
-            Glyph::Lock,
+            Glyph::Play,
         ));
     }
     if catalog.iter().any(|op| op.name == "role.list") {

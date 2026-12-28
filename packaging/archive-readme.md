@@ -17,13 +17,12 @@ version, target and source revision.
 ## Start a network
 
 ```sh
-./atoll auth bootstrap
 ./atoll up
 ```
 
-Enter an owner password at the hidden prompt. Open the printed Studio URL,
+The first start asks for a password for Studio. Open the printed Studio URL,
 sign in as `owner` and connect a Java client to `localhost:25565`. Press
-Ctrl-C to stop. Data lives in `~/.atoll/control`. Pass the same
+Ctrl-C to stop. `./atoll up --friends` lets other computers join. Data lives in `~/.atoll/control`. Pass the same
 `--data-dir DIR` to every command to use another directory.
 
 The default installation needs no database, container runtime or paid

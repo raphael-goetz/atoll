@@ -1,7 +1,11 @@
 //! Verified connection facts stay with the socket. Each candidate gets a
 //! separate gate so preparing a move cannot change the active route.
 
-use std::{collections::BTreeMap, net::IpAddr, sync::Arc};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    net::IpAddr,
+    sync::Arc,
+};
 
 use atoll_moderation::{edge::EdgeDecision, policy};
 use atoll_types::{
@@ -20,6 +24,7 @@ use super::{
     Edge, Failure, Request,
     authority::support::Shown,
     door::{self, Entry},
+    muted,
     replica::Shared,
     support::{self, Answer, Desk},
 };
@@ -313,6 +318,7 @@ impl Identity {
         let mut changes = self.shared.events.subscribe();
         let cache = self.shared.local.clone();
         async move {
+            let mut announced = BTreeSet::new();
             loop {
                 let mut context = current.borrow_and_update().clone();
                 let epoch = context.epoch;
@@ -322,12 +328,19 @@ impl Identity {
                 context.check = Check::Live;
                 let german = door::is_german(&context.locale);
                 let local = cache.clone();
-                let (decision, issued, home) = spawn_blocking(move || {
+                let (decision, issued, home, mutes) = spawn_blocking(move || {
                     let mut local = local.blocking_lock();
+                    let now = Timestamp::now();
                     let decision = local
                         .cache
-                        .check(&context, Timestamp::now())
+                        .check(&context, now)
                         .map_err(|_| ProxyError::Cache)?;
+                    let mutes: Vec<_> = local
+                        .cache
+                        .mutes(&context, now)
+                        .into_iter()
+                        .map(|mute| (mute.id, muted::started(&mute, now, german)))
+                        .collect();
                     let issued = decision
                         .policy
                         .effects
@@ -338,7 +351,7 @@ impl Identity {
                     let home = epoch
                         .filter(|epoch| local.home.contains(epoch))
                         .and(local.door.clone());
-                    Ok::<_, ProxyError>((decision, issued, home))
+                    Ok::<_, ProxyError>((decision, issued, home, mutes))
                 })
                 .await
                 .map_err(|_| ProxyError::Cache)??;
@@ -364,6 +377,14 @@ impl Identity {
                         warnings
                             .try_send(effect.message)
                             .map_err(|_| ProxyError::Limit)?;
+                    }
+                }
+                // The language is known once a server has the player. A full
+                // queue is no reason to end the session, the answer to the
+                // next attempt says the same.
+                for (id, line) in mutes {
+                    if placed && announced.insert(id) && warnings.try_send(line).is_err() {
+                        tracing::debug!("Mute notice dropped");
                     }
                 }
                 tokio::select! {
@@ -613,6 +634,16 @@ impl Gate {
         ))
     }
 
+    /// Why this player cannot write in a channel, if a mute of their own is
+    /// the reason. Everything else keeps the neutral answer.
+    pub(crate) async fn muted(&self, channel: &str) -> Option<String> {
+        let context = &self.0.as_ref()?.context;
+        let now = Timestamp::now();
+        let local = self.0.as_ref()?.shared.local.lock().await;
+        let german = context.locale.starts_with("de_");
+        muted::refused(&local.cache.mutes(context, now), channel, now, german)
+    }
+
     /// Ask for one authorized audience using the live sender epoch.
     pub(crate) async fn chat_audience(
         &self,
@@ -806,15 +837,32 @@ impl Gate {
         let mut context = route.context.clone();
         context.check = action;
         context.locale = locale.to_owned();
-        let decision = route
-            .shared
-            .local
-            .lock()
-            .await
+        let now = Timestamp::now();
+        let mut local = route.shared.local.lock().await;
+        let decision = local
             .cache
-            .check(&context, Timestamp::now())
+            .check(&context, now)
             .map_err(|_| ProxyError::Cache)?;
-        Ok((!decision.policy.allowed).then(|| reason(&decision)))
+        if decision.policy.allowed {
+            return Ok(None);
+        }
+        // Only mutes stand in the way, so say where and for how long.
+        let blocking = || decision.policy.effects.iter().filter(|e| e.blocks);
+        if let Check::Chat { channel }
+        | Check::Command {
+            channel: Some(channel),
+        } = &context.check
+            && blocking().all(|e| matches!(e.kind, SanctionKind::Mute { .. }))
+            && let Some(line) = muted::refused(
+                &local.cache.mutes(&context, now),
+                channel,
+                now,
+                locale.starts_with("de_"),
+            )
+        {
+            return Ok(Some(line));
+        }
+        Ok(Some(reason(&decision)))
     }
 }
 

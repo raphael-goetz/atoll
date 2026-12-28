@@ -4,7 +4,8 @@ pub(crate) mod about;
 mod appearance;
 pub(crate) mod change;
 mod directory;
-mod joining;
+pub(crate) mod host;
+pub(crate) mod joining;
 pub(crate) mod kept;
 pub(crate) mod private;
 mod team;
@@ -88,7 +89,7 @@ fn sections(
     let scoped = |name| network.is_some() && offers(local, name);
     let global = |name| offers(installation, name);
     let mut list = vec![];
-    if scoped("network.access.get") {
+    if joining::available(network, local) {
         list.push(Section::Joining);
     }
     if global("account.list") || global("token.list") || scoped("moderation.staff.list") {
@@ -180,7 +181,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
             lines.join(", ")
         }
     });
-    let joining = use_resource(move || async move {
+    let who = use_resource(move || async move {
         if network.is_none() || !offers(&session.catalog.read(), "network.access.get") {
             return None;
         }
@@ -192,6 +193,19 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         Some(joining::words(&view, atoll_types::Timestamp::now()))
     });
     let link = |section: Section| section.route(network).to_string();
+    let place = session
+        .live
+        .read()
+        .join
+        .as_ref()
+        .filter(|join| join.friends.is_some())
+        .map(|join| (join.open, joining::state(join)));
+    // While nobody else reaches this computer, that comes before who may join.
+    let joining = match (place, who.read().clone().flatten()) {
+        (Some((false, place)), _) | (Some((true, place)), None) => place.to_owned(),
+        (_, Some(who)) => who,
+        (None, None) => "Who can join".into(),
+    };
     let first = |candidates: &[Section]| candidates.iter().copied().find(|s| allowed.contains(s));
     let networks = match &*session.networks.read() {
         ReadState::Ready(list) | ReadState::Stale { data: list, .. } => {
@@ -207,8 +221,7 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
     rsx! {
         nav { class:"settings-index", aria_label:"Settings",
             if allowed.contains(&Section::Joining) {
-                Row { title:"Joining", href:link(Section::Joining),
-                    detail:joining.read().clone().flatten().unwrap_or_else(|| "Who can join".into()) }
+                Row { title:"Joining", href:link(Section::Joining), detail:joining }
             }
             if allowed.contains(&Section::Team) {
                 Row { title:"Team", href:link(Section::Team),

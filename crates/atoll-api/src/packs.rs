@@ -1,6 +1,9 @@
 //! Public, immutable ZIP downloads. Only the published catalog can resolve an
 //! address. The management API and its credentials are not used on this route.
 
+mod public;
+pub use public::{PublicLimits, serve as serve_public};
+
 use std::{
     collections::HashMap,
     hash::Hash,
@@ -49,13 +52,7 @@ impl Default for PackLimits {
 /// info on the listener for per-client budgets. Requests without it share one
 /// budget. Forwarding headers are never trusted to identify the peer.
 pub fn router(host: PackHost, limits: PackLimits) -> Router {
-    let downloads = Downloads {
-        host,
-        slots: Arc::new(Semaphore::new(
-            limits.concurrent.min(Semaphore::MAX_PERMITS),
-        )),
-        clients: Mutex::new(Clients::new(limits.requests_per_minute)),
-    };
+    let downloads = Downloads::new(host, limits);
     Router::new()
         .route("/packs", get(download))
         .route("/packs/", get(download))
@@ -67,6 +64,18 @@ struct Downloads {
     host: PackHost,
     slots: Arc<Semaphore>,
     clients: Mutex<Clients<Option<IpAddr>>>,
+}
+
+impl Downloads {
+    fn new(host: PackHost, limits: PackLimits) -> Self {
+        Self {
+            host,
+            slots: Arc::new(Semaphore::new(
+                limits.concurrent.min(Semaphore::MAX_PERMITS),
+            )),
+            clients: Mutex::new(Clients::new(limits.requests_per_minute)),
+        }
+    }
 }
 
 /// Token buckets of the public routes, one per key.

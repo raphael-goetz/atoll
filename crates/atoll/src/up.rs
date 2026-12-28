@@ -3,6 +3,7 @@
 
 mod agent;
 mod build;
+mod doors;
 mod packs;
 mod seed;
 mod status;
@@ -34,20 +35,27 @@ use tokio::{
     time::{sleep, timeout},
 };
 
-use self::{agent::Node, seed::Seed, status::Status};
+use self::{agent::Node, doors::Doors, seed::Seed, status::Status};
 pub(super) use self::{agent::local, status::status};
 use crate::{bootstrap, invalid, studio};
 
 pub(super) fn command() -> Command {
     Command::new("up")
-        .about("Start control, Studio, MCP, a local node, the Java proxy and a lobby")
+        .about("Start your network: Studio, a lobby and the address players join")
         .arg(bootstrap::data_dir())
         .arg(
-            arg!(--"listen-public" <ADDR> "Java listener (default loopback port 25565)")
+            arg!(--friends "Let other computers join. Studio stays on this computer only")
+        )
+        .arg(
+            arg!(--"listen-public" <ADDR> "Address and port that players join (default 127.0.0.1:25565, or 0.0.0.0:25565 with --friends)")
                 .value_parser(socket),
         )
         .arg(
-            arg!(--"pack-base-url" <URL> "Public pack address (defaults to the local API for loopback Java)")
+            arg!(--"listen-packs" <ADDR> "Address and port where players on other computers load resource packs (default port 8081 with --friends)")
+                .value_parser(socket),
+        )
+        .arg(
+            arg!(--"pack-base-url" <URL> "Download resource packs from this address instead of from this computer")
                 .value_parser(value_parser!(atoll_api::PublicBaseUrl)),
         )
         .arg(
@@ -146,17 +154,12 @@ fn recover_local_edge(
 }
 
 pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), ApiError> {
-    let address = |name, port| {
-        args.get_one::<SocketAddr>(name)
-            .copied()
-            .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
-    };
-    let public = address("listen-public", 25565);
-    let api = address("listen-api", 8080);
+    let doors = Doors::from_args(args)?;
+    let api = args
+        .get_one::<SocketAddr>("listen-api")
+        .copied()
+        .unwrap_or_else(|| SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)));
     let offline = args.get_flag("offline-dev");
-    if offline && !public.ip().is_loopback() {
-        return Err(invalid("--offline-dev requires a loopback Java listener"));
-    }
     if !api.ip().is_loopback() {
         return Err(invalid("--listen-api requires a loopback address"));
     }
@@ -172,10 +175,50 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     })
     .map_err(|_| unavailable("Cannot initialize logging"))?;
     let store = bootstrap::open_store(args)?;
-    let (http, api) = listen(api, "Cannot bind Studio and API. Check --listen-api").await?;
-    let (java, public) = listen(public, "Cannot bind Java proxy. Check --listen-public").await?;
-    let mut status = Status::new(args, api, public)?;
     let auth = Authenticator::new(store.clone());
+    // Nothing answers yet, so nobody else can meet an installation without
+    // an owner while the person at the terminal chooses the password.
+    bootstrap::first_owner(&auth, args.get_flag("json"))?;
+    let (http, api) = listen(api, "Cannot bind Studio and API. Check --listen-api").await?;
+    let (java, public) =
+        listen(doors.java, "Cannot bind Java proxy. Check --listen-public").await?;
+    let (pack_door, doors) = match doors.packs {
+        Some(address) => {
+            let (door, bound) = listen(address, "").await.map_err(|_| {
+                ApiError::new(
+                    ErrorCode::Unavailable,
+                    format!(
+                        "Cannot open port {} for resource packs. Another program may use it. Choose a free port, for example --listen-packs {}",
+                        address.port(),
+                        SocketAddr::new(address.ip(), address.port().checked_add(1).unwrap_or(8082)),
+                    ),
+                )
+            })?;
+            (
+                Some(door),
+                Doors {
+                    java: public,
+                    packs: Some(bound),
+                },
+            )
+        }
+        None => (
+            None,
+            Doors {
+                java: public,
+                ..doors
+            },
+        ),
+    };
+    let (open, close) = Doors::commands(args, public)?;
+    let friends = Arc::new(atoll_ops::control::Friends {
+        home: doors::home,
+        pack_port: doors.pack_port(args),
+        open,
+        close,
+    });
+    let mut status = Status::new(args, api, doors, friends.clone())?;
+    status.owner = bootstrap::owner_name(&auth)?;
     let registry = Arc::new(registry);
     let origin = format!("http://{api}");
     let service = Api::new(registry.clone(), store.clone())
@@ -201,7 +244,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
         consumer: format!("proxy.{proxy_id}"),
         cache: seed.proxy_dir.join("content"),
     });
-    let (service, packs) = packs::configure(args, service, &store, &seed, public, &origin).await?;
+    let (service, packs) = packs::configure(args, service, &store, &seed, doors, &origin).await?;
     if let Some(&range) = args.get_one::<PortRange>("game-ports") {
         seed::add_ports(&registry, &auth, &seed, range).await?;
     }
@@ -216,6 +259,7 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
             network: seed.network_id,
             address: public,
             accounts_checked: !offline,
+            friends: Some(friends),
         })
         .with_builds(atoll_ops::build::Builds(builds.clone()))
         .with_games(games.clone())
@@ -293,9 +337,17 @@ pub(super) async fn run(registry: Registry, args: &ArgMatches) -> Result<(), Api
     let changes = store.subscribe_from(store.read(|tx| tx.outbox_tail())?);
     let mut node = Node::start(&seed, api).await?;
     let mut server = tokio::spawn(async move { axum::serve(http, router).await });
+    let catalog = atoll_pack::host::PackHost::new(store.clone());
+    let pack_door = async {
+        match pack_door {
+            Some(door) => atoll_api::packs::serve_public(door, catalog, Default::default()).await,
+            None => std::future::pending().await,
+        }
+    };
     let outcome = tokio::select! {
         result = signal => result,
         _ = &mut server => Err(unavailable("Management listener stopped")),
+        _ = pack_door => Err(unavailable("Resource pack listener stopped")),
         // The proxy reconciles over the management listener before serving Java.
         result = async { proxy.with_sanctions(sanctions).await?.with_chat_handle(chat)?.serve(java).await } => result.map_err(proxy_error),
         () = consumer.run() => Err(unavailable("Proxy content worker stopped")),
@@ -590,7 +642,7 @@ async fn supervise(
                 }
             }
             if ready || seed.desired == 0 {
-                status.announce(seed)?;
+                status.announce()?;
                 announced = true;
             } else if list.iter().any(|i| {
                 i.assignment.intent != Intent::Run
