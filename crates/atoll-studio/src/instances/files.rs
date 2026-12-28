@@ -221,14 +221,14 @@ pub(crate) fn FilePanel(
                 .enumerate()
                 .map(|(index, entry)| {
                     let full = join(&path, &entry.name);
-                    let (label, target, kind) = match entry.kind {
-                        FileKind::Directory => {
-                            (format!("{}/", entry.name), href(&full, None), "Folder")
-                        }
+                    // The slash marks a folder. Only what cannot be opened
+                    // needs a word, and it stands where a size would.
+                    let (label, target, note) = match entry.kind {
+                        FileKind::Directory => (format!("{}/", entry.name), href(&full, None), ""),
                         FileKind::File if can_read => {
-                            (entry.name.clone(), href(&path, Some(full.clone())), "File")
+                            (entry.name.clone(), href(&path, Some(full.clone())), "")
                         }
-                        FileKind::File => (entry.name.clone(), href(&path, None), "File"),
+                        FileKind::File => (entry.name.clone(), href(&path, None), ""),
                         FileKind::Link => {
                             (entry.name.clone(), href(&path, None), "Link, not followed")
                         }
@@ -242,11 +242,10 @@ pub(crate) fn FilePanel(
                         label,
                         href: target,
                         cells: vec![
-                            TableCell::Text(kind.into()),
                             if entry.kind == FileKind::File {
                                 TableCell::Number(entry.size as f64, size(entry.size))
                             } else {
-                                TableCell::Text(String::new())
+                                TableCell::Text(note.into())
                             },
                             entry
                                 .modified
@@ -262,9 +261,9 @@ pub(crate) fn FilePanel(
         ReadState::Empty => ReadState::Empty,
         ReadState::Failed { message } => ReadState::Failed { message },
     };
-    let column = |label: &str, numeric: bool| TableColumn {
+    let column = |label: &str| TableColumn {
         label: label.into(),
-        numeric,
+        numeric: true,
         secondary: true,
     };
     rsx! {
@@ -290,7 +289,7 @@ pub(crate) fn FilePanel(
                 Alert { tone: AlertTone::Warning, title: "Listing shortened", body: "Only the first 1,000 entries are shown." }
             }
             DataTable { id: "instance-files", title: "Folder contents", primary: "Name", shell_links: true,
-                columns: vec![column("Type", false), column("Size", true), column("Modified", true)],
+                columns: vec![column("Size"), column("Modified")],
                 rows, on_intent: move |intent| if intent == TableIntent::Retry && let Some(retry) = on_retry { retry.call(()); },
                 empty: rsx! { p { "This folder is empty." } } }
             if can_read && let (Some(name), Some(content)) = (file, content) {
