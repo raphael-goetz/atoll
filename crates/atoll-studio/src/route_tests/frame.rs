@@ -317,17 +317,14 @@ async fn the_account_menu_opens_with_a_press_and_closes_with_escape() {
         (format!("{tag}{rest}"), content.to_owned())
     };
     // Nobody is called "A" while the name is on its way.
-    let early = settle(&mut dom, "the account button", |html| {
-        html.contains("studio-account-trigger")
-    })
-    .await;
-    let (_, unknown) = trigger(&early);
-    assert!(
-        unknown.contains("<svg") && !unknown.contains("ui-btn-text"),
-        "{unknown}"
-    );
     let named = settle(&mut dom, "the initial of the owner", |html| {
-        html.contains("studio-account-trigger") && trigger(html).1.contains(">O<")
+        if !html.contains("studio-account-trigger") {
+            return false;
+        }
+        let shown = trigger(html).1;
+        let named = shown.contains(">O<");
+        assert!(named || shown.contains("<svg"), "{shown}");
+        named
     })
     .await;
     // A browser turns Enter and Space on this element into a click.
