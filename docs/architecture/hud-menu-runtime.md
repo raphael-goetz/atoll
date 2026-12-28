@@ -261,7 +261,13 @@ original ticket and its place when the same visit still owns it.
 `/play <key>` on the proxy takes the same way as a `transfer` to a waiting
 room, without a menu. The proxy asks the control plane for the games open to
 that session (`Request::Games` on the `/sanctions` exchange), so a proxy on
-another machine needs nothing else.
+another machine needs nothing else. The control plane works on four of these
+requests at a time and refuses more with status 429.
+
+`/lobby` on the proxy is a move to the fallback route, as after a closed server,
+but the player keeps the old world until a lobby has taken them. The seat of the
+round is free after that. The queue still refuses the player for other matches
+until the round has ended (`Request::Round`).
 
 `/cancel`, a full or locked room, a lost ticket or a refused game sends a
 menu entrant back through normal lobby admission with a reason. Cancellation

@@ -1,29 +1,60 @@
 # Lead players to your games
 
-Every open game is reachable with `/play`. You set nothing up for it, and it
-works in every lobby and in every game on the network.
+Every open game is reachable with `/play`. You set nothing up for it.
+
+## What players can type
+
+These commands work in every lobby and in every game on the network.
 
 | A player types | What happens |
 |---|---|
 | `/play` | Lists up to ten open games, the fullest first. A click on a name joins |
 | `/play sky-steps` | Joins the waiting room, as the game's own address does. The full name works too if no other open game has it |
+| `/lobby` or `/hub` | Takes the player back to the lobby. While they wait for a game, it ends the wait, as `/cancel` does |
 
-The Tab key completes the short names. A player in a round has to choose
-again before they leave it. `/play` names only games that are open to that
-player: a closed game, one in another environment and one they are banned from
-are missing. It lists the games opened with
-[`game.launch`](make-a-game.md#let-players-in) or in Studio, not other waiting
-rooms. If you run a proxy of your own, it needs the connection to the control
-plane.
+The Tab key completes the commands and the short names of the games.
 
-A player who reaches a lobby for the first time after joining also reads one
-line, such as `Open games: [Ghost House] [Sky Steps]`. A lobby stays silent if
-its content has a route to a game, as the road below does. To turn the line off
-for the whole network, set `announce_games` to `false` with
-`queue.settings.set`. `/play` keeps working.
+A player in a round is asked once before `/lobby` takes them out of it.
+`/play` with a game's name does not leave a round. It shows a link to the
+lobby instead. The player can join another game when the round they left has
+ended. If they try earlier, the lobby names the open games once it is over.
 
-The proxy answers `/play` itself. A command of the same name on one of your
-servers is never reached.
+`/lobby` picks the lobby in the same way as at the end of a round. If no lobby
+can take the player, they stay where they are and read why. Both commands move
+only the player who typed them. The rest of their party stays, and each member
+who wants to play joins with their own `/play`.
+
+`/play` names only games that are open to that player: a closed game, one in
+another environment and one they are banned from are missing. It lists the games
+opened with [`game.launch`](make-a-game.md#let-players-in) or in Studio, not
+other waiting rooms. A new name of a game reaches players when you open that
+version. Staff who are hidden or watch a player are not counted.
+
+Players also read one line when they reach a lobby after joining, such as
+`Open games: [Ghost House] [Sky Steps]`. They read it once in a visit. A lobby
+stays silent if its content has a route to a game, as the road below does.
+
+### Turn the commands or the line off
+
+In Studio, open your lobby under **Servers** and then its settings. Two
+switches there apply to the whole network:
+
+- **Players can use /play and /lobby**. While this is on, the proxy answers
+  `/play`, `/lobby` and `/hub` itself, and commands with these names on your
+  servers are never reached. Turn it off to give all three back to your
+  servers. This also turns off the line in the lobby.
+- **Name the open games in the lobby**. Turn it off to keep the lobby silent.
+  The commands keep working.
+
+Without Studio, change `player_commands` or `announce_games` with
+`queue.settings.set`. **This operation replaces the whole policy, and a waiting
+room that you leave out is closed.** Read the policy with `queue.settings.get`
+first. Change the one value in it, and send all of it back with the revision
+you read as `expected_revision`.
+
+A running proxy follows within seconds. The list behind the Tab key changes
+when a player next changes servers. A proxy of your own needs the connection to
+the control plane. Without it, these commands go to your servers.
 
 ## Open the Ghost House gate
 

@@ -512,6 +512,15 @@ Check who holds these roles and grants before you tell players about `/support`.
 The proxy now answers `/support` itself, before a server sees it. If one of your
 servers has its own `/support` command, players no longer reach it. Rename it.
 
+### After the upgrade: players can type `/play` and `/lobby`
+
+The proxy now answers `/play`, `/lobby` and `/hub` itself, on every server.
+Players no longer reach commands with these names on your own servers. To give
+them back to your servers, turn off **Players can use /play and /lobby** in the
+settings of your lobby in Studio. Players who reach a lobby also read once which
+games are open. [What players can type](lobby.md#what-players-can-type) describes
+the commands and both switches.
+
 ### Before the upgrade: webhook addresses are no longer shown
 
 `webhook.get` and `webhook.list` return only scheme and host of an address, for

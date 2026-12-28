@@ -145,8 +145,10 @@ Launch uses the configured lobby or the group named `lobby`, then falls back
 to the one environment shared by all lobbies.
 
 As soon as the game is open, players reach it with `/play hill` from
-[any lobby or game](lobby.md). They read the `name` of the game, without
-formatting codes and cut after 32 characters.
+[any lobby or game](lobby.md). They read the `name` that the game had when you
+opened it, without formatting codes and cut after 32 characters. The plan of
+`game.launch` shows this name. A later change of it stays private until you open
+the game again.
 
 The answer gives you a **group ID** and a waiting room host. To lead players
 there from a menu as well, put the ID in the network settings entry behind a

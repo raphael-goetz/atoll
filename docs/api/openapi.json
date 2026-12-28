@@ -83214,8 +83214,7 @@
                 "type": "integer"
               },
               "announce_games": {
-                "default": true,
-                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way.",
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way. Stored\nonly when off, so that an earlier version can still read the settings.",
                 "type": "boolean"
               },
               "capacity": {
@@ -83243,6 +83242,10 @@
                 ],
                 "default": null,
                 "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "player_commands": {
+                "description": "Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When\noff, these commands reach the servers. Stored only when off.",
+                "type": "boolean"
               },
               "priorities": {
                 "additionalProperties": {
@@ -83278,8 +83281,7 @@
               "update_seconds",
               "priorities",
               "lobby",
-              "rooms",
-              "announce_games"
+              "rooms"
             ],
             "type": "object"
           },
@@ -83522,8 +83524,7 @@
                 "type": "integer"
               },
               "announce_games": {
-                "default": true,
-                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way.",
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way. Stored\nonly when off, so that an earlier version can still read the settings.",
                 "type": "boolean"
               },
               "capacity": {
@@ -83551,6 +83552,10 @@
                 ],
                 "default": null,
                 "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "player_commands": {
+                "description": "Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When\noff, these commands reach the servers. Stored only when off.",
+                "type": "boolean"
               },
               "priorities": {
                 "additionalProperties": {
@@ -83817,8 +83822,7 @@
                 "type": "integer"
               },
               "announce_games": {
-                "default": true,
-                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way.",
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way. Stored\nonly when off, so that an earlier version can still read the settings.",
                 "type": "boolean"
               },
               "capacity": {
@@ -83846,6 +83850,10 @@
                 ],
                 "default": null,
                 "description": "Optional lobby that receives admission demand even at zero replicas."
+              },
+              "player_commands": {
+                "description": "Let the proxy answer `/play`, `/lobby` and `/hub` on every server. When\noff, these commands reach the servers. Stored only when off.",
+                "type": "boolean"
               },
               "priorities": {
                 "additionalProperties": {
@@ -83881,8 +83889,7 @@
               "update_seconds",
               "priorities",
               "lobby",
-              "rooms",
-              "announce_games"
+              "rooms"
             ],
             "type": "object"
           },
