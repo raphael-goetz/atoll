@@ -306,7 +306,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let catalog = session.catalog;
     let roster = use_context::<Roster>();
     let mut workload = use_context::<Workload>();
-    let mut changes = workload.changes;
+    let changes = workload.changes;
     const FILTERS: [(&str, &str); 3] = [("open", "Open"), ("mine", "Mine"), ("ended", "Done")];
     let mut show = use_signal(|| {
         let saved = atoll_ui::preferences::read("filter", "inbox-show").unwrap_or_default();
@@ -334,8 +334,13 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let (mut reports, reports_delay) = use_kept_by(
         move || show.cloned(),
         move || async move {
-            changes();
             let filter = show();
+            // Finding the closed reports makes the server read all of them.
+            if filter == "ended" {
+                (workload.own)();
+            } else {
+                changes();
+            }
             if !cases_allowed() {
                 return Ok(vec![]);
             }
@@ -387,7 +392,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             live::wait_until_visible().await;
             if *dirty.peek() {
                 dirty.set(false);
-                changes += 1;
+                workload.refresh();
             }
         }
     });

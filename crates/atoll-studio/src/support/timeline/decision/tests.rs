@@ -118,10 +118,12 @@ async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
         &["Kick, mute or ban", "Nothing wrong", ">Claim<"],
     )
     .await;
-    let found = super::super::for_player(&client, player).await.unwrap();
+    let found = super::super::for_player(&client, player, None)
+        .await
+        .unwrap();
     assert_eq!(found.rows.len(), 1);
     assert_eq!(found.rows[0].case.id, clear.id);
-    let unrelated = super::super::for_player(&client, PlayerRef::generate())
+    let unrelated = super::super::for_player(&client, PlayerRef::generate(), None)
         .await
         .unwrap();
     assert!(unrelated.rows.is_empty());
@@ -156,6 +158,18 @@ async fn one_confirmed_decision_claims_and_records_the_exact_outcome() {
     assert_eq!(result["case"]["status"], "resolved");
     assert!(events[1]["kind"]["claimed"].is_object());
     assert_eq!(events[2]["kind"]["resolved"]["resolution"], "no_action");
+    // It was open in the last answer, so somebody closed it since: read the
+    // closed reports once more. After that they stay as they were read.
+    let mut known = super::super::for_player(&client, player, Some(found))
+        .await
+        .unwrap();
+    assert_eq!(known.rows.len(), 1);
+    assert_eq!(known.rows[0].case.status, "resolved");
+    known.rows[0].case.revision = 99;
+    let again = super::super::for_player(&client, player, Some(known))
+        .await
+        .unwrap();
+    assert_eq!(again.rows[0].case.revision, 99);
     assert!(sanctions(&client, player).await.is_empty());
 
     let decision = report(&client, player).await;

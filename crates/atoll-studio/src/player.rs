@@ -312,12 +312,18 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         }
     });
     let (mut sessions, sessions_delay) = use_sessions(reference);
+    let mut earlier = use_signal(|| None::<(u64, timeline::PlayerReports)>);
     let (mut reports, reports_delay) = use_kept(move || async move {
         (workload.changes)();
+        let own = (workload.own)();
         if !can_list() {
             return Ok(timeline::PlayerReports::default());
         }
-        timeline::for_player(&client(), reference).await
+        let last = earlier.peek().clone();
+        let last = last.filter(|(at, _)| *at == own).map(|(_, page)| page);
+        let page = timeline::for_player(&client(), reference, last).await?;
+        earlier.set(Some((own, page.clone())));
+        Ok(page)
     });
     let (mut sanctions, sanction_delay) = sanctions::use_record(reference);
     let accounts = accounts::use_accounts();

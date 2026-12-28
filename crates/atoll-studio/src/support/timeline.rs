@@ -199,24 +199,60 @@ pub(crate) struct PlayerReports {
     pub limited: bool,
 }
 
+impl PlayerReports {
+    /// Whether the closed reports read earlier still cover everything. A
+    /// report that was open then and is not open now has been closed since.
+    fn cover(&self, open: &[View]) -> bool {
+        self.rows
+            .iter()
+            .filter(|row| row.case.status != "resolved")
+            .all(|row| open.iter().any(|now| now.case.id == row.case.id))
+    }
+}
+
+/// Finding closed reports makes the server read every closed report of the
+/// network. Pass the last answer to read only what is still open.
 pub(crate) async fn for_player(
     client: &atoll_client::Client,
     subject: PlayerRef,
+    last: Option<PlayerReports>,
 ) -> Result<PlayerReports, ApiError> {
-    let input = json!({"subject":subject,"limit":100});
-    let (mut rows, limited) = match crate::control::list::<View>(client, LIST, input).await {
-        Ok(rows) => (rows, false),
+    let find = async |status: &str| {
+        let input = json!({"subject":subject,"status":status,"limit":100});
+        crate::control::list::<View>(client, LIST, input).await
+    };
+    let mut rows = match find("open").await {
+        Ok(rows) => rows,
         Err(error) if error.code == atoll_types::ErrorCode::InvalidInput => {
             // Previous hosts reject the subject field. Keep their narrower
             // view honest when older reports could have been cut off.
-            let rows = crate::control::list::<View>(client, LIST, json!({"limit":100})).await?;
+            let mut rows = crate::control::list::<View>(client, LIST, json!({"limit":100})).await?;
             let limited = rows.len() == 100;
-            (rows, limited)
+            rows.retain(|row| row.case.subject == subject);
+            return Ok(PlayerReports { rows, limited });
         }
         Err(error) => return Err(error),
     };
-    rows.retain(|row| row.case.subject == subject);
-    Ok(PlayerReports { rows, limited })
+    // A claim between the two reads can put a report in both answers.
+    for claimed in find("claimed").await? {
+        rows.retain(|row| row.case.id != claimed.case.id);
+        rows.push(claimed);
+    }
+    let closed = match last.filter(|last| last.cover(&rows)) {
+        Some(last) => last.rows,
+        None => find("resolved").await?,
+    };
+    let closed = closed
+        .into_iter()
+        .filter(|row| row.case.status == "resolved")
+        .filter(|row| !rows.iter().any(|now| now.case.id == row.case.id))
+        .collect::<Vec<_>>();
+    rows.extend(closed);
+    rows.sort_by_key(|row| std::cmp::Reverse((row.case.created_at, row.case.id)));
+    Ok(PlayerReports {
+        rows,
+        limited: false,
+    })
 }
 
 /// Filter before applying the server's limit. Otherwise a busy queue could
