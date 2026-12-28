@@ -12,7 +12,7 @@ use atoll_client::Client;
 use atoll_types::Timestamp;
 use atoll_ui::{
     Button, ButtonVariant,
-    page::{Ago, Waiting},
+    page::{Ago, CopyField, Details, Waiting},
 };
 use dioxus::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -27,6 +27,16 @@ struct Report {
     pending: bool,
     suspended: bool,
     unsatisfied: Vec<String>,
+    /// A folder that would do, from hosts that look for one.
+    #[serde(default)]
+    suggested_folder: Option<Suggested>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq)]
+struct Suggested {
+    path: String,
+    #[serde(default)]
+    other_disk: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq)]
@@ -159,6 +169,9 @@ fn Backups(client: Signal<Client>, create: bool, set_up: bool) -> Element {
     let route = use_route::<crate::Route>();
     let close = use_callback(move |()| {
         setup.set(false);
+        // An answer may have been lost on the way, or somebody else was
+        // faster. Only the host knows what is in force now.
+        data.restart();
         if let crate::Route::NetworkSettings {
             network,
             open: Some(_),
@@ -213,6 +226,15 @@ fn Backups(client: Signal<Client>, create: bool, set_up: bool) -> Element {
                 if enabled {
                     p { "Every " {atoll_ui::format_quantity(config.interval_minutes as usize,"minute","minutes")} " to " code { "{config.repository}" } }
                 }
+                if key::is_recipient(&config.recipient) {
+                    p { "Only the recovery key {key::mark(&config.recipient)} opens these backups." }
+                    Details { label:"Recovery key",
+                        p { "Choose your key file to see whether it is the right one. The file stays in this browser." }
+                        key::CheckFile { id:"backup-key-file", expected:config.recipient.clone() }
+                        CopyField { label:"Public recipient", value:config.recipient.clone(), compact:false }
+                        p { "Anybody may see the recipient. To go on with this folder on a new installation, choose “I already have a key” there." }
+                    }
+                }
             }
             if let Some(issue) = report.unresolved_failure() {
                 p { role:"alert", "The last backup failed" if let Some(at) = when(issue.at) { " " Ago { at } } ". " "{issue.message}" }
@@ -245,16 +267,15 @@ fn Backups(client: Signal<Client>, create: bool, set_up: bool) -> Element {
                 if let Some(config) = &report.config {
                     {
                         let head = report.last_success.as_ref().map_or("",|s|&s.id);
-                        rsx! { restore::Copies { key:"{config.repository}/{head}", client, repository:config.repository.clone() } }
+                        rsx! { restore::Copies { key:"{config.repository}/{head}", client, repository:config.repository.clone(), recipient:config.recipient.clone() } }
                     }
                 }
             }
             if can_configure && setup() {
-                setup::Setup { client, current:report.config.clone(), suspended:report.suspended,
+                setup::Setup { client, current:report.config.clone(), suggested:report.suggested_folder.clone(), suspended:report.suspended,
                     on_close:close, on_saved:move |_| {
                         close(());
                         copies.set(false);
-                        data.restart();
                     } }
             }
             if request.read().is_some() {

@@ -73,6 +73,12 @@ impl Repository {
         }
     }
 
+    /// Check that this process may write to a destination, or create it, again
+    /// without making any changes. A full disk or a quota shows only later.
+    pub fn check_writable(path: &Path) -> Result<(), BackupError> {
+        Ok(directory::check_writable(path)?)
+    }
+
     /// Create a repository in an empty directory or use one with the same recipient.
     pub fn init(root: impl AsRef<Path>, recipient: &Recipient) -> Result<Self, BackupError> {
         Self::initialize(root.as_ref(), recipient, None)

@@ -63,7 +63,7 @@ fn role_words(role: &str) -> String {
         "duty.privacy" => "Privacy · exports and erases player data",
         "duty.identity" => "Identity reviewer · checks player identities",
         "duty.links" => "Account reviewer · checks linked players",
-        "duty.social" => "Social moderator · reviews social interactions",
+        "duty.social" => "Social moderator · sees who is online and can hide players",
         "integration.discord" => "Retired Discord integration",
         other => return other.replace(['_', '.'], " "),
     }
@@ -292,7 +292,7 @@ fn Person(
     options.extend(
         roles
             .iter()
-            .filter(|role| role.name != "integration.discord")
+            .filter(|role| !roles::hidden(&role.name))
             .map(|r| Choice::new(&r.name, role_words(&r.name))),
     );
     let id = person.id;
@@ -374,6 +374,8 @@ fn Person(
                     Button { id:"new-password-{id}", label:"New password", disabled:!ready,
                         on_press:move |_|renew.set(Some(ended.clone())) }
                 }
+            } else if person.last_login.is_none() {
+                p { class:"ui-caption", "Never signed in." }
             }
             if person.assignments.is_empty() {
                 p { "No rights yet." }

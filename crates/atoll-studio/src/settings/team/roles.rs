@@ -21,19 +21,19 @@ fn describe(role: &str, whole: bool) -> Option<(&'static str, &'static str)> {
     Some(match role {
         "moderator" => (
             "Moderator",
-            "Handles reports, reads the chat, and can kick, mute or ban players, but not forever.",
+            "Handles reports and appeals, reads the chat, and can kick, mute or ban players, but not forever.",
         ),
         "builder" => (
             "Builder",
-            "Changes maps and uploads pictures, models and sounds. Somebody else publishes them.",
+            "Changes maps, uploads pictures, models and sounds, and can give players custom items. Somebody else publishes the work.",
         ),
         "admin" if whole => (
             "Administrator",
-            "Runs servers, maps and content, invites people and makes backups. Can’t punish players.",
+            "Runs servers and their consoles, maps and content, invites people and makes backups. Doesn’t handle reports.",
         ),
         "admin" => (
             "Administrator",
-            "Runs servers, maps and content. Can’t invite people or punish players.",
+            "Runs servers and their consoles, maps and content. Doesn’t handle reports.",
         ),
         "supporter" => (
             "Support",
@@ -45,7 +45,7 @@ fn describe(role: &str, whole: bool) -> Option<(&'static str, &'static str)> {
         ),
         "developer" => (
             "Developer",
-            "Starts, changes and stops servers, works with their files and prepares content.",
+            "Starts, changes and stops servers, reads their files, prepares content and can give players custom items.",
         ),
         "duty.audit" if whole => (
             "Auditor",
@@ -63,13 +63,9 @@ fn describe(role: &str, whole: bool) -> Option<(&'static str, &'static str)> {
             "Sanctions",
             "Can kick, mute or ban players, but not forever. Doesn’t see reports.",
         ),
-        "duty.appeals" => (
-            "Player appeals",
-            "Decides appeals. Needs “Sanctions” as well to lift a penalty.",
-        ),
         "duty.privacy" => (
             "Privacy",
-            "Exports and erases the data of players who ask for it.",
+            "Exports and erases the data of players. Erasing can’t be undone.",
         ),
         "duty.identity" => (
             "Identity reviewer",
@@ -81,10 +77,16 @@ fn describe(role: &str, whole: bool) -> Option<(&'static str, &'static str)> {
         ),
         "duty.social" => (
             "Social moderator",
-            "Looks into the friends and parties of players.",
+            "Sees whether a player is online and can hide a player from others.",
         ),
         _ => return None,
     })
+}
+
+/// Roles that give nothing to whoever gets them: one is retired, and no
+/// operation asks for the right to decide appeals.
+pub(super) fn hidden(role: &str) -> bool {
+    matches!(role, "integration.discord" | "duty.appeals")
 }
 
 /// The roles that can be handed out here, the useful ones first. An owner is
@@ -94,7 +96,7 @@ pub(super) fn cards(roles: &[Role], chosen: &Option<Scope>, asked: bool) -> (Vec
     let mut more = Vec::new();
     for role in roles
         .iter()
-        .filter(|r| !matches!(r.name.as_str(), "owner" | "integration.discord"))
+        .filter(|r| r.name != "owner" && !hidden(&r.name))
     {
         let whole = place(&role.name, chosen, asked).is_none();
         let (title, detail) = match describe(&role.name, whole) {

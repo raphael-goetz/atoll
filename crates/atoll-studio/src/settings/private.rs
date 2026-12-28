@@ -1,5 +1,5 @@
-//! Secrets that are made in this browser, and the two ways a person takes one
-//! out of it. Nothing here logs, stores or sends what it handles. Callers keep
+//! Secrets that are made in this browser, the two ways a person takes one out
+//! of it, and the file that brings one back for a check. Nothing here logs, stores or sends what it handles. Callers keep
 //! a secret in one `Zeroizing` value and drop it with the dialog.
 use zeroize::Zeroizing;
 
@@ -14,7 +14,7 @@ pub(super) fn random(bytes: &mut [u8]) -> bool {
 }
 
 /// Offer `text` as a file. The bytes travel in a `Blob` whose random address
-/// is released a moment later. The link is never added to the page. `true`
+/// is released a minute later. The link is never added to the page. `true`
 /// means that the browser took the file, not that it reached a disk.
 #[cfg(target_arch = "wasm32")]
 pub(super) fn save(name: &str, text: &str) -> bool {
@@ -46,10 +46,11 @@ pub(super) fn save(name: &str, text: &str) -> bool {
     link.set_href(&address.0);
     link.set_download(name);
     link.click();
-    // Some browsers read the blob only after this event. The task belongs to
-    // the page, so closing the dialog cannot leave the address behind.
+    // Some browsers read the blob only after this event, or after the person
+    // allowed the download. The task belongs to the page, so closing the
+    // dialog cannot leave the address behind.
     wasm_bindgen_futures::spawn_local(async move {
-        crate::live::wait(1_000).await;
+        crate::live::wait(60_000).await;
         drop(address);
     });
     true
@@ -83,8 +84,22 @@ pub(super) async fn copy(text: Zeroizing<String>) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 fn taken(_to: &str, _text: &str) -> bool {
     #[cfg(test)]
-    fixture::TAKEN.with_borrow_mut(|taken| taken.push((_to.into(), _text.into())));
-    cfg!(test)
+    if !fixture::REFUSED.get() {
+        fixture::TAKEN.with_borrow_mut(|taken| taken.push((_to.into(), _text.into())));
+        return true;
+    }
+    false
+}
+
+/// Read a small file that the person chose, without its ever leaving this
+/// browser. The browser's own copy cannot be wiped, ours is.
+pub(super) async fn read(file: dioxus::html::FileData) -> Option<Zeroizing<Vec<u8>>> {
+    // A recovery key is one short line. Don't load a film to say so.
+    if file.size() > 4096 {
+        return Some(Zeroizing::new(Vec::new()));
+    }
+    let bytes = file.read_bytes().await.ok()?;
+    Some(Zeroizing::new(Vec::from(bytes)))
 }
 
 /// The address that this Studio was opened at.
@@ -140,6 +155,8 @@ pub(crate) mod fixture {
     thread_local! {
         /// Stands in for a browser without a secure random source.
         pub(crate) static BROKEN: Cell<bool> = const { Cell::new(false) };
+        /// Stands in for a browser that neither saves nor copies.
+        pub(crate) static REFUSED: Cell<bool> = const { Cell::new(false) };
         /// Everything that left Studio, with the file name or "clipboard".
         pub(crate) static TAKEN: RefCell<Vec<(String, String)>> = const { RefCell::new(Vec::new()) };
     }
