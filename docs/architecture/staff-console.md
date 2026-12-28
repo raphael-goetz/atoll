@@ -86,7 +86,7 @@ carry them out at the tick boundary.
 
 ### Link a character
 
-**Create link code** on the Live players page (`observe.link`) returns a
+**Create link code** in the panel of a player (`observe.link`) returns a
 command such as `/link K7…`. The staff member types it in the game with the
 character to use. The proxy consumes the command, so no server and no other
 player sees it. A code works once, for five minutes, and only while the
