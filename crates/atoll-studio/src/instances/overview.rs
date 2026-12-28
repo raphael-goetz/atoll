@@ -61,7 +61,11 @@ pub(super) fn Overview(
                 if active > 1 && copy.is_none() {
                     Copies { network, row:row.clone(), copy, console:can("instance.logs"), technical:false }
                 }
-                if let Some(policy) = policy_line(group) {
+                if let Some(versions) = restart_private(network, &row).filter(|_| crate::games::available(&session.catalog.read())) {
+                    p { class:"servers-policy", "This private copy is stopped. "
+                        Link { to:versions, "Start it again under Versions" }
+                    }
+                } else if let Some(policy) = policy_line(group) {
                     div { class:"ui-row servers-policy",
                         span { "{policy}" }
                         if !editing {
@@ -105,6 +109,14 @@ pub(super) fn Overview(
             }
         }
     }
+}
+
+/// Atoll stops a private copy when nobody is on it. The page of its game
+/// starts it with the newest build, which a higher count here would not do.
+fn restart_private(network: NetworkId, row: &GroupRow) -> Option<Route> {
+    let game = row.game.as_ref().filter(|game| game.private)?;
+    (row.desired == 0 && !row.sleeping() && row.replicas.iter().all(|r| r.base.phase.terminal()))
+        .then(|| Route::game_tab(network, &game.key, "versions"))
 }
 
 fn facts(row: &GroupRow, selected: Option<&Replica>) -> Element {
