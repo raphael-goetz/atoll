@@ -18,7 +18,8 @@ pub(crate) const SYSTEM: &str = "system:map-preview";
 const MAX_CHUNKS: usize = 1_024;
 type Target = (String, MapId, BlobId);
 // Keep the last attempt even after job history is pruned, as long as the map
-// revision has a picture. These identifiers do not pin any blobs. A deliberate manual retry may replace a terminal job.
+// revision has a picture. These identifiers do not pin any blobs. A deliberate
+// manual retry may replace a terminal job.
 const ATTEMPTS: Table<Target, jobs::JobId> = Table::new("ops.map_preview_attempts", 1);
 
 struct Automatic;
