@@ -30,8 +30,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 use super::{
-    LIVE, PROFILES, REFERENCES, STAFF_LINKS, Subject, links, operations::network, random, resolve,
-    sessions, with_current_session,
+    LIVE, PROFILES, REFERENCES, STAFF_LINKS, Subject, links, missing,
+    operations::{self, network},
+    random, resolve, sessions, with_current_session,
 };
 use crate::{
     Authenticator, Service, conflict, credentials::privacy::StaffSession, denied, forbidden,
@@ -339,6 +340,11 @@ fn start_checks(
         return Err(conflict("Stop the current observation first"));
     }
     let target = resolve(tx, subject.network, input.target.reference)?;
+    if atoll_social::concealed(tx, subject.network, input.target.reference)?
+        && !operations::finds(ctx)
+    {
+        return Err(missing());
+    }
     if sessions::current(tx, target, input.target.epoch)?.destination != input.target.destination {
         return Err(conflict("Player session or destination changed"));
     }

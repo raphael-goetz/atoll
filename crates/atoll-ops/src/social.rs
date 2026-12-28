@@ -23,6 +23,20 @@ use crate::{
     RegistrationError, Registry, Risk, WriteServices, context::needs_network, encode,
 };
 
+/// Each of these lets staff act on a person. Its holder also sees the people
+/// whom staff have hidden from everybody else.
+pub const ACTING: [&str; 4] = [
+    "moderation.sanction",
+    "players.identity",
+    "players.links",
+    "social.moderate",
+];
+
+/// Whether this caller may act on people.
+pub fn acts(ctx: &Context) -> bool {
+    ACTING.iter().any(|grant| ctx.principal.allows(grant))
+}
+
 /// Transactional identity checks implemented by the installation's player registry.
 pub trait Directory: Send + Sync + 'static {
     /// Verify the original linked session, network and current link generation.

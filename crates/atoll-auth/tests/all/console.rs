@@ -2,6 +2,8 @@
 //! stale actions and the observation handoff with restore.
 #![cfg(test)]
 
+use std::time::Duration;
+
 use atoll_auth::{
     Authenticator, Issued, Scope,
     players::{
@@ -11,12 +13,18 @@ use atoll_auth::{
     },
     registry,
 };
-use atoll_moderation::observe::{Effect, GameMode, Outcome, Signal, Snapshot, Stage};
-use atoll_ops::{Call, Context, Mode, Plan, PrincipalKind, Registry};
-use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTransaction};
+use atoll_moderation::{
+    decisions::{Change, Confirmation, NetworkPolicy, RoleLimits, commit, configure},
+    feed::Feed,
+    observe::{Effect, GameMode, Outcome, Signal, Snapshot, Stage},
+};
+use atoll_ops::{Authority, Call, Context, Mode, Plan, Principal, PrincipalKind, Registry};
+use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTransaction, WriteTx};
 use atoll_types::{
-    ApiError, ErrorCode, InstanceId, NetworkId, OperationId,
+    AccountId, ApiError, CaseId, ErrorCode, InstanceId, NetworkId, OperationId, Timestamp, TokenId,
+    moderation::{Explanation, SanctionKind, SanctionScope},
     players::{Destination, PlayerRef, Profile},
+    sanctions::Issue,
 };
 use serde_json::{Value, json};
 
@@ -1041,4 +1049,59 @@ async fn a_hidden_person_causes_one_event_when_hidden_or_shown_and_none_in_betwe
     assert_eq!(count().await, 1);
     f.host.transfer(&back, f.arena);
     assert_eq!(count().await, 1);
+}
+
+/// Grants that stay as they are.
+struct Granted;
+
+impl Authority for Granted {
+    fn check(&self, _: &Principal, _: &str, _: Option<&WriteTx>) -> Result<(), ApiError> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn a_hidden_person_is_found_only_by_those_who_act_or_answer_for_their_data() {
+    let f = fixture().await;
+    let h = &f.host;
+    // The account of the moderator, whose character is online, with chosen grants.
+    let with = |grants: &[&str]| {
+        let id = f.moderator.principal.id.clone();
+        let mut principal = Principal::new(id, grants.iter().copied()).authenticated(
+            PrincipalKind::Staff,
+            TokenId::generate(),
+            Granted,
+        );
+        principal.scope = format!("network:{}", h.network);
+        h.auth.context(principal)
+    };
+    let watching = ["players.read", "players.sessions", "moderation.observe"];
+    let listing = directory(&f, &f.moderator, json!({"limit":10})).await;
+    let target = target_of(&listing.unwrap(), "Suspect");
+    let subject = json!({"reference":target["reference"]});
+    let observe = json!({"target":target, "mode":"teleport"});
+    let name = json!({"name":"Suspect"});
+    let watcher = with(&watching);
+    h.read(&watcher, "player.sessions", subject.clone())
+        .await
+        .unwrap();
+    h.plan(&watcher, "observe.start", &observe).await.unwrap();
+
+    let login = h.auth.login("owner", &f.password, "fixture").unwrap();
+    let hide = json!({"target":target["reference"], "hidden":true});
+    h.change(&h.staff(&login), "social.hide", hide)
+        .await
+        .unwrap();
+    for (operation, input) in [("player.lookup", &name), ("player.sessions", &subject)] {
+        let refused = h.read(&watcher, operation, input.clone()).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
+    }
+    let refused = h.plan(&watcher, "observe.start", &observe).await;
+    assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
+
+    for grant in ["privacy.export", "privacy.erase"] {
+        let officer = with(&["players.read", grant]);
+        let found = h.read(&officer, "player.lookup", name.clone()).await;
+        assert_eq!(found.unwrap(), target["reference"]);
+    }
 }
