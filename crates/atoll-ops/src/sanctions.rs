@@ -153,10 +153,14 @@ fn given<'de, D: Deserializer<'de>>(input: D) -> Result<Option<Option<u64>>, D::
 }
 
 fn after(now: Timestamp, seconds: u64) -> Result<Timestamp, ApiError> {
-    (seconds > 0)
-        .then(|| now.checked_add(Duration::from_secs(seconds)))
-        .flatten()
-        .ok_or_else(|| invalid("duration_seconds: supply a length of at least one second"))
+    if seconds == 0 {
+        return Err(invalid(
+            "duration_seconds: supply a length of at least one second",
+        ));
+    }
+    now.checked_add(Duration::from_secs(seconds)).ok_or_else(|| {
+        invalid("duration_seconds: this length ends after the last date Atoll can store. Supply a shorter one")
+    })
 }
 
 /// The end a reduction asks for, as a length from `now` or as a fixed time.

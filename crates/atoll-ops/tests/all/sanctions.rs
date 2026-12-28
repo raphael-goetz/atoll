@@ -465,12 +465,20 @@ async fn a_length_is_explicit_and_never_mixed_with_fixed_times() {
     let mut end_only = forgotten.clone();
     end_only["expires_at"] = json!(now.checked_add(Duration::from_secs(60)).unwrap());
     let zero = lasting(&host, player, 1, json!(0));
-    for input in [forgotten, both, end_only, zero] {
+    let beyond = lasting(&host, player, 1, json!(u64::MAX));
+    for (input, says) in [
+        (forgotten, "or null for no end"),
+        (both, "leave out starts_at"),
+        (end_only, "fixed start"),
+        (zero, "at least one second"),
+        (beyond, "Supply a shorter one"),
+    ] {
         let error = host
             .proposal(&host.issuer, "sanction.issue", input)
             .await
             .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidInput);
+        assert!(error.message.contains(says), "{}", error.message);
     }
     let unclear = json!({"subject":player, "expected_revision":1, "id":receipt["id"],
         "reason":"Review"});
