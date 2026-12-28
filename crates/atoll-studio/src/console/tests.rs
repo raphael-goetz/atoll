@@ -425,7 +425,14 @@ fn read_keeps_empty_pages_with_continuations_and_preserves_last_good_on_failure(
 
 #[test]
 fn no_account_creation_or_session_exchange_and_no_automatic_secret_disclosure() {
-    for name in ["account.create", "auth.login", "auth.logout"] {
+    for name in [
+        "account.create",
+        "account.enable",
+        "account.password.change",
+        "account.password.reset",
+        "auth.login",
+        "auth.logout",
+    ] {
         assert!(!available(&OperationDescriptor {
             name: name.into(),
             ..descriptor()

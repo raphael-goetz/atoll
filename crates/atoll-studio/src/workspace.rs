@@ -302,6 +302,7 @@ fn ScopedWorkspace(
         ),
     ]);
     crate::actions::provide_feedback();
+    let feedback = try_consume_context::<crate::actions::Feedback>();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);
@@ -328,6 +329,8 @@ fn ScopedWorkspace(
             | Route::Instance { .. }
     );
     let mut shortcuts = use_signal(|| false);
+    let mut changing_password = use_signal(|| false);
+    let crate::integrations::settings::InstallationClient(own) = use_context();
     let account = use_context::<Signal<auth::SignedIn>>();
     let handle = account().0;
     let initial = handle
@@ -388,7 +391,11 @@ fn ScopedWorkspace(
                         icon: Glyph::Assistant, on_press: move |_| assistant.toggle() }
                 }
                 Popover { id: "studio-account", label: "Account", compact_label: initial, title: "Account",
-                    if let Some(handle) = handle { p { "Signed in as " strong { "{handle}" } } }
+                    if let Some(handle) = &handle {
+                        p { "Signed in as " strong { "{handle}" } }
+                        Button { label: "Change password", id: "studio-change-password", variant: ButtonVariant::Quiet,
+                            on_press: move |_| changing_password.set(true) }
+                    }
                     div { class: "ui-row", "Theme" Palette {} }
                     atoll_ui::Switch { id: "studio-show-technical", label: "Show technical details",
                         checked: show_details, on_toggle: move |value| details.set(value) }
@@ -412,6 +419,16 @@ fn ScopedWorkspace(
         }
         if let Some(person) = player() && crate::staff::directory_available(&catalog.read()) {
             search::OnlinePlayer { player: person, on_close: move |_| player.set(None) }
+        }
+        if changing_password() {
+            crate::passwords::ChangeOwn { client: own, handle: handle.clone(), on_expired,
+                on_close: move |_| changing_password.set(false),
+                on_done: move |_| {
+                    changing_password.set(false);
+                    if let Some(feedback) = feedback {
+                        feedback.here("Your password has changed. You are signed out everywhere else.");
+                    }
+                } }
         }
         if shortcuts() {
             Modal { id: "studio-keys", title: "Keyboard shortcuts", on_dismiss: move |_| shortcuts.set(false),

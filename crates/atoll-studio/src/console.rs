@@ -25,6 +25,9 @@ pub(crate) fn unlisted(name: &str) -> Option<&'static str> {
         "auth.login" => Some("sign-in"),
         "auth.logout" => Some("sign-out"),
         "account.create" => Some("account creation"),
+        "account.password.change" | "account.password.reset" | "account.enable" => {
+            Some("passwords")
+        }
         _ => None,
     }
 }
