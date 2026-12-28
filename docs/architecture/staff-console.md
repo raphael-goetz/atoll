@@ -1,10 +1,10 @@
 # Live staff console
 
-Step 86 gives staff a live view of the network and a safe way to watch a
-player. It covers
+Staff have a live view of the network and a safe way to watch a player. It
+covers
 [MD-002 and MD-033 to MD-036](../requirements/moderation.md#staff-console-and-live-support).
-Studio shows it on two pages, **Live players** (`/players/live`) and
-**Chat** (`/chat`), both in the network navigation.
+Studio shows it under **Players**, on the tabs **Players** (`/players`, and
+`/players/live` for who is online) and **Chat** (`/chat`).
 
 ## Player directory
 
@@ -25,15 +25,28 @@ Supporters see the rows for `players.read`; moderators see them all. Every
 login, transfer and disconnect of a visible player appends a
 `player.directory.changed` event. A person hidden with `social.hide` causes one
 event when they are hidden and one when they are shown again, and none in
-between. The event names only the network. The
-Live players page subscribes to `player.directory` on the event socket and
-reloads on each event, so a join, a move or a leave appears without a
-manual reload. Pausing keeps the list and counts missed changes.
+between. The event names only the network. The page subscribes to
+`player.directory` on the event socket and reloads on each event, so a join, a
+move or a leave appears without a manual reload. Pausing keeps the list and counts missed changes.
 
 Each row action is bound to the exact session it showed: the player, the
 session epoch and the destination. Studio reviews that scope before
 confirming. If the player moved or logged in again, the epoch no longer
 matches and the action is refused without changing anything.
+
+`player.list` returns the retained visits of a network, newest first. It holds
+everybody who is online or has a visit within the retention period for
+`history`. Filter by name `prefix` and use a `limit` of 1–100. Over HTTP, pass
+`next_cursor` as `cursor` on the next request envelope and keep the input
+unchanged. With `reference` the list holds exactly that person or nobody.
+Without `players.sessions`, it leaves out the first visit, the number of visits
+and the time connected.
+
+A person hidden with `social.hide` appears in no list, and the counts of
+connections stay true. Only staff who may act on people
+(`moderation.sanction`, `players.identity`, `players.links` or
+`social.moderate`) can still look up the exact name. Everybody else gets
+“Unknown player”, as for a name that does not exist.
 
 ## Support inbox
 

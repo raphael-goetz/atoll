@@ -142,6 +142,37 @@ assignee needs both grants. Each of these adds a `reassigned`
 entry that names who acted, the previous and the new assignee. The issuer of
 an appealed sanction can neither take over nor receive its case.
 
+## Moderate from a program
+
+Studio does these steps for a moderator. A program or the command line does them
+one by one.
+
+1. Find the player reference with `player.lookup {name}`.
+2. Open a case with `moderation.case.open {subject, reason, evidence: [...]}`.
+   Evidence entries are references such as message IDs or screenshot links.
+   A player's own report also opens a case.
+3. Issue the sanction against that case with `sanction.issue`: `case_id`,
+   `subject`, the subject's current revision (`sanction.list`), kind, scope
+   and `duration_seconds`. Null means without an end. Staff confirm the plan
+   before it applies, and the length counts from that confirmation, however long
+   the plan was open. For a fixed period, supply `starts_at` and `expires_at`
+   instead.
+
+A kick names the player's current session. If the player changes to another
+server before the confirmation, the kick follows them. If they left, connected
+again or changed servers more than once, it is refused, because it would reach
+nobody.
+
+`moderation.case.list` takes `mine: true` for your assignments,
+`oldest_first: true` for the longest waits first and `subject` for the cases
+about one player reference.
+
+To add a moderator, use `account.create`, then
+`role.assign {account_id, scope: {"network": "<id>"}, role: "moderator"}`. The
+same call with `remove: true` ends it. `moderation.staff.set {account_id, limits:
+{rank, max_duration_secs, scopes, address_ranges, kinds}}` creates or replaces
+an entry in the staff directory. Ranks run from 1 to 999.
+
 ## Evidence
 
 A snapshot copies the delivery record, the exact displays and their

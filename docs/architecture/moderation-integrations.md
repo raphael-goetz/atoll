@@ -345,6 +345,11 @@ A case keeps its 16 most recent failed attempts. They hold no case or answer tex
 
 ### Reading Insights
 
+Studio shows these figures on the page [Trends](../guide/trends.md). Over the
+CLI, REST and MCP, use `insights.activity` with `{"range":"7d"}` and optionally
+a `group` ID, `insights.oversight` with the same range, or `insights.cases` with
+`{}`. Range values are `24h` (the default), `7d`, `30d` and `90d`.
+
 All three Insights operations require an exact network scope. The registry
 checks and audits each read. Opening the dashboard does not request case
 IDs. Expanding the case list reads a separate ordered index and checks the
