@@ -27,6 +27,11 @@ then on your friend keeps the place under a new name, and nobody else gets in
 with the old one. Until then, whoever owns the name can use the invitation, so
 check the spelling.
 
+Minecraft lets a new person take a name that somebody gave up. If the person
+who gave it up was on your network under that name and has not come back since,
+an invitation still means them. The new person cannot be invited until the old
+one has joined with their new name.
+
 Taking somebody off the list does not end their visit. Until they leave they can
 also go to another game with `/play`. They cannot come back.
 
