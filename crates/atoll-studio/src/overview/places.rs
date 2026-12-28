@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 
-use atoll_ui::{Button, ButtonVariant, page::ThingCard};
+use atoll_ui::page::ThingCard;
 use dioxus::prelude::*;
 
 use super::model::Place;
@@ -117,24 +117,6 @@ fn LobbyPicture() -> Element {
             path { fill:"var(--art-depth)", d:"M27 21h10v2h2v2h2v3h2v3h3v3H18v-3h3v-3h2v-3h2v-2h2z" }
             path { fill:"var(--art-rock)", d:"M28 21h8v1h-8zM26 23h12v1H26zM24 25h16v2H24zM22 28h20v2H22zM20 31h24v3H20z" }
             path { fill:"var(--art-glow)", d:"M30 21h4v1h-4zM29 23h6v1h-6zM28 25h8v1h-8zM26 28h12v1H26zM25 31h14v1H25z" }
-        }
-    }
-}
-
-#[component]
-pub(super) fn CopyAddress(address: String) -> Element {
-    let (copy, feedback) = atoll_ui::use_copy(address.clone());
-    rsx! {
-        span { role: "status", class: "home-copy",
-            if feedback() == "Copied" {
-                span { class: "ui-sr-only", "Address copied" }
-            } else if !feedback().is_empty() {
-                "{feedback()} " code { "{address}" }
-            }
-        }
-        Button {
-            label: if feedback() == "Copied" { "Copied" } else { "Copy address" },
-            variant: ButtonVariant::Quiet, on_press: copy,
         }
     }
 }

@@ -36,11 +36,14 @@ async fn the_directory_and_server_tabs_keep_the_network_and_the_viewers_rights()
     let mut directory = mount(owner.clone(), &format!("/groups?network={network}"));
     let joined = settle(
         &mut directory,
-        "machines, servers and the waiting list",
-        |s| s.contains("machine=") && s.contains("Nobody is waiting.") && s.contains(&path),
+        "machines, servers and the menu of the page",
+        |s| s.contains("machine=") && s.contains("servers-more-trigger") && s.contains(&path),
     )
     .await;
-    assert!(joined.contains("Rules for waiting"));
+    // An empty line of players is no news. Its rules stay in the menu.
+    assert!(!joined.contains("Nobody is waiting") && !joined.contains("waiting-players"));
+    interact(&mut directory, "servers-more-trigger", None);
+    assert!(dioxus::ssr::render(&directory).contains("Rules for waiting"));
     assert!(!joined.contains("Technical details"));
     drop(directory);
     open(

@@ -44,7 +44,7 @@ pub(crate) struct KnownPlayer {
     pub online: bool,
     pub last_seen: Option<Timestamp>,
     first_seen: Option<Timestamp>,
-    visits: Option<u64>,
+    pub(crate) visits: Option<u64>,
     seconds: Option<u64>,
 }
 
@@ -272,7 +272,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let snapshot = use_snapshot(roster.entries);
     let allowed = crate::staff::use_allowed("player.list");
     let search = (prefix.clone(), server.clone());
-    let (mut page, delay) = crate::staff::refresh::use_kept_by(
+    let (mut page, delay) = crate::live::reads::use_kept_by(
         move || cursors.read().last().cloned(),
         move || {
             let (prefix, server) = search.clone();
@@ -361,7 +361,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
     let busy = page.pending();
     rsx! {
         section { class: "players-directory", aria_label: "Players", aria_busy: "{busy}",
-            {crate::staff::refresh::warning(delay, "past players")}
+            {crate::live::reads::warning(delay, "past players")}
             if reset() && !busy && data.is_some() {
                 p { role: "status", "That page is no longer available. Showing the first page." }
             }
@@ -381,7 +381,7 @@ fn Rows(prefix: String, server: String, sort: usize) -> Element {
                                     Row::Visit(player) => rsx! { td { class: "players-muted",
                                         if let Some(at) = player.last_seen {
                                             "Last here " When { at: at.to_string() }
-                                        } else { "No visits retained" }
+                                        } else { "No visits on record" }
                                     } },
                                 }
                             }

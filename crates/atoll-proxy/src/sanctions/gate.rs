@@ -611,6 +611,22 @@ impl Gate {
         Some((self.0.as_ref()?.player, self.epoch()?))
     }
 
+    /// The games open to this player at this moment.
+    pub(crate) async fn games(&self) -> Option<atoll_auth::players::play::OpenGames> {
+        let route = self.0.as_ref()?;
+        let epoch = self.epoch()?;
+        route
+            .shared
+            .remote
+            .request(Request::Games {
+                player: route.player,
+                epoch,
+                arrived: false,
+            })
+            .await
+            .ok()
+    }
+
     /// Resolve a visible player on another proxy by name.
     pub(crate) async fn lookup(&self, name: &str) -> Option<PlayerRef> {
         let route = self.0.as_ref()?;

@@ -304,8 +304,9 @@ async fn offline_inbox_profiles_do_not_need_identity_access_or_expose_private_vi
     .await;
     assert!(page.contains("Diver"));
     for hidden in [
-        "First here",
-        "connected</p>",
+        "First seen",
+        "No visits",
+        "0 visits",
         "profile-sanction",
         "harbor_world",
     ] {
@@ -401,10 +402,18 @@ async fn both_pages_are_reachable_from_the_shell_and_show_each_role_its_own_view
         .unwrap()
         .output;
     let profile = crate::player::permalink(network, reference);
+    let known = moderator
+        .clone()
+        .with_scope(atoll_types::Scope::Network(network))
+        .read::<serde_json::Value>("player.list", &json!({"reference":reference,"limit":1}))
+        .await
+        .unwrap()
+        .output;
+    assert_eq!(known["items"][0]["visits"], json!(1), "{known}");
     open(
         &moderator,
         &profile,
-        &["Mariner", "Lookout", "harbor_world", "Move", "First here"],
+        &["Mariner", "Lookout", "harbor_world", "Move", "First seen"],
     )
     .await;
     let limited = render(&supporter, &profile, "class=\"players-profile\"").await;

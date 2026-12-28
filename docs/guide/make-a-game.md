@@ -18,22 +18,55 @@ Release archives carry all four components. From source, run
 
 ## In Studio
 
-1. Open **Games**, choose a template and give the game a key, such as `hill`.
-2. Change the seats, phase lengths, objective, kits, rewards and map markers.
-   Most templates build a floor from the markers. Ghost House generates
-   the manor and its markers from the seed.
-3. **Review the new game** lists every entry it will write. **Apply** writes
-   them to a Kraken draft. Players see nothing yet. A value that cannot work is
-   listed with a button that leads to its field.
-4. **Test with bots**. The result has five levels and a timeline of what
-   happened.
-5. To try the game yourself, **Deploy to development** starts the server
-   group `game-hill`. You can skip this step.
-6. **Publish** releases the game with its map, kits and rewards. If Kraken
-   asks for a review, finish that review first.
-7. **Open to players** shows the published release, environment, group and
-   waiting room. Check the plan and confirm. Use the group ID in a
-   [lobby menu](menu-actions.md#set-it-up).
+### Make it and open it
+
+1. Open **Games** and press **New game**. Choose a template, give the game a
+   name, say how many players it needs and press **Make the game**. Atoll
+   builds the game with its map, and bots play a first test. Players see
+   nothing yet.
+2. When the bots are done, press **Open to players**. One dialog shows the
+   address and the number of players per round. After your yes, Atoll publishes
+   the game and opens its room.
+
+If a check fails, the page shows which one. Change the rules, press **Save
+rules** and then **Test with bots**.
+
+### Change it later
+
+1. Change a number, a kit or a name under **Rules**. A field that cannot work
+   says what it accepts as soon as you leave it.
+2. Press **Update for players** in the head of the game. One dialog lists what
+   changes, such as "Runs per player: 2 → 3".
+3. Press **Update**. Atoll saves the rules, lets the bots test them, publishes
+   the new version and starts it. The head shows where it is and ends with
+   "Players have version 2". Rounds in progress finish as they are.
+
+You can look at other pages while this runs. If you close Studio or reload it,
+the update ends after its current step. The game then shows how far it got, and
+**Update for players** goes on from there. A version that passed is not tested
+again.
+
+The update stops, and players keep the version they have, when
+
+- the bots find a problem. The page names the check that failed.
+- somebody else changes the game in the meantime.
+- the next step needs a permission you do not have, or an approval. The page
+  says who can go on.
+- the new version does not start.
+
+If the draft also holds something that does not belong to the game, the dialog
+names it, because publishing takes the whole draft.
+
+### Take single steps
+
+The "…" menu of a game has the steps one by one: **Test with bots**, **Publish
+only**, **Try it yourself** and **Open an earlier version**. A game that you
+published only keeps its earlier version for players until you press **Update
+for players**. **Try it yourself** starts a private copy in the server group
+`game-hill` for a game with the key `hill`.
+
+To let players choose the game in the lobby, use its group ID in a
+[lobby menu](menu-actions.md#set-it-up).
 
 A test counts only for exactly what it tested. After any change to a kit, a
 rule, the map or the component, publishing is refused until a new test passes.
@@ -111,8 +144,13 @@ lobby's environment. With several lobbies, choose one in `queue.settings.set`.
 Launch uses the configured lobby or the group named `lobby`, then falls back
 to the one environment shared by all lobbies.
 
-The answer gives you a **group ID** and a waiting room host. Put the ID in
-the network settings entry behind a [transfer action](menu-actions.md#set-it-up).
+As soon as the game is open, players reach it with `/play hill` from
+[any lobby or game](lobby.md). They read the `name` of the game, without
+formatting codes and cut after 32 characters.
+
+The answer gives you a **group ID** and a waiting room host. To lead players
+there from a menu as well, put the ID in the network settings entry behind a
+[transfer action](menu-actions.md#set-it-up).
 Players can click in the lobby, wait, play and click again after the round.
 For a direct connection, point a host at the proxy and set that host in
 `queue.settings.set`. The default `play-hill.localhost` is for local play.

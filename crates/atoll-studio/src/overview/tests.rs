@@ -17,6 +17,14 @@ fn home(data: &Facts, network: NetworkId) -> Home {
     )
 }
 
+/// More than a day old, so its missing backup matters.
+fn old_network() -> NetworkId {
+    "01ARZ3NDEKTSV4RRFFQ69G5FAV"
+        .parse()
+        .or_else(|_| "net_01ARZ3NDEKTSV4RRFFQ69G5FAV".parse())
+        .unwrap()
+}
+
 fn server(group: GroupId, rate: u32) -> Value {
     json!({
         "group_id":group, "phase":"allocated", "intent":"run",
@@ -187,8 +195,20 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
         json!([{"id":AccountId::generate(),"display_name":"Owner",
         "state":"active","assignments":[{"scope":null}]}]),
     ));
+    // Event handlers must be allocated inside the rendering runtime.
+    #[component]
+    fn Setup(items: Vec<steps::Step>) -> Element {
+        rsx! { steps::FirstSteps { items, on_close: |_| {} } }
+    }
     let mut page = home(&facts, network);
     let items = steps::checklist(&facts, &page, network).unwrap();
+    // One blue button on the next step. Opening a game waits for a game.
+    let next = items.clone();
+    let html = dioxus::ssr::render_element(rsx! { Setup { items: next } });
+    assert_eq!(html.matches("ui-game-frame").count(), 1);
+    let make = html.split_once("ui-game-frame").unwrap().1;
+    assert!(make.contains(">Make a game<"), "{html}");
+    assert!(!html.contains("View game") && html.contains("aria-label=\"Close first steps\""));
     assert_eq!(
         items.iter().map(|step| step.done).collect::<Vec<_>>(),
         [true, true, false, false, false]
@@ -196,14 +216,11 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
     let lobby = page.open.iter_mut().find(|p| p.lobby).unwrap();
     lobby.address = Some("localhost".into());
     lobby.local_only = true;
+    page.lobby_visited = false;
     let items = steps::checklist(&facts, &page, network).unwrap();
-    // Event handlers must be allocated inside the rendering runtime.
-    #[component]
-    fn Setup(items: Vec<steps::Step>) -> Element {
-        rsx! { steps::FirstSteps { items, on_close: |_| {} } }
-    }
     let html = dioxus::ssr::render_element(rsx! { Setup { items } });
     assert!(html.contains("Copy address") && html.contains("Only from this computer"));
+    page.lobby_visited = true;
     facts.games = Some(parse(
         json!([{"key":"race","name":"Race","published":true}]),
     ));
@@ -580,9 +597,37 @@ fn the_reason_is_plain_text_and_an_unknown_player_never_exposes_a_reference() {
     );
 }
 
+// The number in the menu is the length of this same list.
+#[test]
+fn a_missing_backup_waits_for_an_open_game_or_the_second_day() {
+    let network = NetworkId::generate();
+    let game = GroupId::generate();
+    let mut facts = Facts {
+        backup: Some(parse(
+            json!({"config":null,"suspended":false,"unsatisfied":["Backups are not configured"]}),
+        )),
+        ..Default::default()
+    };
+    assert!(home(&facts, network).needs.is_empty());
+    let tomorrow = Timestamp::now()
+        .checked_add(std::time::Duration::from_secs(86_400))
+        .unwrap();
+    let later = Home::new(&facts, &Access::default(), Some(network), None, tomorrow);
+    assert_eq!(later.needs.len(), 1);
+    facts.groups = Some(parse(
+        json!([{"id":game,"name":"Race","kind":"game","target":1}]),
+    ));
+    facts.instances = Some(parse(json!([server(game, 20_000)])));
+    let open = home(&facts, network);
+    assert_eq!((open.games, open.needs.len()), (Some(1), 1));
+    facts.backup.as_mut().unwrap().suspended = true;
+    facts.groups = None;
+    assert_eq!(home(&facts, network).needs.len(), 1);
+}
+
 #[test]
 fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
-    let network = NetworkId::generate();
+    let network = old_network();
     let mut facts = Facts {
         backup: Some(parse(
             json!({"config":null,"suspended":false,"unsatisfied":["Backups are not configured"]}),

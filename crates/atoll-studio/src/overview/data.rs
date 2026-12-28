@@ -48,7 +48,10 @@ pub(super) struct Facts {
     pub can_invite: bool,
     pub failures: BTreeSet<&'static str>,
     pub updated: BTreeMap<&'static str, Timestamp>,
+    /// Everything on Home has been read.
     pub complete: bool,
+    /// Everything that can need somebody has been read.
+    pub counted: bool,
 }
 
 impl Facts {
@@ -468,9 +471,21 @@ pub(super) enum Pass {
     Activity,
     Places,
     Maintenance,
+    /// Only the two lists of waiting people, after somebody was answered.
+    Inbox,
+}
+
+/// How much of Home is on screen.
+#[derive(Clone, Copy)]
+pub(super) struct Depth {
+    /// Home itself is open, not just its number in the menu.
+    pub whole: bool,
+    /// The first steps are open.
+    pub steps: bool,
 }
 
 pub(super) const INTERVAL_MS: u32 = 30_000;
+pub(super) const ELSEWHERE_MS: u32 = 60_000;
 pub(super) const BACKGROUND: [Pass; 4] = [
     Pass::Activity,
     Pass::Places,
@@ -481,6 +496,9 @@ pub(super) const BACKGROUND: [Pass; 4] = [
 impl Pass {
     fn activity(self) -> bool {
         matches!(self, Self::Initial | Self::Activity)
+    }
+    fn inbox(self) -> bool {
+        self.activity() || self == Self::Inbox
     }
     fn places(self) -> bool {
         matches!(self, Self::Initial | Self::Places)
@@ -495,6 +513,7 @@ async fn network_reads(
     network: NetworkId,
     access: &Access,
     mut facts: Signal<Facts>,
+    whole: bool,
     pass: Pass,
 ) -> Result<(), ApiError> {
     let scope = json!({"network_id":network});
@@ -508,18 +527,30 @@ async fn network_reads(
             control::list(client, "instance.list", scope.clone()),
             |s| &mut s.instances,
         );
-        batch.add(
-            "insights.activity",
-            "player counts",
-            read(client, "insights.activity", &empty),
-            |s| &mut s.activity,
-        );
+        if whole {
+            batch.add(
+                "insights.activity",
+                "player counts",
+                read(client, "insights.activity", &empty),
+                |s| &mut s.activity,
+            );
+        }
         batch.add(
             "queue.inspect",
             "waiting players",
             read(client, "queue.inspect", &scope),
             |s| &mut s.queues,
         );
+        if whole && !access.reads.contains("insights.activity") {
+            batch.add(
+                "player.directory",
+                "online players",
+                read(client, "player.directory", &directory),
+                |s| &mut s.directory,
+            );
+        }
+    }
+    if pass.inbox() {
         batch.add(
             "support.list",
             "support",
@@ -536,14 +567,6 @@ async fn network_reads(
             control::list(client, "insights.cases", empty.clone()),
             |s| &mut s.reports,
         );
-        if !access.reads.contains("insights.activity") {
-            batch.add(
-                "player.directory",
-                "online players",
-                read(client, "player.directory", &directory),
-                |s| &mut s.directory,
-            );
-        }
     }
     if pass.places() {
         batch.add(
@@ -555,7 +578,7 @@ async fn network_reads(
         batch.add("game.list", "games", games(client, access, facts), |s| {
             &mut s.games
         });
-        if access.reads.contains("instance.list") {
+        if whole && access.reads.contains("instance.list") {
             batch.add(
                 "map.list",
                 "map pictures",
@@ -576,7 +599,8 @@ async fn network_reads(
         );
     }
     batch.run(5).await?;
-    if !pass.activity() {
+    // Reading a message marks it as delivered, so only Home may do it.
+    if !whole || !pass.inbox() {
         return Ok(());
     }
     let need_directory = {
@@ -613,7 +637,10 @@ async fn installation_reads(
     network: Option<NetworkId>,
     access: &Access,
     mut facts: Signal<Facts>,
-    setup: bool,
+    Depth {
+        whole,
+        steps: setup,
+    }: Depth,
 ) -> Result<(), ApiError> {
     if !access.installation() && network.is_none() {
         return Ok(());
@@ -670,13 +697,15 @@ async fn installation_reads(
     let empty = json!({});
     let mut batch = Batch::new(facts, access);
     let legacy = facts.peek().changes.as_ref().is_some_and(|c| c.legacy);
-    batch.add(
-        "audit.query",
-        "changes",
-        changes::page(&client, network, None, legacy, 5),
-        |s| &mut s.changes,
-    );
-    if setup || access.reads.contains("audit.query") {
+    if whole {
+        batch.add(
+            "audit.query",
+            "changes",
+            changes::page(&client, network, None, legacy, 5),
+            |s| &mut s.changes,
+        );
+    }
+    if setup || whole && access.reads.contains("audit.query") {
         batch.add(
             "account.list",
             "team",
@@ -760,20 +789,20 @@ pub(super) async fn refresh(
     installation: Option<Client>,
     access: &Access,
     mut facts: Signal<Facts>,
-    setup: bool,
+    detail: Depth,
     pass: Pass,
 ) -> Result<(), ApiError> {
-    let client = (session.client)();
+    let client = session.client.peek().clone();
     let network = async move {
         let Some(network) = session.network else {
             return Ok(());
         };
-        network_reads(&client, network, access, facts, pass).await?;
+        network_reads(&client, network, access, facts, detail.whole, pass).await?;
         if pass.activity() && access.reads.contains("group.scaling.plan") {
             placement(&client, network, facts).await?;
         }
         if pass.activity()
-            && setup
+            && detail.steps
             && access.reads.contains("insights.activity")
             && !facts.peek().visited
         {
@@ -802,13 +831,17 @@ pub(super) async fn refresh(
     if pass.maintenance() {
         future::try_join(
             network,
-            installation_reads(installation, session.network, access, facts, setup),
+            installation_reads(installation, session.network, access, facts, detail),
         )
         .await?;
     } else {
         network.await?;
     }
-    facts.write().complete = true;
+    if pass != Pass::Inbox {
+        let mut data = facts.write();
+        data.counted = true;
+        data.complete |= detail.whole;
+    }
     Ok(())
 }
 

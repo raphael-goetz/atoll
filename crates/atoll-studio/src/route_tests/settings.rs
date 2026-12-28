@@ -919,7 +919,7 @@ async fn the_drawer_says_what_a_menu_needs_and_then_finishes_it() {
         .map(|(href, _)| href.replace("&#38;", "&").replace("&amp;", "&"))
         .find(|href| href.contains("screen=entry"))
         .unwrap();
-    open(&owner, &link, &["demo:shop", "Save draft"]).await;
+    open(&owner, &link, &["demo:shop", "Shop", "Publish 1 change"]).await;
     server.abort();
 }
 
@@ -1014,7 +1014,12 @@ async fn the_drawer_drafts_a_mob_on_the_model_the_person_picks() {
         .map(|(href, _)| href.replace("&#38;", "&").replace("&amp;", "&"))
         .find(|href| href.contains("screen=entry"))
         .unwrap();
-    open(&owner, &link, &["demo:ash_wolf", "Save draft"]).await;
+    open(
+        &owner,
+        &link,
+        &["demo:ash_wolf", "Ash wolf", "Publish 1 change"],
+    )
+    .await;
     server.abort();
 }
 
@@ -1184,7 +1189,7 @@ async fn tern_drafts_an_item_that_validates_and_publishes() {
     open(
         &owner,
         &editor,
-        &["demo:ember_blade", "uses the look of minecraft:iron_sword"],
+        &["demo:ember_blade", "uses the look of the iron sword"],
     )
     .await;
     let check = scoped
