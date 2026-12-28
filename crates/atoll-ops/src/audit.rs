@@ -209,6 +209,10 @@ pub struct AuditMetadata {
     pub digest: Option<String>,
     /// Opaque identifier of the staff member who approved a protected action.
     pub approved_by: Option<String>,
+    /// They took back a decision that they had made themselves. Absent
+    /// otherwise.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_decision: bool,
     /// Stable error category for an unsuccessful attempt.
     pub reason: Option<ErrorCode>,
     /// Redacted arguments of a call through an agent surface.

@@ -94,6 +94,10 @@ pub struct Adjustment {
     pub decision: Decision,
     /// A strictly shorter expiry, or null for a full revocation.
     pub expires_at: Option<Timestamp>,
+    /// The person who confirmed this change had also made the original
+    /// decision. Absent when somebody else confirmed it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub own_decision: bool,
 }
 
 /// Staff history of one sanction, including immutable terms at issue.
@@ -155,6 +159,26 @@ pub struct SanctionPage {
     pub subject_revision: Option<u64>,
     /// Pass as `after` to scan the next window.
     pub next_after: Option<u64>,
+    /// What the reader may decide themselves. Absent when they decide nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limits: Option<OwnLimits>,
+}
+
+/// How far one account may go with decisions for the whole network, so that a
+/// client offers nothing that the server refuses. Every decision is checked
+/// again when it is made.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct OwnLimits {
+    /// The account that these limits belong to.
+    pub account: AccountId,
+    /// Actions it may take: `warn`, `kick`, `mute`, `ban`, `confine`.
+    pub actions: Vec<String>,
+    /// Longest restriction with an end, in seconds.
+    pub max_duration_seconds: u64,
+    /// Whether it may decide restrictions without an end.
+    pub permanent: bool,
+    /// Whether it may take back its own decisions, as an owner may.
+    pub own_decisions: bool,
 }
 
 /// Inspect the original terms, every amendment and the current projection.

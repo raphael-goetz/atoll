@@ -537,6 +537,7 @@ impl<O: JobOperation<Input: Serialize>> Queued<O> {
                             delegation: record.owner.credential.map(|id| id.to_string()),
                             target: id.to_string(),
                             approved_by: reviewer.as_deref(),
+                            own_decision: false,
                             scope: &record.owner.scope,
                             request_id: record.request_id,
                             operation: "job.publish",

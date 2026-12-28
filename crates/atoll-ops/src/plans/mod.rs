@@ -416,6 +416,7 @@ pub(super) fn remember<O: Mutation>(
     let crate::ReviewRules {
         related_grants,
         excluded_reviewers,
+        ..
     } = rules;
     for grant in &related_grants {
         ctx.principal.authorize_related(grant, Some(tx))?;

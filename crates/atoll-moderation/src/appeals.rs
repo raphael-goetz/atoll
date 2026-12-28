@@ -232,6 +232,17 @@ fn for_sanction(
     Ok(appeals)
 }
 
+/// Whether an appeal against this sanction still waits for a decision.
+pub(crate) fn undecided(
+    tx: &impl ReadTransaction,
+    network: NetworkId,
+    sanction: SanctionId,
+) -> Result<bool, ApiError> {
+    Ok(for_sanction(tx, network, sanction)?
+        .iter()
+        .any(Appeal::pending))
+}
+
 /// The pending appeal recorded in a case timeline, if any.
 pub fn pending(
     tx: &impl ReadTransaction,
@@ -649,6 +660,12 @@ pub fn decide_by(
             requester: confirmation.requester,
             reviewer: confirmation.reviewer,
             permanent: confirmation.permanent,
+        };
+        // An owner may take back a decision of their own, but never judge an
+        // appeal against it.
+        let managers = Managers {
+            owner: false,
+            ..managers
         };
         let receipt = decisions::commit_by(tx, network, parties, managers, change.change(), now)?;
         let revision = receipt.revision;

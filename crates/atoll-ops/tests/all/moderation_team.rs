@@ -38,6 +38,31 @@ async fn confirmed(
     registry.dispatch(&approved, operation, call).await
 }
 
+// Plan as `actor`, let `reviewer` confirm in their own session, apply.
+async fn reviewed(
+    registry: &Registry,
+    actor: &Context,
+    reviewer: &Context,
+    operation: &str,
+    input: Value,
+) -> Result<Value, ApiError> {
+    let call = Call {
+        mode: Mode::Plan,
+        input: input.clone(),
+        plan_id: None,
+    };
+    let plan: Plan =
+        serde_json::from_value(registry.dispatch(&actor.fresh(), operation, call).await?).unwrap();
+    let consent = json!({"plan_id":plan.plan_id, "digest":plan.digest});
+    confirmed(registry, reviewer, "plan.approve", consent).await?;
+    let call = Call {
+        mode: Mode::Apply,
+        input,
+        plan_id: Some(plan.plan_id),
+    };
+    registry.dispatch(&actor.fresh(), operation, call).await
+}
+
 async fn read(
     registry: &Registry,
     actor: &Context,
@@ -347,24 +372,8 @@ async fn a_reviewer_confirms_through_plan_approve_with_their_own_limits() {
     let registry = &team.registry;
     let case = team.open_case(&manager, subject).await;
 
-    // Plan as `actor`, let `reviewer` confirm in their own session, apply.
     let reviewed = async |actor: &Context, reviewer: &Context, operation: &str, input: Value| {
-        let call = Call {
-            mode: Mode::Plan,
-            input: input.clone(),
-            plan_id: None,
-        };
-        let plan: Plan =
-            serde_json::from_value(registry.dispatch(&actor.fresh(), operation, call).await?)
-                .unwrap();
-        let consent = json!({"plan_id":plan.plan_id, "digest":plan.digest});
-        confirmed(registry, reviewer, "plan.approve", consent).await?;
-        let call = Call {
-            mode: Mode::Apply,
-            input,
-            plan_id: Some(plan.plan_id),
-        };
-        registry.dispatch(&actor.fresh(), operation, call).await
+        reviewed(registry, actor, reviewer, operation, input).await
     };
 
     // 60 days exceed a moderator's default, so only a manager can confirm.
@@ -957,4 +966,230 @@ async fn a_holder_of_the_sanction_duty_alone_neither_keeps_nor_gets_a_case() {
         .unwrap_err();
     refused(&error, ErrorCode::InvalidInput, "moderation.read");
     refused(&error, ErrorCode::InvalidInput, "moderation.sanction");
+}
+
+impl Team {
+    // A ban of a new player for one hour, confirmed by the same person.
+    async fn banned(&self, network: NetworkId, issuer: &Context) -> (PlayerRef, Value) {
+        let subject = self.player(network);
+        let case = self.open_case(issuer, subject).await;
+        let input = ban(subject, case, 0, 3600);
+        let issued = confirmed(&self.registry, issuer, "sanction.issue", input).await;
+        (subject, issued.unwrap()["id"].take())
+    }
+
+    async fn adjustment(&self, reader: &Context, subject: PlayerRef) -> Value {
+        let input = json!({"subject":subject});
+        let page = read(&self.registry, reader, "sanction.list", input).await;
+        page.unwrap()["items"][0]["adjustments"][0].take()
+    }
+
+    // What the audit log says about the latest change of this kind.
+    async fn latest(&self, operation: &str) -> Value {
+        let input = json!({"operation":operation, "outcome":"success", "limit":100});
+        let page = read(&self.registry, &self.admin, "audit.query", input).await;
+        let items = page.unwrap()["items"].take();
+        let newest = |row: &&Value| row["timestamp"].as_str().unwrap().parse::<Timestamp>();
+        let mut rows: Vec<_> = items.as_array().unwrap().iter().collect();
+        rows.sort_by_key(|row| newest(row).unwrap());
+        rows.last().unwrap()["metadata"].clone()
+    }
+}
+
+fn withdrawal(subject: PlayerRef, id: &Value) -> Value {
+    json!({"subject":subject, "id":id, "expected_revision":1, "reason":"My mistake"})
+}
+
+#[tokio::test]
+async fn an_owner_takes_back_their_own_decision_and_the_records_say_so() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let registry = &team.registry;
+
+    let (subject, id) = team.banned(network, &owner).await;
+    let input = withdrawal(subject, &id);
+    let call = Call {
+        mode: Mode::DryRun,
+        input: input.clone(),
+        plan_id: None,
+    };
+    let impact = registry
+        .dispatch(&owner.fresh(), "sanction.revoke", call)
+        .await
+        .unwrap();
+    let warnings = impact["warnings"].to_string();
+    assert!(warnings.contains("a decision of your own"), "{warnings}");
+    confirmed(registry, &owner, "sanction.revoke", input)
+        .await
+        .unwrap();
+    let change = team.adjustment(&owner, subject).await;
+    assert_eq!(change["own_decision"], true, "{change}");
+    assert_eq!(change["decision"]["confirmed_by"], owner.principal.id);
+    assert_eq!(team.latest("sanction.revoke").await["own_decision"], true);
+
+    // The same holds for a shorter time.
+    let (subject, id) = team.banned(network, &owner).await;
+    let mut input = withdrawal(subject, &id);
+    input["duration_seconds"] = json!(60);
+    confirmed(registry, &owner, "sanction.reduce", input)
+        .await
+        .unwrap();
+    let change = team.adjustment(&owner, subject).await;
+    assert_eq!(change["own_decision"], true);
+    assert_eq!(team.latest("sanction.reduce").await["own_decision"], true);
+
+    // A decision of somebody else, and one that somebody else confirms, stay
+    // ordinary decisions.
+    let first = team.moderator(network, "first").await;
+    let (subject, id) = team.banned(network, &first).await;
+    confirmed(
+        registry,
+        &owner,
+        "sanction.revoke",
+        withdrawal(subject, &id),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        team.adjustment(&owner, subject).await["own_decision"],
+        Value::Null
+    );
+    let (subject, id) = team.banned(network, &owner).await;
+    let input = withdrawal(subject, &id);
+    reviewed(registry, &owner, &first, "sanction.revoke", input)
+        .await
+        .unwrap();
+    assert_eq!(
+        team.adjustment(&owner, subject).await["own_decision"],
+        Value::Null
+    );
+    let audit = team.latest("sanction.revoke").await;
+    assert_eq!(audit["own_decision"], Value::Null, "{audit}");
+}
+
+#[tokio::test]
+async fn only_an_owner_takes_back_their_own_decision_and_never_an_appealed_one() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let moderator = team.moderator(network, "first").await;
+    let manager = team
+        .staff(network, "manager", &["moderator", "admin"])
+        .await;
+    let registry = &team.registry;
+
+    // The directory grant of an administrator is not enough.
+    for issuer in [&moderator, &manager] {
+        let (subject, id) = team.banned(network, issuer).await;
+        let input = withdrawal(subject, &id);
+        let error = confirmed(registry, issuer, "sanction.revoke", input.clone())
+            .await
+            .unwrap_err();
+        refused(&error, ErrorCode::Forbidden, "Independent reviewer");
+        let mut shorter = input;
+        shorter["duration_seconds"] = json!(60);
+        let error = confirmed(registry, issuer, "sanction.reduce", shorter)
+            .await
+            .unwrap_err();
+        refused(&error, ErrorCode::Forbidden, "Independent reviewer");
+    }
+
+    // An owner cannot confirm the plan of somebody else about their decision.
+    let (subject, id) = team.banned(network, &owner).await;
+    let input = withdrawal(subject, &id);
+    let error = reviewed(registry, &moderator, &owner, "sanction.revoke", input)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden, "{}", error.message);
+
+    // An appeal always goes to somebody else, also around its own decision.
+    let (case, appeal) = team.appealed(network, &owner).await;
+    let view = team.case(&owner, case).await;
+    let subject = serde_json::from_value(view["subject"].clone()).unwrap();
+    let listed = read(
+        registry,
+        &owner,
+        "sanction.list",
+        json!({"subject":subject}),
+    )
+    .await
+    .unwrap();
+    let input = withdrawal(subject, &listed["items"][0]["original"]["id"]);
+    let error = confirmed(registry, &owner, "sanction.revoke", input)
+        .await
+        .unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "Independent reviewer");
+    let error = team.claim(&owner, &owner, case).await.unwrap_err();
+    refused(&error, ErrorCode::Forbidden, "issuer of a sanction");
+    team.claim(&moderator, &owner, case).await.unwrap();
+    let revision = team.case(&owner, case).await["revision"].clone();
+    let decision = json!({"id":appeal, "expected_revision":revision, "outcome":"lift",
+        "reason":"Shared computer", "response":"The ban is lifted"});
+    confirmed(registry, &moderator, "moderation.appeal.decide", decision)
+        .await
+        .unwrap();
+    assert_eq!(
+        team.adjustment(&owner, subject).await["own_decision"],
+        Value::Null
+    );
+}
+
+#[tokio::test]
+async fn everybody_reads_their_own_limits_beside_the_decisions() {
+    let (team, token) = Team::new();
+    let network = NetworkId::generate();
+    let owner = team.session(&token, network);
+    let moderator = team.moderator(network, "first").await;
+    let registry = &team.registry;
+    confirmed(
+        registry,
+        &team.admin,
+        "role.create",
+        json!({"name":"reader", "capabilities":["moderation.read"]}),
+    )
+    .await
+    .unwrap();
+    let reader = team.staff(network, "reader", &["reader"]).await;
+    let subject = team.player(network);
+    let limits = async |who: &Context, operation: &str| {
+        let input = if operation == "sanction.list" {
+            json!({"subject":subject})
+        } else {
+            json!({})
+        };
+        read(registry, who, operation, input).await.unwrap()["limits"].clone()
+    };
+    let every = json!(["warn", "kick", "mute", "ban", "confine"]);
+    for operation in ["sanction.list", "sanction.search"] {
+        assert_eq!(
+            limits(&owner, operation).await,
+            json!({"account":owner.principal.id, "actions":every, "permanent":true,
+                "max_duration_seconds":u64::MAX, "own_decisions":true})
+        );
+        assert_eq!(
+            limits(&moderator, operation).await,
+            json!({"account":moderator.principal.id, "actions":every, "permanent":false,
+                "max_duration_seconds":30 * 24 * 60 * 60, "own_decisions":false})
+        );
+        // Who reads but never decides gets none.
+        assert_eq!(limits(&reader, operation).await, Value::Null);
+    }
+
+    let entry = async |scopes: Value| {
+        let limits = json!({"rank":5, "max_duration_secs":600, "scopes":scopes,
+            "address_ranges":false, "kinds":["warn","mute"]});
+        let input = json!({"account_id":moderator.principal.id, "limits":limits});
+        confirmed(registry, &owner, "moderation.staff.set", input)
+            .await
+            .unwrap();
+    };
+    entry(json!(["network"])).await;
+    let own = limits(&moderator, "sanction.list").await;
+    assert_eq!(own["actions"], json!(["warn", "mute"]));
+    assert_eq!(own["max_duration_seconds"], 600);
+    // An entry for one chat allows nothing in the whole network.
+    entry(json!([{"channel":"public"}])).await;
+    let own = limits(&moderator, "sanction.list").await;
+    assert_eq!(own["actions"], json!([]));
 }

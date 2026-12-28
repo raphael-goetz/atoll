@@ -299,16 +299,16 @@ async fn delegated_issue_requires_human_consent_and_an_independent_reversal() {
         error.code,
         ErrorCode::Forbidden | ErrorCode::NotFound
     ));
-    for conflicted in [&delegator, &issuer] {
-        let attempt = delegator
-            .fresh()
-            .with_approval(&reversal, &conflicted.principal);
-        let error = registry
-            .dispatch(&attempt, "sanction.revoke", revoke.clone())
-            .await
-            .unwrap_err();
-        assert_eq!(error.code, ErrorCode::Forbidden);
-    }
+    // The delegator is an owner here, who may take back a decision of their
+    // own. `moderation_team` covers that. Whoever confirmed it still may not.
+    let attempt = delegator
+        .fresh()
+        .with_approval(&reversal, &issuer.principal);
+    let error = registry
+        .dispatch(&attempt, "sanction.revoke", revoke.clone())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Forbidden);
     let approved = delegator
         .fresh()
         .with_approval(&reversal, &reviewer.principal);

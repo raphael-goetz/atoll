@@ -242,6 +242,7 @@ impl Fixture {
                         delegation: None,
                         target: "staff".into(),
                         approved_by: None,
+                        own_decision: false,
                         scope: "local",
                         request_id: OperationId::generate(),
                         operation: "fixture.expired",

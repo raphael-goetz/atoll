@@ -44,6 +44,17 @@ pub trait StaffAccounts: Send + Sync + 'static {
     fn supports(&self, network: NetworkId, account: AccountId) -> Result<bool, ApiError>;
 }
 
+const PERMANENT: &str = "moderation.permanent";
+
+/// Whether the requester has the rights that let an owner take back a decision
+/// of their own: over the limits of the staff and over sanctions without an
+/// end. Administrators hold only the first.
+pub(crate) fn owner(ctx: &Context) -> bool {
+    [MANAGE, PERMANENT]
+        .iter()
+        .all(|grant| ctx.principal.allows(grant))
+}
+
 /// The requester of a sanction or appeal decision with their live
 /// management grant.
 pub(crate) fn requester(ctx: &Context, account: AccountId) -> Actor {
@@ -56,17 +67,19 @@ pub(crate) fn requester(ctx: &Context, account: AccountId) -> Actor {
 /// Live management grants of both parties inside the commit transaction. The
 /// reviewer confirmed on this connection or earlier through `plan.approve`.
 pub(crate) fn managers(ctx: &Context, tx: &WriteTx, reviewer: &str) -> Managers {
-    let reviewer = match (&ctx.approval, ctx.committing_plan()) {
+    let requested = |grant| ctx.principal.authorize(grant, Some(tx)).is_ok();
+    let reviewed = |grant| match (&ctx.approval, ctx.committing_plan()) {
         (Some(approval), _) => {
-            approval.reviewer.id == reviewer
-                && approval.reviewer.authorize(MANAGE, Some(tx)).is_ok()
+            approval.reviewer.id == reviewer && approval.reviewer.authorize(grant, Some(tx)).is_ok()
         }
-        (None, Some((plan, _))) => crate::plans::consent_holds(ctx, tx, plan, MANAGE),
+        (None, Some((plan, _))) => crate::plans::consent_holds(ctx, tx, plan, grant),
         (None, None) => false,
     };
+    let (requester, reviewer) = (requested(MANAGE), reviewed(MANAGE));
     Managers {
-        requester: ctx.principal.authorize(MANAGE, Some(tx)).is_ok(),
+        requester,
         reviewer,
+        owner: requester && reviewer && requested(PERMANENT) && reviewed(PERMANENT),
     }
 }
 
