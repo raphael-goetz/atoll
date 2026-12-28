@@ -1,38 +1,25 @@
 # Moderate chat and players
 
-At the end, you have a moderator who can answer reports, warn, mute, kick and
-ban. To add the moderator you need the role **Owner**. All pages are in Studio.
+At the end, you can answer reports, warn, mute, kick and ban. You need the role
+**Moderator** in the network. All pages are in Studio.
 
-Studio opens only on the machine that runs Atoll. A moderator somewhere else
-needs an account on that machine and the tunnel from [Open
-Studio](installation.md#open-studio).
+<a id="add-a-moderator"></a>
+## Who can moderate
 
-## Add a moderator
-
-1. Open **Settings**, then **Team**.
-2. Choose **Invite somebody**.
-3. Fill in the display name, the sign-in name and a password with at least 12
-   characters.
-4. Choose **Create sign-in**.
-5. In the menu of the new row, choose **Manage access**.
-6. Choose the role **Moderator**. Under **Where**, choose **All networks** if
-   you have only one.
-7. Choose **Give role**, then **Done**.
-8. Give the person the address of Studio, the sign-in name and the password.
+An **Owner** [invites somebody](invite-helpers.md#invite-somebody) and chooses
+**Moderator**. If the person has a sign-in already, the owner [adds the
+role](invite-helpers.md#change-what-somebody-may-do).
 
 A moderator can set mutes and bans of up to 30 days. Studio offers 7 days at
 most. Only an **Owner** can set one for ever, and only another **Owner** can
-lift it. Make sure that there is a second one first. Moderators read [support
-conversations](support.md) but cannot answer them. For that, give them the role
-**Support** as well.
+lift it. A ban of more than ten years counts as one for ever. Make sure that
+there is a second owner first. Moderators read [support
+conversations](support.md) but cannot answer them. For that, they also need the
+role **Support**.
 
-### Your role is for one network
-
-With a role for one network, Studio opens almost empty, with the button **Choose
-a network**. It then asks for an ID. Ask the owner for the address with the
-network in it, such as `http://127.0.0.1:8080/?network=net_...`. The owner opens
-the network in Studio and copies the address from the browser. Save it as a
-bookmark.
+<a id="your-role-is-for-one-network"></a>
+If Studio asks you for a network, you need [another
+address](invite-helpers.md#your-role-is-for-one-network).
 
 ## Warn, mute, kick or ban
 
@@ -47,6 +34,13 @@ bookmark.
 
 The length counts from the moment you confirm. A kick follows the player if they
 change servers once before that. It is refused if they have left.
+
+A muted player reads why, where and for how long when the mute starts, and again
+each time they try to write.
+
+A punishment belongs to the person, not to the name. If somebody else takes a
+Minecraft name that a player gave up, lists in the game show the earlier player
+with "(former name)".
 
 ## Lift a ban or a mute
 
@@ -114,11 +108,9 @@ directory](../architecture/cases.md#staff-directory) has all the rules.
 
 ## When a moderator leaves
 
-1. Open **Settings**, then **Team**.
-2. In the menu of their row, choose **Remove Moderator** and confirm.
-3. If they leave the team, choose **Disable sign-in**.
-
-Other moderators can now claim their reports and appeals.
+An **Owner** takes the role away or [disables the
+sign-in](invite-helpers.md#when-somebody-leaves). Other moderators can now claim
+their reports and appeals.
 
 ## Known limit
 
@@ -135,5 +127,6 @@ Agree in the team that nobody handles their own player. `audit.query` in the
 ## Without a browser
 
 [Moderate from a program](../architecture/cases.md#moderate-from-a-program)
-names the operations and their order. To give players their data, erase it or set
-how long Atoll keeps records, see [Answer a privacy request](privacy-requests.md).
+names the operations and their order. To give players their data, erase it or
+set how long Atoll keeps records, see [Answer a privacy
+request](privacy-requests.md).
