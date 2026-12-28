@@ -89,4 +89,5 @@ pub(crate) const CSS: &str = r#"
 .site .notice a { display:inline; overflow-wrap:anywhere }
 .site .notice p { max-width:none }
 .site .notice .back { margin-top:2.5rem }
+.site .notice .back a { display:inline-flex; gap:8px }
 "#;
