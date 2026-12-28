@@ -1,9 +1,9 @@
 # Fonts and HUD layout
 
-Step 39A covers CT-012, CT-033, CT-034, CT-037 and the handle model in
+This page covers CT-012, CT-033, CT-034, CT-037 and the handle model in
 GM-023. [Layout](../../crates/atoll-content/src/hud/layout.rs) uses the same
 Rust code in Studio WASM and on the server. It outputs one Java component
-and its drawing instructions. Delivery belongs to the engine adapter.
+and its drawing instructions. Delivery belongs to the [HUD runtime](../architecture/hud-menu-runtime.md).
 
 ## Author and freeze
 
@@ -140,7 +140,7 @@ font ID issued by Kraken and supply an integer `coins` binding.
    Resolve the specified release only after its base pack is usable for that
    session. On expiry remove the notice and restore the covered line.
    On scope exit release its handles. Scheduling, authorization and sending
-   packets are part B.
+   packets belong to the HUD runtime.
 
 ## Reproduce the layout check
 
