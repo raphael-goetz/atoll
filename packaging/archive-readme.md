@@ -22,8 +22,11 @@ version, target and source revision.
 
 The first start asks for a password for Studio. Open the printed Studio URL,
 sign in as `owner` and connect a Java client to `localhost:25565`. Press
-Ctrl-C to stop. `./atoll up --friends` lets other computers join. Data lives in `~/.atoll/control`. Pass the same
-`--data-dir DIR` to every command to use another directory.
+Ctrl-C to stop. Data lives in `~/.atoll/control`. Pass the same `--data-dir DIR`
+to every command to use another directory.
+
+`./atoll up --friends` lets other computers join. It opens TCP port 25565 for
+the game and 8081 for resource packs. Studio stays on this computer.
 
 The default installation needs no database, container runtime or paid
 service. It contacts only Mojang's session service during online login and
