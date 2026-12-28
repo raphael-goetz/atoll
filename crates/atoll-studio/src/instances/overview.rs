@@ -64,6 +64,9 @@ pub(super) fn Overview(
             .into_iter()
             .collect::<Vec<_>>()
     };
+    let restart =
+        restart_private(network, &row).filter(|_| crate::games::available(&session.catalog.read()));
+    let policy = policy_line(group).filter(|_| restart.is_none());
     rsx! {
         div { class: "servers-columns",
             div {
@@ -73,11 +76,15 @@ pub(super) fn Overview(
                 if active > 1 && copy.is_none() {
                     Copies { network, row:row.clone(), copy, console:can("instance.logs"), technical:false }
                 }
-                if let Some(versions) = restart_private(network, &row).filter(|_| crate::games::available(&session.catalog.read())) {
+                if let Some(versions) = restart {
                     p { class:"servers-policy", "This private copy is stopped. "
                         Link { to:versions, "Start it again under Versions" }
                     }
-                } else if let Some(policy) = policy_line(group) {
+                }
+                if row.game.is_none() && group.kind.as_deref().map(crate::words::kind) == Some("Development") {
+                    super::create::Temporary { network }
+                }
+                if let Some(policy) = policy {
                     div { class:"ui-row servers-policy",
                         span { "{policy}" }
                         if !editing {

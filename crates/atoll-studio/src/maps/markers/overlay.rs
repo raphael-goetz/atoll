@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use atoll_mapview::camera::Camera;
 use dioxus::prelude::*;
@@ -103,6 +103,9 @@ pub(in crate::maps) fn Overlay(
     dimension: String,
     selected: Option<[i32; 3]>,
     changes: Option<Rc<Vec<Mark>>>,
+    /// The markers to draw. Spawns and regions are few and always stand.
+    #[props(default)]
+    shown: Rc<BTreeSet<String>>,
 ) -> Element {
     let source = use_memo(use_reactive((&metadata,), |(data,)| {
         Layers::deserialize(data.as_ref()).unwrap_or_default()
@@ -154,7 +157,7 @@ pub(in crate::maps) fn Overlay(
     let markers = layers
         .markers
         .iter()
-        .filter(|(_, m)| m.position.dimension == dimension)
+        .filter(|(id, m)| shown.contains(*id) && m.position.dimension == dimension)
         .filter_map(|(id, m)| project(m.position.xyz).map(|p| (id, p, m.public)));
     let spawns = layers
         .spawns

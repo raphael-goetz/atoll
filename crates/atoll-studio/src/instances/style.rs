@@ -100,6 +100,8 @@ r#"
 .servers-form p { margin:0 }
 .servers-preview { font-size:1rem; max-width:60ch }
 @media (max-width:50rem) {
+  /* The page scrolls. No list inside it does. */
+  .servers-scroll { overflow:visible }
   .servers-table,.servers-table tbody { display:block }
   .servers-table thead { position:absolute; width:1px; height:1px; clip-path:inset(50%); overflow:hidden }
   .servers-table thead:focus-within { position:relative; width:auto; height:auto; clip-path:none; display:block; overflow:auto }

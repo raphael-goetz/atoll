@@ -90,6 +90,22 @@ impl Kind {
     }
 }
 
+/// The world of a development server is a copy that nobody saves.
+const TEMPORARY: &str = "What you build here is gone when the server stops.";
+
+/// Says it before somebody builds for an afternoon, with the way to a world
+/// that stays.
+#[component]
+pub(super) fn Temporary(network: NetworkId) -> Element {
+    let maps = allowed(&use_context::<Session>(), "map.list");
+    rsx! {
+        p { class: "servers-policy", "{TEMPORARY} To build something that stays, "
+            if maps { Link { to: Route::maps(Some(network)), "use a map" } } else { "use a map" }
+            "."
+        }
+    }
+}
+
 fn server_name(value: &str) -> Option<String> {
     let key = value
         .split_whitespace()
@@ -208,6 +224,9 @@ impl Launch {
         let seats = atoll_ui::format_quantity(self.seats as usize, "player", "players");
         let name = &self.name;
         match stage {
+            Stage::Publish(..) if self.kind == Kind::Development => format!(
+                "Save the settings of {name} with room for {seats}. {TEMPORARY} You can start it after the next review."
+            ),
             Stage::Reserve(_) => format!(
                 "Reserve the name {name} for the settings of a {kind} server for {seats}. You’ll review the settings and the server separately. If you stop here, the name stays reserved."
             ),
@@ -217,7 +236,9 @@ impl Launch {
             Stage::Start(_, revision) => {
                 let action = match self.kind {
                     Kind::Build => "It stays asleep until needed.",
-                    Kind::Development => "It starts now and stops after 30 minutes empty.",
+                    Kind::Development => {
+                        "It starts now and stops after 30 minutes empty. What you build here is gone when the server stops."
+                    }
                     _ => "Atoll will keep one copy running.",
                 };
                 format!(
@@ -378,6 +399,7 @@ pub(super) fn AddServers(
                             on_select: move |_| { kind.set(option); problem.set(None); } }
                     }
                 }
+                if selected == Kind::Development { Temporary { network } }
                 Button { label: "Make a game in Games", variant: ButtonVariant::Quiet, shell_link: true,
                     href: Route::games(Some(network), None).to_string() }
             } else if step() == 2 {
@@ -443,6 +465,15 @@ mod tests {
                 .next(&json!({"template_id":starter.id,"revision":3}))
                 .is_err()
         );
+        assert!(launch.explanation(&publish).contains("Save a flat world"));
+        let trial = Launch {
+            kind: Kind::Development,
+            ..launch.clone()
+        };
+        for stage in [&publish, &Stage::Start(id, 1)] {
+            assert!(trial.explanation(stage).contains(TEMPORARY));
+            assert!(!launch.explanation(stage).contains(TEMPORARY));
+        }
         let start = publish
             .next(&json!({"template_id":id,"revision":3}))
             .unwrap();

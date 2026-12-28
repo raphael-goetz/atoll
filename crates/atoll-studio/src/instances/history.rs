@@ -14,6 +14,19 @@ use crate::{
 };
 
 const RECENT: usize = 5;
+/// From here on a pause was no restart, and a wait says nothing about a start.
+const LONG: u64 = 300;
+
+fn length(seconds: u64) -> String {
+    let (count, one, many) = match seconds {
+        0 => return "less than a second".into(),
+        1..60 => (seconds, "second", "seconds"),
+        60..3600 => (seconds / 60, "minute", "minutes"),
+        3600..86_400 => (seconds / 3600, "hour", "hours"),
+        _ => (seconds / 86_400, "day", "days"),
+    };
+    format_quantity(count as usize, one, many)
+}
 
 fn description(step: &Transition) -> &'static str {
     match step.phase {
@@ -52,24 +65,45 @@ impl Event<'_> {
         ) && matches!(self.last.phase, Phase::Ready | Phase::Allocated)
     }
 
+    /// Seconds between the stop and the return.
+    fn off(&self) -> u64 {
+        self.steps
+            .iter()
+            .find(|(_, step)| step.phase.terminal())
+            .and_then(|(_, stop)| self.last.at.duration_since(stop.at))
+            .map_or(0, |gap| gap.as_secs())
+    }
+
     fn summary(&self, row: &GroupRow) -> String {
         let name = row.name(self.copy);
         let first = self.steps[0].1;
         let elapsed = self.last.at.duration_since(first.at).unwrap_or_default();
-        let time = if elapsed.as_secs() == 0 {
-            "less than a second".into()
-        } else {
-            format_quantity(elapsed.as_secs() as usize, "second", "seconds")
-        };
+        let time = length(elapsed.as_secs());
+        let long = elapsed.as_secs() >= LONG;
         if self.restart {
+            let off = self.off();
+            if off >= LONG {
+                let action = if name == row.group.name {
+                    "Was off".into()
+                } else {
+                    format!("{name} was off")
+                };
+                return format!("{action} for {}.", length(off));
+            }
             let action = if name == row.group.name {
                 "Restarted".into()
             } else {
                 format!("{name} restarted")
             };
-            return format!("{action} in {time}.");
+            // Players may have finished their round first. That is no measure
+            // of how fast the server came back.
+            return if long {
+                format!("{action}.")
+            } else {
+                format!("{action} in {time}.")
+            };
         }
-        if self.started() {
+        if self.started() && !long {
             return format!("{name} started, took {time}.");
         }
         if self.last.phase == Phase::Stopped && self.steps.len() > 1 {
@@ -441,6 +475,42 @@ mod tests {
                 .windows(2)
                 .all(|pair| pair[0].1.at <= pair[1].1.at)
         );
+    }
+
+    #[test]
+    fn a_night_without_the_computer_is_no_restart() {
+        let mut row = super::super::tests::row();
+        row.replicas.truncate(1);
+        let start = Timestamp::now();
+        let replica = &mut row.replicas[0];
+        sequence(
+            replica,
+            start,
+            &[Phase::Draining, Phase::Saving, Phase::Stopped],
+        );
+        let before = replica.transitions.clone();
+        replica.generation += 1;
+        sequence(
+            replica,
+            start.checked_add(Duration::from_secs(54_440)).unwrap(),
+            &[Phase::Pending, Phase::Assigned, Phase::Ready],
+        );
+        let after = std::mem::replace(&mut replica.transitions, before);
+        replica.transitions.extend(after.clone());
+        let list = events(&row, None);
+        assert_eq!(list.len(), 1);
+        let line = list[0].summary(&row);
+        assert!(
+            line.to_lowercase().ends_with("was off for 15 hours."),
+            "{line}"
+        );
+        // A start that waited for its computer all night was not slow.
+        row.replicas[0].transitions = after;
+        row.replicas[0].transitions[0].at = start;
+        let line = events(&row, None)[0].summary(&row);
+        assert!(line.ends_with(" became ready for players."), "{line}");
+        assert_eq!(length(119), "1 minute");
+        assert_eq!(length(172_800), "2 days");
     }
 
     #[test]

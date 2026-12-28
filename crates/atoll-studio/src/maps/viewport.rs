@@ -272,7 +272,9 @@ pub(super) fn Viewer(
         graphics_error: use_signal(|| None),
         blocks: use_signal(|| None),
     };
-    let mut labels = use_signal(|| true);
+    // Markers of the open group and the selected one. All at once would hide
+    // the map behind circles.
+    let mut shown = use_signal(|| Rc::new(BTreeSet::<String>::new()));
     let changes = use_signal(|| Rc::new(Vec::<comparison::Mark>::new()));
     let mut tool = use_signal(|| None::<Tool>);
     let mut opened_markers = use_signal(|| false);
@@ -348,7 +350,7 @@ pub(super) fn Viewer(
         comments.then_some(Tool::Comments),
     ];
     let active = tool().filter(|choice| tools.contains(&Some(*choice)));
-    let show_markers = active == Some(Tool::Markers) && labels();
+    let show_markers = active == Some(Tool::Markers);
     let show_comparison = active == Some(Tool::Compare) && !changes.read().is_empty();
     let failed_graphics = view.graphics_error.read().is_some();
     let save_target = selection.clone();
@@ -381,13 +383,17 @@ pub(super) fn Viewer(
                 Button { id:"map-fit", label:"Fit", icon:Glyph::FullScreen, variant:ButtonVariant::Quiet,
                     size:ControlSize::Small, on_press:move |_| on_fit.call(()) }
             }
-            if let Some(y) = current.clip {
-                span { class:"ui-caption", "Clipped above Y {y}" }
-            }
-            if let Some([x,y,z]) = (view.block)() {
-                code { role:"status", "X {x}  Y {y}  Z {z}" }
-            }
         }
+                if current.clip.is_some() || view.block.read().is_some() {
+                    div { class:"map-readout ui-row",
+                        if let Some(y) = current.clip {
+                            span { class:"ui-caption", "Clipped above Y {y}" }
+                        }
+                        if let Some([x,y,z]) = (view.block)() {
+                            code { role:"status", "X {x}  Y {y}  Z {z}" }
+                        }
+                    }
+                }
                 if let Some(report) = &page.report {
                     if failed_graphics {
                         FlatPreview { selection:selection.clone(), error:(view.graphics_error)().unwrap_or_default(),
@@ -399,7 +405,7 @@ pub(super) fn Viewer(
                                 if show_markers || view.block.read().is_some() || show_comparison {
                                     markers::Overlay { changes:if show_comparison {changes()} else {Rc::default()},
                                         metadata:if show_markers { preview().or_else(||page.metadata.clone()).unwrap_or_default() } else { Rc::default() },
-                                        selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
+                                        shown:shown(), selected:(view.block)(), camera:current, aspect:(view.aspect)(), dimension:dim.clone() }
                                 }
                             }
                         }
@@ -476,9 +482,9 @@ pub(super) fn Viewer(
                 }
                 if let Some(metadata) = page.metadata.as_ref().filter(|_|opened_markers()) {
                     div { hidden:active!=Some(Tool::Markers),
-                        Toggle { label:"Show on the map", size:ControlSize::Small, pressed:labels(), on_toggle:move |v|labels.set(v) }
                         markers::Inspector { metadata:metadata.clone(), dimension:dim, picked:(view.block)(), writable,
                             selection:selection.clone(), on_open_revision, on_preview:move |value|preview.set(Some(Rc::new(value))),
+                            on_show:move |ids| shown.set(Rc::new(ids)),
                             on_locate:move |(dimension,target)| {
                                 let mut camera = (view.camera)();
                                 camera.target = target;

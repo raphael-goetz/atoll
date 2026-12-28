@@ -4,7 +4,7 @@ mod editor;
 mod model;
 mod overlay;
 
-use std::rc::Rc;
+use std::{collections::BTreeSet, rc::Rc};
 
 use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, Plan};
@@ -58,15 +58,52 @@ impl Entry {
     /// The name without the number a builder counts with: "candle 12" is one
     /// of the candles.
     fn family(&self) -> (&str, u64) {
-        let stem = self.name.trim_end_matches(|c: char| c.is_ascii_digit());
-        let number = self.name[stem.len()..].parse().unwrap_or(0);
-        let short = stem.trim_end_matches([' ', '_', '-', '#', '.']);
-        if short.is_empty() {
-            (&self.name, 0)
-        } else {
-            (short, number)
-        }
+        family(&self.name)
     }
+}
+
+fn family(name: &str) -> (&str, u64) {
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number = name[stem.len()..].parse().unwrap_or(0);
+    let short = stem.trim_end_matches([' ', '_', '-', '#', '.']);
+    if short.is_empty() {
+        (name, 0)
+    } else {
+        (short, number)
+    }
+}
+
+fn marker_name<'a>(id: &'a str, marker: &'a model::Marker) -> &'a str {
+    if marker.label.trim().is_empty() {
+        id
+    } else {
+        &marker.label
+    }
+}
+
+type Place = (String, [i32; 3]);
+
+/// The markers worth a circle: those of the open group, the chosen one, those
+/// at the chosen block and those that are not saved yet.
+fn visible(
+    layers: &Layers,
+    saved: Option<&Metadata>,
+    group: Option<&str>,
+    opened: Option<&(Kind, String)>,
+    selected: Option<&Place>,
+) -> BTreeSet<String> {
+    let chosen = |id: &str, marker: &model::Marker| {
+        group == Some(family(marker_name(id, marker)).0)
+            || opened.is_some_and(|(kind, open)| *kind == Kind::Marker && open == id)
+            || selected.is_some_and(|(dim, block)| layers.at_block(Kind::Marker, id, dim, *block))
+            || saved.is_some_and(|saved| saved.layers.markers.get(id) != Some(marker))
+    };
+    layers
+        .markers
+        .iter()
+        .filter(|(id, marker)| chosen(id, marker))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// Entries of one kind that share a name stand together, in counting order.
@@ -96,15 +133,10 @@ fn entries(layers: &Layers) -> Vec<Entry> {
         } else {
             "Private"
         };
-        let name = if marker.label.trim().is_empty() {
-            id
-        } else {
-            &marker.label
-        };
         list.push(Entry {
             kind: Kind::Marker,
             id: id.clone(),
-            name: name.clone(),
+            name: marker_name(id, marker).to_owned(),
             place: coordinate(&marker.position),
             summary: format!("{visibility} · {}", marker.position.dimension),
             editable: true,
@@ -170,9 +202,34 @@ fn EntryList(
     on_edit: EventHandler<Draft>,
     on_delete: EventHandler<(Kind, String)>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
+    /// The saved document, to tell which markers are new.
+    saved: Option<Rc<Metadata>>,
+    on_show: Option<EventHandler<BTreeSet<String>>>,
 ) -> Element {
     let mut opened = use_signal(|| None::<(Kind, String)>);
+    let mut unfolded = use_signal(|| None::<(Kind, String)>);
     let mut search = use_signal(String::new);
+    let shown = use_memo(use_reactive(
+        (&selected, &saved),
+        move |(selected, saved)| {
+            let unfolded = unfolded.read();
+            let group = unfolded
+                .as_ref()
+                .filter(|(kind, _)| *kind == Kind::Marker && search.read().trim().is_empty());
+            visible(
+                &layers.read(),
+                saved.as_deref(),
+                group.map(|(_, name)| name.as_str()),
+                opened.read().as_ref(),
+                selected.as_ref(),
+            )
+        },
+    ));
+    use_effect(move || {
+        if let Some(show) = on_show {
+            show.call(shown());
+        }
+    });
     let data = layers.read();
     let all = entries(&data);
     let total = all.len();
@@ -234,8 +291,17 @@ fn EntryList(
                 for (name, mut group) in groups {
                     if group.len() > 1 {
                         li { key: "group-{group[0].kind.label()}-{name}",
-                            details {
-                                summary { "{name}, {atoll_ui::format_number(group.len())}" }
+                            details { open: unfolded.read().as_ref() == Some(&(group[0].kind, name.clone())),
+                                summary { id: "map-entry-group-{group[0].kind.label()}-{name}",
+                                    onclick: {
+                                        let this = (group[0].kind, name.clone());
+                                        move |event: MouseEvent| {
+                                            event.prevent_default();
+                                            let open = *unfolded.peek() == Some(this.clone());
+                                            unfolded.set((!open).then(|| this.clone()));
+                                        }
+                                    },
+                                    "{name}, {atoll_ui::format_number(group.len())}" }
                                 ul { class: "map-entries", aria_label: "{name}",
                                     for item in group { {row(item, false)} }
                                 }
@@ -493,6 +559,7 @@ pub(super) fn Inspector(
     selection: Selection,
     on_open_revision: EventHandler<String>,
     on_preview: Option<EventHandler<Value>>,
+    on_show: Option<EventHandler<BTreeSet<String>>>,
     on_locate: Option<EventHandler<(String, [f64; 3])>>,
 ) -> Element {
     let session = use_context::<Session>();
@@ -681,6 +748,7 @@ pub(super) fn Inspector(
             }
             EntryList { layers, selected:picked.map(|block|(dimension.clone(),block)),
                 writable: writable && !locked && editing.read().is_none(), on_locate,
+                saved: source.clone(), on_show,
                 on_edit: move |item| editing.set(Some(item)),
                 on_delete: move |(kind, id): (Kind, String)| {
                     if let Some(target) = reference(&metadata, &layers.read(), kind, &id) {
