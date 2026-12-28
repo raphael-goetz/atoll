@@ -584,11 +584,14 @@ impl Catalog {
                 continue;
             }
             let game = self.owners.get(id).and_then(|keys| {
-                if keys.len() > 1 {
-                    Some(format!("{} games", keys.len()))
-                } else {
-                    keys.first().and_then(|key| self.games.get(key)).cloned()
-                }
+                let first = keys
+                    .iter()
+                    .filter_map(|key| self.games.get(key))
+                    .min_by_key(|name| name.to_lowercase())?;
+                Some(match keys.len() {
+                    1 => first.clone(),
+                    several => format!("{first} and {} more", several - 1),
+                })
             });
             let place = match (parent, game) {
                 (Some(kit), Some(name)) if kit.schema == "atoll.kit" => {

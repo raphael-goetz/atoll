@@ -377,7 +377,7 @@ fn the_game_filter_follows_shared_content_and_keeps_the_kit_without_repeating_th
         let rows = data.visible("atoll.item", &filters, &faces);
         assert_eq!(rows.len(), 2);
         let shared = rows.iter().find(|row| row.1 == "Yellow key").unwrap().0;
-        assert_eq!(shared.detail(&data), "2 games");
+        assert_eq!(shared.detail(&data), "Ghost House and 1 more");
         assert_eq!(shared.detail_in(&data, game), None);
         let unique = rows.iter().find(|row| row.1.ends_with("blade")).unwrap().0;
         assert_eq!(unique.detail_in(&data, game).as_deref(), Some(kit));
