@@ -274,6 +274,7 @@ fn ScopedWorkspace(
         ),
     ]);
     crate::actions::provide_feedback();
+    crate::games::provide_updates();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);

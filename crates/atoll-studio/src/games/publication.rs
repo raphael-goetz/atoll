@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{instances::read, kraken};
 
+/// The dialog names the other entries, so this sentence would say it twice.
 pub(super) const WHOLE_DRAFT: &str =
     "Every entry of the draft is published, not only the game's own.";
 
@@ -38,6 +39,14 @@ impl Publication {
             review,
             extra: other_changes(key, &rows),
         })
+    }
+
+    pub(super) fn action(&self) -> &'static str {
+        if self.review {
+            "Send for review"
+        } else {
+            "Publish"
+        }
     }
 
     pub(super) fn sentences(&self) -> Vec<String> {

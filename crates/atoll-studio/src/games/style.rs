@@ -28,6 +28,8 @@ r#"
 .games-stations { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); list-style:none; margin:0 0 var(--space-6); padding:0 }
 .games-stations li { border-block-start:3px solid var(--border); padding:var(--space-4) var(--space-3) 0 0 }
 .games-stations li[data-done=true] { border-color:var(--success) }
+.games-stations li[data-now=true] { border-color:var(--accent) }
+.games-changes { margin:0; padding-inline-start:1.25rem }
 .games-stations strong { font-weight:500 }
 .games-stations p,.games-note { font-size:.8125rem; color:var(--muted); line-height:1.46 }
 .games-stations .ui-btn { margin-block-start:var(--space-3) }
