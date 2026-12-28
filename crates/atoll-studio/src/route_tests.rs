@@ -371,8 +371,18 @@ pub(crate) async fn settle(
     what: &str,
     done: impl Fn(&str) -> bool,
 ) -> String {
+    settle_within(8, dom, what, done).await
+}
+
+/// For work that is slow in an unoptimized build, such as making a world.
+pub(crate) async fn settle_within(
+    seconds: u64,
+    dom: &mut VirtualDom,
+    what: &str,
+    done: impl Fn(&str) -> bool,
+) -> String {
     let mut last = String::new();
-    let shown = timeout(Duration::from_secs(8), async {
+    let shown = timeout(Duration::from_secs(seconds), async {
         loop {
             let html = dioxus::ssr::render(dom);
             if done(&html) {

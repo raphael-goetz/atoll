@@ -171,9 +171,13 @@ async fn the_gallery_leads_to_three_decisions_and_keeps_the_name_when_going_back
     press(&mut dom, "Next: who plays");
     interact(&mut dom, "game-needed", Some("2"));
     press(&mut dom, "What will happen");
-    let html = settle(&mut dom, "the first test in the creation plan", |html| {
-        html.contains("Make the game")
-    })
+    // The plan makes the whole world of the game.
+    let html = settle_within(
+        90,
+        &mut dom,
+        "the first test in the creation plan",
+        |html| html.contains("Make the game"),
+    )
     .await;
     assert!(html.contains("Bots will play the first test privately"));
     assert!(html.contains("Night Watch") && !html.contains("pier · Development"));
