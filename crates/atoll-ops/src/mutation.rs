@@ -99,7 +99,7 @@ pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
 
 pub(super) fn resolved_target(name: &str, output: &Value) -> Option<String> {
     let reference = match name {
-        "player.lookup" => output,
+        "player.lookup" => output.get("reference").unwrap_or(output),
         "player.resolve" => output.get("reference")?,
         // A full name as the beginning finds one person, like player.lookup.
         "player.list" => match output.get("items")?.as_array()?.as_slice() {

@@ -1099,9 +1099,25 @@ async fn a_hidden_person_is_found_only_by_those_who_act_or_answer_for_their_data
     let refused = h.plan(&watcher, "observe.start", &observe).await;
     assert_eq!(refused.unwrap_err().code, ErrorCode::NotFound);
 
+    let session = json!({"name":"Suspect", "session":true});
     for grant in ["privacy.export", "privacy.erase"] {
         let officer = with(&["players.read", grant]);
         let found = h.read(&officer, "player.lookup", name.clone()).await;
         assert_eq!(found.unwrap(), target["reference"]);
+        let refused = h.read(&officer, "player.lookup", session.clone()).await;
+        assert_eq!(refused.unwrap_err().code, ErrorCode::Forbidden);
     }
+    // A kick needs the live session, which no directory shows.
+    let found = h
+        .read(&f.moderator, "player.lookup", session.clone())
+        .await
+        .unwrap();
+    let epoch = f.target.session().epoch;
+    assert_eq!(
+        found,
+        json!({"reference":target["reference"], "session":epoch})
+    );
+    h.auth.player_disconnect(f.target.subject(), epoch).unwrap();
+    let away = h.read(&f.moderator, "player.lookup", session).await;
+    assert!(away.unwrap()["session"].is_null());
 }

@@ -12,12 +12,12 @@ use atoll_ops::{
 use atoll_store::{ReadTransaction, Snapshot, Storage};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, PlayerId, Timestamp,
-    players::{Identity, IdentityHistory, PlayerRef, Session},
+    players::{Identity, IdentityHistory, PlayerRef, Session, SessionEpoch},
 };
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use super::{LINKS, NAMES, PROFILES, Subject, links, list, missing, resolve, sessions};
+use super::{LINKS, LIVE, NAMES, PROFILES, Subject, links, list, missing, resolve, sessions};
 use crate::{Service, forbidden};
 
 pub(super) fn network(ctx: &Context) -> Result<NetworkId, ApiError> {
@@ -111,7 +111,7 @@ pub(super) fn finds(ctx: &Context) -> bool {
 
 /// The same in the transaction that releases an answer. A concealed person and
 /// one who never existed look the same.
-fn found_check(reference: PlayerRef) -> ReadCheck {
+fn found_check(reference: PlayerRef, live: bool) -> ReadCheck {
     Arc::new(move |ctx, tx| {
         let network = network(ctx)?;
         let allowed = |grant: &&str| ctx.principal.allows_in(grant, tx);
@@ -121,6 +121,9 @@ fn found_check(reference: PlayerRef) -> ReadCheck {
         {
             return Err(missing());
         }
+        if live && !ACTING.iter().any(allowed) {
+            return Err(forbidden());
+        }
         Ok(())
     })
 }
@@ -129,24 +132,48 @@ fn found_check(reference: PlayerRef) -> ReadCheck {
 #[serde(deny_unknown_fields)]
 struct LookupInput {
     name: String,
+    /// Also return the live session, which a kick needs. The answer is then an
+    /// object.
+    #[serde(default)]
+    session: bool,
+}
+
+/// A person whom the caller may act on.
+#[derive(Serialize, JsonSchema)]
+struct Actionable {
+    reference: PlayerRef,
+    /// Epoch of the live session, or `null` while the player is away.
+    session: Option<SessionEpoch>,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[serde(untagged)]
+enum Found {
+    /// The reference alone.
+    Reference(PlayerRef),
+    /// The answer to a request with `session`.
+    Actionable(Actionable),
 }
 
 struct Lookup;
 
 impl Operation for Lookup {
     type Input = LookupInput;
-    type Output = PlayerRef;
+    type Output = Found;
     const NAME: &'static str = "player.lookup";
     const SUMMARY: &'static str = "Find an opaque network reference by current name";
-    const DESCRIPTION: &'static str = "Find an opaque network reference by the exact current name. A concealed person is found only with moderation.sanction, players.identity, players.links, social.moderate, privacy.export or privacy.erase.";
+    const DESCRIPTION: &'static str = "Find an opaque network reference by the exact current name. With session it also returns the live session of the player, for a kick. That needs moderation.sanction, players.identity, players.links or social.moderate. A concealed person is found only with one of these or with privacy.export or privacy.erase.";
     const CAPABILITY: &'static str = "players.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
 }
 
 impl ReadOperation for Lookup {
-    async fn execute(&self, ctx: &Context, input: LookupInput) -> Result<PlayerRef, ApiError> {
+    async fn execute(&self, ctx: &Context, input: LookupInput) -> Result<Found, ApiError> {
         let network = network(ctx)?;
+        if input.session && !ACTING.iter().any(|grant| ctx.principal.allows(grant)) {
+            return Err(forbidden());
+        }
         let finds = finds(ctx);
         scan(ctx, move |tx, _| {
             let subject = read_subject(tx, network, input.name)?;
@@ -154,13 +181,24 @@ impl ReadOperation for Lookup {
             if !finds && !profile.visible(tx, network)? {
                 return Err(missing());
             }
-            Ok(profile.reference)
+            let reference = profile.reference;
+            if !input.session {
+                return Ok(Found::Reference(reference));
+            }
+            let live = tx.get(LIVE, &subject)?;
+            Ok(Found::Actionable(Actionable {
+                reference,
+                session: live.map(|row| row.value.session.epoch),
+            }))
         })
         .await
     }
 
-    fn read_check(output: &PlayerRef) -> Option<ReadCheck> {
-        Some(found_check(*output))
+    fn read_check(output: &Found) -> Option<ReadCheck> {
+        Some(match output {
+            Found::Reference(reference) => found_check(*reference, false),
+            Found::Actionable(found) => found_check(found.reference, true),
+        })
     }
 }
 
@@ -205,7 +243,7 @@ impl ReadOperation for Sessions {
     }
 
     fn read_check(output: &History) -> Option<ReadCheck> {
-        Some(found_check(output.reference))
+        Some(found_check(output.reference, false))
     }
 }
 
