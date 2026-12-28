@@ -8,7 +8,7 @@ use atoll_social::{self as domain, Change};
 use atoll_store::{ReadTransaction, Snapshot, Storage, WriteTx};
 use atoll_types::{
     AccountId, ApiError, ErrorCode, NetworkId, Timestamp,
-    players::PlayerRef,
+    players::{PlayerRef, SessionEpoch},
     social::{
         FriendChange, Hide, Lookup, Overview, PartyAction, Preferences, Presence, SocialReceipt,
         SocialView,
@@ -34,6 +34,10 @@ pub trait Directory: Send + Sync + 'static {
         network: NetworkId,
         player: PlayerRef,
     ) -> Result<bool, ApiError>;
+
+    /// Announce in the same commit that somebody left the staff directory or
+    /// returned to it. The announcement must not say who.
+    fn visibility_changed(tx: &mut WriteTx, network: NetworkId) -> Result<(), ApiError>;
 }
 
 /// Player references a network knows, for input checks of staff operations.
@@ -41,6 +45,18 @@ pub trait Directory: Send + Sync + 'static {
 pub trait PlayerReferences: Send + Sync + 'static {
     /// Whether the opaque reference belongs to a player of this network.
     fn known(&self, network: NetworkId, player: PlayerRef) -> Result<bool, ApiError>;
+
+    /// The live session a kick of `epoch` has to reach: that session itself or
+    /// the one it became by a change of server. `None` once the player left or
+    /// connected again. A host without sessions takes the epoch as given.
+    fn live_session(
+        &self,
+        _network: NetworkId,
+        _player: PlayerRef,
+        epoch: SessionEpoch,
+    ) -> Result<Option<SessionEpoch>, ApiError> {
+        Ok(Some(epoch))
+    }
 
     /// Every retained name of the player, so that callers can remove them
     /// from text. `None` for an unknown player, such as one whose data was
@@ -192,9 +208,16 @@ impl<D: Directory, I: Proposal> Mutation for Write<D, I> {
             Change::Preferences(settings) => json!({"preferences":settings}),
             Change::Hide(input) => json!({"hidden":input.hidden}),
         };
+        // Staff act on another person here. The record of the change has to
+        // name them, like every other action on a person.
+        let resources = match &change {
+            Change::Hide(input) => vec![input.target.to_string()],
+            _ => Vec::new(),
+        };
         Ok(Preview {
             observed,
             impact: Impact {
+                resources,
                 changes,
                 ..Impact::default()
             },
@@ -204,7 +227,17 @@ impl<D: Directory, I: Proposal> Mutation for Write<D, I> {
     fn apply(&self, ctx: &Context, input: I, tx: &mut WriteTx) -> Result<SocialReceipt, ApiError> {
         let change = input.change();
         let (network, subject) = authorize::<D>(tx, &ctx.principal, &change)?;
-        domain::commit(tx, network, subject, &change, Timestamp::now())
+        let concealed = match &change {
+            Change::Hide(_) => Some(domain::concealed(tx, network, subject)?),
+            _ => None,
+        };
+        let receipt = domain::commit(tx, network, subject, &change, Timestamp::now())?;
+        if let (Some(before), Change::Hide(input)) = (concealed, &change)
+            && before != input.hidden
+        {
+            D::visibility_changed(tx, network)?;
+        }
+        Ok(receipt)
     }
 }
 

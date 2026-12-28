@@ -1,9 +1,10 @@
 use std::{
-    sync::{Arc, LazyLock},
-    time::Duration,
+    collections::HashMap,
+    sync::{Arc, LazyLock, Mutex, PoisonError},
+    time::{Duration, Instant},
 };
 
-use atoll_store::{ReadTransaction, Storage, Store, Table, WriteTransaction, WriteTx};
+use atoll_store::{ReadTransaction, Storage, Store, Table, View, WriteTransaction, WriteTx};
 use atoll_types::{ApiError, ErrorCode, OperationId, Timestamp, players::PlayerRef};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -83,7 +84,10 @@ pub(crate) struct VerifiedReview {
 pub(super) fn player_target(name: &str, input: &Value) -> Option<String> {
     let reference = match name {
         "observe.start" => input.get("target")?.get("reference")?,
-        "player.resolve"
+        "social.hide" | "social.inspect" => input.get("target")?,
+        "moderation.case.list" => input.get("subject")?,
+        "player.list"
+        | "player.resolve"
         | "player.history"
         | "player.sessions"
         | crate::privacy::EXPORT_JOB
@@ -262,6 +266,74 @@ pub struct WriteServices {
     pub(crate) audit: Arc<dyn AuditSink>,
     /// Lifetime of newly issued plans. Defaults to five minutes.
     pub plan_ttl: Duration,
+    pub(crate) recent: Option<Arc<RecentReads>>,
+}
+
+/// How long the audit row of a read also stands for the same read again.
+const REPEATED_READ: Duration = Duration::from_secs(300);
+/// Bound on remembered reads. Above it, a repeated read writes a row again.
+const REMEMBERED_READS: usize = 8192;
+
+/// Reads that are on record already, by credential, operation, scope and
+/// subject. An open page repeats the same reads all day, and a row for each of
+/// them would bury every other row. The host shares one between its requests.
+/// It starts empty, so the first read after a restart is recorded again.
+#[derive(Default)]
+pub struct RecentReads(Mutex<HashMap<blake3::Hash, Instant>>);
+
+impl RecentReads {
+    fn key(row: &AuditRow) -> Option<blake3::Hash> {
+        let delegation = row.delegation.as_ref()?;
+        let bytes = serde_json::to_vec(&(
+            &row.actor,
+            row.kind,
+            delegation,
+            &row.operation,
+            &row.scope,
+            &row.target,
+        ))
+        .ok()?;
+        Some(blake3::hash(&bytes))
+    }
+
+    fn contains(&self, key: &blake3::Hash, now: Instant) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get(key)
+            .is_some_and(|recorded| now.duration_since(*recorded) < REPEATED_READ)
+    }
+
+    // Repeating a read does not extend the time its row stands for.
+    fn remember(&self, key: blake3::Hash, now: Instant) {
+        let mut reads = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if reads.len() >= REMEMBERED_READS {
+            reads.retain(|_, recorded| now.duration_since(*recorded) < REPEATED_READ);
+        }
+        if reads.len() < REMEMBERED_READS || reads.contains_key(&key) {
+            reads.insert(key, now);
+        }
+    }
+}
+
+// A revocation may have committed while a read was running. Check again in a
+// transaction that began after the read, before releasing its result.
+fn release(
+    ctx: &Context,
+    capability: &str,
+    access: &crate::ReadAccess,
+    tx: &View<'_>,
+) -> Result<Vec<usize>, ApiError> {
+    std::iter::once(capability)
+        .chain(access.grants.iter().copied())
+        .try_for_each(|grant| ctx.principal.authorize(grant, tx.writer()))?;
+    if let Some(check) = &access.check {
+        check(ctx, tx)?;
+    }
+    match &access.rows {
+        Some(rows) => rows(ctx, tx),
+        None => Ok(vec![]),
+    }
 }
 
 impl WriteServices {
@@ -271,7 +343,15 @@ impl WriteServices {
             store,
             audit: Arc::new(audit),
             plan_ttl: Duration::from_secs(300),
+            recent: None,
         }
+    }
+
+    /// Record a repeated read once in five minutes. Without this, every read
+    /// writes its own row.
+    pub fn with_recent_reads(mut self, recent: Arc<RecentReads>) -> Self {
+        self.recent = Some(recent);
+        self
     }
 
     pub(crate) fn access_row(
@@ -310,6 +390,7 @@ impl WriteServices {
         }
     }
 
+    /// Returns the rows of the output that must not be released any more.
     pub(crate) async fn audit_access(
         &self,
         ctx: &Context,
@@ -318,26 +399,37 @@ impl WriteServices {
         reason: Option<ErrorCode>,
         plan: Option<(PlanId, String)>,
         access: crate::ReadAccess,
-    ) -> Result<(), ApiError> {
+    ) -> Result<Vec<usize>, ApiError> {
+        // Agent surfaces promise a record of each call with its arguments.
+        let repeatable = op.risk == Risk::Read
+            && reason.is_none()
+            && plan.is_none()
+            && ctx.audit_request.is_none();
         let mut row = Self::access_row(ctx, op.name, op.risk, target, reason, plan);
+        let recent = self
+            .recent
+            .clone()
+            .filter(|_| repeatable)
+            .and_then(|recent| Some((RecentReads::key(&row)?, recent)));
         let store = self.store.clone();
         let audit = self.audit.clone();
         let ctx = ctx.clone();
         let capability = op.capability;
         tokio::task::spawn_blocking(move || {
-            store.write(|tx| {
-                // A revocation may have committed while a read was running. Check
-                // again in the audit transaction before releasing its result.
+            // A read that is on record needs its checks and no second row. If
+            // they fail, the writer below checks again and records the refusal.
+            if let Some((key, recent)) = &recent
+                && recent.contains(key, Instant::now())
+                && let Ok(stale) =
+                    store.read(|tx| Ok(release(&ctx, capability, &access, &View::Snapshot(tx))))?
+            {
+                return Ok(Ok(stale));
+            }
+            let decision = store.write(|tx| {
                 let decision = if reason.is_none() {
-                    std::iter::once(capability)
-                        .chain(access.grants.iter().copied())
-                        .try_for_each(|grant| ctx.principal.authorize(grant, Some(tx)))
-                        .and_then(|()| match &access.check {
-                            Some(check) => check(&ctx, tx),
-                            None => Ok(()),
-                        })
+                    release(&ctx, capability, &access, &View::Writer(tx))
                 } else {
-                    Ok(())
+                    Ok(vec![])
                 };
                 if let Err(error) = &decision {
                     row.outcome = Outcome::Denied;
@@ -345,7 +437,13 @@ impl WriteServices {
                 }
                 audit.access(tx, row)?;
                 Ok(decision)
-            })
+            })?;
+            if decision.is_ok()
+                && let Some((key, recent)) = recent
+            {
+                recent.remember(key, Instant::now());
+            }
+            Ok::<_, atoll_store::Error>(decision)
         })
         .await
         .map_err(|_| ApiError::new(ErrorCode::Internal, "Audit worker stopped"))??
@@ -943,6 +1041,29 @@ fn check_approval<'a, O: Mutation>(
         }
     }
     Ok(Some(&reviewer.id))
+}
+
+#[cfg(test)]
+mod recent_reads {
+    use super::*;
+
+    #[test]
+    fn remembered_reads_expire_and_stay_bounded() {
+        let reads = RecentReads::default();
+        let start = Instant::now();
+        let key = |index: usize| blake3::hash(&index.to_le_bytes());
+        for index in 0..=REMEMBERED_READS {
+            reads.remember(key(index), start);
+        }
+        // The one above the bound gets a row each time instead of a place.
+        assert!(reads.contains(&key(0), start));
+        assert!(!reads.contains(&key(REMEMBERED_READS), start));
+        let later = start + REPEATED_READ;
+        assert!(!reads.contains(&key(0), later));
+        reads.remember(key(REMEMBERED_READS), later);
+        assert!(reads.contains(&key(REMEMBERED_READS), later));
+        assert_eq!(reads.0.lock().unwrap().len(), 1);
+    }
 }
 
 #[cfg(test)]

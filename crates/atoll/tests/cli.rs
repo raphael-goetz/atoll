@@ -655,7 +655,7 @@ fn stdio_session(path: &std::path::Path, token: &str) {
 
 #[tokio::test]
 async fn local_mcp_migrates_the_store_and_checks_newer_migrations_for_compatibility() {
-    use atoll_ops::STORE_MIGRATIONS;
+    use atoll_auth::STORE_MIGRATIONS;
     use atoll_store::{Reversibility, Store, StoreMigration};
 
     let dir = tempfile::tempdir().unwrap();

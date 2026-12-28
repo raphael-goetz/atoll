@@ -16,11 +16,16 @@ reads the session authority, so it shows what the proxy last reported.
 | Field or action | Needs |
 | --- | --- |
 | Name, server, online since | `players.read` |
+| In `player.list`: name, online, last seen | `players.read` |
+| In `player.list`: first visit, number of visits, time connected | `players.sessions` |
 | Session (epoch, proxy, world), proxy and world filters | `players.sessions` |
 | Spectate and Teleport actions | `players.sessions` and `moderation.observe` |
 
-Supporters see the first row; moderators see all three. Every login,
-transfer and disconnect appends a `player.directory.changed` event. The
+Supporters see the rows for `players.read`; moderators see them all. Every
+login, transfer and disconnect of a visible player appends a
+`player.directory.changed` event. A person hidden with `social.hide` causes one
+event when they are hidden and one when they are shown again, and none in
+between. The event names only the network. The
 Live players page subscribes to `player.directory` on the event socket and
 reloads on each event, so a join, a move or a leave appears without a
 manual reload. Pausing keeps the list and counts missed changes.

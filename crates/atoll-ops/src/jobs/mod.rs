@@ -604,7 +604,7 @@ fn check_jobs(ids: Vec<JobId>) -> crate::ReadCheck {
             grants.insert(record.value.capability);
         }
         for grant in grants {
-            ctx.principal.authorize(&grant, Some(tx))?;
+            ctx.principal.authorize(&grant, tx.writer())?;
         }
         Ok(())
     })

@@ -504,6 +504,13 @@ pub(super) fn register(registry: &mut Registry) -> Result<(), RegistrationError>
 mod tests {
     use super::*;
 
+    struct Audit;
+    impl crate::AuditSink for Audit {
+        fn record(&self, _: &mut WriteTx, _: &crate::AuditEvent<'_>) -> Result<(), ApiError> {
+            Ok(())
+        }
+    }
+
     #[test]
     fn concurrent_render_yields_its_lease_with_checkpoint_intact() {
         let _busy = PERMIT.lock().unwrap();
@@ -513,9 +520,10 @@ mod tests {
             branch: "main".into(),
             revision: BlobId::digest(b"world"),
         };
-        let step = Render
-            .step(&Context::local(), &input, checkpoint.clone())
-            .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path()).unwrap();
+        let ctx = Context::local().with_service(WriteServices::new(store, Audit));
+        let step = Render.step(&ctx, &input, checkpoint.clone()).unwrap();
         assert!(
             matches!(step, Step::Yield { checkpoint: saved, retry_after }
             if saved == checkpoint && !retry_after.is_zero())

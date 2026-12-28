@@ -32,7 +32,8 @@ use crate::{
 
 pub mod privacy;
 
-const APPEALS: Table<(NetworkId, AppealId), Appeal> = Table::new("moderation.appeals", 1);
+pub(crate) const APPEALS: Table<(NetworkId, AppealId), Appeal> =
+    Table::new("moderation.appeals", 1);
 // Appeals per sanction in filing order.
 const BY_SANCTION: Table<(NetworkId, SanctionId), Vec<AppealId>> =
     Table::new("moderation.appeals.sanction", 1);
@@ -447,10 +448,8 @@ pub fn visit(
     network: NetworkId,
     mut f: impl FnMut(&Appeal),
 ) -> Result<(), ApiError> {
-    tx.visit(APPEALS, |(owner, _), row| {
-        if owner == network {
-            f(&row.value);
-        }
+    tx.visit_group(APPEALS, &network, |_, row| {
+        f(&row.value);
         Ok(())
     })?;
     Ok(())
