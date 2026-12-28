@@ -407,6 +407,56 @@ and a `request` ID. For `item.delivery.get` use the same target with
 See [server setup and outcomes](../../crates/atoll-server/README.md#custom-items)
 before retrying a request.
 
+### Give items and open menus
+
+From a script or the CLI, use the operations.
+`item.deliver` puts one stack into the inventory of an online player. It
+takes the network, group, instance, its `generation`, the `release`, the
+player's UUID as `player`, the item's permanent ID as `id` and a `count`.
+`item.engine.list` shows the IDs of the items on an instance.
+
+- A count above the item's stack size is refused with "Count is outside this
+  item's stack limit".
+- The receipt only says that the delivery is queued. Call
+  `item.delivery.get` with its `request` ID. `delivered` means that the stack
+  is in the first empty slot, where the hotbar comes first.
+- **A replaced lobby starts every player with an empty inventory.** The lobby
+  distro does not save player data, so a delivered item is gone after the
+  next replacement. Live updates keep the inventory.
+
+`menu.open` opens a menu for an online player. It takes the same instance
+fields without the release, the UUID as `player` and the menu's permanent ID
+as `menu`. The items that the menu uses as icons must be in the same release.
+The answer says `queued`, not opened: a refusal by the server is a warning in
+`instance.logs`. A player who is not on that instance is refused at once.
+
+#### Find the UUID of a player
+
+`player.lookup` returns a reference (`pref_…`). Item delivery, menus and
+scenes need the UUID. `player.resolve` returns it in the field `player` for
+anyone who has joined the network:
+
+```sh
+atoll ops call player.resolve --input '{"name":"Player1"}' \
+  --scope '{"network":"<id>"}'
+```
+
+It needs the grant `players.identity`, which the roles `owner` and
+`duty.identity` hold, and a staff session. API and agent tokens cannot call
+it. Without a network in `--scope`, all `player.*` operations are refused and
+`atoll ops list` leaves them out. Its last line says how many operations are
+missing and which `--scope` shows them.
+
+With real accounts this is the Mojang UUID. Under `--offline-dev` it is the
+offline UUID that Minecraft derives from the name, including its upper and
+lower case.
+
+#### Sign in from a script
+
+Sign in once and reuse the session. An account has five sign-in attempts,
+and one comes back every 12 seconds. After that `auth.login` answers
+`rate_limited` with "Too many login attempts".
+
 ## Inspect custom blocks
 
 The [block operations](../../crates/atoll-ops/src/blocks.rs) require

@@ -87,7 +87,7 @@ working.
 
 Under the preview, enter the name of an online player and an amount, then
 press **Give to player**. Studio looks up the UUID with `player.resolve`,
-plans and applies [`item.deliver`](../guide/publish-content.md#hand-it-to-a-player)
+plans and applies [`item.deliver`](../api/README.md#give-items-and-open-menus)
 and shows the refusal or, from `item.delivery.get`, what the server did. The
 amount cannot exceed one stack of the published item. The player gets the
 published item, without the unsaved or unpublished edits on the page. If the
