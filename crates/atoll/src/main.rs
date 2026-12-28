@@ -253,10 +253,11 @@ fn command(registry: &Registry, ctx: &Context) -> Command {
         .subcommand(node::command())
         .subcommand(
             Command::new("auth")
-                .about("Sign in, sign out and create the first owner")
+                .about("Sign in, sign out, create the first owner and replace a lost password")
                 .subcommand_required(true)
                 .subcommands(session::commands())
-                .subcommand(bootstrap::command()),
+                .subcommand(bootstrap::command())
+                .subcommand(bootstrap::reset_command()),
         )
         .subcommand(backup::command())
         .subcommand(backup::restore_command())
@@ -303,6 +304,12 @@ async fn execute(
         .and_then(|auth| auth.subcommand_matches("bootstrap"))
     {
         return bootstrap::run(args);
+    }
+    if let Some(args) = matches
+        .subcommand_matches("auth")
+        .and_then(|auth| auth.subcommand_matches("reset-password"))
+    {
+        return bootstrap::reset(args);
     }
     if let Some(args) = matches
         .subcommand_matches("backup")
