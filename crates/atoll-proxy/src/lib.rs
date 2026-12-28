@@ -418,12 +418,20 @@ impl Proxy {
                     .cluster_counts()
                     .map_or_else(|| self.online.load(Relaxed), sanctions::Counts::total);
                 edge::status_request(&packet)?;
+                let closed = match &self.sanctions {
+                    Some(edge) => edge.closed().await,
+                    None => false,
+                };
                 // Content never decides whether there is an answer.
-                let response = match self.content_status(online) {
+                let response = match self.content_status(closed, online) {
                     Some(answer) => answer.to_vec(),
                     None => edge::status_response(
                         &packet,
-                        &self.config.motd,
+                        &if closed {
+                            content::closed_motd(&self.config.motd)
+                        } else {
+                            self.config.motd.clone()
+                        },
                         online,
                         self.config.max_players,
                     )?,
