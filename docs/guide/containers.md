@@ -52,7 +52,7 @@ as well.
 
 The network is in the volume `atoll-data`. `docker compose down` keeps it.
 `docker compose down --volumes` deletes it, and with it your network.
-[Set up backups](upgrades.md#back-up) before you need them.
+[Set up backups](backups.md) before you need them.
 
 ## One container per part
 

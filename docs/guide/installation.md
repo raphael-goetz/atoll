@@ -105,7 +105,7 @@ the details in [Build a release archive](../development/ci.md#build-a-release-ar
    sudo -u atoll atoll auth bootstrap --data-dir /var/lib/atoll/control
    ```
 
-   If you have a backup, [restore it](upgrades.md#restore) here and skip this
+   If you have a backup, [restore it](restore.md) here and skip this
    step.
 9. Start Atoll. It now also starts with the machine.
 
@@ -136,7 +136,7 @@ internet. Open a tunnel to it.
 3. Sign in as `owner`.
 4. Connect Minecraft to the address of your server.
 
-Next, [set up backups](upgrades.md#back-up).
+Next, [set up backups](backups.md).
 
 ### Size an all-in-one host
 
@@ -176,7 +176,7 @@ disk as your network, so a broken disk costs you both. To use another disk:
    systemctl restart atoll.service
    ```
 
-5. Use `/srv/atoll-backups` when you [set up backups](upgrades.md#back-up).
+5. Use `/srv/atoll-backups` when you [set up backups](backups.md).
 
 The folder cannot be in `/home`, `/root`, `/tmp` or `/var/tmp`. The service
 cannot see those.

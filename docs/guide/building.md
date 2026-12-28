@@ -64,7 +64,7 @@ If the server crashes, you lose what was built since the last save. Type
 `/build save` after work that you do not want to do twice. The world stands
 still for a moment while it is saved.
 
-A [backup](upgrades.md#what-a-generation-holds) holds every saved state. It does
+A [backup](../architecture/backups.md#what-a-generation-holds) holds every saved state. It does
 not hold what you built after the last save.
 
 ## If something does not work
