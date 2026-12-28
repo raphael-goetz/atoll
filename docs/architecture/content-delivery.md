@@ -40,7 +40,8 @@ whole revision goes through the usual surge or writer restart.
 
 | Change | Boundary |
 | --- | --- |
-| Messages, menus and their actions, fonts and HUDs | Live. Open menus close and existing HUD layers redraw. |
+| Messages, menus and their actions, fonts and HUDs | Live. A menu or dialogue that did not change stays open while the Java pack keeps its build. The others close. Existing HUD layers redraw. |
+| Games, their maps, kits and rewards | Live on a lobby and on every other server without matches, also when the game's program changes. Such a server never runs the program. It reads the names and kits for its menus and figures. |
 | MOTD, server list, sidebar and tab list templates | Live. The proxy consumes its own status entries. Sidebar and tab list templates are available to SDK consumers. |
 | Item definitions, including additions, removals and model changes | Live with the same base material and schema. A running cooldown keeps its group and duration. Changing the group or removing the cooldown needs replacement. A saved count or wear stays inert until a definition can hold it. |
 | Recordings, sound settings and emitter placements | Live. Changing a sound key needs replacement because block effects keep the key. |
@@ -50,8 +51,10 @@ whole revision goes through the usual surge or writer restart.
 | NPCs and holograms | Existing NPCs can change names, translations, dialogue and click actions. Non-clickable holograms can change text and translations. Clickable ones can change their action. Geometry, skins and placements stay fixed. |
 | Resource pack from a compatible edit | Per player after application. Previously applied, identical pack bytes require no new offer. |
 | Block definitions or state allocations, rig geometry or clips, spawn rules, new kinds of placed objects and other unlisted types | Replacement. This includes changes the client can learn only at join or in configuration. There is no separate live registry for recipes or standalone action rules. |
-| Scenes | Replacement when a scene changes. A live switch of other content ends every running scene and gives the viewer camera, title and sound back. Playback then uses the new release. |
-| Match servers, game components and map bindings | Use the existing deployment and match boundaries. A running match retains its release and pack. This includes development servers with match slots. |
+| Scenes | Replacement when a scene changes. A live switch of other content leaves a running scene and music alone while the Java pack keeps its build. A new build ends every running scene, gives the viewer camera, title and sound back, and starts sounds again. Playback then uses the new release. |
+| Network settings | Replacement. |
+| The map of a lobby | A lobby whose template binds a map follows live while the new revision selects the same map, map release, world and lighting as the running server. Another map, another release of it or a channel that moved in the meantime needs replacement, because a server loads its map only at start. |
+| Match servers and other groups with a map | Use the existing deployment and match boundaries. A running match retains its release and pack. This includes development servers with match slots. |
 
 First deployment, manual pin changes, schema changes, altered compatibility
 requirements or release artifacts, other template changes and a

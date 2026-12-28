@@ -31,8 +31,10 @@ works inside is described in [HUD and menu runtime](../architecture/hud-menu-run
    | Start a server | Action `run_operation` with `group.scale` and `{"replicas": 1}` |
    | Starter kit | Action `give_kit` with the kit |
 
-5. Publish the draft. The lobby restarts with the new release. The plan names
-   the kind and environment of the group behind each route.
+5. Publish the draft. New or changed network settings start a new lobby and
+   move its players there. Later changes to menus, items and kits arrive
+   while people stay where they are. The plan names the kind and environment
+   of the group behind each route.
 
 The same actions work on an [NPC, a reply in its dialogue or a
 hologram](../development/kraken-interactions.md#npc). The approvals and limits

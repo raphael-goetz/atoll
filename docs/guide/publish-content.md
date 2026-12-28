@@ -58,13 +58,14 @@ Players can finish loading at different times.
   definition brings it back. Worn armor stays on its owner without giving
   protection. Stored and dropped items update when a player moves or picks
   them up.
-- Open menus and conversations close. Open them again for the new text
-  and actions. NPCs stay in place. HUD layers redraw, with text fallbacks
+- A menu or conversation that changed closes. Open it again for the new text
+  and actions. The others stay open unless the pack changed. NPCs stay in place. HUD layers redraw, with text fallbacks
   while icons are unavailable.
 - A placed stool stays where it is. Someone sitting on it keeps their seat
   until they stand. The next rider gets the new height. Living mobs keep
   their health and use the new drops when they die.
-- Emitters start on the new schedule as each player becomes ready.
+- Music and other emitters go on if the pack stays the same. After a new pack
+  they start on the new schedule as each player becomes ready.
   A long sound triggered by a block can keep playing after the switch.
   You can repaint a rig by changing its texture bindings while the same
   actor keeps moving.
@@ -74,9 +75,10 @@ Players can finish loading at different times.
 - If the new definition has a lower stack limit or durability, stacks that are
   larger or more worn become inactive. They keep their count and wear, and
   work again once a release allows them.
-- A running scene ends at the switch. Its viewer gets their camera, title and
-  sound back and can start it again from the new release. A change to a scene
-  itself needs a new server.
+- A running scene goes on if the pack stays the same. With a new pack it ends
+  at the switch. Its viewer gets their camera, title and sound back and can
+  start it again from the new release. A change to a scene itself needs a new
+  server.
 
 Kraken packs are required. If a player declines, the download fails or
 it times out during play, the proxy moves that player to the waiting room
@@ -87,6 +89,10 @@ Check **Releases** in Studio for the release each server has applied and
 the reason for a replacement. In the API, compare `instance.list` fields
 `content_release`, `runtime.release` and `generation`. A live update keeps
 the same generation. `group.get` shows `rollout.strategy` and `rollout.reason`.
+
+Publishing a game, a new rule or a new program for it moves nobody in the
+lobby, also if the lobby has a map of its own. If the game brings a new custom
+block, mob or scene, the lobby still needs a new server.
 
 A change such as adding a custom block requires a new server. The whole
 release then takes the [replacement path](../architecture/rollouts.md).
