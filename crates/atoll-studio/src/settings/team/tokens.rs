@@ -2,7 +2,8 @@
 //! directory deliberately deserializes only non-secret fields.
 use super::*;
 use atoll_types::TokenId;
-use atoll_ui::Checkbox;
+use atoll_ui::{Checkbox, TextField, TextKind};
+use serde_json::Value;
 use std::time::Duration;
 
 #[derive(Clone, PartialEq, Deserialize)]

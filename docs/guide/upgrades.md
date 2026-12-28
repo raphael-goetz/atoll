@@ -19,6 +19,37 @@ On the all-in-one host, a backup and the part of a rollout that prepares
 or replaces a world wait for each other. This keeps the saved template and
 world format together. Players on other servers can keep playing.
 
+### Set up backups in Studio
+
+1. Sign in as the owner. On **Home**, choose **Set up backups**. The same
+   dialog opens under **Settings → This installation**.
+2. Enter the full path of a folder on the host, for example
+   `/mnt/backups/atoll`. Use another disk than the one with the data folder.
+   Under systemd, [allow writes to it](installation.md#allow-a-backup-repository) first.
+3. Choose **Save the recovery key** and move `atoll-recovery.key` from your
+   downloads to a USB stick or another computer. **Copy instead** puts the key
+   on the clipboard for a password manager. The clipboard needs HTTPS or
+   Studio on the host itself. Tick **I can find it again**.
+4. Keep the suggested schedule or change it, then choose **Review settings**
+   and **Start backups**. Home stops warning after the first backup.
+
+**Only the recovery key opens your backups. Atoll can’t make it again.**
+Your browser makes it and sends the host only the public half, the recipient.
+Studio forgets the key when you go on, go back or close the dialog. If you go
+back, you get a new key, so keep the file you saved last. The browser cannot
+tell whether the file reached your disk: look for it before you go on.
+
+If you change the settings later or reconnect after a restore, the same key
+stays in use. A new key needs a new, empty folder. **More options** in the
+second step also takes the recipient of a key that you made in a terminal.
+
+To restore, put the key file on the host. If it is in a password manager,
+paste its one line into a file. Then follow [Restore](#restore).
+
+### Set up backups in a terminal
+
+Use this on a server without a browser.
+
 1. Choose a private, writable folder on removable media. Substitute its path
    for `/media/offline` throughout this guide. Create the recovery key once.
 

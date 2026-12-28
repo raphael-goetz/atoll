@@ -32,11 +32,11 @@ fn Instructions(repository: String, generation: String) -> Element {
     let base = command(&repository, &generation);
     rsx! {
         div { class:"ui-stack",
-            p { "On the host, connect the recovery key and stop Atoll. Check the key path before running these commands." }
+            p { "Put your atoll-recovery.key file where the host can read it and stop Atoll. If you kept the key in a password manager, paste it into a file with that name. Change the key path in the commands to match." }
             CopyField { label:"Check the backup", value:format!("{base} --verify-only") }
             p { "If the check passes, restore into a new folder. Keep the original data until you’ve checked the restored worlds." }
             CopyField { label:"Restore to a new folder", value:format!("{base} --target \"$HOME/.atoll/control-restored\"") }
-            p { "Disconnect the recovery key. For a service installation, follow “Restore” in the guide before restarting the service." }
+            p { "Take the key file away from the host again. For a service installation, follow “Restore” in the guide before restarting the service." }
             CopyField { label:"Start a standalone host", value:"atoll up --data-dir \"$HOME/.atoll/control-restored\"" }
         }
     }

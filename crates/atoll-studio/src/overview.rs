@@ -145,7 +145,7 @@ fn Now(access: Access) -> Element {
                             h2 { "No networks yet" }
                             p { "Create a network to start your first lobby." }
                             Button { label: "Create a network", shell_link: true,
-                                href: Route::NetworkSettings { network: None }.to_string() }
+                                href: Route::NetworkSettings { network: None, open: None }.to_string() }
                         }
                     } else {
                         div { Button { label: "Choose a network", on_press: session.switch_network } }

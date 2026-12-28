@@ -81,11 +81,20 @@ Replace the archive name with the one for your platform from
    ./atoll ops list
    ```
 
-7. While Atoll is running, you can [set up encrypted backups](upgrades.md#back-up)
-   and check the first generation. Keep the recovery key offline. You need
-   it to [restore the network](upgrades.md#restore).
+7. On **Home**, choose **Set up backups**. Enter a folder on another disk,
+   save the recovery key and start. Keep the key somewhere else than this
+   computer. You need it to [restore the network](upgrades.md#restore).
+   Without a browser, [use the terminal](upgrades.md#set-up-backups-in-a-terminal).
 
-8. Press Ctrl-C in the first terminal. Atoll drains the lobby and stops.
+8. To let somebody help you, open **Settings → Team** and choose **Invite
+   somebody**. Enter a name, choose what they may do and copy the invitation.
+   It holds the address of Studio, the sign-in name and a password that is
+   shown only once. Send it privately. If Studio is at `127.0.0.1`, they can
+   only sign in on this computer. A role applies to your network. To let
+   somebody manage the team as well, give them **Administrator** for **All
+   networks** under **Manage access**.
+
+9. Press Ctrl-C in the first terminal. Atoll drains the lobby and stops.
    `./atoll status` then reports that Atoll is no longer running. Starting
    it again reuses the network, its keys and the saved lobby target.
 

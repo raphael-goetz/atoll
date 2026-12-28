@@ -74,6 +74,7 @@ fn the_answer_depends_on_confirmed_health_and_the_most_urgent_work() {
     assert!(html.contains("A player is waiting") && html.contains("2 unanswered messages"));
     let backups = Route::NetworkSettings {
         network: Some(network.to_string()),
+        open: None,
     };
     assert!(html.contains("/support?network=") && html.contains(&backups.to_string()));
     assert!(html.contains(&format!("case={ticket}")));
@@ -363,6 +364,7 @@ fn suspended_backups_need_configuration_but_a_failed_run_can_be_retried_in_setti
     };
     let settings = Route::NetworkSettings {
         network: Some(network.to_string()),
+        open: None,
     }
     .to_string();
     assert_eq!(home(&facts, network).needs[0].href, settings);
@@ -591,6 +593,7 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(reader.needs[0].button, "Review backups");
     let destination = Route::NetworkSettings {
         network: Some(network.to_string()),
+        open: None,
     }
     .to_string();
     assert_eq!(reader.needs[0].href, destination);
@@ -601,12 +604,18 @@ fn an_unconfigured_backup_prompts_only_an_authorized_owner_to_set_it_up() {
     assert_eq!(warning.detail, "One damaged disk and everything is gone");
     assert_eq!(warning.button, "Set up backups");
     assert_eq!(warning.command, "Set up backups");
-    assert_eq!(warning.href, destination);
+    let dialog = Route::NetworkSettings {
+        network: Some(network.to_string()),
+        open: Some("backups".into()),
+    }
+    .to_string();
+    assert!(dialog.ends_with("&open=backups"));
+    assert_eq!(warning.href, dialog);
     facts.backup = Some(parse(
         json!({"config":{"enabled":false},"suspended":false,"unsatisfied":[]}),
     ));
     let disabled = home(&facts, network);
     assert_eq!(disabled.needs[0].title, "Backups are off");
     assert_eq!(disabled.needs[0].button, "Turn backups on");
-    assert_eq!(disabled.needs[0].href, destination);
+    assert_eq!(disabled.needs[0].href, dialog);
 }
