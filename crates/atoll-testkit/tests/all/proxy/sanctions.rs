@@ -592,17 +592,18 @@ async fn warnings_and_kicks_follow_the_session_epoch() -> Result {
             .ok_or("missing reconnect")?;
         assert_eq!(same, player);
         assert_ne!(current, epoch);
+        // A kick for the old session is refused and changes nothing.
+        let old = decision(player, 2, SanctionKind::Kick { epoch }, "Old session");
+        let error = control
+            .issue(old)
+            .await
+            .expect_err("a kick for an old session was accepted");
+        assert!(
+            error.to_string().contains("has a new connection"),
+            "{error}"
+        );
         control
-            .issue(decision(
-                player,
-                2,
-                SanctionKind::Kick { epoch },
-                "Old session",
-            ))
-            .await?;
-        // A later marker proves the live receiver processed the old kick.
-        control
-            .issue(decision(player, 3, SanctionKind::Warn, "Current session"))
+            .issue(decision(player, 2, SanctionKind::Warn, "Current session"))
             .await?;
         next.wait_for(
             |event| {
