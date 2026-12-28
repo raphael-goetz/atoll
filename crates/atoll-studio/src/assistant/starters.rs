@@ -66,6 +66,11 @@ pub(super) fn for_page(route: &Route) -> [&'static str; 3] {
             "When should I create another network?",
             "How do I give someone access to just one network?",
         ],
+        Route::JoiningSettings { .. } => [
+            "What does a player see in the server list?",
+            "Which picture works well in the server list?",
+            "What should the second line say?",
+        ],
         Route::AppearanceSettings { .. } => [
             "How do I reduce motion?",
             "How do I change the text size?",

@@ -27,6 +27,7 @@ use fields::{Body, Definition, Form, Node};
 pub(crate) use guard::{Guard, use_guard};
 use guard::{LeavePrompt, use_edits};
 use merge::{Conflict, Merge};
+pub(crate) use picture::register;
 use undo::Handoff;
 
 pub(super) fn use_undo_handoff() {

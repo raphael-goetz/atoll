@@ -255,6 +255,7 @@ fn ScopedWorkspace(
         Route::Machines { .. } => "Machines",
         Route::Settings { .. } => "Settings",
         Route::AppearanceSettings { .. } => "Appearance",
+        Route::JoiningSettings { .. } => "Joining",
         Route::TeamSettings { .. } => "Team and rights",
         Route::NetworkSettings { .. } => "Networks",
         Route::Players { .. } => "Online players",
@@ -302,6 +303,7 @@ fn ScopedWorkspace(
         ),
     ]);
     crate::actions::provide_feedback();
+    crate::integrations::settings::joining::provide();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);

@@ -29,6 +29,14 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .settings-fields legend { padding:0; padding-block-end:var(--space-4) }
 .settings-body :where(.ui-stack,.ui-page-details) > .ui-btn { align-self:start; justify-self:start; max-inline-size:100% }
 .settings-body .ui-page-details[open] > :is(p,div,button,pre) { margin-block-start:.75rem }
+.join-entry { margin:0; display:grid; grid-template-columns:4rem minmax(0,1fr) auto; gap:var(--space-3);
+  max-inline-size:36rem; padding:var(--space-3); background:var(--chat-black); color:var(--chat-gray);
+  font:400 1.375rem/1.2 var(--font-display) }
+.join-entry-picture { inline-size:4rem; block-size:4rem }
+.join-entry-picture canvas { display:block; inline-size:100%; block-size:100%; image-rendering:pixelated }
+.join-entry-picture[data-empty=true] { border:2px dashed var(--chat-dark-gray) }
+.join-entry-lines { min-inline-size:0 }
+.join-entry-lines div { white-space:pre-wrap; min-block-size:1.2em }
 .settings-credential { user-select:all; overflow-wrap:anywhere }
 .settings-body :is(pre,code) { white-space:pre-wrap; overflow-wrap:anywhere }
 .settings-body :is(.ui-theme-picker,.ui-segmented) { flex-wrap:wrap; max-inline-size:100% }

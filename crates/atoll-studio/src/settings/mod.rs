@@ -4,6 +4,7 @@ mod about;
 mod appearance;
 pub(crate) mod change;
 mod directory;
+pub(crate) mod joining;
 pub(crate) mod kept;
 mod team;
 
@@ -27,6 +28,7 @@ pub(crate) struct InstallationClient(pub Signal<Client>);
 pub(crate) enum Section {
     Index,
     Appearance,
+    Joining,
     Team,
     Tern,
     Integrations,
@@ -41,6 +43,7 @@ impl Section {
         match self {
             Self::Index => "Settings",
             Self::Appearance => "Appearance",
+            Self::Joining => "Joining",
             Self::Team => "Team",
             Self::Tern => "Tern",
             Self::Integrations => "Discord and webhooks",
@@ -55,6 +58,7 @@ impl Section {
         let network = id.map(|id| id.to_string());
         match self {
             Self::Appearance => Route::AppearanceSettings { network },
+            Self::Joining => Route::JoiningSettings { network },
             Self::Team => Route::TeamSettings { network },
             Self::Tern => crate::assistant::settings::route(id),
             Self::Integrations => crate::integrations::route(id),
@@ -80,6 +84,9 @@ fn sections(
     let scoped = |name| network.is_some() && offers(local, name);
     let global = |name| offers(installation, name);
     let mut list = vec![];
+    if joining::available(network, local) {
+        list.push(Section::Joining);
+    }
     if global("account.list") || global("token.list") || scoped("moderation.staff.list") {
         list.push(Section::Team);
     }
@@ -184,6 +191,9 @@ fn Index(client: Signal<Client>, accounts: bool, allowed: Vec<Section>) -> Eleme
         .count();
     rsx! {
         nav { class:"settings-index", aria_label:"Settings",
+            if allowed.contains(&Section::Joining) {
+                Row { title:"Joining", href:link(Section::Joining), detail:"Name and picture in the server list" }
+            }
             if allowed.contains(&Section::Team) {
                 Row { title:"Team", href:link(Section::Team),
                     detail:people.read().clone().flatten().filter(|_|accounts).unwrap_or_else(|| "Sign-ins and rights".into()) }
@@ -221,7 +231,7 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
         if session.network.is_none()
             || matches!(
                 section,
-                Section::Tern | Section::Integrations | Section::Appearance
+                Section::Tern | Section::Integrations | Section::Appearance | Section::Joining
             )
         {
             return Ok(());
@@ -308,6 +318,8 @@ pub(crate) fn Layout(section: Section, children: Option<Element>) -> Element {
                 } else if !allowed.contains(&section) {
                     EmptyState { kind:EmptyKind::MissingAccess, title:"These settings aren’t available",
                         guidance:"Check your network and permissions with an administrator." }
+                } else if section == Section::Joining {
+                    joining::Joining {}
                 } else if section == Section::Team {
                     team::Team { client, accounts:offers(global,"account.list"), tokens:offers(global,"token.list"),
                         staff:session.network.is_some() && offers(&local,"moderation.staff.list") }
@@ -327,6 +339,11 @@ pub(crate) fn Settings(network: Option<String>) -> Element {
 #[component]
 pub(crate) fn AppearanceSettings(network: Option<String>) -> Element {
     rsx! { Layout { section: Section::Appearance } }
+}
+
+#[component]
+pub(crate) fn JoiningSettings(network: Option<String>) -> Element {
+    rsx! { Layout { section: Section::Joining } }
 }
 
 #[component]
