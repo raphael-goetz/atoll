@@ -36,6 +36,11 @@ pub(super) fn counted_kind(schema: &str, count: usize) -> String {
     }
 }
 
+/// The name of an entry in sentences outside the editor.
+pub(super) fn entry_title(key: &str, payload: &serde_json::Value) -> String {
+    title(key, payload)
+}
+
 /// Extra information belongs to the selected version, comparison or
 /// preview. Respect the same preference as the page's technical footer.
 #[component]
