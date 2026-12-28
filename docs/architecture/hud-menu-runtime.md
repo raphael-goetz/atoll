@@ -459,7 +459,7 @@ queues just before its match is reset can still apply to the new world.
 and `atoll.hologram` schemas with the default viewer bindings and action catalog on a running host,
 so menu drafts can be created there (item icons also need
 `kraken.schema.install_packs`). In Studio, **Install built-in types**
-on the page **Content** in Studio installs all types. Repeating it changes
+on the page **Content** installs all types. Repeating it changes
 nothing. A differing registered version is a conflict. `atoll.menu` is at
 version 2, `atoll.npc` at version 4 and `atoll.hologram` at version 2. A host
 with an earlier version gets the new one next to it, and its entries stay
