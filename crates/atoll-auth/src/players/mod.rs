@@ -104,6 +104,10 @@ struct PlayerRecord {
     /// Older text may use names that this record no longer has.
     #[serde(default)]
     resumed: bool,
+    /// Somebody else has the name in `profile` now. This person keeps it for
+    /// display, marked as former, until they return under their new one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    former_name: bool,
 }
 
 // Keep the receipt on the open row only. Earlier installations stored a bare
@@ -132,6 +136,8 @@ macro_rules! player_tables {
 player_tables! {
     PROFILES: Subject => PlayerRecord = "profiles";
     NAMES: (NetworkId, String) => PlayerId = "names";
+    // Those who lost their name and have not returned since, see `former_key`.
+    FORMER: (NetworkId, String) => PlayerId = "former_names";
     REFERENCES: (NetworkId, PlayerRef) => PlayerId = "references";
     LIVE: Subject => LiveSession = "live";
     SESSIONS: Subject => Vec<Session> = "sessions";
@@ -287,13 +293,13 @@ pub(crate) fn known_names(
 
 fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Result<(), ApiError> {
     if let Some(previous) = periods.last_mut() {
-        if previous.value == value {
+        if previous.value == value && previous.valid_until.is_none() {
             return Ok(());
         }
         if now < previous.valid_from {
             return Err(conflict("Profile observation predates current identity"));
         }
-        previous.valid_until = Some(now);
+        previous.valid_until.get_or_insert(now);
     }
     periods.push(Period {
         value,
@@ -301,6 +307,36 @@ fn observe<T: Eq>(periods: &mut Vec<Period<T>>, value: T, now: Timestamp) -> Res
         valid_until: None,
     });
     Ok(())
+}
+
+// Sorts with the names, so a search for the beginning of a name finds it too.
+fn former_key(subject: Subject, name: &str) -> (NetworkId, String) {
+    let name = name.to_ascii_lowercase();
+    (subject.network, format!("{name} {}", subject.player))
+}
+
+/// Mojang issues random identifiers and says at each login who has a name now.
+/// An installation without that check derives the identifier from the name, so
+/// there a second person with the same name proves nothing.
+fn verified(player: PlayerId) -> bool {
+    player.0.get_version_num() == 4
+}
+
+/// The name went to somebody else. Everything about this person hangs on their
+/// identifier and stays with them.
+fn lose_name(tx: &mut WriteTx, subject: Subject, now: Timestamp) -> Result<(), ApiError> {
+    let Some(row) = tx.get(PROFILES, &subject)? else {
+        return Ok(());
+    };
+    let mut record = row.value;
+    record.former_name = true;
+    if let Some(period) = record.history.names.last_mut() {
+        period.valid_until.get_or_insert(now.max(period.valid_from));
+    }
+    let key = former_key(subject, &record.profile.name);
+    tx.put(FORMER, &key, &subject.player, None)?;
+    tx.put(PROFILES, &subject, &record, Some(row.version))?;
+    self::record(tx, subject, "player.profile")
 }
 
 fn upsert(
@@ -326,11 +362,14 @@ fn upsert(
     let key = (network, profile.name.to_ascii_lowercase());
     let mut record = if let Some(row) = tx.get(PROFILES, &subject)? {
         let old = row.value;
-        if old.profile == profile {
+        if old.profile == profile && !old.former_name {
             return Ok(());
         }
         let previous = (network, old.profile.name.to_ascii_lowercase());
-        if previous != key {
+        if old.former_name {
+            // The row under the old name belongs to its new owner.
+            tx.delete(FORMER, &former_key(subject, &old.profile.name), None)?;
+        } else if previous != key {
             tx.delete(NAMES, &previous, None)?;
         }
         old
@@ -364,17 +403,22 @@ fn upsert(
             history: IdentityHistory::default(),
             arrival_scenes: Default::default(),
             resumed: held.is_some(),
+            former_name: false,
         }
     };
-    if tx
-        .get(NAMES, &key)?
-        .is_some_and(|row| row.value != subject.player)
+    if let Some(row) = tx.get(NAMES, &key)?
+        && row.value != subject.player
     {
-        return Err(conflict("Current player name already in use"));
+        if !verified(subject.player) {
+            return Err(conflict("Current player name already in use"));
+        }
+        let player = row.value;
+        lose_name(tx, Subject { network, player }, now)?;
     }
     observe(&mut record.history.names, profile.name.clone(), now)?;
     observe(&mut record.history.skins, profile.skin.clone(), now)?;
     record.profile = profile;
+    record.former_name = false;
     tx.put(NAMES, &key, &subject.player, None)?;
     tx.put(PROFILES, &subject, &record, None)?;
     Ok(())

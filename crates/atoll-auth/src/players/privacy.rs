@@ -16,8 +16,8 @@ use serde_json::{Value, json};
 use super::console::{STAFF_CODES, withdraw_offer};
 pub(crate) use super::links::verify_request;
 use super::{
-    DISCORD_CODES, EXTERNAL, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES, PROFILES,
-    RECENT, REFERENCES, SESSIONS, STAFF_LINKS, Subject, VISITS,
+    DISCORD_CODES, EXTERNAL, FORMER, LINKED_SESSIONS, LINKS, LIVE, NAMES, PENDING, PLAYER_TABLES,
+    PROFILES, RECENT, REFERENCES, SESSIONS, STAFF_LINKS, Subject, VISITS,
 };
 use crate::{conflict, invalid};
 
@@ -476,7 +476,7 @@ fn observations() -> PrivacySource {
 fn profiles() -> PrivacySource {
     PrivacySource {
         table: PROFILES.name,
-        related: &[NAMES.name, REFERENCES.name],
+        related: &[NAMES.name, FORMER.name, REFERENCES.name],
         discover: |tx, subject| Ok(tx.get(PROFILES, &subject)?.is_some()),
         export: |tx, subject, cutoff, _| {
             Ok(tx.get(PROFILES, &subject)?.map(|mut row| {
@@ -501,6 +501,8 @@ fn profiles() -> PrivacySource {
         erase: |tx, subject| {
             if let Some(row) = tx.get(PROFILES, &subject)? {
                 let name = row.value.profile.name.to_ascii_lowercase();
+                let former = super::former_key(subject, &name);
+                erase_index(tx, FORMER, former, subject.player)?;
                 erase_index(tx, NAMES, (subject.network, name), subject.player)?;
                 erase_index(
                     tx,

@@ -96,6 +96,10 @@ struct DirectoryQuery {
 struct DirectoryEntry {
     reference: PlayerRef,
     name: String,
+    /// Somebody else has this name now. The person gets their new one when
+    /// they connect again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    former_name: bool,
     /// Current game server.
     server: InstanceId,
     online_since: Timestamp,
@@ -200,6 +204,7 @@ fn list(
         players.push(DirectoryEntry {
             reference: profile.reference,
             name: profile.profile.name,
+            former_name: profile.former_name,
             server: route.backend,
             online_since: session.started_at,
             actions: if observe {

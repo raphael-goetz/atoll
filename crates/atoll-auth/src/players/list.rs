@@ -20,7 +20,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    NAMES, PROFILES, PlayerRecord, RECENT, REFERENCES, Subject, VISITS,
+    FORMER, NAMES, PROFILES, PlayerRecord, RECENT, REFERENCES, Subject, VISITS,
     operations::{Open, PlayerSummary, network, scan},
     privacy, sessions,
     visits::Slot,
@@ -30,7 +30,8 @@ use crate::{invalid, privacy::history_cutoff};
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(super) struct PlayerListQuery {
-    /// Case-insensitive beginning of the current Minecraft name.
+    /// Case-insensitive beginning of the current Minecraft name, or of one
+    /// that went to somebody else since the last visit.
     #[schemars(length(max = 16))]
     prefix: Option<String>,
     /// Page size, 50 by default.
@@ -49,6 +50,10 @@ const SESSIONS_GRANT: &str = "players.sessions";
 pub(super) struct KnownPlayer {
     reference: PlayerRef,
     name: String,
+    /// Somebody else has this name now. The person gets their new one when
+    /// they connect again.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    former_name: bool,
     online: bool,
     /// Last departure or most recent live confirmation, if retained.
     last_seen: Option<Timestamp>,
@@ -76,7 +81,7 @@ impl Operation for List {
     type Output = Page<KnownPlayer>;
     const NAME: &'static str = "player.list";
     const SUMMARY: &'static str = "List known players by newest visit";
-    const DESCRIPTION: &'static str = "Find players by current name prefix or by reference in this network. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.";
+    const DESCRIPTION: &'static str = "Find players by name prefix or by reference in this network. former_name marks somebody whose name belongs to another player now. Lists people who are online or have a visit within the retention period. The first visit, the number of visits and the connected seconds need players.sessions and are left out without it. Continue with the same prefix and the returned cursor.";
     const CAPABILITY: &'static str = "players.read";
     const RISK: Risk = Risk::Read;
     const IDEMPOTENT: bool = true;
@@ -113,7 +118,10 @@ impl ReadOperation for List {
         let selected: Vec<_> = output
             .items
             .iter()
-            .map(|row| (row.reference, row.name.clone(), row.oldest_end))
+            .map(|row| {
+                let name = (row.name.clone(), row.former_name);
+                (row.reference, name, row.oldest_end)
+            })
             .collect();
         Some(Arc::new(move |ctx, tx| {
             let network = network(ctx)?;
@@ -131,7 +139,7 @@ impl ReadOperation for List {
                 let current = match profile.map(|row| row.value) {
                     Some(profile) => {
                         profile.reference == *reference
-                            && profile.profile.name == *name
+                            && (&profile.profile.name, profile.former_name) == (&name.0, name.1)
                             && profile.visible(tx, network)?
                             && oldest_end.is_none_or(|end| end > cutoff)
                     }
@@ -233,6 +241,7 @@ fn row(profile: PlayerRecord, history: Vec<Session>, now: Timestamp, figures: bo
     let mut row = KnownPlayer {
         reference: profile.reference,
         name: profile.profile.name,
+        former_name: profile.former_name,
         online: false,
         last_seen: None,
         first_seen: None,
@@ -396,19 +405,21 @@ fn page(
         // Names are sorted, so only those with this beginning are read. Look
         // at the people behind them in the order of the list.
         let mut found = BTreeMap::new();
-        tx.visit_group_from(NAMES, &network, Some(&prefix), |name, row| {
-            open.check()?;
-            if !name.starts_with(&prefix) {
-                return Ok(ControlFlow::Break(()));
-            }
-            let player = row.value;
-            if let Some(slot) = tx.get(VISITS, &Subject { network, player })?
-                && after.as_ref().is_none_or(|after| slot.value > *after)
-            {
-                found.insert(slot.value, player);
-            }
-            Ok(ControlFlow::Continue(()))
-        })?;
+        for table in [NAMES, FORMER] {
+            tx.visit_group_from(table, &network, Some(&prefix), |name, row| {
+                open.check()?;
+                if !name.starts_with(&prefix) {
+                    return Ok(ControlFlow::Break(()));
+                }
+                let player = row.value;
+                if let Some(slot) = tx.get(VISITS, &Subject { network, player })?
+                    && after.as_ref().is_none_or(|after| slot.value > *after)
+                {
+                    found.insert(slot.value, player);
+                }
+                Ok(ControlFlow::Continue(()))
+            })?;
+        }
         for (slot, player) in found {
             if take(slot, player)?.is_break() {
                 break;

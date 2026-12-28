@@ -1121,3 +1121,126 @@ async fn a_hidden_person_is_found_only_by_those_who_act_or_answer_for_their_data
     let away = h.read(&f.moderator, "player.lookup", session).await;
     assert!(away.unwrap()["session"].is_null());
 }
+
+#[tokio::test]
+async fn a_name_goes_to_its_new_owner_and_everything_else_stays_with_the_person() {
+    const NEXT: &str = "00000000-0000-4000-8000-0000000000c3";
+    // A ban on either of the two hits that person, whatever they are called.
+    for old_is_banned in [true, false] {
+        let f = fixture().await;
+        let h = &f.host;
+        let login = h.auth.login("owner", &f.password, "fixture").unwrap();
+        let owner = h.staff(&login);
+        let lookup = async |name: &str| {
+            let input = json!({"name":name});
+            h.read(&owner, "player.lookup", input).await
+        };
+        let old: PlayerRef = serde_json::from_value(lookup("Suspect").await.unwrap()).unwrap();
+        // The old holder is still online here, and offline in the other round.
+        if old_is_banned {
+            let epoch = f.target.session().epoch;
+            h.auth.player_disconnect(f.target.subject(), epoch).unwrap();
+        }
+        h.login("suspect", NEXT, f.lobby);
+        let new: PlayerRef = serde_json::from_value(lookup("SUSPECT").await.unwrap()).unwrap();
+        assert_ne!(old, new);
+
+        let banned = if old_is_banned { old } else { new };
+        ban(h, banned);
+        let hit = |player: PlayerRef| {
+            let snapshot = Feed::new(h.store.clone(), h.network).snapshot().unwrap();
+            snapshot
+                .policies
+                .get(&player)
+                .is_some_and(|policy| !policy.restrictions.is_empty())
+        };
+        assert_eq!((hit(old), hit(new)), (old_is_banned, !old_is_banned));
+
+        // Both are found by the name, and the old holder is marked.
+        let input = json!({"prefix":"sus"});
+        let page = h.read(&owner, "player.list", input).await.unwrap();
+        let mut rows: Vec<_> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|row| (row["reference"].clone(), row["former_name"] == true))
+            .collect();
+        rows.sort_by_key(|(_, former)| *former);
+        assert_eq!(rows, [(json!(new), false), (json!(old), true)]);
+        let input = json!({"reference":old});
+        let page = h.read(&owner, "player.list", input.clone()).await.unwrap();
+        assert_eq!(page["items"][0]["name"], "Suspect");
+        let names = h.read(&owner, "player.history", input.clone()).await;
+        assert!(!names.unwrap()["names"][0]["valid_until"].is_null());
+
+        // They return under their new name as the same person.
+        h.login("Renamed", TARGET, f.lobby);
+        assert_eq!(lookup("Renamed").await.unwrap(), json!(old));
+        assert_eq!(lookup("Suspect").await.unwrap(), json!(new));
+        let page = h.read(&owner, "player.list", input).await.unwrap();
+        assert!(page["items"][0].get("former_name").is_none());
+        let page = h.read(&owner, "player.list", json!({"prefix":"sus"})).await;
+        assert_eq!(page.unwrap()["items"].as_array().unwrap().len(), 1);
+        assert_eq!((hit(old), hit(new)), (old_is_banned, !old_is_banned));
+
+        // The name can come back the same way.
+        h.login("Suspect", TARGET, f.lobby);
+        assert_eq!(lookup("Suspect").await.unwrap(), json!(old));
+    }
+}
+
+fn ban(host: &Host, subject: PlayerRef) {
+    let staff = AccountId::generate();
+    let now = Timestamp::now();
+    let mut policy = NetworkPolicy::default();
+    policy.staff.insert(staff, RoleLimits::network(1, 3600));
+    let issue = Issue {
+        subject,
+        expected_revision: 0,
+        case_id: CaseId::generate(),
+        reason: "Synthetic policy violation".into(),
+        address: None,
+        kind: SanctionKind::Ban,
+        scope: SanctionScope::Network,
+        explanation: Explanation::plain("Access suspended"),
+        starts_at: now,
+        expires_at: now.checked_add(Duration::from_secs(600)),
+    };
+    let confirmation = Confirmation {
+        requester: staff,
+        reviewer: staff,
+        permanent: false,
+    };
+    host.store
+        .write(|tx| {
+            configure(tx, host.network, &policy, 0)?;
+            let change = Change::Issue(&issue);
+            commit(tx, host.network, confirmation, change, now)?;
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_name_that_nobody_verified_stays_with_its_first_holder() {
+    let dir = tempfile::tempdir().unwrap();
+    let auth = Authenticator::new(Store::open(dir.path()).unwrap());
+    let network = NetworkId::generate();
+    let login = |player: &str, name: &str| {
+        let player = player.parse().unwrap();
+        let profile = Profile {
+            name: name.into(),
+            skin: None,
+        };
+        let destination = Destination {
+            proxy: InstanceId::generate(),
+            backend: InstanceId::generate(),
+            world: "lobby".into(),
+        };
+        auth.player_login(Subject { network, player }, profile, destination)
+    };
+    login(TARGET, "Holder").unwrap();
+    // An offline proxy derives version 3 identifiers from the name as typed.
+    let claimed = login("00000000-0000-3000-8000-0000000000c3", "holder");
+    assert_eq!(claimed.err().map(|e| e.code), Some(ErrorCode::Conflict));
+}
