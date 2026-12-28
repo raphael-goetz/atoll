@@ -123,16 +123,13 @@ impl ReadOperation for OpenCases {
     async fn execute(&self, ctx: &Context, _: OpenInput) -> Result<Vec<CaseRow>, ApiError> {
         read(ctx, |tx, network, _| {
             let mut rows = Vec::new();
-            for id in insights::open_cases(tx, network)? {
-                let case = cases::get(tx, network, id)?;
-                if case.status != Status::Resolved {
-                    rows.push(CaseRow {
-                        id,
-                        opened: case.created_at,
-                        claimed: case.status == Status::Claimed,
-                    });
-                }
-            }
+            cases::visit_unresolved(tx, network, |case| {
+                rows.push(CaseRow {
+                    id: case.id,
+                    opened: case.created_at,
+                    claimed: case.status == Status::Claimed,
+                });
+            })?;
             Ok(rows)
         })
         .await
