@@ -128,6 +128,9 @@ still needs their own Minecraft account. Strangers can find an open server.
   computer in your router. Friends then join at your public address, which the
   router shows.
 
+In the lobby your friends type `/play` to see the
+[games you opened](lobby.md).
+
 `--listen-public` and `--listen-packs` choose other addresses and ports. If you
 already serve the packs yourself with `--pack-base-url`, the second port stays
 closed. `--friends` does not work with `--offline-dev`: without account checks
