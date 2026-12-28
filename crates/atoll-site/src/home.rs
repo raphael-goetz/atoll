@@ -203,14 +203,15 @@ fn Machine(single: bool) -> Element {
             div { class: "split command",
                 div {
                     h3 { "One command" }
-                    p { "Set up your account once. After that, one command starts the network. Without game servers, Atoll used " strong { "{IDLE_MIB} MiB" } " after {IDLE_TIME}." }
+                    p { "One command starts the network. The first time, it asks you to choose a password for Studio. Without game servers, Atoll used " strong { "{IDLE_MIB} MiB" } " of memory after {IDLE_TIME}." }
+                    p { code { "atoll up --friends" } " lets friends in your home network join. For friends elsewhere, your router needs one more step." }
                 }
                 figure {
                     figcaption { Icon { glyph: Glyph::Terminal, size: 20 } "Terminal · shortened output" }
                     pre {
                         span { aria_hidden: "true", "$ " }
                         code { "atoll up" }
-                        samp { "\n\nAtoll is ready.\nOpen Studio at {STUDIO}\nConnect with Minecraft Java {JAVA} at {MINECRAFT}." }
+                        samp { "\n\n{READY}" }
                     }
                 }
             }

@@ -48,10 +48,13 @@ pub(crate) fn memory_gib() -> String {
 // docs/adr/0003-minecraft-versions.md — Decision.
 pub(crate) const JAVA: &str = "26.4.1";
 
-// pitch/README.md — One command starts a whole network (slide image).
-// docs/guide/quickstart.md — Quickstart, steps 3–5. Plain terminal text only.
-pub(crate) const STUDIO: &str = "http://127.0.0.1:8080/";
-pub(crate) const MINECRAFT: &str = "127.0.0.1:25565";
+// docs/guide/quickstart.md — what `atoll up` prints when it is ready.
+pub(crate) const READY: &str = "Atoll is ready.
+
+  Studio     http://127.0.0.1:8080/, sign in as owner
+  Minecraft  127.0.0.1:25565, with Java Edition 26.4.1
+
+Press Ctrl-C to stop.";
 
 #[cfg(test)]
 mod tests {
@@ -222,14 +225,15 @@ mod tests {
         let pin = include_str!("../../../docs/adr/0003-minecraft-versions.md");
         assert!(pin.contains(&format!("| {JAVA} |")));
         let guide = include_str!("../../../docs/guide/quickstart.md");
-        // The page shortens these lines and must not invent others.
-        for line in [
-            "Atoll is ready. ".to_owned(),
-            format!("Open Studio at {STUDIO} "),
-            format!("Connect with Minecraft Java {JAVA} at {MINECRAFT}."),
-        ] {
-            assert!(guide.contains(&line), "{line}");
+        assert!(READY.contains(&format!("with Java Edition {JAVA}\n")));
+        // The program and its quickstart change on another branch. As soon as
+        // the quickstart shows the new output, it has to be the same here.
+        if guide.contains("Press Ctrl-C to stop.") {
+            let plain: Vec<_> = guide.lines().map(str::trim_start).collect();
+            for line in READY.lines().map(str::trim_start) {
+                assert!(plain.contains(&line), "{line}");
+            }
+            assert!(guide.contains("atoll up --friends"));
         }
-        assert!(guide.contains("./atoll auth bootstrap"));
     }
 }
