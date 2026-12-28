@@ -5,7 +5,7 @@ use atoll_client::Client;
 use atoll_types::{ApiError, CaseId, NetworkId, TicketId, Timestamp, players::PlayerRef};
 use atoll_ui::Glyph;
 
-use super::{Ticket, ticket_link, timeline};
+use super::{Account, Ticket, accounts, ticket_link, timeline};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Target {
@@ -46,6 +46,19 @@ pub(super) struct Entry {
     pub waiting: Option<Timestamp>,
     pub updated: Timestamp,
     pub status: &'static str,
+    /// The account that works on it.
+    assignee: Option<String>,
+}
+
+impl Entry {
+    /// "Sam has this", where the name is known.
+    pub(super) fn owner(&self, staff: &[Account]) -> Option<String> {
+        let owner = self.assignee.as_ref()?;
+        if accounts::person(staff, owner).is_none() {
+            return Some("Taken".into());
+        }
+        accounts::has(staff, owner, false)
+    }
 }
 
 impl From<&Ticket> for Entry {
@@ -58,10 +71,11 @@ impl From<&Ticket> for Entry {
             reason: None,
             waiting: ticket.waiting_since,
             updated: ticket.updated_at,
-            status: match ticket.state {
-                super::State::Unassigned => "",
-                state => state.label(),
-            },
+            status: ticket.state.label(),
+            assignee: ticket
+                .assignee
+                .clone()
+                .filter(|_| !matches!(ticket.state, super::State::Resolved | super::State::Closed)),
         }
     }
 }
@@ -82,12 +96,12 @@ impl From<timeline::View> for Entry {
             reason: Some(case.reason().to_owned()),
             waiting: (case.status != "resolved").then(|| case.waiting_since()),
             updated: case.updated_at(),
-            status: match (case.status.as_str(), case.priority.as_str()) {
-                ("claimed", "high") => "Claimed, high priority",
-                ("claimed", _) => "Claimed",
-                (_, "high") => "High priority",
-                _ => "",
+            status: if case.priority == "high" {
+                "High priority"
+            } else {
+                ""
             },
+            assignee: case.assignee.filter(|_| case.status == "claimed"),
         }
     }
 }
@@ -136,7 +150,7 @@ mod tests {
         }
         let view: timeline::View = serde_json::from_value(json!({
             "case":{"id":CaseId::generate(),"subject":PlayerRef::generate(),
-                "revision":2,"status":status,"created_at":when,"priority":"normal",
+                "revision":2,"status":status,"assignee":(status == "claimed").then_some("acc_other"),"created_at":when,"priority":"normal",
                 "timeline":timeline,"evidence":[]},
             "intact":[],"withheld":false
         }))
@@ -159,7 +173,8 @@ mod tests {
         let rows = merge(&[answered, ticket], &[appeal, report]);
         let kinds: Vec<_> = rows.iter().map(|row| row.kind).collect();
         assert_eq!(kinds, ["Report", "Conversation", "Appeal", "Conversation"]);
-        assert_eq!(rows[2].status, "Claimed");
+        assert_eq!(rows[2].owner(&[]), Some("Taken".into()));
+        assert_eq!(rows[0].owner(&[]), None);
         for entry in rows {
             assert_eq!(Target::parse(&entry.target.id()), Some(entry.target));
         }

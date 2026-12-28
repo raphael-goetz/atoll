@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, VecDeque};
 
 use atoll_client::Client;
 use atoll_types::{
-    ApiError, ErrorCode,
+    ApiError, ErrorCode, Timestamp,
     players::{Identity, PlayerRef, Session},
 };
 use atoll_ui::{
@@ -21,10 +21,11 @@ use crate::{
     live::reads::{use_kept, warning},
     players_board::{KnownPlayer, cached_visit, lookup_visit},
     staff::{
-        Move, Privacy, Roster, Tab,
+        Privacy, Roster, Tab, Watch,
         history::{Activity, History},
         offers,
-        sanctions::{self, SanctionForm},
+        sanctions::{self, SanctionForm, Under},
+        takeback::Active,
     },
     support::{
         Workload, accounts,
@@ -297,6 +298,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let privacy_job = use_signal(|| None::<serde_json::Value>);
     let can_resolve = crate::staff::use_allowed("player.resolve");
     let can_list = crate::staff::use_allowed(timeline::LIST);
+    let can_reply = crate::staff::use_allowed("support.reply");
     let (mut identity, identity_delay) = use_kept(move || async move {
         if !can_resolve() {
             return Ok(None);
@@ -356,6 +358,22 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
     let history = data.as_ref().and_then(|r| r.as_ref().ok());
     let last = history.and_then(|rows| rows.last());
     let latest = entry.as_ref().and_then(|e| e.session.as_ref()).or(last);
+    // Without an open conversation, the button leads to the last one.
+    let none = use_memo(move || match &*workload.tickets.read() {
+        Some(Ok(list)) => !list.iter().any(|ticket| ticket.player == reference),
+        _ => false,
+    });
+    let mut ended = use_resource(move || async move {
+        if !none() || !can_reply() {
+            return Ok(None);
+        }
+        let rows = crate::support::inbox::tickets(&client(), "ended").await?;
+        Ok::<_, ApiError>(
+            rows.into_iter()
+                .find(|ticket| ticket.player == reference)
+                .map(|ticket| ticket.id),
+        )
+    });
     let tickets = workload.tickets.read();
     let ticket = tickets
         .as_ref()
@@ -367,10 +385,10 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         .and_then(|r| r.as_ref().ok())
         .map(|page| page.rows.as_slice())
         .unwrap_or_default();
-    let open = cases
+    let waiting: Vec<_> = cases
         .iter()
-        .find(|v| v.case.status != "resolved")
-        .map(|v| v.case.id);
+        .filter(|view| view.case.status != "resolved")
+        .collect();
     let records = sanctions.read();
     let record = records
         .as_ref()
@@ -387,21 +405,41 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         })
         .collect::<Vec<_>>();
     if let Some(record) = record {
-        events.extend(record.past.iter().map(|p| Activity {
-            at: p.at,
-            text: format!("{} · {}. {}", p.action, p.status, p.reason),
-            report: None,
+        let now = Timestamp::now();
+        events.extend(record.past.iter().flat_map(|past| {
+            let decided = (past.at, format!("{}. {}", past.line(now), past.reason));
+            std::iter::once(decided)
+                .chain(past.changes())
+                .map(|(at, text)| Activity {
+                    at,
+                    text,
+                    report: None,
+                })
         }));
     }
     let visit_known = visit.as_ref().is_some_and(|row| row.visits.is_some());
     let nav = use_navigator();
     let toggle = move |action| active.set(if active() == action { "" } else { action });
-    let can_move = entry
+    let can_watch = entry
         .as_ref()
         .is_some_and(|p| p.session.is_some() && !p.actions.is_empty())
         && can("observe.start");
+    // Only a player can start a conversation, so without one there is no
+    // button. The one that ended last can be opened again.
     let can_message = can("support.reply") && can("support.list");
-    let can_issue = known.is_some() && can("sanction.issue") && can("sanction.list");
+    let talk = ticket.map(|ticket| ticket.id).or_else(|| {
+        let ended = ended.read();
+        ended.as_ref()?.as_ref().ok().copied().flatten()
+    });
+    let unread = matches!(&*tickets, Some(Err(_))) || matches!(&*ended.read(), Some(Err(_)));
+    let own = record.and_then(|record| record.limits.as_ref());
+    let under = waiting.first().map_or(Under::Nothing, |view| {
+        view.case.under(own.map(|own| own.account), &accounts)
+    });
+    let can_issue = known.is_some()
+        && can("sanction.issue")
+        && can("sanction.list")
+        && record.is_none_or(sanctions::Record::decides);
     let mut sanction = use_signal(|| "mute".to_owned());
     let start_ban = use_callback(move |()| {
         sanction.set("ban".to_owned());
@@ -425,11 +463,11 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             if matches!(&*found, Some(Ok(page)) if page.limited) {
                 p { role: "status", "This server only searches the latest 100 reports. Check the Inbox for older reports." }
             }
-            {warning(sanction_delay, "earlier sanctions")}
+            {warning(sanction_delay, "earlier decisions")}
             header { class: "ui-row",
                 Head { name: name.clone() }
                 div {
-                    h2 { "{name}" }
+                    h2 { id: "player-heading", tabindex: "-1", "{name}" }
                     if let Some(row) = &entry {
                         StateText { mood: Mood::Good, text: roster.location(row) }
                     } else if let Some(end) = last.and_then(|s| s.ended_at) {
@@ -448,6 +486,10 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     }
                 }
             }
+            if let Some(record) = record {
+                Active { name: name.clone(), past: record.past.clone(), limits: record.limits.clone(),
+                    appealed: waiting.iter().filter(|view| view.case.pending().is_some()).map(|view| view.case.id).collect::<Vec<_>>() }
+            }
             if matches!(&*identity_view, Some(Err(_))) {
                 Button { label: "Try loading the profile again", variant: ButtonVariant::Ghost, on_press: move |_| identity.restart() }
             }
@@ -456,48 +498,39 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                 Button { label: "Try again", on_press: move |_| sessions.restart() }
             }
             div { class: "ui-row players-actions",
-                if can_message {
-                    Button { id: "profile-message", label: "Message", on_press: {
-                        let target = ticket.map(|t| ticket_link(roster.network,t.id));
-                        let mut toggle = toggle;
-                        move |_| {
-                            if let Some(href) = &target { nav.push(href.clone()); }
-                            else { toggle("message"); }
-                        }
+                if let Some(id) = talk.filter(|_| can_message) {
+                    Button { id: "profile-message", label: "Message",
+                        on_press: move |_| { nav.push(ticket_link(roster.network, id)); } }
+                } else if can_message && unread {
+                    Button { label: "Try loading conversations again", variant: ButtonVariant::Ghost, on_press: move |_| {
+                        let mut tickets = workload.tickets;
+                        tickets.restart();
+                        ended.restart();
                     } }
                 }
-                if can_move {
-                    Button { id: "profile-move", label: "Move", on_press: { let mut toggle = toggle; move |_| toggle("move") } }
+                if can_watch {
+                    Button { id: "profile-watch", label: "Watch", expanded: active() == "watch",
+                        on_press: { let mut toggle = toggle; move |_| toggle("watch") } }
                 }
                 if can_issue {
-                    Button { id: "profile-sanction", label: "Kick, mute or ban", on_press: { let mut toggle = toggle; move |_| {
+                    Button { id: "profile-sanction", label: "Kick, mute or ban", expanded: active() == "sanction", on_press: { let mut toggle = toggle; move |_| {
                             sanction.set("mute".into());
                             toggle("sanction");
                         } } }
                 }
             }
-            if active() == "message" && ticket.is_none() {
-                if matches!(&*tickets, Some(Ok(_))) {
-                    EarlierConversation { reference }
-                } else if tickets.is_none() {
-                    Waiting { what: "conversations" }
-                } else {
-                    p { role: "alert", "Couldn’t load conversations. Try again in the inbox." }
-                    Link { to: Tab::Inbox.href(roster.network), "Open inbox" }
-                }
-            }
-            if active() == "move" && can_move {
-                if let Some(row) = entry.clone() { Move { entry: row } }
+            if active() == "watch" && can_watch {
+                if let Some(row) = entry.clone() { Watch { entry: row } }
             }
             if active() == "sanction" && can_issue {
                 if let Some(record) = record {
-                    SanctionForm { action: sanction, subject: reference, name: name.clone(), case: open, record: record.clone(), prefix: "profile" }
+                    SanctionForm { action: sanction, subject: reference, name: name.clone(), under, record: record.clone(), prefix: "profile" }
                 } else if records.is_none() {
-                    Waiting { what: "earlier sanctions" }
+                    Waiting { what: "earlier decisions" }
                 }
             }
             if matches!(&*records, Some(Err(_))) {
-                Button { label: "Try loading sanctions again", on_press: move |_| sanctions.restart() }
+                Button { label: "Try loading earlier decisions again", on_press: move |_| sanctions.restart() }
             }
             if let Some(ticket) = ticket {
                 if let Some(since) = ticket.waiting_since {
@@ -506,6 +539,19 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         Snippet { id: ticket.id }
                         span { class: "ui-caption", When { at: since.to_string() } }
                         Link { class: "players-link", to: ticket_link(roster.network,ticket.id), "Open conversation" }
+                    }
+                }
+            }
+            if !waiting.is_empty() {
+                section { class: "ui-stack",
+                    h3 { "Open reports" }
+                    for view in &waiting {
+                        p { key: "{view.case.id}",
+                            Link { to: timeline::link(roster.network, view.case.id),
+                                if view.case.is_appeal() { "Appeal" } else { "{view.case.reason()}" }
+                            }
+                            " " span { class: "ui-caption", When { at: view.case.waiting_since().to_string() } }
+                        }
                     }
                 }
             }
@@ -573,35 +619,6 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     }
                 }
             }
-        }
-    }
-}
-
-/// Only a player can initiate a support conversation. Staff can reopen an
-/// eligible ended thread through its normal controls.
-#[component]
-fn EarlierConversation(reference: PlayerRef) -> Element {
-    let workspace = use_context::<Workspace>();
-    let roster = use_context::<Roster>();
-    let mut previous = use_resource(move || async move {
-        let rows = crate::support::inbox::tickets(&(workspace.client)(), "ended").await?;
-        Ok::<_, ApiError>(
-            rows.into_iter()
-                .find(|t| t.player == reference)
-                .map(|t| t.id),
-        )
-    });
-    match &*previous.read() {
-        None => rsx! { Waiting { what: "earlier conversations" } },
-        Some(Ok(Some(id))) => rsx! {
-            p { "The last conversation ended. Open it to see if you can reopen it and reply." }
-            Link { class: "players-link", to: ticket_link(roster.network,*id), "Open conversation" }
-        },
-        Some(Ok(None)) => rsx! {
-            p { role: "status", "No recent conversation found. Ask the player to send a message with /support in the game." }
-        },
-        Some(Err(_)) => {
-            rsx! { Button { label: "Try loading earlier conversations again", on_press: move |_| previous.restart() } }
         }
     }
 }

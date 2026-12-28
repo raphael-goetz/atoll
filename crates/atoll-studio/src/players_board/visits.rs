@@ -38,10 +38,12 @@ pub(crate) async fn lookup_visit(
 ) -> Result<KnownPlayer, ApiError> {
     let request = json!({"reference":reference,"limit":1});
     let missing = || ApiError::new(ErrorCode::NotFound, "Player not found.");
-    match client
-        .read::<Page<KnownPlayer>>("player.list", &request)
-        .await
-    {
+    let ask = async || {
+        client
+            .read::<Page<KnownPlayer>>("player.list", &request)
+            .await
+    };
+    match crate::live::reads::patient(ask).await {
         Ok(response) => response
             .output
             .items

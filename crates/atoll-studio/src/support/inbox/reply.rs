@@ -104,7 +104,7 @@ pub(super) async fn send(
         .await
         .map_err(|error| {
             let progress = match path {
-                Path::ClaimFirst => "You took this conversation. Your reply wasn’t confirmed.",
+                Path::ClaimFirst => "You have this conversation now. Your reply wasn’t confirmed.",
                 Path::Owned => "Your reply wasn’t confirmed.",
             };
             let guidance = match error.code {
@@ -245,7 +245,7 @@ mod tests {
         )
         .await
         .unwrap_err();
-        assert!(message.contains("You took this conversation"));
+        assert!(message.contains("You have this conversation now"));
         let message = send(
             other.clone(),
             &stale.ticket,

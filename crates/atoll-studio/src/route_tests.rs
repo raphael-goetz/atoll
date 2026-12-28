@@ -25,7 +25,7 @@ mod frame;
 mod games;
 mod home;
 mod maps;
-mod players;
+pub(crate) mod players;
 mod servers;
 mod settings;
 
@@ -131,6 +131,11 @@ pub(crate) fn interact(dom: &mut VirtualDom, id: &str, value: Option<&str>) {
                     "ce-mob",
                     "insights-group",
                     "studio-show-technical",
+                    "profile-length",
+                    "report-length",
+                    "appeal-length",
+                    "appeal-outcome",
+                    "inbox-show",
                 ]
                 .contains(&id)
             {

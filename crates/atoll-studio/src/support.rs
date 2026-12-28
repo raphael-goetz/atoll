@@ -161,6 +161,7 @@ pub(crate) fn use_inbox_version() -> Memo<(u64, Option<Summary>)> {
 }
 
 pub(crate) fn use_workload() -> Workload {
+    accounts::share();
     let session = use_context::<Session>();
     let client = session.client;
     let SharedSummary {
@@ -300,9 +301,9 @@ fn figures(s: &Summary, reports: bool) -> Element {
         let decided = s.appeals_upheld + s.appeals_reduced + s.appeals_lifted;
         if unresolved > 0 || s.resolved > 0 {
             rows.push((
-                "Unresolved cases",
+                "Open reports",
                 format!(
-                    "{} ({} open, {} claimed)",
+                    "{} ({} open, {} taken)",
                     format_number(unresolved),
                     format_number(s.open),
                     format_number(s.claimed)
@@ -314,10 +315,13 @@ fn figures(s: &Summary, reports: bool) -> Element {
                 rows.push(("Median age", age(s.median_unresolved_seconds)));
             }
             if s.resolved > 0 {
-                rows.push(("Resolved", format_number(s.resolved)));
-                rows.push(("Median time to resolve", age(s.median_resolution_seconds)));
-                rows.push(("No action", format_number(s.no_action)));
-                rows.push(("Sanctioned", format_number(s.sanctioned)));
+                rows.push(("Closed", format_number(s.resolved)));
+                rows.push(("Median time to close", age(s.median_resolution_seconds)));
+                rows.push(("Closed without a consequence", format_number(s.no_action)));
+                rows.push((
+                    "Closed with a kick, mute, ban or warning",
+                    format_number(s.sanctioned),
+                ));
             }
         }
         if s.appeals_pending > 0 {
@@ -326,9 +330,9 @@ fn figures(s: &Summary, reports: bool) -> Element {
         }
         if decided > 0 {
             rows.push(("Appeals decided", format_number(decided)));
-            rows.push(("Upheld", format_number(s.appeals_upheld)));
-            rows.push(("Reduced", format_number(s.appeals_reduced)));
-            rows.push(("Lifted", format_number(s.appeals_lifted)));
+            rows.push(("Nothing changed", format_number(s.appeals_upheld)));
+            rows.push(("Shortened", format_number(s.appeals_reduced)));
+            rows.push(("Taken back", format_number(s.appeals_lifted)));
         }
     } else {
         let c = &s.conversations;
@@ -414,19 +418,19 @@ mod tests {
         assert_eq!(s.waiting(), 5);
         let reports = dioxus::ssr::render_element(figures(&s, true));
         for part in [
-            "Unresolved cases",
-            "5 (3 open, 2 claimed)",
+            "Open reports",
+            "5 (3 open, 2 taken)",
             "Oldest unresolved",
             "1 hour",
-            "Sanctioned",
+            "Closed with a kick, mute, ban or warning",
             "1 day",
-            "Lifted",
+            "Taken back",
         ] {
             assert!(reports.contains(part), "{reports}");
         }
         assert!(!reports.contains("Open conversations"));
         let inbox = dioxus::ssr::render_element(figures(&s, false));
         assert!(inbox.contains("5 minutes") && inbox.contains("1 assigned"));
-        assert!(!inbox.contains("Longest wait") && !inbox.contains("Unresolved"));
+        assert!(!inbox.contains("Longest wait") && !inbox.contains("Open reports"));
     }
 }

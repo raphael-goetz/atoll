@@ -52,7 +52,7 @@ pub(crate) async fn collect_pages<T>(
     let mut rows = Vec::new();
     let mut restarted = false;
     loop {
-        let page = match read(&call).await {
+        let page = match crate::live::reads::patient(async || read(&call).await).await {
             Err(error)
                 if call.cursor.is_some()
                     && !restarted

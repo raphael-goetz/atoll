@@ -1,6 +1,6 @@
-//! The registry only moves the linked staff character. Make that explicit
-//! before either observation mode is reviewed.
-use atoll_types::{Timestamp, players::SessionTarget};
+//! The registry only moves the linked staff character, and nobody notices it.
+//! So a press starts it, and the bar below the page ends it.
+use atoll_types::{ErrorCode, Timestamp, players::SessionTarget};
 use atoll_ui::{Button, ButtonVariant, page::Ago};
 use dioxus::prelude::*;
 use serde::Deserialize;
@@ -11,8 +11,8 @@ use crate::{instances::Proposal, live};
 
 fn action_label(action: &str) -> Option<&'static str> {
     match action {
-        "observe.spectate" => Some("Spectate"),
-        "observe.teleport" => Some("Teleport"),
+        "observe.spectate" => Some("Through their eyes"),
+        "observe.teleport" => Some("Fly beside them"),
         _ => None,
     }
 }
@@ -29,11 +29,7 @@ pub(super) fn proposal(entry: &Entry, action: &str, scope: atoll_ui::Scope) -> O
         destination: session.destination.clone(),
     };
     Some(Proposal {
-        title: if action == "observe.teleport" {
-            format!("Teleport to {}", entry.name)
-        } else {
-            format!("{verb} {}", entry.name)
-        },
+        title: verb.into(),
         scope: atoll_ui::Scope {
             target: format!(
                 "Your linked character will move to {}. The camera changes only after the destination server confirms.",
@@ -47,35 +43,81 @@ pub(super) fn proposal(entry: &Entry, action: &str, scope: atoll_ui::Scope) -> O
     })
 }
 
+fn refused(error: &atoll_types::ApiError) -> String {
+    match error.code {
+        ErrorCode::Unauthorized => "Your session ended. Sign in again.".into(),
+        ErrorCode::Unavailable | ErrorCode::Internal => {
+            "Studio got no answer. Look at your character before you try again.".into()
+        }
+        _ => "This didn’t start. Your own character has to be in the game and linked to your account, and you can watch one player at a time. If the player just moved, try again.".into(),
+    }
+}
+
 #[component]
-pub(crate) fn Move(entry: Entry) -> Element {
+pub(crate) fn Watch(entry: Entry) -> Element {
     let mut moved = use_context::<super::Roster>().moved;
     let workspace = use_context::<Workspace>();
     let mut change = use_signal(|| None::<Proposal>);
-    let mut requested = use_signal(|| false);
+    let mut started = use_signal(|| false);
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
+    let start = use_callback(move |proposal: Proposal| {
+        if *busy.peek() || !workspace.connected() {
+            return;
+        }
+        busy.set(true);
+        started.set(false);
+        failed.set(None);
+        let client = (workspace.client)();
+        spawn(async move {
+            let result = async {
+                let plan = client.plan(proposal.operation, &proposal.input).await?;
+                // Nobody else notices it and one press ends it. Only ask if
+                // the plan says something that this page does not.
+                if !plan.impact.warnings.is_empty() || !plan.impact.approvals.is_empty() {
+                    return Ok(false);
+                }
+                client
+                    .confirm(&plan.digest)
+                    .apply::<Value>(proposal.operation, &proposal.input, plan.plan_id, None)
+                    .await?;
+                Ok::<_, atoll_types::ApiError>(true)
+            }
+            .await;
+            busy.set(false);
+            match result {
+                Ok(true) => {
+                    started.set(true);
+                    moved += 1;
+                }
+                Ok(false) => change.set(Some(proposal)),
+                Err(error) => failed.set(Some(refused(&error))),
+            }
+        });
+    });
     rsx! {
-        section { class: "ui-stack", aria_label: "Move your staff character",
-            p { "Move your linked character to {entry.name}. You can watch through their eyes or fly beside them as a hidden spectator." }
+        section { class: "ui-stack", aria_label: "Watch {entry.name}",
+            p { "You are hidden. Afterwards your character goes back to where it was." }
             div { class: "ui-row",
                 for action in &entry.actions {
                     if let Some(label) = action_label(action) {
-                        Button { label, variant: ButtonVariant::Secondary,
+                        Button { id: "watch-{action}", label, variant: ButtonVariant::Secondary,
+                            disabled: busy() || !workspace.connected(),
                             on_press: {
                                 let draft = proposal(&entry, action, workspace.scope());
-                                move |_| change.set(draft.clone())
+                                move |_| if let Some(draft) = draft.clone() { start.call(draft) }
                             } }
                     }
                 }
             }
-            if requested() {
-                p { role: "status", "Requested. Waiting for the destination server to confirm." }
-            }
+            if started() { p { role: "status", "Your character is on its way to {entry.name}." } }
+            if let Some(text) = failed() { p { role: "alert", "{text}" } }
             if offers(&workspace.catalog.read(), "observe.link") {
                 details { summary { "Link your staff character" } LinkCharacter {} }
             }
             if let Some(proposal) = change() {
                 super::Change { proposal, explanation: "If the player moves, the server refuses this request.",
-                    on_close: move |_| change.set(None), on_applied: move |_| { requested.set(true); moved += 1; } }
+                    on_close: move |_| change.set(None), on_applied: move |_| { started.set(true); moved += 1; } }
             }
         }
     }
@@ -92,7 +134,7 @@ pub(crate) fn stage_label(stage: &Value) -> &'static str {
         Some("snapshotting") => "Saving your character's state",
         Some("transferring") => "Moving your character to the player's server",
         Some("awaiting_ready") => "Waiting for the destination server to confirm",
-        Some("active") => "Observing",
+        Some("active") => "You are watching",
         _ if stage.get("restoring").is_some() => "Restoring your character",
         _ if stage.get("closed").is_some() => finished_label(&stage["closed"]),
         _ => "Unknown",
@@ -138,7 +180,7 @@ pub(super) fn Observation() -> Element {
                 current.set(found.output);
             }
             // Follow an active transfer closely. An idle page can wait for
-            // the normal interval, or the next explicit Move request.
+            // the normal interval, or the next press on Watch.
             let active = current
                 .peek()
                 .as_ref()
@@ -156,14 +198,14 @@ pub(super) fn Observation() -> Element {
     let label = stage_label(&view.stage);
     let finished = view.stage.get("closed").is_some();
     rsx! {
-        section { class: "players-observation", aria_label: "Your observation",
+        section { class: "players-observation", aria_label: "Watching a player",
             if failed() { p { role: "alert", "Couldn’t confirm the stop. Check your character and try again." } }
             p { role: "status", "{label}" }
             if !view.applied && !finished {
                 p { class: "ui-caption", "Your camera changes only after the destination server confirms." }
             }
             if !finished {
-                Button { id: "observation-stop", label: "Stop and restore", variant: ButtonVariant::Secondary,
+                Button { id: "observation-stop", label: "Stop watching", variant: ButtonVariant::Secondary,
                     pending: stopping().then(|| "Stopping".to_string()),
                     on_press: move |_| {
                         stopping.set(true);
@@ -189,7 +231,7 @@ struct LinkCode {
     expires_at: Timestamp,
 }
 
-/// Spectate and teleport move the staff member's own character. This card
+/// Watching moves the staff member's own character. This card
 /// creates the one-time command that links it from inside the game.
 #[component]
 fn LinkCharacter() -> Element {
@@ -199,7 +241,7 @@ fn LinkCharacter() -> Element {
     let mut pending = use_signal(|| false);
     rsx! {
         div { class: "ui-stack",
-            p { "Spectate and Teleport use the Minecraft character linked to your account. Create a code, type the command in the game with that character, then confirm with /link confirm." }
+            p { "Watching uses the Minecraft character that is linked to your account. Create a code, type the command in the game with that character, then confirm with /link confirm." }
             Button { id: "staff-link", label: "Create link code", variant: ButtonVariant::Secondary,
                 pending: pending().then(|| "Creating".to_string()),
                 on_press: move |_| {

@@ -62,12 +62,12 @@ pub(crate) enum State {
 impl State {
     fn label(self) -> &'static str {
         match self {
-            Self::Unassigned => "Nobody has taken this yet",
-            Self::Assigned => "Assigned",
+            // Who has it is a line of its own.
+            Self::Unassigned | Self::Assigned => "",
             Self::WaitingPlayer => "Waiting for the player",
-            Self::WaitingStaff => "Waiting for staff",
+            Self::WaitingStaff => "Waiting for the team",
             Self::Escalated => "Escalated",
-            Self::Resolved => "Resolved",
+            Self::Resolved => "Solved",
             Self::Closed => "Closed",
         }
     }
@@ -215,7 +215,7 @@ fn focus(_id: &str) {
 
 // The pressed button often disappears with the change it made. Then the
 // browser drops the focus, and the keyboard would start at the top again.
-fn rescue_focus() {
+pub(crate) fn rescue_focus(_id: &str) {
     #[cfg(target_arch = "wasm32")]
     {
         let lost = web_sys::window()
@@ -225,12 +225,12 @@ fn rescue_focus() {
                     .is_none_or(|e| e.tag_name().eq_ignore_ascii_case("body"))
             });
         if lost {
-            focus(TITLE);
+            focus(_id);
         }
     }
 }
 
-async fn apply(client: Client, operation: &str, input: Value) -> Result<(), ApiError> {
+pub(crate) async fn apply(client: Client, operation: &str, input: Value) -> Result<(), ApiError> {
     let plan = client.plan(operation, &input).await?;
     client
         .confirm(&plan.digest)
@@ -243,11 +243,11 @@ async fn apply(client: Client, operation: &str, input: Value) -> Result<(), ApiE
 /// the composer.
 pub(crate) fn control(action: &str) -> Option<(&'static str, &'static str)> {
     Some(match action {
-        "claim" => ("Claim", "support.claim"),
+        "claim" => ("I’ll take it", "support.claim"),
         "assign" => ("Hand over", "support.assign"),
         "release" => ("Release", "support.release"),
         "wait_player" => ("Wait for the player", "support.wait"),
-        "wait_staff" => ("Wait for staff", "support.wait"),
+        "wait_staff" => ("Wait for the team", "support.wait"),
         "escalate" => ("Escalate", "support.escalate"),
         "resolve" => ("Solved", "support.resolve"),
         "close" => ("Close", "support.close"),
@@ -396,6 +396,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
             }
         }
     });
+    let accounts = use_accounts();
     // Pin the first result only once both permitted sources have loaded.
     // Reordering on refresh must never move a draft into another thread.
     let mut pinned = use_signal(|| None::<Target>);
@@ -448,7 +449,7 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
     let empty = match show().as_str() {
         "mine" => "Nothing assigned to you",
         "ended" => "Nothing finished yet",
-        _ => "The inbox is empty",
+        _ => "The inbox is empty. Players write to you with /support in the game.",
     };
     let visible = rows.into_iter().skip(current * SIZE).take(SIZE);
     rsx! {
@@ -486,7 +487,8 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
                 } else {
                     ul { class: "players-inbox-list", aria_label: "Inbox items",
                         for entry in visible {
-                            InboxRow { key: "{entry.target.id()}", selected: selected == Some(entry.target), entry }
+                            InboxRow { key: "{entry.target.id()}", selected: selected == Some(entry.target),
+                                opened: initial.is_some(), owner: entry.owner(&accounts), entry }
                         }
                     }
                     if count > SIZE {
@@ -519,7 +521,13 @@ pub(super) fn Inbox(initial: Option<String>) -> Element {
 }
 
 #[component]
-fn InboxRow(entry: queue::Entry, selected: bool) -> Element {
+fn InboxRow(
+    entry: queue::Entry,
+    /// Shown beside the list. On a phone only what somebody opened is shown.
+    selected: bool,
+    opened: bool,
+    owner: Option<String>,
+) -> Element {
     let roster = use_context::<Roster>();
     let nav = use_navigator();
     let target = entry.target;
@@ -530,17 +538,23 @@ fn InboxRow(entry: queue::Entry, selected: bool) -> Element {
         queue::Target::Conversation(_) => format!("Open conversation with {name}"),
         queue::Target::Report(_) => format!("Open {} about {name}", entry.kind.to_lowercase()),
     };
+    let status = [Some(entry.status.to_owned()), owner]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     rsx! {
         li { class: "players-pick", "data-selected": "{selected}",
             PlayerName { reference: entry.player }
-            button { id: "open-{target.id()}", r#type: "button", aria_pressed: selected, aria_label: label,
+            button { id: "open-{target.id()}", r#type: "button", aria_pressed: selected && opened, aria_label: label,
                 onclick: move |_| {
                     nav.push(target.link(roster.network));
                     if matches!(target, queue::Target::Conversation(_)) { focus(TITLE); }
                 },
                 span { class: "players-inbox-kind ui-caption", title: entry.kind,
                     Icon { glyph: entry.icon, size: 16 }
-                    if !entry.status.is_empty() { "{entry.status} · " }
+                    if !status.is_empty() { "{status} · " }
                     When { at: entry.waiting.unwrap_or(entry.updated).to_string() }
                 }
                 if let queue::Target::Conversation(id) = target {
@@ -586,16 +600,19 @@ pub(crate) fn Snippet(id: TicketId) -> Element {
     }
 }
 
-fn status(ticket: &Ticket, accounts: &[Account]) -> String {
-    let Some(owner) = ticket.assignee.as_deref() else {
-        return ticket.state.label().into();
-    };
-    let name = accounts::name(accounts, owner);
-    if ticket.state == State::Assigned {
-        format!("Assigned to {name}")
-    } else {
-        format!("{} · {name}", ticket.state.label())
-    }
+fn status(ticket: &Ticket, accounts: &[Account], mine: bool) -> String {
+    let ended = matches!(ticket.state, State::Resolved | State::Closed);
+    let owner = ticket
+        .assignee
+        .as_deref()
+        .filter(|_| !ended)
+        .and_then(|owner| accounts::has(accounts, owner, mine));
+    [Some(ticket.state.label().to_owned()), owner]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
 }
 
 #[component]
@@ -639,7 +656,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
             return;
         }
         if *opened.peek() {
-            rescue_focus();
+            rescue_focus(TITLE);
         } else {
             opened.set(true);
             focus(TITLE);
@@ -689,10 +706,10 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
                     Err(error) => problem.set(Some(refused(&error))),
                     Ok(()) => feedback.saved(
                         match action {
-                            "claim" => "Conversation claimed.",
-                            "release" => "Conversation released.",
+                            "claim" => "You have this conversation now.",
+                            "release" => "Nobody has this conversation now.",
                             "escalate" => "Conversation escalated.",
-                            "resolve" => "Conversation resolved.",
+                            "resolve" => "Conversation solved.",
                             "reopen" => "Conversation reopened.",
                             _ => "Waiting status updated.",
                         },
@@ -770,7 +787,7 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
     rsx! {
         section { class: "ui-stack studio-support-thread", aria_labelledby: TITLE,
             {warning(delay, "this conversation")}
-            Header { ticket: ticket.clone(), accounts: accounts.clone(), actions: current.actions.clone(), busy: busy() || sending() || review.read().is_some(),
+            Header { ticket: ticket.clone(), accounts: accounts.clone(), mine: route == Some(reply::Path::Owned), actions: current.actions.clone(), busy: busy() || sending() || review.read().is_some(),
                 on_action: press }
             if let Some(message) = problem() {
                 Alert { title: "The change was not confirmed", tone: AlertTone::Warning, body: message }
@@ -831,6 +848,9 @@ fn Conversation(id: String, mut changes: Signal<u64>) -> Element {
 pub(crate) fn Header(
     ticket: Ticket,
     accounts: Vec<Account>,
+    /// The reader is the one who answers it.
+    #[props(default)]
+    mine: bool,
     actions: Vec<String>,
     busy: bool,
     on_action: EventHandler<&'static str>,
@@ -850,10 +870,11 @@ pub(crate) fn Header(
     let offered = ORDER
         .into_iter()
         .filter(|name| actions.iter().any(|a| a == name))
+        // An answer takes the conversation. Taking it first is for a team.
+        .filter(|name| *name != "claim" || !accounts::alone(&accounts))
         .filter_map(|name| Some((name, control(name)?.0)));
     let (visible, extra): (Vec<_>, Vec<_>) = offered.partition(|(action, _)| {
-        matches!(*action, "claim" | "reopen")
-            || (*action == "resolve" && ticket.first_reply_at.is_some())
+        *action == "reopen" || (*action == "resolve" && ticket.first_reply_at.is_some())
     });
     let items = extra
         .iter()
@@ -863,7 +884,7 @@ pub(crate) fn Header(
         header { class: "ui-stack",
             div { class: "ui-row",
                 h2 { id: TITLE, tabindex: "-1", PlayerName { reference: ticket.player } }
-                span { class: "ui-caption", "{status(&ticket, &accounts)}" }
+                span { class: "ui-caption", "{status(&ticket, &accounts, mine)}" }
             }
             div { class: "ui-row", role: "group", aria_label: "Conversation actions",
                 for (action, label) in visible {
@@ -1059,6 +1080,14 @@ mod tests {
         let ticket = thread().ticket;
         assert_eq!(control("assign"), Some(("Hand over", "support.assign")));
         assert_eq!(
+            status(&ticket, &[], false),
+            "Waiting for the team · Somebody from the team has this"
+        );
+        assert_eq!(
+            status(&ticket, &[], true),
+            "Waiting for the team · You have this"
+        );
+        assert_eq!(
             input(&ticket, "close", "")["expected_revision"],
             ticket.revision
         );
@@ -1074,7 +1103,7 @@ mod tests {
         view.actions = vec!["claim".into(), "assign".into()];
         assert_eq!(reply::path(&view, true), Some(reply::Path::ClaimFirst));
         assert_eq!(reply::path(&view, false), None);
-        assert_eq!(status(&view.ticket, &[]), "Nobody has taken this yet");
+        assert_eq!(status(&view.ticket, &[], false), "");
         view.ticket.state = State::Escalated;
         view.actions = vec!["assign".into()];
         assert_eq!(reply::path(&view, true), None);
@@ -1165,9 +1194,9 @@ mod tests {
         let shown: Vec<_> = lines.values().collect();
         assert_eq!(shown[0].body, "<b>Help</b>");
         assert_eq!(transcript::author(shown[0], &[], "Diver"), "Diver");
-        assert_eq!(transcript::delivery(shown[0].delivery), "Delivered");
+        assert_eq!(transcript::delivery(shown[0]), None);
         assert_eq!(transcript::author(shown[1], &[], "Diver"), "Staff member");
-        assert_eq!(transcript::delivery(shown[1].delivery), "Queued");
+        assert_eq!(transcript::delivery(shown[1]), Some("Queued"));
         assert_eq!(time(shown[1].at), "15:31");
     }
 

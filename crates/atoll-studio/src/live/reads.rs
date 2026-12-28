@@ -17,6 +17,30 @@ pub(crate) fn warning(delay: Delay, what: &str) -> Element {
     }
 }
 
+/// The host answers a limited number of requests of one account at a time, and
+/// a page that opens by its address can ask for more. Ask again a moment later
+/// instead of leaving a hole in the page. Only for reads.
+pub(crate) async fn patient<T>(
+    mut ask: impl AsyncFnMut() -> Result<T, ApiError>,
+) -> Result<T, ApiError> {
+    for millis in [200, 600, 1_500] {
+        match ask().await {
+            Err(error) if error.code == ErrorCode::RateLimited && error.retryable => {
+                pause(millis).await;
+            }
+            answer => return answer,
+        }
+    }
+    ask().await
+}
+
+async fn pause(millis: u32) {
+    #[cfg(all(test, not(target_arch = "wasm32")))]
+    tokio::time::sleep(std::time::Duration::from_millis(u64::from(millis / 10))).await;
+    #[cfg(not(all(test, not(target_arch = "wasm32"))))]
+    super::wait(millis).await;
+}
+
 struct Last<K, T> {
     key: Option<K>,
     snapshot: Kept<T>,
@@ -87,6 +111,40 @@ pub(crate) fn use_kept_by<
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn a_read_waits_for_a_busy_host_and_for_nothing_else() {
+        let answer = |code, retryable| {
+            let mut error = ApiError::new(code, "Failed");
+            error.retryable = retryable;
+            Err::<u8, _>(error)
+        };
+        let mut asked = 0;
+        let read = patient(async || {
+            asked += 1;
+            if asked < 3 {
+                answer(ErrorCode::RateLimited, true)
+            } else {
+                Ok(5)
+            }
+        });
+        assert_eq!(read.await, Ok(5));
+        assert_eq!(asked, 3);
+        for (code, retryable, times) in [
+            (ErrorCode::RateLimited, true, 4),
+            (ErrorCode::RateLimited, false, 1),
+            (ErrorCode::Unavailable, true, 1),
+            (ErrorCode::Forbidden, false, 1),
+        ] {
+            let mut asked = 0;
+            let read = patient(async || {
+                asked += 1;
+                answer(code, retryable)
+            });
+            assert_eq!(read.await.unwrap_err().code, code);
+            assert_eq!(asked, times);
+        }
+    }
+
     #[test]
     fn refresh_failure_preserves_a_form_only_for_its_record_and_until_access_is_lost() {
         let now = Timestamp::now();

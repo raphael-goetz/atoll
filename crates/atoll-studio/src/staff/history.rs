@@ -58,20 +58,36 @@ pub(crate) fn day(at: Timestamp) -> String {
     at.into_jiff().strftime("%Y-%m-%d").to_string()
 }
 
+fn clock(at: Timestamp) -> String {
+    #[cfg(target_arch = "wasm32")]
+    {
+        let local = js_sys::Date::new(&js_sys::JsString::from(at.to_string()).into());
+        format!("{:02}:{:02}", local.get_hours(), local.get_minutes())
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    at.into_jiff().strftime("%H:%M").to_string()
+}
+
+/// A moment that somebody waits for: the time today, else also the date.
+pub(crate) fn moment(at: Timestamp, now: Timestamp) -> String {
+    let (then, today) = (day(at), day(now));
+    if then == today {
+        clock(at)
+    } else {
+        format!("{}, {}", date(&then, &today), clock(at))
+    }
+}
+
 /// The time on the visitor's clock. A chat is read line by line, and six
 /// lines from "just now" say nothing about their order.
 #[component]
 pub(crate) fn TimeOfDay(at: Timestamp) -> Element {
+    let text = clock(at);
     #[cfg(target_arch = "wasm32")]
-    let (text, full) = {
-        let local = js_sys::Date::new(&js_sys::JsString::from(at.to_string()).into());
-        (
-            format!("{:02}:{:02}", local.get_hours(), local.get_minutes()),
-            String::from(local.to_string()),
-        )
-    };
+    let full =
+        String::from(js_sys::Date::new(&js_sys::JsString::from(at.to_string()).into()).to_string());
     #[cfg(not(target_arch = "wasm32"))]
-    let (text, full) = (at.into_jiff().strftime("%H:%M").to_string(), at.to_string());
+    let full = at.to_string();
     rsx! { time { class: "ui-caption", datetime: at.to_string(), title: full, "{text}" } }
 }
 
@@ -115,6 +131,14 @@ pub(super) fn use_clock() {
             now.set(Timestamp::now());
         }
     });
+}
+
+/// The time now, for texts about something that ends. Read again each minute.
+pub(crate) fn use_now() -> Timestamp {
+    if let Some(Clock(minute)) = try_consume_context::<Clock>() {
+        minute();
+    }
+    Timestamp::now()
 }
 
 fn elapsed(at: Timestamp, now: Timestamp) -> String {
@@ -227,6 +251,7 @@ pub(crate) fn History(
     let workspace = use_context::<Workspace>();
     let client = workspace.client;
     let mut all = use_signal(|| false);
+    let mut visits = use_signal(|| false);
     let allowed = super::use_allowed("game.results.list");
     let (mut results, delay) = crate::live::reads::use_kept(use_reactive!(|player| async move {
         if player.is_none() || !allowed() {
@@ -247,10 +272,15 @@ pub(crate) fn History(
             report: None,
         }));
     }
-    history.extend(stays(sessions.into_iter().map(|session| {
+    // Where somebody was says least, and it is most of the lines.
+    let stays = stays(sessions.into_iter().map(|session| {
         let server = roster.server(session.destination.backend).map(|s| s.name);
         (session.started_at, session.ended_at, server)
-    })));
+    }));
+    let visited = !stays.is_empty();
+    if visits() {
+        history.extend(stays);
+    }
     history.sort_by_key(|entry| std::cmp::Reverse(entry.at));
     let total = history.len();
     let today = day(Timestamp::now());
@@ -266,7 +296,7 @@ pub(crate) fn History(
     }
     rsx! {
         {crate::live::reads::warning(delay, "rounds")}
-        if !days.is_empty() {
+        if !days.is_empty() || visited {
             section { class: "players-history",
                 h3 { "History" }
                 for (date, lines) in days {
@@ -286,9 +316,15 @@ pub(crate) fn History(
                         }
                     }
                 }
-                if total > 6 {
-                    Button { label: if all() { "Show less" } else { "Show earlier activity" },
-                        variant: ButtonVariant::Ghost, on_press: move |_| all.toggle() }
+                div { class: "ui-row",
+                    if total > 6 {
+                        Button { label: if all() { "Show less" } else { "Show earlier activity" },
+                            variant: ButtonVariant::Ghost, on_press: move |_| all.toggle() }
+                    }
+                    if visited {
+                        Button { id: "profile-visits", label: if visits() { "Hide visits" } else { "Show visits" },
+                            expanded: visits(), variant: ButtonVariant::Ghost, on_press: move |_| visits.toggle() }
+                    }
                 }
             }
         }
@@ -347,6 +383,15 @@ mod tests {
             "26 December"
         );
         assert_eq!(elapsed(now, now), "just now");
+    }
+
+    #[test]
+    fn an_end_later_than_today_names_its_day() {
+        let now: Timestamp = "2026-12-27T14:10:00Z".parse().unwrap();
+        let at = |text: &str| moment(text.parse().unwrap(), now);
+        assert_eq!(at("2026-12-27T14:20:00Z"), "14:20");
+        assert_eq!(at("2026-12-28T00:05:00Z"), "28 December, 00:05");
+        assert_eq!(at("2027-01-03T14:10:00Z"), "3 January 2027, 14:10");
     }
 
     #[test]

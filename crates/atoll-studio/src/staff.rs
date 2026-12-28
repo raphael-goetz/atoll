@@ -2,12 +2,13 @@
 //! exact epoch and destination offered by the authenticated directory.
 mod change;
 mod chat;
-pub(crate) use change::{Change, problem};
+pub(crate) use change::{About, Change, Decisions, problem};
 mod desk;
 pub(crate) mod history;
 mod observation;
 mod privacy;
 pub(crate) mod sanctions;
+pub(crate) mod takeback;
 pub(crate) use privacy::Privacy;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -24,7 +25,7 @@ use serde_json::json;
 use crate::workspace::Session as Workspace;
 pub(crate) use chat::ChatScreen;
 pub(crate) use desk::{Desk, Roster, Tab};
-pub(crate) use observation::Move;
+pub(crate) use observation::Watch;
 
 /// Directory listing and its live subscription.
 pub(crate) const DIRECTORY: &str = "player.directory";

@@ -30,10 +30,52 @@ pub(crate) fn name(accounts: &[Account], id: &str) -> String {
         .map_or_else(|| "Staff member".into(), Account::label)
 }
 
+/// The name, where this account may read it.
+pub(crate) fn person(accounts: &[Account], id: &str) -> Option<String> {
+    accounts.iter().find(|a| a.id == id).map(Account::label)
+}
+
+/// "Sam has this". The one line about who works on something. A person who
+/// works alone does not need it.
+pub(crate) fn has(accounts: &[Account], id: &str, mine: bool) -> Option<String> {
+    if alone(accounts) {
+        return None;
+    }
+    if mine {
+        return Some("You have this".into());
+    }
+    let who = person(accounts, id).unwrap_or_else(|| "Somebody from the team".into());
+    Some(format!("{who} has this"))
+}
+
+/// Whether nobody else could answer. Without the right to read the accounts
+/// Studio does not know, so it speaks of a team.
+pub(crate) fn alone(accounts: &[Account]) -> bool {
+    accounts.iter().filter(|a| a.state == "active").count() == 1
+}
+
+#[derive(Clone, Copy)]
+struct Shared(Resource<Vec<Account>>);
+
+/// One read for the whole desk. Its list, a panel and an answer all show who
+/// decided something.
+pub(super) fn share() {
+    let list = use_list();
+    use_context_provider(|| Shared(list));
+}
+
 pub(crate) fn use_accounts() -> Vec<Account> {
+    let list = match use_hook(try_consume_context::<Shared>) {
+        Some(Shared(list)) => list,
+        None => use_list(),
+    };
+    list.read().clone().unwrap_or_default()
+}
+
+fn use_list() -> Resource<Vec<Account>> {
     let allowed = crate::staff::use_allowed("account.list");
     let installation = use_hook(crate::origin_client);
-    let list = use_resource(move || {
+    use_resource(move || {
         let installation = installation.clone();
         async move {
             if allowed()
@@ -44,8 +86,7 @@ pub(crate) fn use_accounts() -> Vec<Account> {
             }
             Vec::new()
         }
-    });
-    list.read().clone().unwrap_or_default()
+    })
 }
 
 #[component]
