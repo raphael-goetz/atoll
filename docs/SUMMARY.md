@@ -12,6 +12,7 @@
 - [Ghost House](guide/ghost-house.md)
 - [Open the Ghost House gate](guide/lobby.md)
 - [Menus that reach the whole network](guide/menu-actions.md)
+- [Give a kit or run an operation from a menu](guide/menu-buttons.md)
 - [Upload assets and worlds](guide/assets.md)
 - [Add a map](guide/maps.md)
 - [Build in the game](guide/building.md)
