@@ -94,8 +94,15 @@ impl Tool {
             Self::Move => "Move",
             Self::Markers => "Markers",
             Self::Compare => "Compare",
-            Self::Cut => "Cut at a height",
+            Self::Cut => "Cut",
             Self::Comments => "Comments",
+        }
+    }
+
+    fn heading(self) -> &'static str {
+        match self {
+            Self::Cut => "Cut at a height",
+            _ => self.label(),
         }
     }
 }
@@ -361,7 +368,7 @@ pub(super) fn Viewer(
             for choice in tools.into_iter().flatten() {
                 Button { key:"{choice.label()}", label:choice.label(), size:ControlSize::Small,
                     id:format!("map-tool-{}",choice.label().split_whitespace().next().unwrap_or_default().to_lowercase()),
-                    icon:choice.icon(), icon_only:true,
+                    icon:choice.icon(),
                     variant:ButtonVariant::Quiet, pressed:active==Some(choice),
                     controls:"map-inspector",
                     on_press:move |_| {
@@ -371,7 +378,7 @@ pub(super) fn Viewer(
                     } }
             }
             if has_terrain && !failed_graphics {
-                Button { id:"map-fit", label:"Fit map", icon:Glyph::FullScreen, icon_only:true, variant:ButtonVariant::Quiet,
+                Button { id:"map-fit", label:"Fit", icon:Glyph::FullScreen, variant:ButtonVariant::Quiet,
                     size:ControlSize::Small, on_press:move |_| on_fit.call(()) }
             }
             if let Some(y) = current.clip {
@@ -426,7 +433,7 @@ pub(super) fn Viewer(
             aside { id:"map-inspector", class:"map-inspector", hidden:active.is_none(), aria_label:"Map inspector",
                 if let Some(open) = active {
                     div { class:"ui-row map-inspector-head",
-                        h2 { "{open.label()}" }
+                        h2 { "{open.heading()}" }
                         Button { label:"Close panel", icon:Glyph::Close, icon_only:true, variant:ButtonVariant::Quiet,
                             on_press:move |_| tool.set(None) }
                     }

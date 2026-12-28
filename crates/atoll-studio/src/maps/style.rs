@@ -19,6 +19,10 @@ r#"
   padding:.25rem; gap:.25rem; max-inline-size:calc(100% - 1.5rem); background:var(--canvas); border:1px solid var(--card-edge) }
 .map-tools > :is(code,.ui-caption) { padding-inline:.5rem }
 .map-tools .ui-btn[aria-pressed=true] { background:var(--card); color:var(--text); box-shadow:inset 0 -2px var(--series-1) }
+/* Signs alone where the words do not fit. The word stays the name and the tooltip of the button. */
+@container map-page (width < 46rem) { .map-tools .ui-btn-text { position:absolute; inset:0; opacity:0 } }
+@container map-page (width < 76rem) { .map-workspace[data-panel=true] .map-tools .ui-btn-text { position:absolute; inset:0; opacity:0 } }
+.map-tools .ui-btn { position:relative }
 .map-workspace { display:grid; grid-template-columns:minmax(0,1fr); align-items:start; --map-height:max(22rem,calc(100dvh - 11.5rem)) }
 .map-workspace[data-panel=true] { grid-template-columns:minmax(0,1fr) clamp(20rem,31%,25rem) }
 .map-scene,.map-inspector { min-inline-size:0 }
