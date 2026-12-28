@@ -72,6 +72,64 @@ it has no model, its permanent ID. Adding or removing that model changes
 the group. Replacing one model with another preserves the selector. A
 change to the cooldown duration takes effect on the next use.
 
+## What players see during a live update
+
+Update the control plane, nodes and game servers together.
+
+On a compatible release players who load the new pack stay on the same
+server. They keep their position and inventory. Keep the same explicit cooldown group
+to preserve a running cooldown across model changes. The server changes all its
+definitions together between ticks. Each player gets an offer in play if
+the pack changed. A balance change with the same pack needs no download.
+Players can finish loading at different times.
+
+- A held item keeps its identity. Its name and appearance update when the
+  player has the pack it needs. An item whose definition disappeared stays
+  in the inventory as an inactive fallback. Restoring a compatible
+  definition brings it back. Worn armor stays on its owner without giving
+  protection. Stored and dropped items update when a player moves or picks
+  them up.
+- Open menus and conversations close. Open them again for the new text
+  and actions. NPCs stay in place. HUD layers redraw, with text fallbacks
+  while icons are unavailable.
+- A placed stool stays where it is. Someone sitting on it keeps their seat
+  until they stand. The next rider gets the new height. Living mobs keep
+  their health and use the new drops when they die.
+- Emitters start on the new schedule as each player becomes ready.
+  A long sound triggered by a block can keep playing after the switch.
+  You can repaint a rig by changing its texture bindings while the same
+  actor keeps moving.
+- Only your own inventory waits for your pack. What other players hold,
+  wear or drop changes at the switch, so until your pack is ready you can see
+  a missing model on their equipment or on the ground.
+- If the new definition has a lower stack limit or durability, stacks that are
+  larger or more worn become inactive. They keep their count and wear, and
+  work again once a release allows them.
+- A running scene ends at the switch. Its viewer gets their camera, title and
+  sound back and can start it again from the new release. A change to a scene
+  itself needs a new server.
+
+Kraken packs are required. If a player declines, the download fails or
+it times out during play, the proxy moves that player to the waiting room
+and asks them to reconnect. If the waiting room is unavailable, the player
+disconnects. See [pack behavior](pack-hosting.md#declining-during-play).
+
+In Studio, **Content**, **More actions**, **Versions**, **Servers using this
+version** shows the release each server has applied. In the API, compare `instance.list` fields
+`content_release`, `runtime.release` and `generation`. A live update keeps
+the same generation. `group.get` shows `rollout.strategy` and `rollout.reason`.
+
+A change such as adding a custom block requires a new server. The whole
+release then takes the [replacement path](rollouts.md).
+Lobby players move to another lobby. A writable world restarts in place.
+A match in progress keeps its original release and pack. See the
+[complete list of live changes](content-delivery.md#which-changes-are-live).
+
+Menus, kits, rewards, games and NPCs can refer to your items, blocks,
+fonts and HUDs, and games to your mobs. An entry that refers to a definition
+of your own schemas keeps the whole release off your servers. `group.get`
+then names the entry under `content.blocked`.
+
 ## The live boundary
 
 1. Control keeps the acknowledged assignment intact. Only the owning
@@ -196,7 +254,7 @@ allows exactly the definitions that the server's compiler registers
 (`Compiler::server`, the one profile that control, node and server share),
 every release output and the item allocation. Items, blocks, furniture,
 fonts, HUDs, rigs, mobs, sounds, emitters and
-[scenes](../guide/publish-content.md#publish-a-scene) are part of it.
+[scenes](../development/scenes.md) are part of it.
 Menus, kits, rewards, games and NPCs that refer to them stay in the
 server's view and resolve against the staged Java build. The proxy
 delivers the pack itself. A scene uses the rigs, clips, fonts and sounds
@@ -214,6 +272,30 @@ lacks one the release needs, the Kraken compiler rejects the view and the
 server does not become ready.
 
 ## Failure and recovery
+
+If the controller cannot use a release, for example because its pack does
+not build, no server is touched. `group.get` shows the release and the
+reason under `content.blocked`. Publish a corrected release, or call
+`group.content.set` again to retry the same one. A release whose rollout
+failed shows up there too. Short errors go away by themselves: the entry
+says `retrying`, and the next attempt comes within five minutes.
+
+If a live update fails verification or installation, the server keeps its
+working release. The rollout asks any servers that already switched to
+return to the previous release. Look for the reason in `group.get` and
+the affected server's entry in `kraken.consumer.list`.
+If a server misses the deadline for restoring the previous release,
+`group.get` shows `restore_failed`. The unconfirmed servers drain.
+Run `group.reconcile` after they exit to restore capacity.
+
+A new server that cannot fetch or verify its release does not start. Its
+status shows `failed` with a reason such as `content_unavailable`, and
+during a rollout the previous lobby keeps serving. If you stop Atoll in
+the middle of a rollout, the next start restores the previous lobby and
+then begins the rollout again. A server that restarts
+while the control plane is away reuses the release it already verified.
+
+### Every case
 
 - **No pin:** nothing is fetched and no section is written, so the server
   runs vanilla.
