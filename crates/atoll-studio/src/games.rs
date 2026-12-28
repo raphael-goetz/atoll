@@ -1,6 +1,9 @@
 //! Games in one network. The gallery, three-step creation flow and each
 //! game's linked tabs share no edit buffers or plans across network changes.
 mod actions;
+mod bots;
+mod chain;
+mod changes;
 mod detail;
 mod duration;
 mod form;
@@ -13,6 +16,7 @@ mod refresh;
 mod rounds;
 mod rules;
 mod story;
+mod update;
 mod versions;
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
@@ -28,6 +32,7 @@ use serde_json::json;
 
 use crate::{Route, actions::Action, instances::read, live, workspace::Session};
 use actions::{Confirmation, use_changes};
+pub(super) use chain::provide as provide_updates;
 use form::Template;
 use model::{Counts, Game, Row};
 use picture::{Picture, use_map};
@@ -332,7 +337,7 @@ fn GameCard(
             .as_ref()
             .and_then(|r| r.as_ref().ok())
             .map_or(Counts::default(), |p| p.counts(game));
-        game.state(counts, servers())
+        game.state(counts, servers(), None)
     } else {
         match (row.tested, row.published) {
             (Some(false), _) => (Mood::Attention, "Last test failed".into()),
