@@ -99,6 +99,8 @@ impl ReadOperation for List {
         }
     }
 
+    const CHECKS_ROWS: bool = true;
+
     // One player who was hidden, renamed or erased a moment ago must not cost
     // the reader the whole page.
     fn read_rows(output: &Self::Output) -> Option<RowCheck> {

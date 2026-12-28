@@ -170,7 +170,12 @@ pub trait ReadOperation: Operation {
         None
     }
 
-    /// Recheck each entry of the output's `items` by itself.
+    /// Set this together with [Self::read_rows]. Registration then checks that
+    /// the output has `items` to take a row from.
+    const CHECKS_ROWS: bool = false;
+
+    /// Recheck each entry of the output's `items` by itself. The answer goes
+    /// out without the entries at the returned positions.
     fn read_rows(_: &Self::Output) -> Option<RowCheck> {
         None
     }
@@ -214,6 +219,9 @@ pub enum RegistrationError {
     /// The name or required metadata is invalid.
     #[error("invalid operation metadata for {0:?}")]
     InvalidMetadata(&'static str),
+    /// A read checks single rows, but its output has no list named `items`.
+    #[error("{0} checks its rows but returns no list named items")]
+    NoRows(&'static str),
     /// A read was registered as a mutation or vice versa.
     #[error("operation risk does not match handler kind for {0}")]
     WrongRisk(&'static str),
@@ -246,6 +254,12 @@ fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) ->
             rows: O::read_rows(&output),
             repeat: None,
         };
+        if access.rows.is_some() && !O::CHECKS_ROWS {
+            return Err(ApiError::new(
+                ErrorCode::Internal,
+                "This operation checks its rows without declaring it",
+            ));
+        }
         if access.check.is_some() || access.rows.is_some() {
             ctx.service::<WriteServices>()?;
         }
@@ -352,6 +366,7 @@ impl Registry {
         &mut self,
         operation: O,
     ) -> Result<(), RegistrationError> {
+        checks_rows::<O>()?;
         self.insert(operation, false, true, read::<O>)
     }
 
@@ -364,6 +379,7 @@ impl Registry {
         operation: O,
         budget: Option<std::time::Duration>,
     ) -> Result<(), RegistrationError> {
+        checks_rows::<O>()?;
         self.insert(operation, false, false, read::<O>)?;
         if let Some(entry) = self.entries.get_mut(O::NAME) {
             entry.budget = budget;
@@ -670,6 +686,14 @@ impl Registry {
         }
         result.map_err(|error| ctx.annotate(error))
     }
+}
+
+fn checks_rows<O: ReadOperation>() -> Result<(), RegistrationError> {
+    let listed = |schema: &Value| schema["properties"]["items"]["type"] == "array";
+    if O::CHECKS_ROWS && !listed(&descriptor::<O>().output_schema) {
+        return Err(RegistrationError::NoRows(O::NAME));
+    }
+    Ok(())
 }
 
 fn valid_name(name: &str) -> bool {
