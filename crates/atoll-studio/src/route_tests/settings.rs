@@ -1539,7 +1539,7 @@ async fn a_network_is_closed_for_strangers_and_friends_are_invited_on_one_page()
     assert!(html.contains("Alex") && html.contains("Not here yet"));
     assert!(!html.contains("joining-find"));
 
-    press(&mut dom, "Remove Alex");
+    interact(&mut dom, "joining-remove-Alex", None);
     let html = settle(&mut dom, "one person less", |html| {
         html.contains("Only the 1 person you invited") && !html.contains("Alex")
     })

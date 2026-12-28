@@ -38,7 +38,7 @@ const CLOSED_FOR: [(&str, &str); 7] = [
 const KEEP: &str = "keep";
 
 /// The state in one line, also for the list of settings.
-pub(in crate::settings) fn words(view: &AccessView, now: Timestamp) -> String {
+pub(in crate::integrations::settings) fn words(view: &AccessView, now: Timestamp) -> String {
     match (view.access, view.guests) {
         (Access::Everyone, _) => "Everyone with the address".into(),
         (Access::Invited, 0) => "Only the team, nobody is invited yet".into(),
@@ -296,7 +296,7 @@ fn Invited(guests: Guests, may_change: bool, on_changed: EventHandler<()>) -> El
                     actions: may_change.then(|| {
                         let name = guest.name.clone();
                         rsx! {
-                            Button { label: "Remove {guest.name}", icon: atoll_ui::Glyph::Close, icon_only: true,
+                            Button { id: "joining-remove-{guest.name}", label: "Remove {guest.name}", icon: atoll_ui::Glyph::Close, icon_only: true,
                                 variant: ButtonVariant::Quiet, disabled: !ready,
                                 on_press: move |_| remove.call(name.clone()) }
                         }

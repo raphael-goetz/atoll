@@ -345,7 +345,7 @@ fn ScopedWorkspace(
         }
         StudioFrame {
             title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
-            home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1, door: crate::settings::door(address.read().2),
+            home: Route::overview(selected).to_string(), address: address().0, local_only: address.read().1, door: crate::integrations::settings::door(address.read().2),
             network: rsx! { networks::Menu { disabled: busy, expanded: switcher } },
             notice: rsx! { status::ConnectionLine { connection, throttled, heartbeat } },
             on_shortcuts: move |_| shortcuts.set(true),

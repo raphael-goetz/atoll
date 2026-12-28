@@ -38,7 +38,7 @@ pub fn is_player_name(name: &str) -> bool {
 }
 
 /// Request of `network.access.set`.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct SetAccess {
     /// Who may join from now on.
