@@ -863,10 +863,10 @@ fn with_staged<T>(
         && let Some(target) = binding::current(state)?
         && staged.id.as_ref() != Some(&target.id)
     {
-        return Err(unavailable(
-            "The configured repository has changed. Check its mount",
-        ));
-
+        // A folder that opens but belongs to another key has its own reason.
+        return Err(staged.inventory.as_ref().err().cloned().unwrap_or_else(|| {
+            unavailable("The configured repository has changed. Check its mount")
+        }));
     }
     run(staged)
 }
