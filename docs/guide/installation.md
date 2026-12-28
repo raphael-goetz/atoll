@@ -112,7 +112,7 @@ binaries elsewhere.
 
 | Unit | Role | Command | Configuration |
 |---|---|---|---|
-| `atoll.service` | All-in-one host | `atoll up` | `/etc/atoll/atoll.env`; set `ATOLL_UP_ARGS=--listen-public 0.0.0.0:25565` to accept remote players |
+| `atoll.service` | All-in-one host | `atoll up` | `/etc/atoll/atoll.env`; set `ATOLL_UP_ARGS=--friends` to accept players from other computers |
 | `atoll-control.service` | Control plane, API, Studio and MCP | `atoll api serve` | `/etc/atoll/control.env`; a remote listener needs `--tls-cert`, `--tls-key` and `--origin` |
 | `atoll-node.service` | Node agent | `atoll node run` | `/etc/atoll/node.env` with the control URL and node tokens, and `/var/lib/atoll/node/node.toml` as in [Provision a host](../../crates/atoll-node/README.md#provision-a-host) |
 | `atoll-proxy.service` | Standalone proxy | `atoll-proxy` | `/etc/atoll/proxy.toml` as in the [proxy guide](../../crates/atoll-proxy/README.md#configuration) |
@@ -232,8 +232,15 @@ and `no-new-privileges`. State lives in named volumes under `/var/lib/atoll`.
 By default Atoll contacts one external service: Mojang's HTTPS session
 service, during online login. It sends no telemetry and checks for no
 updates. Studio, the API and MCP stay on loopback unless `atoll api serve`
-is configured with TLS. Only the Java listener can be exposed with
-`--listen-public`. Building from source additionally downloads crates and,
+is configured with TLS.
+
+| Port | Open to other computers | What it answers |
+|---|---|---|
+| 25565 | with `--friends` or `--listen-public` | Minecraft Java players |
+| 8081 | with `--friends` or `--listen-packs` | `GET` and `HEAD` for published resource packs, and nothing else |
+| 8080 | never under `atoll up` | Studio, the API and MCP |
+
+See [Let friends join](quickstart.md#let-friends-join). Building from source additionally downloads crates and,
 unless `PUMPKIN_MINECRAFT_SERVER_JAR` points to a local copy, the vanilla
 server data Pumpkin's build reads. See the
 [server build inputs](../../crates/atoll-server/README.md#build-inputs-and-offline-test).

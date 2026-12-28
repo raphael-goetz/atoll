@@ -10,7 +10,9 @@ from an operation. `--json` turns both into machine-readable output. Set
 | `Cannot bind Java proxy. Check --listen-public` | Another server uses port 25565. | Start with `--listen-public 127.0.0.1:25566` or stop the other server. |
 | `--listen-api requires a loopback address` | Studio, the API and MCP are local in all-in-one mode. | Reach them through an SSH tunnel, or run `atoll api serve` with TLS for remote access. |
 | `--offline-dev requires a loopback Java listener` | Offline mode skips account checks. | Use it only for local tests, without `--listen-public` on another address. |
-| `Press Ctrl-C to set up the first owner` | The data directory has no owner account yet. | Stop Atoll, run `atoll auth bootstrap` with the same `--data-dir`, then start it again. |
+| `Cannot open port 8081 for resource packs` | Another program uses the port. | Start with `--listen-packs 0.0.0.0:8082` or another free port, and forward that one in your router. |
+| `Without account checks anybody can call themselves by your name` | `--friends` and `--offline-dev` were used together. | Leave out `--offline-dev`. |
+| `Nobody can sign in to Studio yet` | The data directory has no owner account yet, and Atoll had no terminal to ask for a password in. | Stop Atoll, run the printed `atoll auth bootstrap` command, then start it again. |
 | `You are not signed in to …` | No session is saved for this host, or it has ended. | Run `atoll auth login`. A session ends after 30 minutes without use or 12 hours in total. |
 | `Staff approval required` | The change needs a staff member to confirm its exact plan. | Follow the next step in the message. Staff can use `atoll ops call <operation> --review`; `atoll ops call plan.list` shows plans that wait for them. |
 | `atoll status` says `Atoll is not running in this data directory` | Atoll is stopped, or it uses another data directory. | Pass the same `--data-dir` as `atoll up`. |
@@ -25,6 +27,33 @@ from an operation. `--json` turns both into machine-readable output. Set
 | macOS refuses to open `atoll` | The archive is not notarized and the browser marked the download. | Run `xattr -d com.apple.quarantine atoll atoll-proxy` in the archive directory after verifying the checksum. |
 | "This build carries no game templates" | Only release archives embed them. | Run `cargo xtask games` first and start Atoll in the repository. |
 | A source build of `atoll up` asks for `target/studio` | Only release archives embed Studio. | Run `cargo xtask studio` first, or pass `--studio-dir`. |
+
+## My friend cannot join
+
+Check these in order.
+
+1. **Atoll is open to other computers.** Its start message has an address "in
+   your home network". If it does not, stop Atoll and start it with
+   `atoll up --friends`.
+2. **The firewall of this computer lets Atoll through.** Test it from another
+   computer in your home network, with the address Atoll prints. If that fails,
+   allow incoming connections for `atoll`, or for the TCP ports 25565 and 8081.
+   macOS asks at the first start. You can change the answer in System Settings
+   under Network > Firewall.
+3. **The router forwards both ports.** Friends from elsewhere need the TCP
+   ports 25565 and 8081 forwarded to this computer. The home address of a
+   computer can change, so give it a fixed one in the router. Your own public
+   address often does not work from inside your home network, so let a friend
+   test it.
+4. **You have a public address of your own.** Compare the address your router
+   shows with the one a website shows for you. If they differ, or if yours
+   starts with `100.64` to `100.127`, your provider shares one address between
+   several customers and no forwarding helps. Ask the provider for a public
+   IPv4 address.
+
+If a friend joins but gets no resource pack, port 8081 is the one that is
+closed. If Minecraft refuses the account, your friend needs to sign in to the
+launcher again.
 
 ## Masked chat
 

@@ -20,9 +20,8 @@ atoll up
 From source, run `cargo xtask studio` once, then `cargo run -p atoll -- up`
 from the repository root. The development build reads `target/studio`.
 
-1. Wait for the lobby to become ready. For the first Studio sign-in, press
-   Ctrl-C, run `atoll auth bootstrap`, enter a password at the hidden prompt
-   and restart `atoll up`. Bootstrap runs once with control stopped. Use the same
+1. Choose a password for Studio when the first start asks for it. Without a
+   terminal, run `atoll auth bootstrap` once before the first start. Use the same
    `--data-dir DIR` on all commands if you change the default `~/.atoll/control`.
 2. Open the printed Studio URL, sign in as `owner` and connect a **Java
    26.4.1** client to `localhost:25565`. Watch the lobby and its player count
@@ -35,7 +34,8 @@ from the repository root. The development build reads `target/studio`.
 Management stays on loopback (port 8080). Use the printed origin with a
 [hosted MCP profile](docs/architecture/ai.md) and a network-scoped
 `network.read` grant for `instance_list`. HTTP MCP is at `/v1/mcp`.
-Only the Java listener can be exposed with `--listen-public ADDR`. By
+`atoll up --friends` lets other computers join and
+[says what to forward](docs/guide/quickstart.md#let-friends-join). By
 default the only external service contacted is Mojang's HTTPS session
 service during online login. For isolated tests, `atoll up --offline-dev`
 skips account verification and requires loopback. Keep the data directory
