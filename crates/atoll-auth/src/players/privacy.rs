@@ -745,14 +745,14 @@ mod tests {
 
     use atoll_store::{Storage, Store};
     use atoll_types::{
-        InstanceId, NetworkId,
+        InstanceId, NetworkId, OperationId,
         players::{AccountLink, Destination, ExternalAccount, LinkId, Profile},
     };
 
     use super::*;
     use crate::{
         Authenticator,
-        players::{Pending, upsert},
+        players::{GUESTS, Pending, upsert},
     };
 
     #[test]
@@ -985,8 +985,16 @@ mod tests {
         );
         observation.step(observe::Signal::Stop, now);
         assert!(observation.closed());
+        let invited = |name: &str| {
+            let row = json!({"id": OperationId::generate(), "name": name, "invited_at": now});
+            serde_json::from_value::<super::super::door::Invitation>(row).unwrap()
+        };
         let reference = store
             .write(|tx| {
+                for (person, name) in [(subject, "Next"), (other, "First")] {
+                    let key = (person.network, person.player);
+                    tx.put(GUESTS, &key, &invited(name), Some(0))?;
+                }
                 upsert(tx, other, profile("First"), now)?;
                 upsert(tx, elsewhere, profile("Next"), now)?;
                 tx.put(LINKS, &subject, &vec![link.clone()], Some(0))?;
@@ -1089,6 +1097,7 @@ mod tests {
                 assert!(tx.get(REFERENCES, &(subject.network, reference))?.is_none());
                 assert!(tx.get(NAMES, &(subject.network, "next".into()))?.is_none());
                 assert!(tx.get(EXTERNAL, &external_key)?.is_none());
+                assert!(tx.get(GUESTS, &(other.network, other.player))?.is_some());
                 assert_eq!(
                     tx.get(NAMES, &(subject.network, "first".into()))?
                         .unwrap()
