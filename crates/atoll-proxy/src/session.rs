@@ -13,6 +13,7 @@ use std::{
 };
 
 use atoll_control::queues::Entrance;
+use atoll_pack::host::PublicBaseUrl;
 use atoll_routing::{
     Purpose,
     seats::{Member, RequestId, SeatError},
@@ -50,6 +51,16 @@ pub(super) const VERIFY_PATIENCE: Duration = Duration::from_secs(20);
 /// How long a player in the waiting room waits for a place in the queue while
 /// the authority does not answer.
 const AUTHORITY_PATIENCE: Duration = Duration::from_secs(60);
+
+/// How a connection reached this proxy.
+pub(super) struct Arrival {
+    /// Where the client connects from.
+    pub ip: IpAddr,
+    /// Virtual host for routing.
+    pub host: String,
+    /// Where this client downloads packs, if not at the shared address.
+    pub packs: Option<PublicBaseUrl>,
+}
 
 pub(super) struct Session<'a> {
     migrating: bool,
@@ -164,14 +175,14 @@ impl<'a> Session<'a> {
         proxy: &'a Proxy,
         link: Peer,
         profile: Profile,
-        ip: IpAddr,
+        arrival: Arrival,
         mut registration: Registration,
         target: Target<'a>,
-        host: String,
     ) -> Result<Self, ProxyError> {
+        let Arrival { ip, host, packs } = arrival;
         let client = Client {
             kicked: None,
-            packs: Viewer::new(proxy, profile.id),
+            packs: Viewer::new(proxy, profile.id, packs),
             pending_notice: None,
             link,
             state: ClientState::default(),
@@ -1791,10 +1802,13 @@ mod tests {
                 &proxy,
                 peer,
                 profile,
-                addr.ip(),
+                Arrival {
+                    ip: addr.ip(),
+                    host: String::new(),
+                    packs: None,
+                },
                 registration,
                 limbo,
-                String::new(),
             )
             .await?;
             session.play.waiting = Some(Waiting::new(&proxy, true));
@@ -1925,10 +1939,13 @@ mod tests {
             &proxy,
             peer,
             profile,
-            addr.ip(),
+            Arrival {
+                ip: addr.ip(),
+                host: String::new(),
+                packs: None,
+            },
             registration,
             target,
-            String::new(),
         )
         .await?;
         let play = &mut session.play;

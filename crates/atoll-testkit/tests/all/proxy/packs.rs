@@ -310,6 +310,53 @@ async fn configuration_confirms_the_hosted_zip_once_per_connection() -> Result {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn each_player_downloads_from_the_name_they_typed() -> Result {
+    forwarded(async |server, key| {
+        let root = tempfile::tempdir()?;
+        let store = Store::open(root.path())?;
+        let release = publish_base(&store, true)?;
+        let digest = PackHost::new(store.clone())
+            .get("test", release, TARGET)?
+            .packs[0]
+            .pack
+            .blake3;
+        let (edge, _directory, _) = serve_with(
+            key,
+            &store,
+            vec![backend("lobby", server, release)],
+            "https://shared.example.org".parse()?,
+            WAIT,
+            |proxy, packs| {
+                packs.player_port = Some(8081);
+                proxy
+            },
+        )
+        .await?;
+        let join = async |name: &str, host: &str| -> Result<String> {
+            let options = BotOptions {
+                host: Some(host.into()),
+                ..script(name, vec![vec![Status::Loaded]])
+            };
+            let mut bot = Bot::connect(edge.addr, options).await?;
+            let url = push(&mut bot, false).await?.url.clone();
+            bot.disconnect().await?;
+            Ok(url)
+        };
+        let (first, second, third) = tokio::join!(
+            join("First", "Home.Example.org."),
+            join("Second", "203.0.113.7\0FML3\0"),
+            join("Third", "user@evil.example/x"),
+        );
+        let url = |host| format!("http://{host}:8081/packs/{digest}.zip");
+        assert_eq!(first?, url("home.example.org"));
+        assert_eq!(second?, url("203.0.113.7"));
+        assert_eq!(third?, url("127.0.0.1"));
+        Ok(())
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn pack_application_outlasts_normal_hold_and_decline_frees_the_last_seat() -> Result {
     use atoll_control::admission::Authority;
     use atoll_routing::seats::Limits;
