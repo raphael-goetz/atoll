@@ -91,6 +91,7 @@ fn Guide(friends: Friends, open: bool) -> Element {
                     p { if addresses.len() == 1 { "Friends join at this address." } else { "Friends join at one of these addresses." } }
                 }
                 Home { addresses }
+                p { "In the lobby they type " code { "/play" } " to see your open games." }
             }
             section { class: "settings-block ui-stack",
                 h3 { "From elsewhere" }
@@ -160,6 +161,7 @@ mod tests {
             "<code>10.0.0.4</code>",
             "forward TCP port 25565 to this computer.",
             "Command to close",
+            "/play",
         ] {
             assert!(html.contains(text), "{text} is missing: {html}");
         }
