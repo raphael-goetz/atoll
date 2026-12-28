@@ -189,6 +189,7 @@ impl Registry {
                 store: store.clone(),
                 audit: self.worker_audit.clone().ok_or_else(unavailable)?,
                 plan_ttl: Duration::from_secs(300),
+                recent: None,
             }))
     }
 

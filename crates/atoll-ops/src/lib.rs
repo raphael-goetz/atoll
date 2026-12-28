@@ -63,7 +63,8 @@ use serde_json::{Value, json};
 
 pub use context::{Authority, Context, Principal, PrincipalKind};
 pub use mutation::{
-    Applied, AuditEvent, AuditSink, Mutation, Preview, ReviewRules, WriteServices, is_stale_plan,
+    Applied, AuditEvent, AuditSink, Mutation, Preview, RecentReads, ReviewRules, WriteServices,
+    is_stale_plan,
 };
 pub use plans::{ReviewerAuthority, discard_plan};
 pub use previews::{RenderService, mark_render_roots};
@@ -86,6 +87,7 @@ pub const STORE_MIGRATIONS: &[atoll_store::StoreMigration] = &[
     },
     mutation::PRIVATE_AUDIENCES,
     atoll_store::backup::REPLAY_MIGRATION,
+    atoll_moderation::cases::INDEX_UNRESOLVED,
 ];
 
 /// Registry invocation after a transport resolves request metadata.
@@ -142,10 +144,17 @@ pub trait Operation: Send + Sync + 'static {
     const IDEMPOTENT: bool;
 }
 
-/// A final authorization check on the selected data in the audit transaction.
-/// Read from the supplied transaction so concurrent changes cannot slip in.
+/// A final authorization check on the selected data, in the audit transaction
+/// or, for a repeated read, in a snapshot taken after the read. Read from the
+/// supplied transaction so concurrent changes cannot slip in.
 pub type ReadCheck =
-    Arc<dyn Fn(&Context, &atoll_store::WriteTx) -> Result<(), ApiError> + Send + Sync>;
+    Arc<dyn Fn(&Context, &atoll_store::View<'_>) -> Result<(), ApiError> + Send + Sync>;
+
+/// The counterpart of [ReadCheck] for a page. Returns the positions in `items`
+/// that may no longer be shown. They are left out, as if the read had come a
+/// moment later, and the others are released.
+pub type RowCheck =
+    Arc<dyn Fn(&Context, &atoll_store::View<'_>) -> Result<Vec<usize>, ApiError> + Send + Sync>;
 
 /// An asynchronous query. Only operations with [Risk::Read] may register here.
 pub trait ReadOperation: Operation {
@@ -157,6 +166,11 @@ pub trait ReadOperation: Operation {
 
     /// Recheck ownership, lifetime or other conditions that depend on the result.
     fn read_check(_: &Self::Output) -> Option<ReadCheck> {
+        None
+    }
+
+    /// Recheck each entry of the output's `items` by itself.
+    fn read_rows(_: &Self::Output) -> Option<RowCheck> {
         None
     }
 
@@ -212,6 +226,7 @@ type Response = Result<Value, ApiError>;
 struct ReadAccess {
     grants: &'static [&'static str],
     check: Option<ReadCheck>,
+    rows: Option<RowCheck>,
 }
 
 type HandlerResult = Result<(Value, ReadAccess), ApiError>;
@@ -225,8 +240,9 @@ fn read<O: ReadOperation>(op: Arc<O>, ctx: Context, _: Call, input: O::Input) ->
         let access = ReadAccess {
             grants: O::read_grants(&output),
             check: O::read_check(&output),
+            rows: O::read_rows(&output),
         };
-        if access.check.is_some() {
+        if access.check.is_some() || access.rows.is_some() {
             ctx.service::<WriteServices>()?;
         }
         Ok((encode(output)?, access))
@@ -575,7 +591,7 @@ impl Registry {
                 .map_err(|_| context::timeout())?
         }
         .await;
-        let (result, access) = match result {
+        let (mut result, access) = match result {
             Ok((output, access)) => (Ok(output), access),
             Err(error) => (Err(error), ReadAccess::default()),
         };
@@ -625,7 +641,7 @@ impl Registry {
                     let id = serde_json::from_value(plan["plan_id"].clone()).ok()?;
                     Some((id, plan["digest"].as_str()?.to_owned()))
                 });
-            services
+            let stale = services
                 .audit_access(
                     ctx,
                     &entry.descriptor,
@@ -636,6 +652,15 @@ impl Registry {
                 )
                 .await
                 .map_err(|error| ctx.annotate(error))?;
+            if let Ok(output) = &mut result
+                && let Some(items) = output.get_mut("items").and_then(Value::as_array_mut)
+            {
+                let mut index = 0;
+                items.retain(|_| {
+                    index += 1;
+                    !stale.contains(&(index - 1))
+                });
+            }
         }
         result.map_err(|error| ctx.annotate(error))
     }

@@ -25,15 +25,28 @@ Notifications in Discord and linked Discord accounts are optional. See
 Open **Players** and start typing a name. Players online appear first,
 followed by earlier visitors. Select a row for visit dates and time connected.
 With `players.read` in a network, `player.list` returns retained visits newest
-first. Filter by name `prefix` and use a `limit` of 1–100. Over HTTP, pass
-`next_cursor` as `cursor` on the next request envelope. Keep the input unchanged.
+first. It holds everybody who is online or has a visit within the retention
+period for `history`. Filter by name `prefix` and use a `limit` of 1–100. Over
+HTTP, pass `next_cursor` as `cursor` on the next request envelope. Keep the input
+unchanged. With `reference` the list holds exactly that person or nobody.
+
+The first visit, the number of visits and the time connected need
+`players.sessions`, which moderators have and supporters do not. Without it,
+`player.list` leaves these three fields out.
+
+A person hidden with `social.hide` appears in no list and causes no live event,
+the counts of connections stay true, and only staff who may act on people
+(`moderation.sanction`, `players.identity`, `players.links` or `social.moderate`)
+can still look up the exact name. Everybody else gets “Unknown player”, as for a
+name that does not exist.
 
 **Players → Inbox** shows reports and appeals alongside support conversations.
 Choose **Nothing wrong** or **Kick, mute or ban** to review and take a report
 in one step. If a sanction succeeds but the report stays open, choose
 **Close with an existing sanction**. For the same filters in
 `moderation.case.list`, use `mine: true` for your assignments and
-`oldest_first: true` to see the longest waits first.
+`oldest_first: true` to see the longest waits first. `subject` limits the list
+to the cases about one player reference.
 
 1. Find the player reference: `player.lookup {name}`.
 2. Open a case: `moderation.case.open {subject, reason, evidence: [...]}`.
@@ -41,7 +54,14 @@ in one step. If a sanction succeeds but the report stays open, choose
    A player's own report (`/report` in game) also opens a case.
 3. Issue the sanction against that case: `sanction.issue` with `case_id`,
    `subject`, the subject's current revision (`sanction.list`), kind, scope
-   and times. Staff confirm the plan before it applies.
+   and `duration_seconds`. Null means without an end. Staff confirm the plan
+   before it applies, and the length counts from that confirmation, however long
+   the plan was open. For a fixed period, supply `starts_at` and `expires_at`
+   instead.
+
+A kick names the player's current session. If the player changes to another
+server before you confirm, the kick follows them. If they left, connected again
+or changed servers more than once, it is refused, because it would reach nobody.
 
 ## Support conversations
 

@@ -1,9 +1,13 @@
+use std::cell::Cell;
+
+use serde::de::DeserializeOwned;
+
 use super::*;
 use atoll_ops::{
     PrincipalKind,
     privacy::{POLICY, Policy},
 };
-use atoll_store::{Store, WriteTransaction};
+use atoll_store::{Record, Snapshot, Storage, Store, Table, View, WriteTransaction};
 use atoll_types::{
     InstanceId, OperationId,
     players::{Destination, Profile, SessionEpoch},
@@ -11,7 +15,7 @@ use atoll_types::{
 
 use crate::{
     Authenticator, Scope,
-    players::{SESSIONS, privacy::PrivacyRegistry},
+    players::{SESSIONS, privacy::PrivacyRegistry, visits},
 };
 
 fn closed(auth: &Authenticator, network: NetworkId, index: u8) -> (Subject, Session) {
@@ -45,6 +49,7 @@ fn args(cursor: Option<Cursor>) -> PlayerListQuery {
         prefix: None,
         limit: Some(1),
         cursor,
+        reference: None,
     }
 }
 
@@ -77,24 +82,25 @@ fn visits_ignore_expired_epochs_before_the_sweep_and_count_a_transfer_once() {
         .write(|tx| {
             tx.put(POLICY, &(), &policy(2), None)?;
             tx.put(SESSIONS, &subject, &history, None)?;
+            visits::refresh(tx, subject)?;
             Ok(())
         })
         .unwrap();
 
     let read = || {
         store
-            .read(|tx| Ok(page(tx, network, args(None), now)?))
+            .read(|tx| Ok(page(tx, network, args(None), now, true, &Open::new(true))?))
             .unwrap()
     };
     let retained = read();
     let row = &retained.items[0];
-    assert_eq!(row.visits, 2);
-    assert_eq!(row.seconds, 11_000);
+    assert_eq!(row.visits, Some(2));
+    assert_eq!(row.seconds, Some(11_000));
     assert_eq!(row.first_seen, Some(ago(120_000)));
     assert_eq!(row.last_seen, Some(ago(108_000)));
 
-    // The audit transaction must refuse a page selected before a policy
-    // change. An active profile remains searchable without expired dates.
+    // The audit transaction must drop a row selected before a policy change.
+    // Somebody without a retained visit leaves the list.
     let password = OperationId::generate().to_string();
     auth.bootstrap("owner", "Owner", &password).unwrap();
     let token = auth.login("owner", &password, "fixture").unwrap().token;
@@ -102,30 +108,26 @@ fn visits_ignore_expired_epochs_before_the_sweep_and_count_a_transfer_once() {
         auth.authenticate(&token, PrincipalKind::Staff, Some(Scope::Network(network)))
             .unwrap(),
     );
-    let check = List::read_check(&retained).unwrap();
+    let check = List::read_rows(&retained).unwrap();
     store
         .write(|tx| {
-            check(&ctx, tx)?;
+            assert!(check(&ctx, &View::Writer(tx))?.is_empty());
             tx.put(POLICY, &(), &policy(1), None)?;
-            assert_eq!(check(&ctx, tx).unwrap_err().code, ErrorCode::Forbidden);
+            assert_eq!(check(&ctx, &View::Writer(tx))?, [0]);
             Ok(())
         })
         .unwrap();
-    let current = read();
-    let row = &current.items[0];
-    assert_eq!(row.name, "Reef1");
-    assert_eq!((row.visits, row.seconds), (0, 0));
-    assert_eq!((row.first_seen, row.last_seen), (None, None));
+    assert!(read().items.is_empty());
     store
         .write(|tx| {
             PrivacyRegistry::default().retain(tx, subject, ago(86_400), now)?;
+            assert!(tx.get(VISITS, &subject)?.is_none());
+            assert!(tx.scan(RECENT)?.is_empty());
+            assert!(tx.get(PROFILES, &subject)?.is_some());
             Ok(())
         })
         .unwrap();
-    assert_eq!(
-        serde_json::to_value(current).unwrap(),
-        serde_json::to_value(read()).unwrap()
-    );
+    assert!(read().items.is_empty());
 }
 
 #[test]
@@ -143,18 +145,238 @@ fn equal_visit_times_are_ordered_by_reference_and_have_no_empty_tail_page() {
             for subject in [first, second] {
                 session.epoch = SessionEpoch::generate();
                 tx.put(SESSIONS, &subject, &vec![session.clone()], None)?;
+                visits::refresh(tx, subject)?;
             }
             Ok(())
         })
         .unwrap();
 
+    let open = Open::new(true);
     store
         .read(|tx| {
-            let first = page(tx, network, args(None), now)?;
-            let second = page(tx, network, args(Some(first.next_cursor.unwrap())), now)?;
+            let first = page(tx, network, args(None), now, true, &open)?;
+            let second = page(
+                tx,
+                network,
+                args(Some(first.next_cursor.unwrap())),
+                now,
+                true,
+                &open,
+            )?;
             assert!(first.items[0].reference < second.items[0].reference);
             assert!(second.next_cursor.is_none());
             Ok(())
         })
         .unwrap();
+}
+
+/// Counts the rows a read decodes, however it asks for them.
+struct Counted<'a>(&'a Snapshot, Cell<usize>);
+
+impl ReadTransaction for Counted<'_> {
+    fn visit<K: ToOwned + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        mut visit: impl FnMut(K::Owned, Record<V>) -> atoll_store::Result<()>,
+    ) -> atoll_store::Result<()>
+    where
+        K::Owned: DeserializeOwned,
+    {
+        self.0.visit(table, |key, row| {
+            self.1.update(|rows| rows + 1);
+            visit(key, row)
+        })
+    }
+
+    fn visit_group_from<A, B, V>(
+        &self,
+        table: Table<(A, B), V>,
+        first: &A,
+        from: Option<&B>,
+        mut visit: impl FnMut(B, Record<V>) -> atoll_store::Result<ControlFlow<()>>,
+    ) -> atoll_store::Result<()>
+    where
+        A: Clone + Serialize + DeserializeOwned,
+        B: Clone + Serialize + DeserializeOwned,
+        V: DeserializeOwned,
+    {
+        self.0.visit_group_from(table, first, from, |key, row| {
+            self.1.update(|rows| rows + 1);
+            visit(key, row)
+        })
+    }
+
+    fn get<K: Serialize + ?Sized, V: DeserializeOwned>(
+        &self,
+        table: Table<K, V>,
+        key: &K,
+    ) -> atoll_store::Result<Option<Record<V>>> {
+        self.1.update(|rows| rows + 1);
+        self.0.get(table, key)
+    }
+
+    fn outbox_tail(&self) -> atoll_store::Result<u64> {
+        self.0.outbox_tail()
+    }
+
+    fn schema_version(&self, name: &str) -> atoll_store::Result<Option<u32>> {
+        self.0.schema_version(name)
+    }
+}
+
+/// People who came once, the first of them longest ago.
+fn crowd(store: &Store, network: NetworkId, from: u32, count: u32, now: Timestamp) {
+    store
+        .write(|tx| {
+            for index in from..from + count {
+                let subject = Subject {
+                    network,
+                    player: format!("00000000-0000-4000-8000-{index:012}")
+                        .parse()
+                        .unwrap(),
+                };
+                let profile = Profile {
+                    name: format!("Reef{index:05}"),
+                    skin: None,
+                };
+                super::super::upsert(tx, subject, profile, now)?;
+                let ago = |seconds: u64| now.checked_sub(Duration::from_secs(seconds)).unwrap();
+                let started = ago(500_000 - u64::from(index));
+                let destination = Destination {
+                    proxy: InstanceId::generate(),
+                    backend: InstanceId::generate(),
+                    world: "lobby".into(),
+                };
+                let session = Session {
+                    epoch: SessionEpoch::generate(),
+                    destination,
+                    proxy_confirmed_at: started,
+                    backend_confirmed_at: started,
+                    world_confirmed_at: started,
+                    started_at: started,
+                    ended_at: started.checked_add(Duration::from_secs(60)),
+                };
+                tx.put(SESSIONS, &subject, &vec![session], None)?;
+                visits::refresh(tx, subject)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn a_page_reads_as_many_rows_in_a_large_network_as_in_a_small_one() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    let open = Open::new(true);
+    let read = |prefix: Option<&str>, cursor: Option<Cursor>| {
+        store
+            .read(|tx| {
+                let tx = Counted(tx, Cell::new(0));
+                let input = PlayerListQuery {
+                    prefix: prefix.map(str::to_owned),
+                    limit: Some(10),
+                    cursor,
+                    reference: None,
+                };
+                let page = page(&tx, network, input, now, true, &open)?;
+                Ok((page, tx.1.get()))
+            })
+            .unwrap()
+    };
+    crowd(&store, network, 0, 40, now);
+    let (first, small) = read(None, None);
+    assert_eq!(first.items[0].name, "Reef00039");
+    let (_, found) = read(Some("reef0000"), None);
+    crowd(&store, network, 40, 460, now);
+    let (first, large) = read(None, None);
+    assert_eq!(first.items[0].name, "Reef00499");
+    assert_eq!(large, small);
+    // The page and the next person, each with name, history and visibility.
+    assert!(large <= 11 * 6, "{large} rows");
+    let (second, next) = read(None, first.next_cursor);
+    assert_eq!(second.items[0].name, "Reef00489");
+    assert!(next <= large + 1, "{next} rows");
+    let (page, again) = read(Some("REEF0000"), None);
+    assert_eq!(page.items.len(), 10);
+    assert_eq!(again, found);
+
+    // One small row and the visibility of each person, no history.
+    let counted = store
+        .read(|tx| {
+            let tx = Counted(tx, Cell::new(0));
+            assert_eq!(summary(&tx, network, now, &open)?.known, 500);
+            Ok(tx.1.get())
+        })
+        .unwrap();
+    assert!(counted <= 500 * 2 + 5, "{counted} rows");
+}
+
+#[test]
+fn a_read_nobody_waits_for_stops_at_the_next_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let network = NetworkId::generate();
+    let now = Timestamp::now();
+    crowd(&store, network, 0, 3, now);
+    let gone = Open::new(false);
+    for prefix in [None, Some("reef".to_owned())] {
+        let result = store.read(|tx| {
+            let tx = Counted(tx, Cell::new(0));
+            let input = PlayerListQuery {
+                prefix: prefix.clone(),
+                ..args(None)
+            };
+            let error = page(&tx, network, input, now, true, &gone).err().unwrap();
+            Ok((error.code, tx.1.get()))
+        });
+        let (code, rows) = result.unwrap();
+        assert_eq!(code, ErrorCode::Unavailable);
+        assert!(rows <= 2, "{rows} rows");
+    }
+    assert!(
+        store
+            .read(|tx| Ok(summary(tx, network, now, &gone)?))
+            .is_err()
+    );
+}
+
+#[test]
+fn an_older_store_gets_its_rows_once_and_in_the_same_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path()).unwrap();
+    let auth = Authenticator::new(store.clone());
+    let now = Timestamp::now();
+    let networks = [NetworkId::generate(), NetworkId::generate()];
+    // More people than one batch takes.
+    crowd(&store, networks[0], 0, 1100, now);
+    crowd(&store, networks[1], 0, 3, now);
+    closed(&auth, networks[1], 200);
+    let rows = |tx: &Snapshot| {
+        let rows = tx.scan(RECENT)?;
+        Ok(rows
+            .into_iter()
+            .map(|(key, row)| (key, serde_json::to_string(&row.value).unwrap()))
+            .collect::<Vec<_>>())
+    };
+    let before = store.read(rows).unwrap();
+    assert_eq!(before.len(), 1104);
+    store
+        .write(|tx| {
+            for (key, _) in tx.scan(RECENT)? {
+                tx.delete(RECENT, &key, None)?;
+            }
+            for (key, _) in tx.scan(VISITS)? {
+                tx.delete(VISITS, &key, None)?;
+            }
+            Ok(())
+        })
+        .unwrap();
+    let plan = crate::STORE_MIGRATIONS;
+    let ran = store.run_migrations(plan).unwrap();
+    assert!(ran.contains(&visits::FILL.id));
+    assert_eq!(store.read(rows).unwrap(), before);
+    assert!(store.run_migrations(plan).unwrap().is_empty());
 }
