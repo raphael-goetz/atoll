@@ -71,6 +71,8 @@ Replace the archive name with the one for your platform from
    private address the proxy listens on only with `network.write`.
    A loopback address works only on the computer running Atoll. To play with
    others, see [Let friends join](#let-friends-join).
+   Under **Settings**, **Joining** you give the network a name and a picture
+   for the [server list](publish-content.md#name-and-picture-in-the-server-list).
 
    A fresh lobby is an empty world with a stone platform of 9 by 9 blocks at
    the spawn. Players who step off it are put back on it. A lobby that Atoll

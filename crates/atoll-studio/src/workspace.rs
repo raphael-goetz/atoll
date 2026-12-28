@@ -284,6 +284,7 @@ fn ScopedWorkspace(
     crate::actions::provide_feedback();
     let feedback = try_consume_context::<crate::actions::Feedback>();
     crate::games::provide_updates();
+    crate::integrations::settings::joining::provide();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
     let mut player = use_signal(|| None::<search::Player>);

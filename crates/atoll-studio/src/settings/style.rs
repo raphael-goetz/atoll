@@ -32,6 +32,14 @@ html[data-motion=reduce] .ui *,html[data-motion=reduce] .ui *::before,html[data-
 .invite-roles { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,13rem),1fr)); gap:var(--space-3) }
 .settings-steps { margin:0; padding-inline-start:1.5rem; display:grid; gap:var(--space-5) }
 .settings-steps li > * + * { margin-block-start:var(--space-3) }
+.join-entry { margin:0; display:grid; grid-template-columns:4rem minmax(0,1fr) auto; gap:var(--space-3);
+  max-inline-size:36rem; padding:var(--space-3); background:var(--chat-black); color:var(--chat-gray);
+  font:400 1.375rem/1.2 var(--font-display) }
+.join-entry-picture { inline-size:4rem; block-size:4rem }
+.join-entry-picture canvas { display:block; inline-size:100%; block-size:100%; image-rendering:pixelated }
+.join-entry-picture[data-empty=true] { border:2px dashed var(--chat-dark-gray) }
+.join-entry-lines { min-inline-size:0 }
+.join-entry-lines div { white-space:pre-wrap; min-block-size:1.2em }
 .settings-credential { user-select:all; overflow-wrap:anywhere }
 .settings-body :is(pre,code) { white-space:pre-wrap; overflow-wrap:anywhere }
 .settings-body :is(.ui-theme-picker,.ui-segmented) { flex-wrap:wrap; max-inline-size:100% }
