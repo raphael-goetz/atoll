@@ -971,8 +971,9 @@ async fn a_request_over_the_limit_notes_nothing_about_its_credential() {
     .await;
     let token = host.delegate(&["system.read"]).await;
     let used = async || {
-        let tokens: Vec<Value> = host.owner.read("token.list", &json!({})).await.unwrap();
-        let token = tokens.iter().find(|token| token["label"] == "test");
+        let tokens: atoll_types::CallResponse<Vec<Value>> =
+            host.owner.read("token.list", &json!({})).await.unwrap();
+        let token = tokens.output.iter().find(|token| token["label"] == "test");
         token.unwrap()["last_used"].clone()
     };
     let delegated = Client::new(&host.url).unwrap().bearer(&token);
