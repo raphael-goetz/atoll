@@ -1,8 +1,8 @@
 # Try your network with test bots
 
-At the end, players that are programs walk and chat on your network, and you
-see them in Studio. You need no Minecraft. You need the source code of Atoll and
-Rust on your computer.
+At the end, players that are programs walk and chat on your network, and you see
+them in Studio. You need no Minecraft. You need the source code of Atoll, Rust
+and [an unpacked Atoll](quickstart.md) on your computer.
 
 The bots have no Minecraft account. So they can join only a network that you
 start with `--offline-dev`. Such a network accepts only players from the same
@@ -19,7 +19,8 @@ and let Studio [test it](make-a-game.md).
    cargo build -p atoll-testkit --bin atoll-bots
    ```
 
-2. Go into the folder with `atoll`. Create an owner account for a test network
+2. Stop every other Atoll on this computer: it uses the same ports. Go into the
+   folder with the program `atoll`. Create an owner account for a test network
    in a folder of its own, then start the network.
 
    ```sh
@@ -34,15 +35,16 @@ and let Studio [test it](make-a-game.md).
    target/debug/atoll-bots --names Staff1,Player1 --commands commands.txt
    ```
 
-4. In Studio, open **Players**. Both bots are online.
+4. Open Studio at `http://127.0.0.1:8080/` and sign in as `owner`. Under
+   **Players**, both bots are online.
 
 If your network has its own resource pack, add `--packs accept` in step 3.
 Without it, the bots cannot stay.
 
 ## Tell the bots what to do
 
-Open a third terminal in the same folder. Add one line to `commands.txt` for each
-thing that a bot shall do.
+Open a third terminal in the same folder. Add one line to `commands.txt` for
+each thing that a bot shall do.
 
 ```sh
 echo 'Player1 say Hello' >> commands.txt
@@ -74,8 +76,8 @@ The second terminal shows what each bot sees, one line for each event:
 echo 'quit' >> commands.txt
 ```
 
-Empty the file before you start the bots again. Otherwise they repeat every
-line.
+Delete the file with `rm commands.txt` before you start the bots again.
+Otherwise they repeat every line.
 
 The [test bot reference](../development/test-bots.md) has all options, commands
 and events. It also shows how to check furniture, menus and published content.
