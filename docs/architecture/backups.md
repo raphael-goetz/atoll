@@ -97,7 +97,7 @@ verify the encrypted file list.
 Backups continue while a world writer is finishing an erasure. Those
 generations carry the original deletion deadline. Restore finishes the
 pending cleanup before sign-in. To get a clean replacement before the
-deadline, check the [privacy job](../guide/moderation.md#data-retention-and-privacy-requests)
+deadline, check the [privacy job](../guide/privacy-requests.md#choose-how-long-atoll-keeps-records)
 and drain the affected server. Keep each detached node's original volume
 mounted until the job finishes.
 
