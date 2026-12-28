@@ -2,6 +2,7 @@
 //! alongside play, but only this owner commits a change of packet tables.
 
 mod chat;
+mod games;
 mod rooms;
 mod social;
 
@@ -87,6 +88,7 @@ struct Play<'a> {
     warnings: Option<mpsc::Receiver<String>>,
     messages: Option<mpsc::Receiver<crate::control::Mail>>,
     support: crate::sanctions::support::Desk,
+    games: games::Desk,
     proxy: &'a Proxy,
     id: Uuid,
     client: Client,
@@ -199,6 +201,7 @@ impl<'a> Session<'a> {
                 warnings: None,
                 messages: registration.messages.take(),
                 support: crate::sanctions::support::Desk::default(),
+                games: games::Desk::default(),
                 proxy,
                 id: profile.id,
                 client,
@@ -848,6 +851,7 @@ impl<'a> Session<'a> {
             .located_in(server.is_some_and(|server| server.assignment.backend.hosted));
         self.registration.confirm(destination);
         self.play.located();
+        self.play.greet();
     }
 
     fn remember(&mut self, key: (String, u64)) {
@@ -1543,7 +1547,10 @@ impl Play<'_> {
                     self.client.link.send_batch(ready).await?;
                     return Err(ProxyError::Backend);
                 }
-                Ok(_) => ready.push(frame),
+                Ok(_) => ready.push(match self.with_play(frame.packet()) {
+                    Some(tree) => tree.into(),
+                    None => frame,
+                }),
             }
         }
         self.client.link.send_batch(ready).await
@@ -1582,6 +1589,7 @@ impl Play<'_> {
                 let line = limbo::status(support::unread(german))?;
                 return self.client.link.send(line).await;
             }
+            Mail::Games(open) => return self.name_games(open).await,
             Mail::Reply {
                 ticket,
                 message,
@@ -1656,6 +1664,12 @@ impl Play<'_> {
             .await?
         {
             return self.client.link.send(limbo::status(&reason)?).await;
+        }
+        if self
+            .play_command(kind, input.is_some(), *mode, &packet)
+            .await?
+        {
+            return Ok(());
         }
         if let Some(reply) = self.local_command(kind, input.is_some(), *mode).await {
             if !reply.is_empty() {

@@ -1,6 +1,6 @@
 //! Public, delivered chat only. A mask is a delivery outcome, never an
 //! inference from the player's literal message.
-use crate::staff::history::When;
+use crate::staff::history::{TimeOfDay, day, label};
 use atoll_client::Client;
 use atoll_types::{
     ApiError, ErrorCode, InstanceId, Timestamp,
@@ -179,6 +179,20 @@ fn hide_system_by_default(saved: Option<usize>) -> bool {
 
 fn visible(channel: &str, hide_system: bool) -> bool {
     !hide_system || !channel.eq_ignore_ascii_case("system")
+}
+
+/// Name a day above its first line. Nothing is said about today alone.
+fn with_days<'a>(lines: &[&'a Line], today: &str) -> Vec<(Option<String>, &'a Line)> {
+    let mut last = today.to_owned();
+    lines
+        .iter()
+        .map(|&line| {
+            let date = day(line.at);
+            let named = (date != last).then(|| label(&date, today));
+            last = date;
+            (named, line)
+        })
+        .collect()
 }
 
 #[component]
@@ -368,19 +382,22 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
         } else if !shown.is_empty() {
             ol { id: "chat-log", class: "players-chat-log", role: "log", aria_live: "off", tabindex: "0",
                 aria_label: "Public chat",
-                for line in shown {
+                for (date, line) in with_days(&shown, &day(Timestamp::now())) {
                     li { key: "{line.id}",
-                        span { class: "ui-caption", When { at: line.at.to_string() } }
+                        if let Some(date) = date { span { class: "players-chat-day ui-caption", "{date}" } }
+                        TimeOfDay { at: line.at }
+                        PlayerName { reference: line.sender }
                         div {
-                            PlayerName { reference: line.sender }
-                            span { class: "ui-caption",
-                                if let Some(server) = line.server.and_then(|id| roster.server(id)) { " · {server.name}" }
-                                if line.channel != "public" { " · {line.channel}" }
-                            }
                             for text in &line.texts { p { "{text}" } }
                             if let Some(filter) = &line.masked_by {
                                 span { class: "players-mask", "Masked by the {filter} chat filter" }
                             }
+                        }
+                        {
+                            let server = line.server.and_then(|id| roster.server(id)).map(|server| server.name);
+                            let channel = (line.channel != "public").then(|| line.channel.clone());
+                            let place = [server, channel].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+                            rsx! { if !place.is_empty() { span { class: "ui-caption players-chat-place", "{place}" } } }
                         }
                     }
                 }
@@ -392,6 +409,39 @@ fn Stream(filter: Filter, hide_system: bool) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_line_between_days_leaves_a_chat_of_today_alone() {
+        let line = |at: &str| Line {
+            id: MessageId::generate(),
+            masked_by: None,
+            cursor: 1,
+            at: at.parse().unwrap(),
+            sender: PlayerRef::generate(),
+            channel: "public".into(),
+            texts: vec!["hi all".into()],
+            server: None,
+        };
+        let lines = [
+            line("2026-12-26T21:10:00Z"),
+            line("2026-12-26T21:11:00Z"),
+            line("2026-12-27T08:00:00Z"),
+        ];
+        let named = |lines: &[&Line], today| {
+            with_days(lines, today)
+                .into_iter()
+                .map(|(date, _)| date)
+                .collect::<Vec<_>>()
+        };
+        let all = lines.iter().collect::<Vec<_>>();
+        assert_eq!(
+            named(&all, "2026-12-27"),
+            [Some("Yesterday".into()), None, Some("Today".into())]
+        );
+        assert_eq!(named(&all[2..], "2026-12-27"), [None]);
+        let html = dioxus::ssr::render_element(rsx! { TimeOfDay { at: lines[0].at } });
+        assert!(html.contains(">21:10</time>") && html.contains("title=\"2026-12-26T21:10:00Z\""));
+    }
 
     #[test]
     fn chat_starts_with_player_lines_and_respects_an_explicit_choice() {

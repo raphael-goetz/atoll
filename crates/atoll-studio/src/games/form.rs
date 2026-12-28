@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 
 #[derive(Clone, Debug, Deserialize, PartialEq)]
 pub(super) struct Number {
-    name: String,
+    pub(super) name: String,
     group: String,
-    label: String,
+    pub(super) label: String,
     min: i64,
     max: i64,
 }
@@ -20,7 +20,7 @@ pub(super) struct Template {
     pub(super) template: String,
     pub(super) title: String,
     pub(super) summary: String,
-    numbers: Vec<Number>,
+    pub(super) numbers: Vec<Number>,
     pub(super) values: Value,
 }
 
@@ -127,7 +127,7 @@ pub(super) fn error_at(problems: &[Problem], path: &str) -> Option<String> {
         .map(|problem| problem.message.clone())
 }
 
-fn covers(problem: &str, field: &str) -> bool {
+pub(super) fn covers(problem: &str, field: &str) -> bool {
     field
         .strip_prefix(problem)
         .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
@@ -260,6 +260,18 @@ impl Form {
                 _ => value.to_string(),
             },
         }
+    }
+
+    /// The number that a field stands for, as the server would store it.
+    pub(super) fn number(&self, path: &str) -> Value {
+        let mut value = path
+            .strip_prefix("/values")
+            .and_then(|path| self.values.pointer(path))
+            .cloned()
+            .unwrap_or_default();
+        let mut wrong = Vec::new();
+        parse(&mut value, path, &mut wrong);
+        if wrong.is_empty() { value } else { Value::Null }
     }
 
     fn field(&self, path: String, label: String, hint: Option<String>) -> Field {
@@ -496,31 +508,60 @@ impl Form {
         control(&found)
     }
 
-    /// Validate converted clocks before the server would report a range
-    /// in storage units such as ticks.
-    pub(super) fn rules_input(&self, template: &Template) -> Result<Value, Vec<Problem>> {
-        let input = self.input()?;
-        let mut errors = Vec::new();
-        for rule in &template.numbers {
-            let path = format!("/values/numbers/{}", rule.name);
-            if let Some(unit) = Unit::at(&path)
-                && let Some(number) = input.pointer(&path)
-                && !number
-                    .as_i64()
-                    .is_some_and(|n| (rule.min..=rule.max).contains(&n))
-            {
-                let min = unit.display(rule.min);
-                let max = unit.display(rule.max);
-                errors.push(Problem::new(
-                    &path,
-                    &format!("Choose a time from {min} to {max}."),
-                ));
-            }
+    /// The allowed values of a counted field.
+    fn range(template: &Template, path: &str) -> Option<(i64, i64)> {
+        if path == "/values/players" {
+            return Some((1, 16));
         }
-        if errors.is_empty() {
-            Ok(input)
+        if path.starts_with("/values/teams/") {
+            return Some((1, 8));
+        }
+        let name = path.strip_prefix("/values/numbers/")?;
+        let rule = template.numbers.iter().find(|n| n.name == name)?;
+        Some((rule.min, rule.max))
+    }
+
+    /// What a person has to correct before the server sees the rules. One
+    /// short sentence for each field, in the units that the field shows.
+    pub(super) fn wrong(&self, template: &Template) -> Vec<Problem> {
+        let mut problems = self.identity_problems();
+        let mut values = self.values.clone();
+        parse(&mut values, "/values", &mut problems);
+        let fields = self.sections(Some(template));
+        for field in fields.iter().flat_map(|section| &section.fields) {
+            let Some((min, max)) = Self::range(template, &field.path) else {
+                continue;
+            };
+            let unit = Unit::at(&field.path);
+            let given = field
+                .path
+                .strip_prefix("/values")
+                .and_then(|path| values.pointer(path));
+            if let Some(Value::Number(given)) = given
+                && given.as_i64().is_some_and(|n| (min..=max).contains(&n))
+            {
+                continue;
+            }
+            // Say how to write a time that cannot be read at all.
+            if unit.is_some() && !given.is_some_and(Value::is_number) {
+                continue;
+            }
+            problems.retain(|problem| problem.path != field.path);
+            let show = |n| unit.map_or_else(|| format!("{n}"), |unit| unit.display(n));
+            problems.push(Problem::new(
+                &field.path,
+                &format!("Choose {} to {}", show(min), show(max)),
+            ));
+        }
+        problems
+    }
+
+    pub(super) fn rules_input(&self, template: &Template) -> Result<Value, Vec<Problem>> {
+        let problems = self.wrong(template);
+        if problems.is_empty() {
+            self.input()
         } else {
-            Err(errors)
+            Err(problems)
         }
     }
 
@@ -666,11 +707,38 @@ mod tests {
         form.set(path, "61 min".into());
         assert_eq!(
             form.rules_input(&template).unwrap_err()[0].message,
-            "Choose a time from 0 min 10 s to 60 min 0 s."
+            "Choose 0 min 10 s to 60 min 0 s"
         );
         form.set(path, "2:".into());
         assert_eq!(form.input().unwrap_err()[0].path, path);
         assert_eq!(form.text(path), "2:");
+    }
+
+    #[test]
+    fn a_wrong_number_has_one_short_answer() {
+        let template: Template = serde_json::from_value(json!({
+            "template":"parkour","title":"Parkour","summary":"",
+            "numbers":[{"group":"count","name":"runs","label":"Runs per player","min":1,"max":10}],
+            "values":{"players":8,"numbers":{"runs":2}}
+        }))
+        .unwrap();
+        let mut form = Form::new(Some(&template));
+        form.key = "steps".into();
+        assert!(form.wrong(&template).is_empty());
+        let path = "/values/numbers/runs";
+        for text in ["23", "0", "2.5", "many", ""] {
+            form.set(path, text.into());
+            let wrong = form.wrong(&template);
+            assert_eq!(wrong.len(), 1, "{text}");
+            assert_eq!(wrong[0].path, path);
+            assert_eq!(wrong[0].message, "Choose 1 to 10");
+            assert!(form.rules_input(&template).is_err());
+        }
+        form.set("/values/players", "17".into());
+        assert_eq!(form.wrong(&template).len(), 2);
+        form.set(path, "10".into());
+        form.set("/values/players", "16".into());
+        assert!(form.rules_input(&template).is_ok());
     }
 
     #[test]

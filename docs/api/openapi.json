@@ -83303,6 +83303,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "announce_games": {
+                "default": true,
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way.",
+                "type": "boolean"
+              },
               "capacity": {
                 "default": 4096,
                 "description": "Maximum number of outstanding admission tickets, including grace.",
@@ -83363,7 +83368,8 @@
               "update_seconds",
               "priorities",
               "lobby",
-              "rooms"
+              "rooms",
+              "announce_games"
             ],
             "type": "object"
           },
@@ -83604,6 +83610,11 @@
                 "format": "uint32",
                 "minimum": 0,
                 "type": "integer"
+              },
+              "announce_games": {
+                "default": true,
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way.",
+                "type": "boolean"
               },
               "capacity": {
                 "default": 4096,
@@ -83895,6 +83906,11 @@
                 "minimum": 0,
                 "type": "integer"
               },
+              "announce_games": {
+                "default": true,
+                "description": "Tell players who arrive in a lobby which games are open, unless the\nlobby's own content leads to a game. `/play` works either way.",
+                "type": "boolean"
+              },
               "capacity": {
                 "default": 4096,
                 "description": "Maximum number of outstanding admission tickets, including grace.",
@@ -83955,7 +83971,8 @@
               "update_seconds",
               "priorities",
               "lobby",
-              "rooms"
+              "rooms",
+              "announce_games"
             ],
             "type": "object"
           },

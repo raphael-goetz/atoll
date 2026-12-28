@@ -13,6 +13,7 @@ use pumpkin_protocol::{ClientPacket, ServerPacket, VarInt};
 
 pub mod blocks;
 pub mod chat;
+pub mod commands;
 pub mod edge;
 pub mod effects;
 pub mod exchange;

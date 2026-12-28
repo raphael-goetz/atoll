@@ -38,6 +38,10 @@ r#"
 }
 .server-log-line time { white-space:nowrap; color:var(--muted); font-variant-numeric:tabular-nums }
 .server-log-line > span { min-inline-size:0 }
+.server-log-line[data-long=wide] > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+.server-log-more { display:block; margin-inline-start:5.75rem; padding:.125rem 0 .375rem; border:0; background:none; font:400 .8125rem/1.45 var(--font-body);
+    color:var(--accent); cursor:pointer; text-decoration:underline }
+.server-log-more[data-long=narrow] { display:none }
 .server-log-plain { grid-column:1 / -1 }
 .server-log-line strong[data-level=Warning] { color:var(--warning) }
 .server-log-line strong[data-level=Error] { color:var(--danger) }
@@ -47,6 +51,8 @@ r#"
 .server-log-nav { padding-block:.5rem }
 @container ui-pane (width < 30rem) {
     .server-log-line { gap:.5rem; padding-inline:0 }
+    .server-log-line[data-long=narrow] > span { display:-webkit-box; -webkit-box-orient:vertical; -webkit-line-clamp:2; overflow:hidden }
+    .server-log-more,.server-log-more[data-long=narrow] { display:block; min-block-size:2.75rem; margin-inline-start:4.75rem }
     .server-log .server-log-lines { block-size:calc(100dvh - 28rem) }
 }
 @media (pointer:coarse) { .server-log-line { min-block-size:2.75rem } }

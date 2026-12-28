@@ -67,11 +67,7 @@ impl Event<'_> {
             } else {
                 format!("{name} restarted")
             };
-            if self.last.phase == Phase::Stopped {
-                // In a surge the replacement was already serving before the old copy left.
-                return format!("{action} in {time}.");
-            }
-            return format!("{action}, back after {time}.");
+            return format!("{action} in {time}.");
         }
         if self.started() {
             return format!("{name} started, took {time}.");
@@ -182,7 +178,7 @@ fn events(row: &GroupRow, copy: Option<InstanceId>) -> Vec<Event<'_>> {
         let stop = if let Some(old) = replacements.get(&new) {
             stops.get(old).copied()
         } else if let Some(&j) = stops.get(&previous) {
-            Some(j).filter(|_| events[j].last.at <= start.steps[0].1.at)
+            (events[j].last.at <= start.steps[0].1.at).then_some(j)
         } else {
             i.checked_sub(1).filter(|&j| {
                 let prior = &events[j];
@@ -206,6 +202,29 @@ fn events(row: &GroupRow, copy: Option<InstanceId>) -> Vec<Event<'_>> {
         event.steps.sort_by_key(|(_, step)| step.at);
         if let Some((_, last)) = event.steps.last() {
             event.last = last;
+        }
+    }
+    // A round or a visit after the start is an ordinary day of that copy, not
+    // an event of its own. Keep it inside the fold of the start.
+    for i in 0..events.len() {
+        let [(_, step)] = events[i].steps.as_slice() else {
+            continue;
+        };
+        if events[i].restart || !matches!(step.phase, Phase::Ready | Phase::Allocated) {
+            continue;
+        }
+        let own = (events[i].copy.base.id, step.generation);
+        let begun = events.iter().position(|event| {
+            event.steps.len() > 1
+                && (event.restart || event.started())
+                && event.steps.iter().any(|(replica, step)| {
+                    (replica.base.id, step.generation) == own && !step.phase.terminal()
+                })
+        });
+        if let Some(begun) = begun {
+            let steps = std::mem::take(&mut events[i].steps);
+            events[begun].steps.extend(steps);
+            events[begun].steps.sort_by_key(|(_, step)| step.at);
         }
     }
     events.retain(|e| !e.steps.is_empty());
@@ -348,7 +367,8 @@ pub(super) fn diagnostics(row: &GroupRow, copy: Option<InstanceId>) -> Element {
     }
 }
 
-#[cfg(all(test, not(target_arch = "wasm32")))]
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
 mod tests {
     use super::*;
     use std::time::Duration;
@@ -399,7 +419,7 @@ mod tests {
         let list = events(&row, None);
         assert_eq!(list.len(), 1);
         assert_eq!(list[0].steps.len(), 8);
-        assert_eq!(list[0].summary(&row), "Restarted, back after 10 seconds.");
+        assert_eq!(list[0].summary(&row), "Restarted in 10 seconds.");
         assert_eq!(events(&row, Some(old))[0].steps.len(), 3);
         assert_eq!(events(&row, Some(new))[0].steps.len(), 5);
         let network = NetworkId::generate();
@@ -439,10 +459,17 @@ mod tests {
             start.checked_add(Duration::from_secs(8)).unwrap(),
             &[Phase::Pending, Phase::Assigned, Phase::Ready],
         );
-        assert_eq!(
-            events(&row, None)[0].summary(&row),
-            "Restarted, back after 10 seconds."
-        );
+        // The first visit after the return adds no line and no time.
+        let returned = row.replicas[1].transitions.last().unwrap().clone();
+        row.replicas[1].transitions.push(Transition {
+            phase: Phase::Allocated,
+            at: returned.at.checked_add(Duration::from_secs(90)).unwrap(),
+            ..returned
+        });
+        let list = events(&row, None);
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].summary(&row), "Restarted in 10 seconds.");
+        assert_eq!(list[0].steps.len(), 7);
         sequence(
             &mut row.replicas[1],
             start.checked_add(Duration::from_secs(300)).unwrap(),
@@ -499,11 +526,12 @@ mod tests {
             })
             .collect();
         let list = events(&row, None);
-        assert_eq!(list.len(), 5);
+        assert_eq!(list.len(), 3);
         assert_eq!(list[0].steps.len(), 2);
         assert_eq!(list[1].last.phase, Phase::Stopped);
-        assert_eq!(list[4].steps.len(), 6);
-        assert_eq!(list[4].summary(&row), "Lobbies started, took 4 seconds.");
+        // The two later rounds are inside the start, which keeps its time.
+        assert_eq!(list[2].steps.len(), 8);
+        assert_eq!(list[2].summary(&row), "Lobbies started, took 4 seconds.");
         let network = NetworkId::generate();
         let html = dioxus::ssr::render_element(rsx! { History { network, row, copy:None } });
         assert!(!html.contains("Today") && html.contains("What happened"));

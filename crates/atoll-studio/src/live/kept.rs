@@ -7,9 +7,9 @@ use dioxus::prelude::*;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Kept<T> {
-    pub value: Option<T>,
-    pub error: Option<ApiError>,
-    pub last_success: Option<Timestamp>,
+    pub(crate) value: Option<T>,
+    pub(crate) error: Option<ApiError>,
+    pub(crate) last_success: Option<Timestamp>,
 }
 
 impl<T> Default for Kept<T> {

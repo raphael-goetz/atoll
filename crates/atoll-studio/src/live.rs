@@ -10,6 +10,8 @@ use dioxus::prelude::*;
 use serde::Deserialize;
 
 mod kept;
+/// Reads that a form or list keeps while a refresh fails.
+pub(crate) mod reads;
 pub(crate) use kept::{Kept, RefreshNotice, use_kept};
 
 const HISTORY: usize = 50;

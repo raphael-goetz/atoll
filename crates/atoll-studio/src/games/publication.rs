@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 use crate::{instances::read, kraken};
 
+/// The dialog names the other entries, so this sentence would say it twice.
 pub(super) const WHOLE_DRAFT: &str =
     "Every entry of the draft is published, not only the game's own.";
 
@@ -19,7 +20,11 @@ pub(super) struct Publication {
 }
 
 impl Publication {
-    pub async fn load(client: &Client, key: &str, changes: &Value) -> Result<Self, ApiError> {
+    pub(super) async fn load(
+        client: &Client,
+        key: &str,
+        changes: &Value,
+    ) -> Result<Self, ApiError> {
         let input = json!({"draft_id":changes["draft_id"]});
         let review = match changes["release"]["review"]["required_approvals"].as_u64() {
             Some(approvals) => approvals > 0,
@@ -36,7 +41,15 @@ impl Publication {
         })
     }
 
-    pub fn sentences(&self) -> Vec<String> {
+    pub(super) fn action(&self) -> &'static str {
+        if self.review {
+            "Send for review"
+        } else {
+            "Publish"
+        }
+    }
+
+    pub(super) fn sentences(&self) -> Vec<String> {
         let mut lines = vec![if self.review {
             "A reviewer must approve the tested changes before publication.".to_string()
         } else {

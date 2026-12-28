@@ -4,21 +4,26 @@ use atoll_client::Client;
 use atoll_types::{ApiError, ErrorCode, GroupId, NetworkId, Plan};
 use atoll_ui::{Button, ButtonVariant, Scope, page::Details};
 use dioxus::prelude::*;
-use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
     allowed,
-    form::{self, Problem},
+    bots::{self, TEST},
+    chain::{Chains, LAUNCH, PUBLISH, SAVE as MAKE},
+    changes,
+    form::{self, Problem, Template},
     model::Game,
     publication::{Publication, WHOLE_DRAFT},
     read_message,
 };
-use crate::{Route, instances::read, live, workspace::Session};
+use crate::{
+    Route,
+    confirm::{Ask, Confirm, Failed, asks},
+    instances::read,
+    live,
+    workspace::Session,
+};
 
-const MAKE: &str = "game.scaffold";
-const TEST: &str = "game.test";
-const LAUNCH: &str = "game.launch";
 const CLOSE: &str = "queue.settings.set";
 
 #[derive(Clone)]
@@ -30,9 +35,9 @@ pub(super) enum Change {
     Save {
         input: Value,
         base: Box<Game>,
+        template: Box<Template>,
     },
     Test,
-    TestBeforeOpening,
     Publish,
     Launch {
         release: Option<String>,
@@ -50,8 +55,8 @@ impl Change {
     fn operation(&self) -> &'static str {
         match self {
             Self::Make { .. } | Self::Save { .. } => MAKE,
-            Self::Test | Self::TestBeforeOpening => TEST,
-            Self::Publish => "game.publish",
+            Self::Test => TEST,
+            Self::Publish => PUBLISH,
             Self::Launch { .. } => LAUNCH,
             Self::Close { .. } => CLOSE,
             Self::Deploy => "game.deploy",
@@ -63,7 +68,7 @@ impl Change {
         match self {
             Self::Make { .. } => "Make the game",
             Self::Save { .. } => "Save rules",
-            Self::Test | Self::TestBeforeOpening => "Test with bots",
+            Self::Test => "Test with bots",
             Self::Publish => "Publish",
             Self::Launch { .. } => "Open to players",
             Self::Close { .. } => "Close for players",
@@ -72,18 +77,31 @@ impl Change {
         }
     }
 
+    /// Nobody but the person notices these, so an ordinary plan needs no
+    /// question. `confirm` lists what ordinary means for each of them.
+    fn ask(&self) -> Ask {
+        match self {
+            Self::Make { .. }
+            | Self::Save { .. }
+            | Self::Test
+            | Self::Deploy
+            | Self::Rollback(_) => Ask::IfNeeded(self.operation()),
+            Self::Publish | Self::Launch { .. } | Self::Close { .. } => Ask::Always,
+        }
+    }
+
     fn message(&self, output: &Value) -> &'static str {
         match self {
             Self::Make { .. } => "Game made.",
-            Self::Save { .. } => "Rules saved. Test the changes before publishing.",
-            Self::Test | Self::TestBeforeOpening => "The bots have started.",
+            Self::Save { .. } => "Rules saved. Players don’t see them yet.",
+            Self::Test => "The bots have started.",
             Self::Publish if output["release_id"].is_null() => {
                 "Sent for review. A reviewer needs to approve this version in Content."
             }
             Self::Publish => "Version published.",
             Self::Launch { .. } => "The waiting room is open.",
             Self::Close { .. } => "Closed for players. No one was disconnected.",
-            Self::Deploy => "Starting the private copy.",
+            Self::Deploy => "Starting the private copy. Its address will be under Versions.",
             Self::Rollback(_) => "Switching the private copy to the chosen build.",
         }
     }
@@ -97,9 +115,58 @@ struct Review {
     auto_test: bool,
     name: String,
     publication: Option<Publication>,
+    /// Changes made in Content that this would replace.
+    replaced: Vec<String>,
+}
+
+pub(super) fn launch_sentences(changes: &Value, selected: bool) -> Vec<String> {
+    let room = &changes["room"];
+    let version = if selected {
+        "the selected published version"
+    } else {
+        "the latest published version"
+    };
+    let mut lines = vec![
+        room["host"].as_str().map_or_else(
+            || format!("Open {version} to players."),
+            |host| format!("Open {version} using the waiting room named {host}."),
+        ),
+        format!(
+            "Players needed to start: {}. Places per round: {}.",
+            room["minimum"], room["capacity"]
+        ),
+        "Games in progress finish on their current server. Unpublished changes stay private."
+            .into(),
+    ];
+    if changes["previous_room"].is_object() && changes["previous_room"] != *room {
+        lines.push(
+            "The address or waiting room settings will change. Check them before opening.".into(),
+        );
+    }
+    if changes["secrets"].as_array().is_some_and(Vec::is_empty)
+        && changes["requested_secrets"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+    {
+        lines.push("This grants no service secrets. If the game needs them, open it from the developer console.".into());
+    }
+    lines
 }
 
 impl Review {
+    fn ask(&self) -> Ask {
+        if self.replaced.is_empty() {
+            self.change.ask()
+        } else {
+            Ask::Always
+        }
+    }
+
+    /// Whether the plan goes ahead without a dialog.
+    fn quiet(&self) -> bool {
+        matches!(self.ask(), Ask::IfNeeded(operation) if !asks(operation, &self.plan))
+    }
+
     fn sentences(&self) -> Vec<String> {
         let changes = &self.plan.impact.changes;
         let name = self.input["name"].as_str().unwrap_or_default();
@@ -115,33 +182,16 @@ impl Review {
                 }
                 lines
             }
-            Change::Save {..} => vec![
-                format!("Save the rules for {name}. Players keep the published version."),
-                "This can replace individual changes made in Content. Test the game again before publishing.".into(),
-            ],
-            Change::Test => vec!["Bots will play in a private copy for a few minutes. Their scores and rewards won’t count.".into()],
-            Change::TestBeforeOpening => vec![
-                "Atoll has changed since the last test. Bots will check this game in a private copy.".into(),
-                "The game stays closed. When the test passes, choose Open to players to review the address and start the game.".into(),
-            ],
-            Change::Publish => self.publication.as_ref().map(Publication::sentences).unwrap_or_default(),
-            Change::Launch {release,..} => {
-                let room = &changes["room"];
-                let version = if release.is_some() { "the selected published version" } else { "the latest published version" };
-                let mut lines = vec![
-                    room["host"].as_str().map_or_else(|| format!("Open {version} to players."),
-                        |host| format!("Open {version} using the waiting room named {host}.")),
-                    format!("Players needed to start: {}. Places per round: {}.",room["minimum"],room["capacity"]),
-                    "Games in progress finish on their current server. Unpublished changes stay private.".into(),
-                ];
-                if changes["previous_room"].is_object() && changes["previous_room"] != *room {
-                    lines.push("The address or waiting room settings will change. Check them before opening.".into());
-                }
-                if changes["secrets"].as_array().is_some_and(Vec::is_empty) && changes["requested_secrets"].as_array().is_some_and(|s| !s.is_empty()) {
-                    lines.push("This grants no service secrets. If the game needs them, open it from the developer console.".into());
+            Change::Save {..} => {
+                let mut lines = vec![format!("Save the rules for {name}. Players keep the published version.")];
+                if !self.replaced.is_empty() {
+                    lines.push(format!("This replaces changes made in Content: {}.", self.replaced.join(", ")));
                 }
                 lines
             }
+            Change::Test => vec!["Bots will play in a private copy for a few minutes. Their scores and rewards won’t count.".into()],
+            Change::Publish => self.publication.as_ref().map(Publication::sentences).unwrap_or_default(),
+            Change::Launch {release,..} => launch_sentences(changes, release.is_some()),
             Change::Close {host,..} => vec![
                 format!("Close the waiting room named {host}. No new players can join."),
                 "No one will be disconnected. The room can close only after the queue clears and rounds finish.".into(),
@@ -251,7 +301,8 @@ async fn prepare(
     check_new(&change, &plan.impact.changes)?;
     // The plan catches races after planning. Check the original editor snapshot
     // too, so another author's save before planning cannot be silently replaced.
-    if let Change::Save { base, .. } = &change {
+    let mut replaced = Vec::new();
+    if let Change::Save { base, template, .. } = &change {
         let current: Game = read(&client, "game.get", &json!({"key":key})).await?;
         if current.form() != base.form()
             || current.draft_id != base.draft_id
@@ -261,6 +312,7 @@ async fn prepare(
                 "Someone changed this game while you were editing. Check the saved rules before trying again.",
             ));
         }
+        replaced = changes::replaced(&client, &current, template).await?;
     }
     let auto_test = matches!(change, Change::Make { .. }) && allowed(session, TEST);
     let publication = if matches!(change, Change::Publish) {
@@ -276,18 +328,23 @@ async fn prepare(
         auto_test,
         name,
         publication,
+        replaced,
     })
 }
 
+/// Only a plan that a person saw carries their confirmation.
 async fn apply(
     client: &Client,
     operation: &str,
     input: &Value,
     plan: &Plan,
+    seen: bool,
 ) -> Result<Value, ApiError> {
+    let mut client = client.clone();
+    if seen {
+        client = client.confirm(&plan.digest);
+    }
     Ok(client
-        .clone()
-        .confirm(&plan.digest)
         .apply::<Value>(operation, input, plan.plan_id, None)
         .await?
         .output)
@@ -303,6 +360,22 @@ fn matches_creation(key: &str, written: &Value, changes: &Value) -> bool {
             .all(|&part| !candidate[part].is_null() && candidate[part] == manifest[part])
 }
 
+/// Start the test, or join the one that another tab already started.
+async fn play(
+    client: &Client,
+    session: Session,
+    key: &str,
+    plan: &Plan,
+) -> Result<Value, ApiError> {
+    let game: Game = read(client, "game.get", &json!({"key":key})).await?;
+    if let Some(job) = bots::start(client, session.network, &game, plan).await? {
+        return Ok(job);
+    }
+    bots::running(client).await?.ok_or_else(|| {
+        conflict("Bots are already playing this version. Its report appears here in a few minutes.")
+    })
+}
+
 /// Only the reviewed creation can trigger this once. Opening a URL or
 /// reloading an existing game must never start work on the server.
 async fn first_test(session: Session, key: &str, written: &Value) -> Result<Value, ApiError> {
@@ -311,15 +384,14 @@ async fn first_test(session: Session, key: &str, written: &Value) -> Result<Valu
     let plan = client.plan(TEST, &input).await?;
     if !allowed(session, TEST)
         || !session.connected()
-        || !plan.impact.approvals.is_empty()
-        || !plan.impact.warnings.is_empty()
+        || asks(TEST, &plan)
         || !matches_creation(key, written, &plan.impact.changes)
     {
         return Err(conflict(
             "Check the game and start the bot test when you’re ready.",
         ));
     }
-    apply(&client, TEST, &input, &plan).await
+    play(&client, session, key, &plan).await
 }
 
 #[derive(Clone, Default)]
@@ -353,12 +425,17 @@ pub(super) struct Actions {
     pub saved: Signal<u64>,
     pub stale: Signal<bool>,
     pub job: Signal<Option<Value>>,
+    /// The game's update is running, on this page or since an earlier visit.
+    running: Memo<bool>,
+    /// A change that did not ask and failed, for its "Try again".
+    retry: Signal<Refused>,
     review: Signal<Option<Review>>,
 }
 
 impl Actions {
     pub(super) fn busy(self) -> bool {
         (self.stale)()
+            || (self.running)()
             || self.pending.read().is_some()
             || self.reviewing()
             || self.job.read().is_some()
@@ -368,18 +445,56 @@ impl Actions {
         self.review.read().is_some()
     }
 
+    /// A dialog is open. Changes that need none keep their page in place.
+    pub(super) fn asking(self) -> bool {
+        self.review
+            .read()
+            .as_ref()
+            .is_some_and(|review| !review.quiet())
+    }
+
+    /// The word on the button of a change that is on its way.
+    pub(super) fn working(self) -> Option<String> {
+        (self.pending)().map(str::to_string)
+    }
+
     pub(super) fn clear(mut self) {
         self.error.set(None);
         self.notice.set(None);
         self.problems.set(vec![]);
     }
 
-    fn failed(mut self, session: Session, error: ApiError) {
+    pub(super) fn failed(mut self, session: Session, error: ApiError) {
         if error.code == ErrorCode::Unauthorized {
             session.expired.call(());
         }
         self.problems.set(form::problems(&error));
         self.error.set(Some(error));
+    }
+}
+
+type Refused = Option<(Change, ApiError)>;
+
+/// A field shows its own problem. Everything else takes the place of the
+/// dialog that a change without a question never had.
+fn report(
+    session: Session,
+    change: Change,
+    problem: ApiError,
+    mut problems: Signal<Vec<Problem>>,
+    mut error: Signal<Option<ApiError>>,
+    mut retry: Signal<Refused>,
+) {
+    if problem.code == ErrorCode::Unauthorized {
+        session.expired.call(());
+    }
+    let fields = form::problems(&problem);
+    let asked = change.ask() == Ask::Always || matches!(change, Change::Make { .. });
+    if asked || problem.code == ErrorCode::Unauthorized || !fields.is_empty() {
+        problems.set(fields);
+        error.set(Some(problem));
+    } else {
+        retry.set(Some((change, problem)));
     }
 }
 
@@ -411,8 +526,15 @@ pub(super) fn use_changes(key: String) -> Actions {
     let saved = use_signal(|| 0u64);
     let stale = use_signal(|| false);
     let name = use_signal(String::new);
+    let retry = use_signal(|| None);
+    let chains = use_context::<Chains>();
+    let running = use_memo({
+        let key = key.clone();
+        move || chains.active(&key)
+    });
     let start = use_callback(move |change: Change| {
         if *stale.peek()
+            || *running.peek()
             || pending.peek().is_some()
             || review.peek().is_some()
             || job.peek().is_some()
@@ -432,17 +554,11 @@ pub(super) fn use_changes(key: String) -> Actions {
         let key = key.clone();
         let name = name.peek().clone();
         spawn(async move {
-            let planned = prepare(session, &key, name, change).await;
+            let planned = prepare(session, &key, name, change.clone()).await;
             pending.set(None);
             match planned {
                 Ok(plan) => review.set(Some(plan)),
-                Err(e) => {
-                    if e.code == ErrorCode::Unauthorized {
-                        session.expired.call(());
-                    }
-                    problems.set(form::problems(&e));
-                    error.set(Some(e));
-                }
+                Err(e) => report(session, change, e, problems, error, retry),
             }
         });
     });
@@ -458,14 +574,18 @@ pub(super) fn use_changes(key: String) -> Actions {
         saved,
         stale,
         job,
+        running,
+        retry,
         review,
     })
 }
 
+/// `fields` is set where the fields themselves show what is wrong with them.
+/// One message is enough.
 #[component]
-pub(super) fn Feedback() -> Element {
+pub(super) fn Feedback(#[props(default)] fields: bool) -> Element {
     let actions = use_context::<Actions>();
-    let error = (actions.error)();
+    let error = (actions.error)().filter(|_| !fields || actions.problems.read().is_empty());
     let notice = (actions.notice)();
     rsx! {
         if let Some(error) = error {
@@ -481,13 +601,6 @@ pub(super) fn Feedback() -> Element {
             p { role:"status", class:"games-feedback", "{text}" }
         }
     }
-}
-
-#[derive(Deserialize)]
-struct Job {
-    state: String,
-    progress: u8,
-    diagnostic: Option<ApiError>,
 }
 
 #[component]
@@ -511,7 +624,7 @@ pub(super) fn TestProgress(game_key: String) -> Element {
                     actions.job.set(None);
                     return;
                 }
-                match read::<Job>(&(session.client)(), "job.get", &receipt).await {
+                match read::<bots::Job>(&(session.client)(), "job.get", &receipt).await {
                     Ok(job) if job.state == "queued" => {
                         text.set("Waiting for a test server".into())
                     }
@@ -566,19 +679,27 @@ pub(super) fn Confirmation() -> Element {
     let route = use_route::<Route>();
     let nav = use_navigator();
     let Some(review) = (actions.review)() else {
-        return rsx! {};
+        let Some((change, error)) = (actions.retry)() else {
+            return rsx! {};
+        };
+        return rsx! {
+            Failed { action:change.verb(),message:read_message(&error),
+                on_retry:move |()| { actions.retry.set(None); actions.start.call(change.clone()); },
+                on_cancel:move |()| actions.retry.set(None) }
+        };
     };
+    let ask = review.ask();
+    let quiet = review.quiet();
     let operation = review.change.operation();
     let permitted = allowed(session, operation);
     let current = !(actions.stale)();
     let connected = session.connected();
     let pending = (actions.pending)();
     let sentences = review.sentences();
-    let action = if review.publication.as_ref().is_some_and(|p| p.review) {
-        "Send for review"
-    } else {
-        review.change.verb()
-    };
+    let action = review
+        .publication
+        .as_ref()
+        .map_or(review.change.verb(), Publication::action);
     let explained_warning = review.publication.as_ref().map(|_| WHOLE_DRAFT.to_string());
     let scope = Scope {
         network: session.scope().network,
@@ -610,10 +731,20 @@ pub(super) fn Confirmation() -> Element {
         if approved.plan_id != review.plan.plan_id || approved.digest != review.plan.digest {
             return;
         }
-        actions.pending.set(Some("Saving"));
+        actions.pending.set(Some(match review.change {
+            Change::Make { .. } => "Making the game",
+            Change::Test | Change::Deploy | Change::Rollback(_) => "Starting",
+            _ => "Saving",
+        }));
         let mut route = route.clone();
         spawn(async move {
-            let result = apply(&(session.client)(), operation, &review.input, &review.plan).await;
+            let client = (session.client)();
+            let result = if matches!(review.change, Change::Test) {
+                let key = review.input["key"].as_str().unwrap_or_default();
+                play(&client, session, key, &review.plan).await
+            } else {
+                apply(&client, operation, &review.input, &review.plan, !quiet).await
+            };
             match result {
                 Ok(output) => match review.change {
                     Change::Make { minimum, .. } => {
@@ -639,7 +770,7 @@ pub(super) fn Confirmation() -> Element {
                         feedback.here("Game made.");
                         nav.push(destination);
                     }
-                    Change::Test | Change::TestBeforeOpening => {
+                    Change::Test => {
                         actions.job.set(Some(output));
                     }
                     change => {
@@ -665,6 +796,10 @@ pub(super) fn Confirmation() -> Element {
                         actions.changed += 1;
                     }
                 },
+                Err(e) if quiet => {
+                    let (problems, error, retry) = (actions.problems, actions.error, actions.retry);
+                    report(session, review.change, e, problems, error, retry);
+                }
                 Err(e) => actions.failed(session, e),
             }
             actions.pending.set(None);
@@ -672,8 +807,8 @@ pub(super) fn Confirmation() -> Element {
         });
     };
     rsx! {
-        crate::confirm::Confirm {
-            plan:review.plan, action, scope,explained_warning,
+        Confirm {
+            plan:review.plan, action, ask, scope,explained_warning,
             sentences, connected, disabled:!permitted || !current, pending:pending.map(str::to_string),
             destructive:matches!(review.change,Change::Close {..}),
             error:if !permitted { Some("You no longer have permission for this change.".to_string()) }
@@ -697,6 +832,7 @@ mod tests {
         let review = Review {
             name: "Hill".into(),
             publication: None,
+            replaced: vec![],
             change: Change::Launch {
                 release: Some("published".into()),
                 minimum: None,
@@ -745,6 +881,7 @@ mod tests {
             "What will happen",
             "Hill",
             "play-hill.localhost",
+            "Players reach it with /play hill or at play-hill.localhost.",
             "selected published version",
             "grants no service secrets",
             "Needs a free port.",

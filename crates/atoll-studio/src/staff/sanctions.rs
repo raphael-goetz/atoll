@@ -180,11 +180,11 @@ async fn load(client: &atoll_client::Client, subject: PlayerRef) -> Result<Recor
     }
 }
 
-pub(crate) fn use_record(subject: PlayerRef) -> super::refresh::Read<Option<Record>> {
+pub(crate) fn use_record(subject: PlayerRef) -> crate::live::reads::Read<Option<Record>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
     let allowed = super::use_allowed("sanction.list");
-    super::refresh::use_kept(move || async move {
+    crate::live::reads::use_kept(move || async move {
         changes();
         if !allowed() {
             return Ok(None);

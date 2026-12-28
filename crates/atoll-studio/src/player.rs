@@ -18,12 +18,12 @@ use serde_json::json;
 use crate::{
     control,
     instances::read,
+    live::reads::{use_kept, warning},
     players_board::{KnownPlayer, cached_visit, lookup_visit},
     staff::{
         Move, Privacy, Roster, Tab,
         history::{Activity, History},
         offers,
-        refresh::{use_kept, warning},
         sanctions::{self, SanctionForm},
     },
     support::{
@@ -139,7 +139,7 @@ pub(crate) fn use_names() -> Names {
             offers(&catalog, "player.resolve"),
         )
     });
-    let mut previous = use_signal(|| access());
+    let mut previous = use_signal(|| access.cloned());
     use_effect(move || {
         let allowed = access();
         if allowed != *previous.peek() {
@@ -261,7 +261,7 @@ fn Head(name: String) -> Element {
     }
 }
 
-fn use_sessions(reference: PlayerRef) -> crate::staff::refresh::Read<Vec<Session>> {
+fn use_sessions(reference: PlayerRef) -> crate::live::reads::Read<Vec<Session>> {
     let workspace = use_context::<Workspace>();
     let changes = use_context::<Workload>().changes;
     let allowed = crate::staff::use_allowed("player.sessions");
@@ -312,12 +312,18 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
         }
     });
     let (mut sessions, sessions_delay) = use_sessions(reference);
+    let mut earlier = use_signal(|| None::<(u64, timeline::PlayerReports)>);
     let (mut reports, reports_delay) = use_kept(move || async move {
         (workload.changes)();
+        let own = (workload.own)();
         if !can_list() {
             return Ok(timeline::PlayerReports::default());
         }
-        timeline::for_player(&client(), reference).await
+        let last = earlier.peek().clone();
+        let last = last.filter(|(at, _)| *at == own).map(|(_, page)| page);
+        let page = timeline::for_player(&client(), reference, last).await?;
+        earlier.set(Some((own, page.clone())));
+        Ok(page)
     });
     let (mut sanctions, sanction_delay) = sanctions::use_record(reference);
     let accounts = accounts::use_accounts();
@@ -387,6 +393,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
             report: None,
         }));
     }
+    let visit_known = visit.as_ref().is_some_and(|row| row.visits.is_some());
     let nav = use_navigator();
     let toggle = move |action| active.set(if active() == action { "" } else { action });
     let can_move = entry
@@ -433,11 +440,11 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                         if row.online { span { class: "players-muted", "Online" } }
                         else if let Some(at) = row.last_seen {
                             span { class: "players-muted", "Last here " When { at: at.to_string() } }
-                        } else { span { class: "players-muted", "No visits retained" } }
+                        } else { span { class: "players-muted", "No visits on record" } }
                     } else if data.is_none() {
                         Waiting { what: "sessions" }
                     } else if can("player.sessions") && history.is_some() {
-                        p { class: "ui-caption", "No retained sessions for this player." }
+                        p { class: "ui-caption", "No visits on record." }
                     }
                 }
             }
@@ -546,6 +553,7 @@ pub(crate) fn Profile(reference: PlayerRef) -> Element {
                     if let Some(id) = privacy_job().and_then(|job| job["job_id"].as_str().map(str::to_owned)) {
                         CopyField { label: "Job ID", value: id }
                     }
+                    if visit_known { p { "Visits and hours count what Atoll still keeps. Older visits may have been removed." } }
                     if let Some(person) = person {
                         CopyField { label: "Player UUID", value: person.player.to_string() }
                         for link in &person.links {

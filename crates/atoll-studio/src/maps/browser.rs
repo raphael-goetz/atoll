@@ -16,7 +16,10 @@ use web_sys::{
     wasm_bindgen::{JsCast, JsValue, closure::Closure},
 };
 
-use super::{Report, Selection, Session, viewport::View};
+use super::{
+    Report, Selection, Session,
+    viewport::{Extent, View, tile_extent, union},
+};
 use std::{cell::Cell, rc::Rc};
 
 struct Abort(AbortController);
@@ -125,7 +128,12 @@ fn fetch(base: &str, session: Session, source: &Source, resume: Rc<Cell<f64>>) -
 
 // Advance a single active decoder or uploader. Encoded responses stay in JS
 // until admitted. No async task retains a mutable borrow of the render cache.
-fn advance(scene: &mut Scene, gpu: &Renderer, active: &mut Option<TileId>) -> Result<bool, TileId> {
+fn advance(
+    scene: &mut Scene,
+    gpu: &Renderer,
+    active: &mut Option<TileId>,
+    blocks: &mut Option<Extent>,
+) -> Result<bool, TileId> {
     let pending = scene.pending().collect::<Vec<_>>();
     if active.is_some_and(|id| !pending.contains(&id)) {
         *active = None;
@@ -185,6 +193,9 @@ fn advance(scene: &mut Scene, gpu: &Renderer, active: &mut Option<TileId>) -> Re
             Work::Decode(mut decoder) => match decoder.step().map_err(|_| id)? {
                 None => Work::Decode(decoder),
                 Some(tile) => {
+                    if let Some(extent) = tile_extent(&tile) {
+                        *blocks = Some(union(*blocks, extent));
+                    }
                     let bytes = gpu::bytes(&tile);
                     if !scene.reserve(id, bytes + tile.bytes()) {
                         *active = None;
@@ -263,6 +274,7 @@ pub(super) async fn run(
         selection.map, selection.revision, report.report
     );
     let mut active = None;
+    let mut blocks = None;
     let resume = Rc::new(Cell::new(0.));
     let mut previous = None;
     let root = window.document().and_then(|d| d.document_element());
@@ -348,7 +360,7 @@ pub(super) async fn run(
         for _ in 0..8 {
             let uploading = active
                 .is_some_and(|id| matches!(scene.worker(id), Some(Some(Work::Upload { .. }))));
-            match advance(&mut scene, &gpu, &mut active) {
+            match advance(&mut scene, &gpu, &mut active, &mut blocks) {
                 Ok(changed) => redraw |= changed,
                 Err(id) => {
                     scene.fail(id);
@@ -366,6 +378,17 @@ pub(super) async fn run(
         }
         let [loaded, wanted, failed, limited] = progress;
         loading = loaded + failed + limited < wanted;
+        // Wait for the whole view. A frame around half of the map would jump.
+        if visible
+            && !loading
+            && failed == 0
+            && let Some(extent) = blocks
+        {
+            let shown = (view.dimension.peek().clone(), extent);
+            if view.blocks.peek().as_ref() != Some(&shown) {
+                view.blocks.set(Some(shown));
+            }
+        }
         let status = if !visible {
             "Terrain hidden"
         } else if throttled && loading {
