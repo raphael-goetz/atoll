@@ -73,6 +73,20 @@ async fn said(bot: &mut Bot, part: &str) -> Result {
     Ok(())
 }
 
+async fn leave(edge: &Gateway, server: &RunningEngine, bot: Bot) -> Result {
+    let id = bot.uuid();
+    bot.disconnect().await?;
+    timeout(WAIT, async {
+        while edge.switches.identity(id).is_some()
+            || server.online_players().iter().any(|p| p.uuid == id)
+        {
+            sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    Ok(())
+}
+
 async fn refused(edges: [&Gateway; 2], name: &str, text: &str) -> Result {
     for edge in edges {
         edge.rejected(name, text).await;
@@ -84,8 +98,7 @@ async fn refused(edges: [&Gateway; 2], name: &str, text: &str) -> Result {
 async fn admitted(edges: [&Gateway; 2], server: &RunningEngine, name: &str) -> Result {
     for edge in edges {
         let bot = edge.connect(name).await?;
-        bot.disconnect().await?;
-        edge.departed(&bot, server).await?;
+        leave(edge, server, bot).await?;
     }
     Ok(())
 }
@@ -104,15 +117,14 @@ async fn each_setting_lets_in_its_own_people_on_every_proxy_and_a_ban_is_stronge
 
     // Everybody is here once, so that a ban has somebody to name.
     let mut people = BTreeMap::new();
-    for name in ["Boss", "Friend", "BadFriend", "BadBoss"] {
+    for name in ["Boss", "Friend", "BadFriend"] {
         let mut bot = first.connect(name).await?;
         let (reference, _) = first.switches.identity(bot.uuid()).ok_or("no identity")?;
         if name == "Boss" {
             join_team(&control, &mut bot).await?;
         }
         people.insert(name, reference);
-        bot.disconnect().await?;
-        first.departed(&bot, &server).await?;
+        leave(&first, &server, bot).await?;
     }
     invite(&control, &["friend", "BadFriend", "Newcomer"]).await?;
     let ban = decision(
@@ -183,6 +195,21 @@ async fn a_closed_network_says_so_sends_people_home_and_opens_by_itself() -> Res
         edge.departed(&visitor, server).await?;
         edge.rejected("Visitor", PRIVATE).await;
         chat_echo(&mut guest, "invited people stay").await?;
+
+        // Whoever is taken off the list plays on, also in another game.
+        // Only the way back in is closed.
+        let name = json!({"name": "guest"});
+        confirmed(
+            &control.registry,
+            &control.staff,
+            "network.guest.remove",
+            name,
+        )
+        .await?;
+        edge.rejected("Guest", PRIVATE).await;
+        guest.command("/play").await?;
+        said(&mut guest, "No game is open right now.").await?;
+        invite(&control, &["Guest"]).await?;
 
         set(&control, json!({"access": "team"})).await?;
         shows(&edge, "Test lobby\nClosed right now").await?;
