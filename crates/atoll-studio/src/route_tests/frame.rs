@@ -1,5 +1,6 @@
 use super::*;
 mod addresses;
+mod search;
 mod styles;
 
 #[test]
@@ -346,7 +347,7 @@ async fn the_account_menu_opens_with_a_press_and_closes_with_escape() {
 }
 
 #[tokio::test]
-async fn recent_changes_open_from_search_without_a_bell_or_default_action() {
+async fn the_latest_changes_open_from_search_without_a_bell_or_default_action() {
     let tmp = tempfile::tempdir().unwrap();
     let store = Store::open(tmp.path()).unwrap();
     let (client, server) = serve(&store, Limits::default()).await;
@@ -367,15 +368,15 @@ async fn recent_changes_open_from_search_without_a_bell_or_default_action() {
         html.contains("ui-commands-search")
     })
     .await;
-    assert!(!html.contains("ui-commands-option-recent-changes"));
+    assert!(!html.contains("ui-commands-option-latest-changes"));
     interact(&mut dom, "ui-commands-search", Some("notifications"));
-    settle(&mut dom, "Recent changes", |html| {
-        html.contains("ui-commands-option-recent-changes")
+    settle(&mut dom, "Latest changes", |html| {
+        html.contains("ui-commands-option-latest-changes")
     })
     .await;
-    interact(&mut dom, "ui-commands-option-recent-changes", None);
+    interact(&mut dom, "ui-commands-option-latest-changes", None);
     let html = settle(&mut dom, "the changes panel", |html| {
-        html.contains("studio-changes") && html.contains("Recent changes")
+        html.contains("studio-changes") && html.contains("Latest changes")
     })
     .await;
     assert!(!html.contains("ui-commands-search"));

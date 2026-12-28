@@ -438,7 +438,7 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
                     nav.push(roster.base());
                 }
             },
-            div { class: "players-main",
+            div { class: "players-main", "data-tab": tab.label(),
                 PageHead { title: "Players", actions: search.then(|| rsx! { Search {} }) }
                 if tabs.len() > 1 { PageTabs { label: "Players", current: tab.href(network), tabs } }
                 {decisions.notices(network)}
@@ -471,6 +471,18 @@ pub(crate) fn Desk(tab: Tab, children: Element) -> Element {
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn focus_search() {
+    use web_sys::wasm_bindgen::JsCast;
+    if let Some(input) = web_sys::window()
+        .and_then(|window| window.document())
+        .and_then(|document| document.get_element_by_id("player-name"))
+        .and_then(|element| element.dyn_into::<web_sys::HtmlInputElement>().ok())
+    {
+        let _ = input.focus();
+    }
+}
+
 /// The field narrows the table while somebody types. Enter opens the player
 /// with exactly this name, also one who was here long ago.
 #[component]
@@ -482,6 +494,30 @@ fn Search() -> Element {
     let mut problem = use_signal(|| None::<String>);
     let mut pending = use_signal(|| false);
     let mut attempt = use_signal(|| 0u64);
+    // The search box of Studio sent somebody here, perhaps with a name.
+    let lookup = use_context::<crate::workspace::Lookup>().0;
+    use_effect(move || {
+        let mut lookup = lookup;
+        if roster.tab != Tab::Players || lookup.read().is_none() {
+            return;
+        }
+        let Some(text) = lookup.write().take() else {
+            return;
+        };
+        if roster.selected().is_some() {
+            nav.push(roster.base());
+        }
+        attempt += 1;
+        pending.set(false);
+        problem.set(None);
+        roster.query.set(text);
+        #[cfg(target_arch = "wasm32")]
+        spawn(async {
+            // The frame moves the focus to a new page first.
+            live::wait(50).await;
+            focus_search();
+        });
+    });
     let choices = roster.server_choices();
     let choose_server = choices.len() > 4 || !roster.server_filter.read().is_empty();
     rsx! {

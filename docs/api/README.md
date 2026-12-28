@@ -85,7 +85,7 @@ preference cookie leaves the choice active for the current page.
 
 ### Verify the live view
 
-1. On **Home**, open search and type **Recent changes**. The panel follows
+1. On **Home**, open search and type **Latest changes**. The panel follows
    up to four permitted operation streams and keeps the last 50 events
    in this workspace. Marking them read leaves later arrivals unread.
 2. In **Developer console**, choose `role.create` on a disposable
@@ -93,16 +93,24 @@ preference cookie leaves the choice active for the current page.
    `["system.read"]`. Review the changes, target and affected resources.
    The account menu has **Show technical details** for inspecting the raw
    effects. Cancel to leave the store unchanged, or apply and check
-   **Recent changes** for the committed event.
+   **Latest changes** for the committed event. Each kind of change has a
+   sentence of its own. With technical details on, the operation stands
+   behind it on Home.
 3. Stop the host. Once refresh or reconnect fails, the last confirmed
    readings stay visible with a stale indication. Restart the same host
    and retry. A revoked or expired session returns to sign-in.
 4. Studio selects a sole network automatically. With several networks,
    choose one in the header. Switching requests a new scoped catalog and
-   discards pending reviews. The route carries only the operation name and
-   optional network ID. Opening `/operations/player.lookup` without a network
-   offers a picker or setup guidance. Unknown operations show a message inside
-   the console.
+   discards pending reviews.
+   The route carries only the operation name and optional network ID.
+   Player queries require an exact network scope and the appropriate grants.
+   Opening `/operations/player.lookup` without a network offers a picker or
+   setup guidance. Unknown operations show a message inside the console.
+   With `player.lookup`, search for **Find a player** on any page. Players
+   opens with the cursor in its search. The name of somebody online opens
+   their panel at once. For another name, choose **Look for “…” among
+   earlier players**, which also needs `player.list`. A typed name never
+   enters the address.
 5. Open **Servers** and compare the wanted number of servers with the running
    ones from `group.list` and `instance.list`. Running counts ready or allocated
    instances that still have run intent. Each instance shows its latest live

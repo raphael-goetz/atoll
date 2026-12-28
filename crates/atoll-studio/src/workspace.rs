@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 mod navigation;
 mod search;
 mod status;
+pub(crate) use search::Lookup;
 
 use atoll_client::Client;
 use atoll_types::{ErrorCode, NetworkId, OperationDescriptor, access::Access};
@@ -40,7 +41,6 @@ pub(super) struct Session {
     pub network: Option<NetworkId>,
     pub networks: Signal<ReadState<Vec<Network>>>,
     pub reload_networks: UseFuture,
-    pub groups: Signal<control::Groups>,
     pub switch_network: EventHandler<()>,
     pub live: Signal<Live>,
     pub refresh: UseFuture,
@@ -87,7 +87,7 @@ pub(crate) fn assistant_available(
 struct Change {
     cursor: u64,
     at: Option<atoll_types::Timestamp>,
-    summary: &'static str,
+    summary: String,
     unread: bool,
 }
 
@@ -98,10 +98,11 @@ fn changes(snapshot: &live::Snapshot, read: &BTreeSet<u64>) -> Vec<Change> {
         .events
         .iter()
         .rev()
+        .filter(|(_, name)| crate::overview::lines::listed(name))
         .map(|(cursor, name)| Change {
             cursor: *cursor,
             at: snapshot.occurred.get(cursor).copied(),
-            summary: crate::words::change(name),
+            summary: format!("Someone {}", crate::overview::lines::action(name)),
             unread: !read.contains(cursor),
         })
         .collect()
@@ -114,7 +115,7 @@ fn RecentChanges(mut read: Signal<BTreeSet<u64>>, on_dismiss: EventHandler<()>) 
     // Acknowledge only what was on screen when the button was pressed.
     let shown: BTreeSet<_> = items.iter().map(|item| item.cursor).collect();
     rsx! {
-        Sheet { id: "studio-changes", title: "Recent changes", on_dismiss,
+        Sheet { id: "studio-changes", title: "Latest changes", on_dismiss,
             if items.is_empty() {
                 p { class: "ui-caption", "No changes yet." }
             }
@@ -193,7 +194,6 @@ fn ScopedWorkspace(
     let overview = matches!(route, Route::Overview { .. });
     let heartbeat = use_signal(live::Heartbeat::default);
     let mut refresh = live::use_refresh(client, catalog, live, on_expired, heartbeat);
-    let groups = use_signal(control::Groups::default);
     crate::insights::use_filters();
     navigation::use_last_tab(&route);
     let switch_network = use_callback(move |()| switcher.set(true));
@@ -208,7 +208,6 @@ fn ScopedWorkspace(
         network,
         networks,
         reload_networks,
-        groups,
         switch_network,
         catalog,
         live,
@@ -218,26 +217,37 @@ fn ScopedWorkspace(
         signing_out,
     });
     let nav = use_navigator();
+    let location = router();
     let guard = crate::kraken::use_guard();
+    let mut lookup = use_context_provider(|| search::Lookup(Signal::new(None)));
     let navigate = use_callback(move |path: String| {
         if let Ok(route) = path.parse::<Route>() {
+            // A search somebody left to keep their edits must not come back.
+            if lookup.0.peek().is_some() {
+                lookup.0.set(None);
+            }
             guard.open(route);
         }
     });
     use_context_provider(|| ShellNavigation(navigate));
+    let find = use_callback(move |text: String| {
+        lookup.0.set(Some(text));
+        guard.open(Route::players(network));
+    });
+    let find_player = use_callback(move |()| find.call(String::new()));
     let title = match &route {
         Route::Overview { .. } => "Network overview",
         Route::Insights { .. } => "Trends",
-        Route::Queues { .. } => "Queues and matches",
+        Route::Queues { .. } => "Servers",
         Route::Games { .. } | Route::Game { .. } => "Games",
-        Route::Reports { .. } => "Reports",
+        Route::Reports { .. } => "Inbox",
         Route::Machines { .. } => "Machines",
         Route::Settings { .. } => "Settings",
         Route::AppearanceSettings { .. } => "Appearance",
         Route::JoiningSettings { .. } => "Joining",
-        Route::TeamSettings { .. } => "Team and rights",
-        Route::NetworkSettings { .. } => "Networks",
-        Route::Players { .. } => "Online players",
+        Route::TeamSettings { .. } => "Team",
+        Route::NetworkSettings { .. } => "This installation",
+        Route::Players { .. } => "Players",
         Route::Chat { .. } => "Chat",
         Route::Support { .. } | Route::PlayerStats { .. } => crate::support::title(&route),
         Route::Maps { .. } | Route::MapViewer { .. } => "Maps",
@@ -263,7 +273,8 @@ fn ScopedWorkspace(
     let show_details = (details.0)();
     let toggle_details = use_callback(move |()| details.set(!(details.0)()));
     let show_changes = use_callback(move |()| changes_open.set(true));
-    crate::actions::use_actions(vec![
+    let mut actions = search::player_actions(session, find_player);
+    actions.extend([
         crate::actions::Action::callback(
             if show_details {
                 "Hide technical details"
@@ -275,19 +286,21 @@ fn ScopedWorkspace(
             toggle_details,
         ),
         crate::actions::Action::callback(
-            "Recent changes",
-            "notifications bell events history",
+            "Latest changes",
+            "recent changes notifications bell events history",
             Glyph::Clock,
             show_changes,
         ),
     ]);
+    crate::actions::use_actions(actions);
     crate::actions::provide_feedback();
     let feedback = try_consume_context::<crate::actions::Feedback>();
     crate::games::provide_updates();
     crate::integrations::settings::joining::provide();
     let palette_open = use_signal(|| false);
     let index = search::use_index(session, palette_open);
-    let mut player = use_signal(|| None::<search::Player>);
+    let offered = index.clone();
+    let fallback = use_callback(move |text: String| offered.earlier(session, text));
     let waiting = crate::support::use_waiting(session, heartbeat);
     let attention = readings.needs();
     let selected = network.or_else(|| networks::sole(&networks.read()));
@@ -298,7 +311,12 @@ fn ScopedWorkspace(
         pages,
     } = navigation::destinations(selected, &catalog.read(), &route, attention, waiting);
     let commands = if palette_open() {
-        let pages = navigation::commands(pages, selected, &catalog.read(), &route);
+        let mut pages = navigation::commands(pages, selected, &catalog.read(), &route);
+        pages.extend(search::sections(
+            selected,
+            &catalog.read(),
+            readings.backups(),
+        ));
         index.commands(session, registry.commands(), pages)
     } else {
         Vec::new()
@@ -355,7 +373,7 @@ fn ScopedWorkspace(
                 on_forbidden: move |_| refresh.restart() }
         }
         StudioFrame {
-            title, current, location: route.to_string(), links, settings, commands, editor, palette_open,
+            title, current, location: route.to_string(), links, settings, commands, editor, palette_open, fallback,
             home: Route::overview(selected).to_string(), address: address.read().address.clone(), local_only: address.read().local_only,
             door: crate::integrations::settings::door(address.read().access),
             share: address.read().shares.then(|| Route::JoiningSettings { network: selected.map(|id| id.to_string()) }.to_string()),
@@ -365,7 +383,14 @@ fn ScopedWorkspace(
             on_command: move |intent| {
                 match intent {
                     CommandIntent::Navigate(path) => navigate.call(path),
-                    CommandIntent::Inspect(key) => player.set(index.player(&key)),
+                    CommandIntent::Inspect(key) => {
+                        if let Some(address) = search::panel(&location.full_route_string(), network, &key) {
+                            // Over the Players pages the panel is a fragment.
+                            // Everywhere else it is a page of its own.
+                            if address.contains('#') { nav.push(address); } else { navigate.call(address); }
+                        }
+                    }
+                    CommandIntent::Find(text) => find.call(text),
                     CommandIntent::Action { owner, index, name } => registry.dispatch(owner, index, &name),
                     CommandIntent::Review(_) => {}
                 }
@@ -403,9 +428,6 @@ fn ScopedWorkspace(
         }
         if let Some(value) = address.read().address.clone().filter(|s| !s.trim().is_empty()) {
             search::CopyAddress { value }
-        }
-        if let Some(person) = player() && crate::staff::directory_available(&catalog.read()) {
-            search::OnlinePlayer { player: person, on_close: move |_| player.set(None) }
         }
         if changing_password() {
             crate::passwords::ChangeOwn { client: own, handle: handle.clone(), on_expired,
@@ -489,11 +511,12 @@ mod tests {
         frame.events.insert(6, "role.create".into());
         let items = changes(&frame, &read);
         assert_eq!(items.len(), 2);
-        assert_eq!(items[0].summary, "Changed how many servers run");
+        assert_eq!(items[0].summary, "Someone changed how many servers run");
         assert!(!items[0].unread);
-        assert_eq!(items[1].summary, "Created a role");
+        assert_eq!(items[1].summary, "Someone created a role");
         assert!(items[1].unread);
         frame.events.remove(&8);
+        frame.events.insert(9, "auth.login".into());
         assert_eq!(changes(&frame, &read), items[1..]);
     }
 }

@@ -32,6 +32,12 @@ impl Readings {
         })
     }
 
+    /// If this session may see the backups of the installation. The list of
+    /// operations for one network cannot tell.
+    pub(crate) fn backups(self) -> bool {
+        self.facts.read().backup.is_some()
+    }
+
     /// Unknown until the first answer, so the number never starts too low.
     pub(crate) fn needs(self) -> u64 {
         (self.count)().unwrap_or_default() as u64

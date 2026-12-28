@@ -19,7 +19,7 @@ fn with_recent(mut commands: Vec<Command>, recent: &[CommandIntent]) -> Vec<Comm
         }) {
             let mut item = item.clone();
             item.id = format!("recent-{}", item.id);
-            if matches!(item.group.as_str(), "Do" | "Account") {
+            if matches!(item.group.as_str(), "Do" | "Go to" | "Account") {
                 item.context.clear();
             }
             item.group = "You did this lately".into();
@@ -81,17 +81,24 @@ pub(super) fn StudioHeader(
     tools: Element,
     notice: Option<Element>,
     open: bool,
+    /// The highest number in the menu, which a phone hides behind a button.
+    waiting: Option<u64>,
     on_menu: EventHandler<()>,
     on_search: EventHandler<()>,
 ) -> Element {
     let navigate = try_consume_context::<ShellNavigation>();
+    let label = waiting.map_or_else(
+        || "Open navigation".to_owned(),
+        |count| format!("Open navigation, {count}"),
+    );
     rsx! {
         header { class: "ui-studio-header",
             div { class: "ui-studio-row",
                 div { class: "ui-studio-brand",
-                    button { class: "ui-mobile-toggle", r#type: "button", aria_label: "Open navigation",
+                    button { class: "ui-mobile-toggle", r#type: "button", aria_label: label,
                         aria_haspopup: "dialog", aria_expanded: "{open}",
-                        onclick: move |_| on_menu.call(()), Icon { glyph: Glyph::Menu, size: 20 } }
+                        onclick: move |_| on_menu.call(()), Icon { glyph: Glyph::Menu, size: 20 }
+                        if let Some(count) = waiting { Badge { label: count.to_string() } } }
                     a { aria_label: "Atoll home", href: home.clone(),
                         onclick: move |event| { follow(event, &home, navigate); },
                         StudioBrand {}
@@ -134,6 +141,7 @@ pub fn StudioFrame(
     palette_open: Option<Signal<bool>>,
     #[props(default)] on_shortcuts: EventHandler<()>,
     on_command: EventHandler<CommandIntent>,
+    fallback: Option<Callback<String, Option<Command>>>,
     #[props(default)] editor: bool,
     children: Element,
 ) -> Element {
@@ -160,10 +168,16 @@ pub fn StudioFrame(
             }
         }));
     }
+    // Home counts what waits for somebody, with the Inbox in it. Adding the
+    // numbers would count the same person twice.
+    let waiting = links
+        .iter()
+        .filter_map(|link| link.count.as_ref()?.parse::<u64>().ok())
+        .max();
     rsx! {
         div { class: "ui-shell ui-studio",
             SkipLink {}
-            StudioHeader { key: "{location}", home, network, tools, notice, open: menu(),
+            StudioHeader { key: "{location}", home, network, tools, notice, open: menu(), waiting,
                 on_menu: move |_| menu.set(true), on_search: move |_| palette.set(true) }
             div { class: "ui-permanent",
                 Places { links: links.clone(), current: current.clone(), settings: settings.clone(),
@@ -180,7 +194,7 @@ pub fn StudioFrame(
                 }
             }
             if palette() {
-                CommandPalette { id: "ui-commands", studio: true, commands: with_recent(commands, &recent.read()),
+                CommandPalette { id: "ui-commands", studio: true, fallback, commands: with_recent(commands, &recent.read()),
                     on_dismiss: move |_| palette.set(false),
                     on_select: move |intent: CommandIntent| {
                         remember(&mut recent.write(), intent.clone());
@@ -223,7 +237,7 @@ pub(crate) const CSS: &str = r#"
 .ui-places .ui-nav-link { padding-inline:.5rem .75rem; border-inline-start-width:3px; color:var(--edge-strong);
   font:400 .9375rem/1.4667 var(--font-body) }
 .ui-places .ui-nav-link[aria-current] { border-inline-start-color:var(--series-1); color:var(--text); background:var(--raised); font-weight:600 }
-.ui-places .ui-nav-count .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
+:is(.ui-places .ui-nav-count,.ui-studio-brand .ui-mobile-toggle) .ui-badge { background:var(--tag-yellow); color:var(--on-tag-yellow); border:0 }
 .ui-places .ui-settings { border:0; display:grid; gap:var(--space-3); grid-template-columns:minmax(0,1fr) }
 .ui-places .ui-share { padding-inline-start:.75rem; font:400 .8125rem/1.46 var(--font-body) }
 .ui-studio .ui-main { margin-inline:0 auto; padding-block-start:var(--space-8) }
@@ -263,6 +277,9 @@ pub(crate) const CSS: &str = r#"
   .ui-studio-row > .ui-find,.ui-studio-brand > .ui-mobile-toggle {
     min-block-size:var(--header-target); padding:0 }
   .ui-studio-tools #studio-account-trigger { inline-size:100% }
+  .ui-studio-brand .ui-mobile-toggle { position:relative }
+  .ui-studio-brand .ui-mobile-toggle .ui-badge { position:absolute; inset-block-start:0; inset-inline-end:0;
+    min-block-size:0; padding:0 .3125rem; font-size:.6875rem; line-height:1.125rem; pointer-events:none }
   .ui-studio-brand .ui-wordmark { display:none }
   .ui-studio-tools #studio-assistant-open .ui-btn-text,.ui-studio-network .ui-popover-root > button .ui-btn-text {
     position:absolute; inline-size:1px; block-size:1px; overflow:hidden; clip-path:inset(50%) }
@@ -300,6 +317,40 @@ mod tests {
             assert!(controls.contains(id), "Missing reserved space for {id}");
         }
         assert!(phone.contains("#studio-account-trigger { inline-size:100% }"));
+    }
+
+    #[test]
+    fn the_menu_button_carries_the_highest_number_of_the_menu() {
+        fn frame(counts: [Option<&str>; 2]) -> String {
+            let mut dom = VirtualDom::new_with_props(
+                |counts: [Option<String>; 2]| {
+                    let [home, players] = counts;
+                    let link = |name: &str, count| Destination {
+                        name: name.into(),
+                        href: format!("/{name}"),
+                        count,
+                        icon: Glyph::Home,
+                    };
+                    rsx! {
+                        StudioFrame { title: "Home", home: "/Home", location: "/Home", current: "/Home",
+                            network: rsx! {}, tools: rsx! {}, commands: vec![], on_command: |_| {},
+                            links: vec![link("Home", home), link("Players", players)],
+                            settings: link("Settings", None) }
+                    }
+                },
+                counts.map(|count| count.map(str::to_owned)),
+            );
+            dom.rebuild_in_place();
+            let html = dioxus::ssr::render(&dom);
+            let button = html.split_once("class=\"ui-mobile-toggle\"").unwrap().1;
+            button.split_once("</button>").unwrap().0.to_owned()
+        }
+        let button = frame([Some("4"), Some("3")]);
+        assert!(button.contains("aria-label=\"Open navigation, 4\""));
+        assert!(button.contains(">4</"), "{button}");
+        let quiet = frame([None, None]);
+        assert!(quiet.contains("aria-label=\"Open navigation\""));
+        assert!(!quiet.contains("ui-badge"));
     }
 
     /// A scrolling table inside a full-height column would otherwise give up

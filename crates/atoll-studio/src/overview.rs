@@ -3,6 +3,7 @@
 mod about;
 mod changes;
 mod data;
+pub(crate) mod lines;
 mod model;
 mod places;
 mod reports;
@@ -15,7 +16,7 @@ mod tests;
 
 use atoll_types::{NetworkId, Timestamp};
 use atoll_ui::{
-    Button, Glyph, Icon, ReadState, Sheet, ShellNavigation, format_number,
+    Button, Glyph, Icon, ReadState, ShellNavigation, format_number,
     page::{Ago, Figure, PageHead, Trouble, Waiting},
 };
 use dioxus::prelude::*;
@@ -23,14 +24,12 @@ use dioxus::prelude::*;
 use crate::{
     Route,
     actions::{self, Action},
-    insights,
     live::{self, Snapshot},
     workspace::Session,
 };
 
 #[allow(unused_imports, reason = "The Settings page mounts this component")]
 pub(crate) use about::AboutInstallation;
-pub(crate) use about::reading;
 use data::{Access, Facts};
 use model::{Home, Need};
 use places::OpenPlaces;
@@ -95,7 +94,6 @@ fn Now(access: Access) -> Element {
             .any(|op| op.name == "network.create");
     rsx! {
         section { class: "studio-home", aria_label: "Network overview",
-            HomeTools {}
             {heading(&facts, &home, started && !complete)}
             div { class: "home-sections",
                 if let Some(last_success) = facts.stale_since() {
@@ -152,59 +150,6 @@ fn need_actions(needs: &[Need]) -> Vec<Action> {
             )
         })
         .collect()
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Inspection {
-    Capacity,
-    Player,
-}
-
-/// Keep the detailed inspectors available from search without loading every
-/// server or a player's session history when someone visits Home.
-#[component]
-fn HomeTools() -> Element {
-    let session = use_context::<Session>();
-    let catalog = session.catalog.read();
-    let has = |op| insights::offers(&catalog, op);
-    let servers = has("group.list")
-        && has("instance.list")
-        && (session.network.is_some() || has("network.list"));
-    let players = session.network.is_some() && has("player.lookup") && has("player.sessions");
-    let mut active = use_signal(|| None::<Inspection>);
-    let capacity = use_callback(move |()| active.set(Some(Inspection::Capacity)));
-    let lookup = use_callback(move |()| active.set(Some(Inspection::Player)));
-    let mut tools = vec![];
-    if servers {
-        tools.push(Action::callback(
-            "See how full the machine is",
-            "check server capacity running copies groups",
-            Glyph::Servers,
-            capacity,
-        ));
-    }
-    if players {
-        tools.push(Action::callback(
-            "Find a player",
-            "look up a player session last visit player name",
-            Glyph::Players,
-            lookup,
-        ));
-    }
-    actions::use_actions(tools);
-    rsx! {
-        if servers && active() == Some(Inspection::Capacity) {
-            Sheet { id: "home-capacity", title: "Server capacity", on_dismiss: move |_| active.set(None),
-                crate::control::ServerGroups {}
-            }
-        } else if players && active() == Some(Inspection::Player) {
-            Sheet { id: "home-session", title: "Player session", on_dismiss: move |_| active.set(None),
-                crate::player::PlayerLookup {
-                    client: session.client, paused: session.live.read().paused.is_some(), on_expired: session.expired,
-                }
-            }
-        }
-    }
 }
 
 fn heading(facts: &Facts, home: &Home, setup: bool) -> Element {
@@ -358,18 +303,7 @@ fn latest(facts: &Facts, snapshot: &Snapshot) -> Element {
         );
     }
     let items = snapshot.events.iter().rev().filter_map(|(cursor, name)| {
-        Some((changes::action(name), *snapshot.occurred.get(cursor)?))
+        lines::listed(name).then_some((name.as_str(), *snapshot.occurred.get(cursor)?))
     });
-    let mut items = items.peekable();
-    if items.peek().is_none() {
-        return rsx! {};
-    }
-    rsx! {
-        details { class: "ui-page-details",
-            summary { "Recent changes" }
-            for (action, at) in items {
-                div { class: "home-change", span { "Someone {action}" } Ago { at: at.to_string() } }
-            }
-        }
-    }
+    changes::received(items.collect())
 }

@@ -93,7 +93,7 @@ fn listing(catalog: &[OperationDescriptor]) -> Option<String> {
     })
 }
 
-pub(crate) fn reading(value: String, comparison: &str) -> Reading {
+fn reading(value: String, comparison: &str) -> Reading {
     Reading::Available {
         value,
         unit: String::new(),

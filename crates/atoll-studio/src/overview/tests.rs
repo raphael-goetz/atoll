@@ -136,7 +136,7 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
         json!({"live":{"group_id":id,"state":"running","release_id":"same"},
         "release_id":"same","releasable":true}),
     ));
-    let facts = Facts {
+    let mut facts = Facts {
         groups: Some(parse(
             json!([{"id":id,"name":"play-manor","kind":"game","target":1}]),
         )),
@@ -183,6 +183,22 @@ fn a_live_game_uses_its_own_host_map_round_and_waiting_players() {
     assert!(html.contains("home-game") && html.contains("hidden"));
     assert!(!html.contains("Only from this computer") && !html.contains("Copy address"));
     assert!(html.contains("/games/manor?network="));
+    for (minimum, detail) in [
+        (1, "3 are playing, 1 waiting"),
+        (2, "3 are playing, 1 waiting for one more player"),
+        (4, "3 are playing, 1 waiting for 3 more players"),
+    ] {
+        facts.rules = Some(parse(json!({"revision":1,"policy":{"capacity":100,
+            "rooms":[{"group":id,"host":"manor.localhost","minimum":minimum,"capacity":8}]}})));
+        let page = Home::new(
+            &facts,
+            &Access::default(),
+            Some(network),
+            Some(&join),
+            Timestamp::now(),
+        );
+        assert_eq!(page.open[0].detail, detail);
+    }
 }
 
 #[test]
@@ -218,8 +234,22 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
     lobby.local_only = true;
     page.lobby_visited = false;
     let items = steps::checklist(&facts, &page, network).unwrap();
+    assert_eq!(items.len(), 6);
+    assert!(!items[2].done);
     let html = dioxus::ssr::render_element(rsx! { Setup { items } });
-    assert!(html.contains("Copy address") && html.contains("Only from this computer"));
+    assert!(html.contains("Copy address"));
+    let friends = html.split_once("Let friends join").unwrap().1;
+    assert!(friends.contains("So far the address works only on this computer."));
+    assert!(
+        friends.contains("Show me how") && friends.contains("href=\"/settings/joining?network=")
+    );
+    assert!(!html.contains("Only from this computer"));
+    page.open.iter_mut().find(|p| p.lobby).unwrap().local_only = false;
+    assert!(steps::checklist(&facts, &page, network).unwrap()[2].done);
+    // Players join through something else. No step could ever be done here.
+    page.open.iter_mut().find(|p| p.lobby).unwrap().address = None;
+    let items = steps::checklist(&facts, &page, network).unwrap();
+    assert_eq!(items.len(), 5);
     page.lobby_visited = true;
     facts.games = Some(parse(
         json!([{"key":"race","name":"Race","published":true}]),
@@ -242,7 +272,7 @@ fn first_steps_require_observations_and_do_not_hide_urgent_work() {
 }
 
 #[test]
-fn recent_changes_keep_the_whole_replay_behind_one_disclosure_without_raw_names() {
+fn people_without_the_history_see_five_received_changes_and_can_open_the_rest() {
     let mut snapshot = Snapshot::default();
     for cursor in 1..=7 {
         snapshot.events.insert(
@@ -255,11 +285,19 @@ fn recent_changes_keep_the_whole_replay_behind_one_disclosure_without_raw_names(
         );
         snapshot.occurred.insert(cursor, Timestamp::now());
     }
-    let html = dioxus::ssr::render_element(latest(&Facts::default(), &snapshot));
-    assert!(html.contains("<summary>Recent changes</summary>"));
-    assert_eq!(html.matches("published a game").count(), 6);
-    assert!(html.contains("created a role"));
+    let page =
+        |snapshot: &Snapshot| dioxus::ssr::render_element(latest(&Facts::default(), snapshot));
+    let html = page(&snapshot);
+    assert!(html.contains("<h2>Latest changes</h2>") && html.contains("Show all"));
+    assert_eq!(html.matches("Someone published a game").count(), 5);
     assert!(!html.contains("role.create") && !html.contains("Cursor"));
+    for cursor in 3..=7 {
+        snapshot.events.insert(cursor, "auth.login".into());
+    }
+    let html = page(&snapshot);
+    assert_eq!(html.matches("class=\"home-change\"").count(), 2);
+    assert!(html.contains("Someone created a role") && !html.contains("Show all"));
+    assert!(!page(&Snapshot::default()).contains("Latest changes"));
 }
 
 #[test]

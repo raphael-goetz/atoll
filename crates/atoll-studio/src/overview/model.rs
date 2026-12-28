@@ -291,6 +291,10 @@ impl Home {
                     .filter(|t| t.room == Some(group.id) && !t.detached && !t.connecting)
                     .count()
             });
+            let needed = waiting.and_then(|count| {
+                let minimum = data.rules.as_ref()?.minimum(group.id)?;
+                Some(minimum.saturating_sub(count))
+            });
             let revision = serving
                 .iter()
                 .find_map(|r| r.map.as_ref())
@@ -317,7 +321,7 @@ impl Home {
                     .filter(|h| h.address.is_some())
                     .map_or_else(|| join.is_some_and(|j| j.local_only), |h| h.local_only),
                 template: game.map_or_else(String::new, |g| g.template.clone()),
-                detail: place_detail(waking, players, waiting, lobby, name),
+                detail: place_detail(waking, players, waiting, needed, lobby, name),
                 round: if lobby { None } else { round(&serving) },
             });
         }
@@ -632,6 +636,7 @@ fn place_detail(
     waking: bool,
     players: Option<u64>,
     waiting: Option<usize>,
+    needed: Option<usize>,
     lobby: bool,
     name: &str,
 ) -> String {
@@ -648,10 +653,20 @@ fn place_detail(
         Some(n @ 2..) => format!("{} are playing", format_number(n)),
         _ => String::new(),
     };
-    match waiting {
-        Some(n @ 1..) if playing.is_empty() => format!("{} waiting", format_number(n)),
-        Some(n @ 1..) => format!("{playing}, {} waiting", format_number(n)),
-        _ => playing,
+    let Some(count @ 1..) = waiting else {
+        return playing;
+    };
+    let mut line = format!("{} waiting", format_number(count));
+    match needed {
+        Some(1) => line.push_str(" for one more player"),
+        Some(n @ 2..) => line.push_str(&format!(" for {} more players", format_number(n))),
+        // There are enough of them. The round starts by itself.
+        _ => {}
+    }
+    if playing.is_empty() {
+        line
+    } else {
+        format!("{playing}, {line}")
     }
 }
 
