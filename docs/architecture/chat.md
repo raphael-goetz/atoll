@@ -258,7 +258,10 @@ session and no signed player message crosses that boundary.
 
 Update reply state only on a successful direct send. Resolve the partner again
 against live membership, blocks, preferences and visibility. Missing, blocked,
-hidden and unavailable destinations have identical sender feedback. Registered
+hidden and unavailable destinations have identical sender feedback. A player
+who is muted reads where, for how long and why, once when the mute starts and
+for every attempt. Any other restriction, including a mute that reaches a
+player only through a shared address, answers "Chat is unavailable." Registered
 custom channels cannot impersonate built-in routes. Group administration belongs
 to the social authority. Removing a local mute cannot clear a network restriction.
 
