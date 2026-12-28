@@ -113,10 +113,9 @@ impl Served {
             json!({"account_id":account,"scope":{"network":self.network},"role":role}),
         )
         .await;
-        let token = Authenticator::new(self.store.clone())
-            .login(handle, &password, "fixture")
-            .unwrap()
-            .token;
+        let auth = Authenticator::new(self.store.clone());
+        auth.reset_password(handle, &password).unwrap();
+        let token = auth.login(handle, &password, "fixture").unwrap().token;
         Client::new(&self.base).unwrap().cookie(token)
     }
 

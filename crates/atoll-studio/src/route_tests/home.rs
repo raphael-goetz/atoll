@@ -104,9 +104,9 @@ async fn fresh_loads_use_the_requested_route_and_exact_scope() {
         json!({"account_id":account,"role":"owner","scope":Scope::Network(id)}),
     )
     .await;
-    let session = Authenticator::new(store.clone())
-        .login("scoped", &password, "fixture")
-        .unwrap();
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("scoped", &password).unwrap();
+    let session = auth.login("scoped", &password, "fixture").unwrap();
     let restricted = client.cookie(session.token);
     open(
         &restricted,

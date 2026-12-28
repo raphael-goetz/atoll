@@ -236,10 +236,9 @@ async fn a_published_mob_is_shown_with_its_hitboxes_and_behavior_and_can_be_spaw
         json!({"account_id":account,"scope":{"network":n},"role":"developer"}),
     )
     .await;
-    let token = Authenticator::new(store.clone())
-        .login("dev", &password, "fixture")
-        .unwrap()
-        .token;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("dev", &password).unwrap();
+    let token = auth.login("dev", &password, "fixture").unwrap().token;
     let developer = Client::new(&address).unwrap().cookie(token);
     let html = choose(&mut page(&developer, n), &mob).await;
     for button in ["ce-mob-spawn", "ce-mob-clear"] {

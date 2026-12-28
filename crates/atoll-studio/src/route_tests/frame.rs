@@ -163,10 +163,9 @@ async fn the_header_offers_tern_only_to_sessions_that_may_use_it() {
         json!({"account_id":account,"scope":{"network":id},"role":"viewer"}),
     )
     .await;
-    let token = Authenticator::new(store.clone())
-        .login("viewer", &password, "fixture")
-        .unwrap()
-        .token;
+    let auth = Authenticator::new(store.clone());
+    auth.reset_password("viewer", &password).unwrap();
+    let token = auth.login("viewer", &password, "fixture").unwrap().token;
     let viewer = Client::new(&base).unwrap().cookie(token);
     open(
         &viewer,
