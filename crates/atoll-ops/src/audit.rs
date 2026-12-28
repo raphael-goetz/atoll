@@ -269,8 +269,9 @@ pub struct AuditQuery {
     /// Maximum records to return, from 1 to 100. Defaults to 50.
     #[schemars(range(min = 1, max = 100))]
     pub limit: Option<u16>,
-    /// Only committed changes, without the reads between them. Reports that
-    /// nodes and servers send on their own are left out.
+    /// Only committed changes, without the reads between them. What the
+    /// installation does on its own all day is left out, such as heartbeats,
+    /// logins and finished jobs.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<bool>,
     /// Continuation returned for the same filters.
