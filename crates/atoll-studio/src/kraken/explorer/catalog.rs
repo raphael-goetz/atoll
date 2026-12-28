@@ -99,6 +99,17 @@ impl Entry {
             .map_or_else(|| words(&self.pin.key), |f| f.name.clone())
     }
 
+    /// The game whose rules these are, when its Rules page can change them.
+    pub(super) fn rules_of<'a>(&'a self, data: &Catalog) -> Option<&'a str> {
+        if self.pin.schema != "atoll.game" || self.pin.tombstone || self.delegated {
+            return None;
+        }
+        let (key, "game") = names::game_path(&self.pin.key)? else {
+            return None;
+        };
+        data.playable.contains(key).then_some(key)
+    }
+
     pub(super) fn kit_size(&self) -> Option<String> {
         (self.pin.schema == "atoll.kit" && !self.pin.tombstone).then(|| {
             let count = self
@@ -245,6 +256,8 @@ pub(super) struct Catalog {
     pub pending: usize,
     pub(super) used_by: BTreeMap<String, String>,
     pub(super) games: BTreeMap<String, String>,
+    /// Games that exist. Content can outlive the game it was made for.
+    pub(super) playable: BTreeSet<String>,
     pub(super) owners: BTreeMap<String, BTreeSet<String>>,
     pub(super) kits: BTreeMap<String, String>,
     /// Still addressable in the editor, technical record and copy picker.
@@ -507,6 +520,7 @@ impl Catalog {
             .iter()
             .filter_map(|row| Some((row["key"].as_str()?, row["name"].as_str()?)))
             .collect();
+        self.playable = titles.keys().map(|key| (*key).to_owned()).collect();
         // The same asset can serve several games. Follow every saved and
         // published use of an identity, without changing its pinned version.
         let mut edges = BTreeMap::<&str, Vec<&str>>::new();

@@ -49,3 +49,37 @@ async fn a_game_has_one_name_on_servers_and_leads_back_to_its_page() {
     interact(&mut server, "server-actions-trigger", None);
     assert!(dioxus::ssr::render(&server).contains("How many run?"));
 }
+
+#[tokio::test]
+async fn the_rules_in_content_open_the_rules_of_the_game() {
+    let stage = Stage::new().await;
+    let rules = href(&Route::game_tab(stage.network, KEY, "rules"));
+    let library = Route::kraken(Some(stage.network)).to_string();
+    let mut library = visit(&stage, &library, "the rules of the game", |html| {
+        html.contains(&rules) && html.contains("k-row-more")
+    })
+    .await;
+    let html = dioxus::ssr::render(&library);
+    assert!(html.contains("Other") && !html.contains("Save with"));
+    interact(&mut library, "kr-filter", None);
+    let open = dioxus::ssr::render(&library);
+    assert!(open.contains("All states"));
+    assert!(!open.contains("Save with") && !open.contains("Type version for new content"));
+    // The general editor stays behind the menu of the row.
+    let menu = html
+        .split("id=\"")
+        .filter_map(|part| part.split_once('"'))
+        .find_map(|(id, _)| {
+            id.strip_suffix("-trigger")
+                .filter(|id| id.starts_with("kr-more-"))
+        })
+        .unwrap()
+        .to_owned();
+    interact(&mut library, &format!("{menu}-trigger"), None);
+    assert!(dioxus::ssr::render(&library).contains("Open in the general editor"));
+    interact(&mut library, &format!("{menu}-menu-item-0"), None);
+    reach(&mut library, "the general editor", |html| {
+        !html.contains("kr-find") && html.contains("Technical details")
+    })
+    .await;
+}

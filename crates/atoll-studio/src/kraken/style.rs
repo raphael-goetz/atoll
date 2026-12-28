@@ -70,6 +70,9 @@ concat!(
 .k-plain tbody td { color:var(--muted) }
 .k-plain a { display:inline-flex; align-items:center; min-block-size:2rem; color:var(--text); text-decoration:none }
 .k-plain a:hover { text-decoration:underline }
+.k-plain .k-row-more { inline-size:4rem; text-align:end; padding-inline-end:.25rem }
+.k-row-more .ui-menu-root { position:relative; z-index:1 }
+.k-row-more .ui-menu-root:focus-within { z-index:2 }
 @container kraken (width < 56rem) {
   .k-split { grid-template-columns:minmax(0,1fr) }
   .k-shelf { grid-template-columns:11rem minmax(0,1fr); column-gap:var(--space-5) }
