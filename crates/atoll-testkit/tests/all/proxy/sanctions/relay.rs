@@ -1,7 +1,10 @@
 //! Chat across two proxy listeners that share one session authority.
 
 use atoll_moderation::cases::{self, Status};
-use atoll_types::chat::{Configuration, Outcome, Rejection};
+use atoll_types::{
+    chat::{Configuration, Outcome, Rejection},
+    moderation::EVERY_CHANNEL,
+};
 
 use super::{
     chat::{heard, move_to, publish, silent},
@@ -245,13 +248,14 @@ async fn chat_crosses_proxies_with_restrictions_at_the_origin_and_audience_at_th
     assert!(open[0].evidence.iter().all(|s| open[0].intact(s)));
 
     // A muted sender is refused on either proxy before anything is relayed.
-    let muted = SanctionKind::Mute {
-        channels: ["public", "global"].map(String::from).into(),
-    };
-    for (revision, bot, edge) in [(0, &alpha, &a), (0, &bravo, &b)] {
+    // One mute names the chats, the other stands for all of them.
+    let named = ["public", "global"].map(String::from).into();
+    let every = [EVERY_CHANNEL.to_owned()].into();
+    for (channels, bot, edge) in [(named, &alpha, &a), (every, &bravo, &b)] {
         let (subject, _) = edge.switches.identity(bot.uuid()).ok_or("missing player")?;
+        let muted = SanctionKind::Mute { channels };
         control
-            .issue(decision(subject, revision, muted.clone(), "Chat muted"))
+            .issue(decision(subject, 0, muted, "Chat muted"))
             .await?;
     }
     a.synced(2).await?;

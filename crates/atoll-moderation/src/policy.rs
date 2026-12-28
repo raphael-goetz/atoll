@@ -9,8 +9,8 @@ use atoll_kraken::builtin::{LocalePolicy, Localized, Message, Values};
 use atoll_types::{
     ApiError, ErrorCode, NetworkId, Timestamp,
     moderation::{
-        AddressRange, Check, CheckContext, Effect, Explanation, PolicyDecision, Restriction,
-        SanctionKind, SanctionScope,
+        AddressRange, Check, CheckContext, EVERY_CHANNEL, Effect, Explanation, PolicyDecision,
+        Restriction, SanctionKind, SanctionScope,
     },
 };
 
@@ -128,7 +128,7 @@ pub fn validate(restriction: &Restriction) -> Result<(), ApiError> {
     }
     if let SanctionScope::Channel(channel) = &restriction.scope
         && !matches!(&restriction.kind, SanctionKind::Mute { channels }
-             if channels.len() == 1 && channels.contains(channel))
+             if channels.len() == 1 && channels.contains(channel) && channel != EVERY_CHANNEL)
     {
         return Err(invalid(
             "Channel scope requires a mute of exactly that channel",
@@ -201,7 +201,7 @@ fn blocks(kind: &SanctionKind, context: &CheckContext) -> Option<bool> {
                 Some(false)
             } else {
                 channel(&context.check)
-                    .filter(|c| channels.contains(*c))
+                    .filter(|c| channels.contains(*c) || channels.contains(EVERY_CHANNEL))
                     .map(|_| true)
             }
         }
@@ -427,6 +427,60 @@ mod tests {
             },
         );
         assert!(!evaluate(terms, &invalid, now).allowed);
+        Ok(())
+    }
+
+    #[test]
+    fn a_mute_of_every_chat_covers_unknown_channels_and_leaves_help_open()
+    -> Result<(), Box<dyn Error>> {
+        let now = "2026-01-01T00:00:00Z".parse()?;
+        let end = "2026-01-01T00:10:00Z".parse()?;
+        let player = PlayerRef::generate();
+        let mut every = term(player, mute(EVERY_CHANNEL), now);
+        every.expires_at = Some(end);
+        validate(&every)?;
+        // A mute that was stored before the reserved name keeps its channels.
+        let stored = term(player, mute("public"), now);
+        for channel in [
+            "public",
+            "global",
+            "direct",
+            "party",
+            "clan",
+            "team",
+            "staff",
+            "events/trade",
+        ] {
+            for check in [
+                Check::Chat {
+                    channel: channel.into(),
+                },
+                command("custom", Some(channel)),
+            ] {
+                let context = CheckContext::new(player, check);
+                assert!(!evaluate([&every], &context, now).allowed, "{channel}");
+                assert!(evaluate([&every], &context, end).allowed);
+                assert_eq!(
+                    evaluate([&stored], &context, now).allowed,
+                    channel != "public"
+                );
+                let other = CheckContext::new(PlayerRef::generate(), context.check);
+                assert!(evaluate([&every], &other, now).allowed);
+            }
+        }
+        for check in [
+            Check::Help,
+            command("spawn", None),
+            Check::Login,
+            Check::Transfer,
+            Check::Move,
+            Check::Live,
+        ] {
+            assert!(evaluate([&every], &CheckContext::new(player, check), now).allowed);
+        }
+        // The scope of one channel can never stand for all of them.
+        every.scope = SanctionScope::Channel(EVERY_CHANNEL.into());
+        assert!(validate(&every).is_err());
         Ok(())
     }
 
