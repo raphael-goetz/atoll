@@ -3,6 +3,7 @@
 //! on each trusted proxy. Management decisions remain registry operations.
 
 mod authority;
+mod door;
 mod gate;
 pub(crate) mod menus;
 pub(crate) mod observe;
@@ -115,6 +116,16 @@ pub(crate) struct Edge {
 impl Edge {
     pub(crate) fn network(&self) -> NetworkId {
         self.shared.network
+    }
+
+    /// Whether the last door this proxy heard of is closed for players.
+    pub(crate) async fn closed(&self) -> bool {
+        let local = self.shared.local.lock().await;
+        let now = Timestamp::now();
+        local
+            .door
+            .as_ref()
+            .is_some_and(|door| door::closed(door, now))
     }
 
     pub(crate) async fn chat_config(

@@ -5,13 +5,13 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 use atoll_auth::{
     Authenticator, Scope,
     players::{
-        PlayerSession, Subject,
+        Arrival, PlayerSession, Refusal, Subject,
         game::{Command, Follow},
     },
 };
@@ -21,7 +21,8 @@ use atoll_moderation::{
 };
 use atoll_ops::{
     Applied, AuditSink, Principal, PrincipalKind, Risk,
-    audit::{AuditMetadata, AuditRow, Outcome},
+    access::{self, Door},
+    audit::{AuditMetadata, AuditRow, Outcome, resource_target},
 };
 use atoll_routing::seats::Claim;
 use atoll_store::{EventStream, ReadTransaction, Storage, Store, WriteTransaction};
@@ -43,7 +44,10 @@ use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use tokio::{task::spawn_blocking, time::timeout};
 
-use super::social::Query;
+use super::{
+    door::{Doorway, Entry},
+    social::Query,
+};
 pub(crate) mod appeal;
 pub(crate) mod cluster;
 mod logins;
@@ -186,6 +190,7 @@ pub(super) enum Request {
 pub(super) struct Delivery<T> {
     pub view: T,
     pub decisions: BTreeMap<SanctionId, Timestamp>,
+    pub door: Option<Doorway>,
 }
 
 struct Host {
@@ -202,6 +207,7 @@ struct Host {
     attempts: Mutex<logins::Attempts>,
     relay: Mutex<relay::Relay>,
     relay_wake: tokio::sync::Notify,
+    closing: Mutex<Option<(Door, Instant)>>,
 }
 
 /// Mount the enforcement feed and proxy session reports at POST /sanctions
@@ -430,6 +436,7 @@ impl Host {
             attempts: Mutex::default(),
             relay: Mutex::default(),
             relay_wake: tokio::sync::Notify::new(),
+            closing: Mutex::default(),
         }
     }
 
@@ -510,12 +517,20 @@ impl Host {
                     None => self.feed.deltas(after).map_err(status)?,
                 };
                 let decisions = self.times(view.changes.iter().map(|change| &change.projection))?;
-                encode(Delivery { view, decisions })?
+                encode(Delivery {
+                    view,
+                    decisions,
+                    door: Some(self.doorway(proxy)?),
+                })?
             }
             Request::Snapshot => {
                 let view = self.feed.snapshot().map_err(status)?;
                 let decisions = self.times(view.policies.values())?;
-                encode(Delivery { view, decisions })?
+                encode(Delivery {
+                    view,
+                    decisions,
+                    door: Some(self.doorway(proxy)?),
+                })?
             }
             Request::Checkpoint {
                 player,
@@ -543,6 +558,16 @@ impl Host {
                 if shared != self.cluster.is_some() {
                     return Err(StatusCode::FORBIDDEN);
                 }
+                let subject = Subject {
+                    network: self.network,
+                    player,
+                };
+                // Ask first, so a stranger costs no write. The transaction
+                // below decides again.
+                let refusal = || self.auth.door_refusal(subject, &name).map_err(status);
+                if let Some(refusal) = refusal()? {
+                    return encode(refused(refusal, proxy));
+                }
                 let binding = self.attach(
                     &principal,
                     proxy,
@@ -565,22 +590,25 @@ impl Host {
                         }
                         self.auth
                             .player_login_attempt(
-                                Subject {
-                                    network: self.network,
-                                    player,
-                                },
+                                subject,
                                 Profile {
                                     name: name.clone(),
                                     skin: None,
                                 },
                                 destination(proxy, proxy),
                                 attempt,
+                                Arrival::New,
                             )
                             .map(|session| (session, None))
                             .map_err(status)
                     },
-                )?;
-                return encode(binding);
+                );
+                if matches!(binding, Err(StatusCode::FORBIDDEN))
+                    && let Some(refusal) = refusal()?
+                {
+                    return encode(refused(refusal, proxy));
+                }
+                return encode(binding?);
             }
             Request::Migrate {
                 attempt,
@@ -591,6 +619,15 @@ impl Host {
             } => {
                 let cluster = self.cluster.as_ref().ok_or(StatusCode::FORBIDDEN)?;
                 let mut host = None;
+                let subject = Subject {
+                    network: self.network,
+                    player,
+                };
+                // This visit has passed the door once. It ends here only if
+                // the owner has sent this person home since.
+                if let Some(refusal) = self.auth.sent_home(subject).map_err(status)? {
+                    return encode(refused(refusal, proxy));
+                }
                 let binding =
                     self.attach(&principal, proxy, player, addresses, Some(&name), |_| {
                         // A pre-consumption TOO_EARLY leaves the proposal
@@ -601,16 +638,14 @@ impl Host {
                         host = Some(original);
                         self.auth
                             .player_login_attempt(
-                                Subject {
-                                    network: self.network,
-                                    player,
-                                },
+                                subject,
                                 Profile {
                                     name: name.clone(),
                                     skin: None,
                                 },
                                 destination(proxy, proxy),
                                 attempt,
+                                Arrival::Continued,
                             )
                             .map(|session| (session, grant))
                             .map_err(status)
@@ -932,6 +967,78 @@ impl Host {
         Ok(owner(sessions.get(&player), proxy, epoch)?.clone())
     }
 
+    /// The door as it is now, after opening a network whose time has come.
+    fn doorway(&self, proxy: InstanceId) -> Result<Doorway, StatusCode> {
+        self.reopen(proxy).map_err(status)?;
+        let (door, home) = self.auth.door(self.network).map_err(status)?;
+        Ok(Doorway { door, home })
+    }
+
+    /// Store the opening of a closed network once. Every reader compares the
+    /// clock itself, so nobody waits for this. It makes the opening last if
+    /// the clock jumps back, and still opens in time if it did so before.
+    fn reopen(&self, proxy: InstanceId) -> Result<(), ApiError> {
+        let network = self.network;
+        let now = Timestamp::now();
+        let door = self
+            .store
+            .read(|tx| Ok(access::load(tx, network)?.closing().cloned()))?;
+        let mut closing = self
+            .closing
+            .lock()
+            .map_err(|_| ApiError::new(ErrorCode::Internal, "Closing time unavailable"))?;
+        let Some(door) = door else {
+            *closing = None;
+            return Ok(());
+        };
+        let left = door
+            .reopens_at
+            .and_then(|at| at.duration_since(now))
+            .unwrap_or_default();
+        let deadline = match &*closing {
+            Some((seen, deadline)) if *seen == door => Some(*deadline),
+            _ => Instant::now().checked_add(left),
+        };
+        if !door.due(now) && deadline.is_none_or(|at| Instant::now() < at) {
+            *closing = deadline.map(|at| (door, at));
+            return Ok(());
+        }
+        self.store.write(|tx| {
+            if !access::reopen(tx, network, &door)? {
+                return Ok(());
+            }
+            let event = Applied {
+                id: OperationId::generate(),
+                operation: "network.access.set".into(),
+                scope: format!("network:{network}"),
+                subject: None,
+                request_id: OperationId::generate(),
+            };
+            atoll_auth::AuditLog.access(
+                tx,
+                AuditRow {
+                    actor: proxy.to_string(),
+                    kind: PrincipalKind::Server,
+                    delegation: None,
+                    operation: event.operation.clone(),
+                    scope: event.scope.clone(),
+                    target: resource_target(&[network.to_string()]),
+                    request_id: event.request_id,
+                    timestamp: now,
+                    outcome: Outcome::Success,
+                    metadata: AuditMetadata {
+                        risk: Some(Risk::Write),
+                        ..Default::default()
+                    },
+                },
+            )?;
+            tx.append(Applied::TOPIC, event)?;
+            Ok(())
+        })?;
+        *closing = None;
+        Ok(())
+    }
+
     /// Fetch only issuance times, never issuer identity, rationale or case
     /// history. Compaction between the feed read and this lookup forces repair.
     fn times<'a>(
@@ -1050,6 +1157,10 @@ fn owner(
         .ok_or(StatusCode::CONFLICT)
 }
 
+fn refused(Refusal { known, door }: Refusal, proxy: InstanceId) -> Entry<()> {
+    Entry::Refused { known, door, proxy }
+}
+
 fn destination(proxy: InstanceId, backend: InstanceId) -> Destination {
     Destination {
         proxy,
@@ -1152,6 +1263,90 @@ mod tests {
             host.respond(principal, proxy, request, Some(page)),
             Err(StatusCode::FORBIDDEN)
         ));
+    }
+
+    /// Close a network in the store, as `network.access.set` does.
+    fn close(host: &Host, reopens_at: Option<Timestamp>) {
+        let input = atoll_types::access::SetAccess {
+            access: atoll_types::access::Access::Team,
+            reopens_at,
+            ..Default::default()
+        };
+        let store = &host.store;
+        store
+            .write(|tx| {
+                let next = access::load(tx, host.network)?.change(&input, Timestamp::now())?;
+                access::store(tx, host.network, &next)?;
+                Ok(())
+            })
+            .unwrap();
+    }
+
+    fn stored(host: &Host) -> access::Setting {
+        host.store
+            .read(|tx| Ok(access::load(tx, host.network)?))
+            .unwrap()
+    }
+
+    #[test]
+    fn a_closed_network_opens_once_even_if_the_clock_jumps() {
+        let dir = tempfile::tempdir().unwrap();
+        let proxy = InstanceId::generate();
+        let store = Store::open(dir.path()).unwrap();
+        let host = Host::new(store, NetworkId::generate(), BTreeMap::new());
+        let closed = || host.doorway(proxy).unwrap().door.access != Default::default();
+        let hour = Timestamp::now().checked_add(Duration::from_secs(3600));
+        close(&host, hour);
+        assert!(closed());
+        // An hour has passed, and the clock went back by as much meanwhile.
+        host.closing.lock().unwrap().as_mut().unwrap().1 = Instant::now();
+        assert!(!closed());
+        assert!(stored(&host).closing().is_none());
+        assert!(!closed());
+        // The time itself is enough, also right after a restart.
+        close(
+            &host,
+            Timestamp::now().checked_add(Duration::from_millis(1)),
+        );
+        while stored(&host)
+            .closing()
+            .is_some_and(|door| !door.due(Timestamp::now()))
+        {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        assert!(!closed());
+        // From here on an earlier clock finds the network open.
+        assert!(stored(&host).closing().is_none());
+        // A network without a time waits for a person.
+        close(&host, None);
+        assert!(closed() && closed());
+    }
+
+    #[test]
+    fn a_refused_stranger_costs_no_write_and_opens_no_session() {
+        let dir = tempfile::tempdir().unwrap();
+        let network = NetworkId::generate();
+        let proxy = InstanceId::generate();
+        let store = Store::open(dir.path()).unwrap();
+        let host = Host::new(
+            store.clone(),
+            network,
+            [(TokenId::generate(), proxy)].into(),
+        );
+        close(&host, None);
+        let player = PlayerId(Uuid::from_u128(7));
+        let tail = store.read(|tx| tx.outbox_tail()).unwrap();
+        let login = Request::Login {
+            attempt: host.begin_login(proxy, player).unwrap(),
+            shared: false,
+            player,
+            name: "Stranger".into(),
+            addresses: address_tokens(&rand::random(), network, Ipv4Addr::LOCALHOST.into()),
+        };
+        let answer = host.respond(Principal::new("fixture", [READ]), proxy, login, None);
+        assert_eq!(answer.unwrap().status(), StatusCode::OK);
+        assert!(host.sessions.lock().unwrap().is_empty());
+        assert_eq!(store.read(|tx| tx.outbox_tail()).unwrap(), tail);
     }
 
     #[test]

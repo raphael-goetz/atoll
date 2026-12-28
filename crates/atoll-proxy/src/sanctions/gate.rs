@@ -19,6 +19,7 @@ use tokio::{
 use super::{
     Edge, Failure, Request,
     authority::support::Shown,
+    door::{self, Entry},
     replica::Shared,
     support::{self, Answer, Desk},
 };
@@ -129,7 +130,7 @@ impl Edge {
             if let Some(cookie) = cookie {
                 shared
                     .remote
-                    .request::<(Binding, String)>(Request::Migrate {
+                    .request::<Entry<(Binding, String)>>(Request::Migrate {
                         attempt,
                         player,
                         name: profile.name.clone(),
@@ -137,7 +138,7 @@ impl Edge {
                         cookie: cookie.0,
                     })
                     .await
-                    .map(|(binding, host)| (binding, Some(host)))
+                    .map(|entry| entry.map(|(binding, host)| (binding, Some(host))))
             } else {
                 let login = || Request::Login {
                     attempt,
@@ -146,18 +147,36 @@ impl Edge {
                     name: profile.name.clone(),
                     addresses: addresses.clone(),
                 };
-                let answer = shared.remote.request::<Binding>(login()).await;
-                let answer = match answer {
-                    Err(Failure::Unavailable) => shared.remote.request::<Binding>(login()).await,
+                let ask = || shared.remote.request::<Entry<Binding>>(login());
+                let answer = match ask().await {
+                    Err(Failure::Unavailable) => ask().await,
                     other => other,
                 };
-                answer.map(|binding| (binding, None))
+                answer.map(|entry| entry.map(|binding| (binding, None)))
             }
         } else {
             Err(Failure::Unavailable)
         };
         let ((subject, epoch, holding), host) = match result {
-            Ok(binding) if opening.pending == Some(binding.0.1) => binding,
+            Ok(Entry::Admitted(binding)) if opening.pending == Some(binding.0.1) => binding,
+            Ok(Entry::Refused { known, door, proxy }) => {
+                drop(opening);
+                let locale = previous.map(|(_, _, locale)| locale).unwrap_or_default();
+                let mut context =
+                    CheckContext::new(known.unwrap_or_else(PlayerRef::generate), Check::Login);
+                context.addresses = addresses;
+                context.server = Some(proxy);
+                context.group = Some(GroupId::from_ulid(proxy.into_ulid()));
+                let german = door::is_german(&locale);
+                context.locale = locale;
+                // Whoever is banned reads that, invited or not.
+                return Err(match verify(shared, &context).await {
+                    Ok(()) | Err(ProxyError::Unverified) => {
+                        ProxyError::Restricted(door::text(&door, german, Timestamp::now()))
+                    }
+                    Err(error) => error,
+                });
+            }
             _ => {
                 drop(opening);
                 if let Some((subject, holding, locale)) = previous {
@@ -301,8 +320,9 @@ impl Identity {
                 // not a reason. The destination's own check decides on that.
                 let placed = context.server.is_some();
                 context.check = Check::Live;
+                let german = door::is_german(&context.locale);
                 let local = cache.clone();
-                let (decision, issued) = spawn_blocking(move || {
+                let (decision, issued, home) = spawn_blocking(move || {
                     let mut local = local.blocking_lock();
                     let decision = local
                         .cache
@@ -315,7 +335,10 @@ impl Identity {
                         .filter(|e| e.blocks)
                         .filter_map(|e| local.decisions.get(&e.id).copied())
                         .max();
-                    Ok::<_, ProxyError>((decision, issued))
+                    let home = epoch
+                        .filter(|epoch| local.home.contains(epoch))
+                        .and(local.door.clone());
+                    Ok::<_, ProxyError>((decision, issued, home))
                 })
                 .await
                 .map_err(|_| ProxyError::Cache)??;
@@ -330,6 +353,11 @@ impl Identity {
                 };
                 if current.borrow().epoch == epoch && ended {
                     return Ok((reason(&decision), issued));
+                }
+                if current.borrow().epoch == epoch
+                    && let Some(door) = home
+                {
+                    return Ok((door::text(&door, german, Timestamp::now()), None));
                 }
                 for effect in decision.policy.effects {
                     if effect.kind == SanctionKind::Warn {
